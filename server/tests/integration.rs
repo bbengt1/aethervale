@@ -763,3 +763,133 @@ async fn character_position_persists_across_server_restart() {
     let _ = std::fs::remove_file(format!("{db_str}-wal"));
     let _ = std::fs::remove_file(format!("{db_str}-shm"));
 }
+
+#[tokio::test]
+async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
+    use aethervale_server::persistence::{CharacterRecord, CharacterStore, SqliteCharacterStore};
+    use aethervale_server::terrain::{AnalyticalTerrain, TerrainSampler};
+
+    let terrain = AnalyticalTerrain::from_zone_1_spec();
+    let tmp_db =
+        std::env::temp_dir().join(format!("aethervale-m3-terrain-{}.db", std::process::id()));
+    let db_str = tmp_db.to_string_lossy().to_string();
+    let _ = std::fs::remove_file(&tmp_db);
+
+    // Seed a legacy M2 character saved on a hill with pos_y = 0.0.
+    {
+        let store = SqliteCharacterStore::open(&db_str).expect("open db");
+        let mut legacy = CharacterRecord::new_starter("HillHero".to_string());
+        legacy.pos_x = 20.0;
+        legacy.pos_y = 0.0;
+        legacy.pos_z = -20.0;
+        store.save(legacy).await.expect("seed legacy save");
+    }
+
+    let cfg = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        max_players: 16,
+        handshake_timeout_ms: 5_000,
+        idle_timeout_ms: 5_000,
+        db_path: db_str.clone(),
+        respawn_scale: 0.05,
+    };
+    let server = start_server(cfg).await.expect("start server");
+
+    // 1. Legacy M2 character logs in and gets lifted to authoritative hill height.
+    let mut c1 = TestClient::connect(server.local_addr).await;
+    c1.send(&ClientMessage::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        client_version: "0.2.0-test".into(),
+    })
+    .await;
+    let _ = c1.recv().await.expect("HelloAck");
+    c1.send(&ClientMessage::Login {
+        name: "HillHero".to_string(),
+    })
+    .await;
+    let expected_hill_y = terrain.height_at(20.0, -20.0);
+    match c1.recv().await.expect("LoginOk") {
+        ServerMessage::LoginOk { position, .. } => {
+            assert!(
+                (position.y - expected_hill_y).abs() <= 0.002,
+                "expected legacy save lifted to y={expected_hill_y}, got {}",
+                position.y
+            );
+        }
+        other => panic!("expected LoginOk, got {other:?}"),
+    }
+
+    // 2. Verify all 6 starter NPCs in WorldSnapshot sit on authoritative terrain height.
+    let mut checked_npcs = 0usize;
+    for _ in 0..20 {
+        if let Some(ServerMessage::WorldSnapshot { entities, .. }) = c1.recv().await {
+            let npcs: Vec<_> = entities
+                .iter()
+                .filter(|e| e.entity_id >= 1_000_000)
+                .collect();
+            if npcs.len() == 6 {
+                for npc in &npcs {
+                    let expected = terrain.height_at(npc.position.x, npc.position.z);
+                    assert!(
+                        (npc.position.y - expected).abs() <= 0.002,
+                        "NPC {} at ({}, {}) has y={}, expected {}",
+                        npc.entity_id,
+                        npc.position.x,
+                        npc.position.z,
+                        npc.position.y,
+                        expected
+                    );
+                }
+                checked_npcs = npcs.len();
+                break;
+            }
+        }
+    }
+    assert_eq!(checked_npcs, 6, "expected 6 starter NPCs in WorldSnapshot");
+
+    // 3. Walk across the hill and confirm authoritative y tracks terrain height.
+    for seq in 1..=10u32 {
+        c1.send(&ClientMessage::MoveInput {
+            seq,
+            forward: 1,
+            strafe: 0,
+            turn: 0,
+            yaw: 0.0,
+            run: true,
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(55)).await;
+    }
+    let mut moved_checked = false;
+    for _ in 0..20 {
+        if let Some(ServerMessage::WorldSnapshot { entities, .. }) = c1.recv().await {
+            if let Some(me) = entities.iter().find(|e| e.entity_id < 1_000_000) {
+                if me.position.z < -20.5 {
+                    let expected = terrain.height_at(me.position.x, me.position.z);
+                    assert!(
+                        (me.position.y - expected).abs() <= 0.002,
+                        "moved player at ({}, {}) has y={}, expected {}",
+                        me.position.x,
+                        me.position.z,
+                        me.position.y,
+                        expected
+                    );
+                    assert!(
+                        me.position.y > 1.0,
+                        "expected non-flat hill elevation, got {}",
+                        me.position.y
+                    );
+                    moved_checked = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(moved_checked, "expected player movement snapshot on hill");
+
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
+    let _ = std::fs::remove_file(&tmp_db);
+    let _ = std::fs::remove_file(format!("{db_str}-wal"));
+    let _ = std::fs::remove_file(format!("{db_str}-shm"));
+}

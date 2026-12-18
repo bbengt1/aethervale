@@ -17,6 +17,7 @@ use crate::protocol::{
     RUN_SPEED, SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS,
     TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
+use crate::terrain::{FlatTerrain, TerrainSampler};
 use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -337,7 +338,8 @@ pub fn scale_ticks(base_ticks: u64, respawn_scale: f32) -> u64 {
 }
 
 /// Builds the deterministic Milestone 2 starter zone NPC roster.
-fn build_starter_npcs(respawn_scale: f32) -> BTreeMap<u64, ZoneNpc> {
+fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeMap<u64, ZoneNpc> {
+    let at = |x: f32, z: f32| Vec3::new(x, terrain.height_at(x, z), z);
     let wolf_respawn = scale_ticks(300, respawn_scale); // 15 s
     let boar_respawn = scale_ticks(400, respawn_scale); // 20 s
 
@@ -346,8 +348,8 @@ fn build_starter_npcs(respawn_scale: f32) -> BTreeMap<u64, ZoneNpc> {
             entity_id: NPC_ENTITY_ID_BASE,
             archetype: ARCHETYPE_TRAINING_DUMMY,
             name: "Training Dummy",
-            home_position: Vec3::new(8.0, 0.0, -8.0),
-            position: Vec3::new(8.0, 0.0, -8.0),
+            home_position: at(8.0, -8.0),
+            position: at(8.0, -8.0),
             yaw: 0.0,
             speed: 0.0,
             move_speed: 0.0,
@@ -370,8 +372,8 @@ fn build_starter_npcs(respawn_scale: f32) -> BTreeMap<u64, ZoneNpc> {
             entity_id: NPC_ENTITY_ID_BASE + 1,
             archetype: ARCHETYPE_TIMBER_WOLF,
             name: "Timber Wolf",
-            home_position: Vec3::new(20.0, 0.0, -20.0),
-            position: Vec3::new(20.0, 0.0, -20.0),
+            home_position: at(20.0, -20.0),
+            position: at(20.0, -20.0),
             yaw: 0.0,
             speed: 0.0,
             move_speed: 5.0,
@@ -394,8 +396,8 @@ fn build_starter_npcs(respawn_scale: f32) -> BTreeMap<u64, ZoneNpc> {
             entity_id: NPC_ENTITY_ID_BASE + 2,
             archetype: ARCHETYPE_TIMBER_WOLF,
             name: "Timber Wolf",
-            home_position: Vec3::new(-22.0, 0.0, -18.0),
-            position: Vec3::new(-22.0, 0.0, -18.0),
+            home_position: at(-22.0, -18.0),
+            position: at(-22.0, -18.0),
             yaw: 0.0,
             speed: 0.0,
             move_speed: 5.0,
@@ -418,8 +420,8 @@ fn build_starter_npcs(respawn_scale: f32) -> BTreeMap<u64, ZoneNpc> {
             entity_id: NPC_ENTITY_ID_BASE + 3,
             archetype: ARCHETYPE_TIMBER_WOLF,
             name: "Timber Wolf",
-            home_position: Vec3::new(15.0, 0.0, 24.0),
-            position: Vec3::new(15.0, 0.0, 24.0),
+            home_position: at(15.0, 24.0),
+            position: at(15.0, 24.0),
             yaw: 0.0,
             speed: 0.0,
             move_speed: 5.0,
@@ -442,8 +444,8 @@ fn build_starter_npcs(respawn_scale: f32) -> BTreeMap<u64, ZoneNpc> {
             entity_id: NPC_ENTITY_ID_BASE + 4,
             archetype: ARCHETYPE_WILD_BOAR,
             name: "Wild Boar",
-            home_position: Vec3::new(-28.0, 0.0, 22.0),
-            position: Vec3::new(-28.0, 0.0, 22.0),
+            home_position: at(-28.0, 22.0),
+            position: at(-28.0, 22.0),
             yaw: 0.0,
             speed: 0.0,
             move_speed: 4.5,
@@ -466,8 +468,8 @@ fn build_starter_npcs(respawn_scale: f32) -> BTreeMap<u64, ZoneNpc> {
             entity_id: NPC_ENTITY_ID_BASE + 5,
             archetype: ARCHETYPE_WILD_BOAR,
             name: "Wild Boar",
-            home_position: Vec3::new(32.0, 0.0, -30.0),
-            position: Vec3::new(32.0, 0.0, -30.0),
+            home_position: at(32.0, -30.0),
+            position: at(32.0, -30.0),
             yaw: 0.0,
             speed: 0.0,
             move_speed: 4.5,
@@ -503,8 +505,20 @@ pub fn spawn_position_for_entity(entity_id: u64) -> Vec3 {
     Vec3::new(clamped_r * angle.cos(), 0.0, clamped_r * angle.sin())
 }
 
-/// Authoritative Godot Y-up movement step for a single 50 ms (`TICK_DT`) tick.
+/// Authoritative Godot Y-up movement step for a single 50 ms (`TICK_DT`) tick on flat ground.
 pub fn step_movement(position: &mut Vec3, yaw: &mut f32, speed: &mut f32, input: &MoveInputData) {
+    step_movement_on_terrain(position, yaw, speed, input, &FlatTerrain);
+}
+
+/// Authoritative Godot Y-up movement step for a single 50 ms (`TICK_DT`) tick,
+/// snapping `position.y` to `terrain.height_at(x, z)` (ADR-0004).
+pub fn step_movement_on_terrain(
+    position: &mut Vec3,
+    yaw: &mut f32,
+    speed: &mut f32,
+    input: &MoveInputData,
+    terrain: &dyn TerrainSampler,
+) {
     *yaw = normalize_yaw(input.yaw);
 
     let f = input.forward as f32;
@@ -512,7 +526,7 @@ pub fn step_movement(position: &mut Vec3, yaw: &mut f32, speed: &mut f32, input:
 
     if input.forward == 0 && input.strafe == 0 {
         *speed = 0.0;
-        position.y = 0.0;
+        position.y = terrain.height_at(position.x, position.z);
         return;
     }
 
@@ -541,8 +555,8 @@ pub fn step_movement(position: &mut Vec3, yaw: &mut f32, speed: &mut f32, input:
     let prev_z = position.z;
 
     position.x = (position.x + dir_x * step).clamp(ZONE_MIN_X, ZONE_MAX_X);
-    position.y = 0.0;
     position.z = (position.z + dir_z * step).clamp(ZONE_MIN_Z, ZONE_MAX_Z);
+    position.y = terrain.height_at(position.x, position.z);
 
     let actual_dist = (position.x - prev_x).hypot(position.z - prev_z);
     *speed = actual_dist / TICK_DT;
@@ -556,7 +570,13 @@ fn yaw_towards(from: Vec3, to: Vec3) -> f32 {
 }
 
 /// Steps a position linearly toward `goal` by at most `max_step`, stopping at `stop_dist`.
-fn step_towards(pos: &mut Vec3, goal: Vec3, max_step: f32, stop_dist: f32) -> f32 {
+fn step_towards(
+    pos: &mut Vec3,
+    goal: Vec3,
+    max_step: f32,
+    stop_dist: f32,
+    terrain: &dyn TerrainSampler,
+) -> f32 {
     let dx = goal.x - pos.x;
     let dz = goal.z - pos.z;
     let dist = dx.hypot(dz);
@@ -567,8 +587,8 @@ fn step_towards(pos: &mut Vec3, goal: Vec3, max_step: f32, stop_dist: f32) -> f3
     let nx = dx / dist;
     let nz = dz / dist;
     pos.x = (pos.x + nx * travel).clamp(ZONE_MIN_X, ZONE_MAX_X);
-    pos.y = 0.0;
     pos.z = (pos.z + nz * travel).clamp(ZONE_MIN_Z, ZONE_MAX_Z);
+    pos.y = terrain.height_at(pos.x, pos.z);
     travel / TICK_DT
 }
 
@@ -580,17 +600,25 @@ struct WorldState {
     players: BTreeMap<u64, ZonePlayer>,
     npcs: BTreeMap<u64, ZoneNpc>,
     store: Arc<dyn CharacterStore>,
+    terrain: Arc<dyn TerrainSampler>,
 }
 
 impl WorldState {
-    fn new(zone_id: u32, respawn_scale: f32, store: Arc<dyn CharacterStore>) -> Self {
+    fn new(
+        zone_id: u32,
+        respawn_scale: f32,
+        store: Arc<dyn CharacterStore>,
+        terrain: Arc<dyn TerrainSampler>,
+    ) -> Self {
+        let npcs = build_starter_npcs(respawn_scale, terrain.as_ref());
         Self {
             zone_id,
             tick: 0,
             player_respawn_ticks: scale_ticks(PLAYER_RESPAWN_TICKS, respawn_scale),
             players: BTreeMap::new(),
-            npcs: build_starter_npcs(respawn_scale),
+            npcs,
             store,
+            terrain,
         }
     }
 
@@ -617,11 +645,12 @@ impl WorldState {
         is_new_character: bool,
         outbound: mpsc::Sender<ServerMessage>,
     ) {
-        let position = if is_new_character {
+        let mut position = if is_new_character {
             spawn_position_for_entity(entity_id)
         } else {
-            Vec3::new(record.pos_x, 0.0, record.pos_z)
+            Vec3::new(record.pos_x, record.pos_y, record.pos_z)
         };
+        position.y = self.terrain.height_at(position.x, position.z);
         let yaw = normalize_yaw(record.yaw);
         let level = record.level.max(1);
         let max_hp = max_hp_for_level(level);
@@ -1096,6 +1125,7 @@ impl WorldState {
                             target_pos,
                             npc.move_speed * TICK_DT,
                             NPC_MELEE_RANGE * 0.9,
+                            self.terrain.as_ref(),
                         );
                     } else {
                         npc.speed = 0.0;
@@ -1155,7 +1185,13 @@ impl WorldState {
                         npc.ai = NpcAiState::Idle;
                     } else {
                         npc.yaw = yaw_towards(npc.position, npc.home_position);
-                        npc.speed = step_towards(&mut npc.position, npc.home_position, step, 0.0);
+                        npc.speed = step_towards(
+                            &mut npc.position,
+                            npc.home_position,
+                            step,
+                            0.0,
+                            self.terrain.as_ref(),
+                        );
                     }
                 }
             }
@@ -1179,7 +1215,7 @@ impl WorldState {
                     player.last_processed_seq = input.seq;
                 }
                 if tick >= player.respawn_at_tick {
-                    player.position = Vec3::ZERO;
+                    player.position = Vec3::new(0.0, self.terrain.height_at(0.0, 0.0), 0.0);
                     player.yaw = 0.0;
                     player.hp = player.max_hp;
                     player.state = EntityState::Alive;
@@ -1201,11 +1237,12 @@ impl WorldState {
             if let Some(input) = player.pending_input.take() {
                 let prev_pos = player.position;
                 let prev_yaw = player.yaw;
-                step_movement(
+                step_movement_on_terrain(
                     &mut player.position,
                     &mut player.yaw,
                     &mut player.speed,
                     &input,
+                    self.terrain.as_ref(),
                 );
                 player.last_processed_seq = input.seq;
                 if player.position != prev_pos || (player.yaw - prev_yaw).abs() > 1e-4 {
@@ -1293,6 +1330,7 @@ pub fn spawn_zone(
     zone_id: u32,
     respawn_scale: f32,
     store: Arc<dyn CharacterStore>,
+    terrain: Arc<dyn TerrainSampler>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> (ZoneHandle, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel::<ZoneCommand>(1024);
@@ -1306,7 +1344,7 @@ pub fn spawn_zone(
     };
 
     let task = tokio::spawn(async move {
-        let mut world = WorldState::new(zone_id, respawn_scale, store);
+        let mut world = WorldState::new(zone_id, respawn_scale, store, terrain);
         let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -1502,7 +1540,8 @@ mod tests {
 
     #[test]
     fn starter_npc_roster_is_deterministic() {
-        let npcs = build_starter_npcs(1.0);
+        let terrain = crate::terrain::AnalyticalTerrain::from_zone_1_spec();
+        let npcs = build_starter_npcs(1.0, &terrain);
         assert_eq!(npcs.len(), 6);
         assert_eq!(npcs[&1_000_000].archetype, ARCHETYPE_TRAINING_DUMMY);
         assert_eq!(npcs[&1_000_001].archetype, ARCHETYPE_TIMBER_WOLF);
@@ -1515,7 +1554,9 @@ mod tests {
     #[tokio::test]
     async fn training_dummy_clamps_at_one_hp_and_regens() {
         let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
-        let mut world = WorldState::new(1, 1.0, store);
+        let terrain: Arc<dyn TerrainSampler> =
+            Arc::new(crate::terrain::AnalyticalTerrain::from_zone_1_spec());
+        let mut world = WorldState::new(1, 1.0, store, terrain);
         let (tx, _rx) = mpsc::channel(256);
         let mut rec = CharacterRecord::new_starter("Hero".to_string());
         rec.pos_x = 8.0;
@@ -1539,7 +1580,9 @@ mod tests {
     #[tokio::test]
     async fn killing_wolf_awards_xp_and_levels_up() {
         let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
-        let mut world = WorldState::new(1, 0.05, store);
+        let terrain: Arc<dyn TerrainSampler> =
+            Arc::new(crate::terrain::AnalyticalTerrain::from_zone_1_spec());
+        let mut world = WorldState::new(1, 0.05, store, terrain);
         let (tx, mut rx) = mpsc::channel(256);
         let mut rec = CharacterRecord::new_starter("Slayer".to_string());
         rec.pos_x = 20.0;
