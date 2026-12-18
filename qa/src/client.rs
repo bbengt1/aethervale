@@ -1,19 +1,33 @@
 //! Async headless TCP client for black-box testing against `aethervale-server`.
 
 use crate::protocol::{
-    encode_client_message, encode_frame, ClientMessage, EntitySnapshot, ServerMessage, Vec3,
-    MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION, SERVER_TICK_RATE,
+    encode_client_message, encode_frame, CharacterAppearance, CharacterSummary, ClientMessage,
+    EntitySnapshot, ServerMessage, Vec3, MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION,
+    SERVER_TICK_RATE,
 };
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Instant};
 
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct AuthInfo {
+    pub account_id: u64,
+    pub email: String,
+    pub max_characters: u32,
+    pub characters: Vec<CharacterSummary>,
+}
+
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct SessionInfo {
+    pub character_id: u64,
     pub entity_id: u64,
     pub zone_id: u32,
     pub server_tick: u64,
+    pub name: String,
+    pub appearance: CharacterAppearance,
     pub position: Vec3,
     pub yaw: f32,
     pub hp: u32,
@@ -300,11 +314,11 @@ impl HeadlessClient {
         }
     }
 
-    /// Perform the standard v0.2 `Hello` -> `HelloAck` handshake.
+    /// Perform the standard v0.3 `Hello` -> `HelloAck` handshake.
     pub async fn handshake(&mut self) -> Result<(), String> {
         self.send(&ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            client_version: "0.2.0-qa".into(),
+            client_version: "0.4.0-qa".into(),
         })
         .await?;
         let msg = self
@@ -332,21 +346,154 @@ impl HeadlessClient {
         }
     }
 
-    /// Perform `Login` -> `LoginOk`.
-    pub async fn login(&mut self, name: &str) -> Result<SessionInfo, String> {
-        self.send(&ClientMessage::Login {
+    /// Perform `AuthRegister` -> `AuthOk`.
+    pub async fn register_account(
+        &mut self,
+        email: &str,
+        password: &str,
+    ) -> Result<AuthInfo, String> {
+        self.send(&ClientMessage::AuthRegister {
+            email: email.to_string(),
+            password: password.to_string(),
+        })
+        .await?;
+        let msg = self
+            .recv(Duration::from_secs(10))
+            .await?
+            .ok_or_else(|| "server closed connection during AuthRegister".to_string())?;
+        match msg {
+            ServerMessage::AuthOk {
+                account_id,
+                email,
+                max_characters,
+                characters,
+            } => Ok(AuthInfo {
+                account_id,
+                email,
+                max_characters,
+                characters,
+            }),
+            other => Err(format!(
+                "expected AuthOk for register '{email}', got {other:?}"
+            )),
+        }
+    }
+
+    /// Perform `AuthLogin` -> `AuthOk`.
+    pub async fn login_account(&mut self, email: &str, password: &str) -> Result<AuthInfo, String> {
+        self.send(&ClientMessage::AuthLogin {
+            email: email.to_string(),
+            password: password.to_string(),
+        })
+        .await?;
+        let msg = self
+            .recv(Duration::from_secs(10))
+            .await?
+            .ok_or_else(|| "server closed connection during AuthLogin".to_string())?;
+        match msg {
+            ServerMessage::AuthOk {
+                account_id,
+                email,
+                max_characters,
+                characters,
+            } => Ok(AuthInfo {
+                account_id,
+                email,
+                max_characters,
+                characters,
+            }),
+            other => Err(format!(
+                "expected AuthOk for login '{email}', got {other:?}"
+            )),
+        }
+    }
+
+    /// Perform `AuthLogout` -> `AuthLoggedOut`.
+    pub async fn logout_account(&mut self) -> Result<(), String> {
+        self.send(&ClientMessage::AuthLogout).await?;
+        let msg = self
+            .recv(Duration::from_secs(3))
+            .await?
+            .ok_or_else(|| "server closed connection during AuthLogout".to_string())?;
+        match msg {
+            ServerMessage::AuthLoggedOut => Ok(()),
+            other => Err(format!("expected AuthLoggedOut, got {other:?}")),
+        }
+    }
+
+    /// Perform `CharacterList` -> `CharacterListOk`.
+    pub async fn list_characters(&mut self) -> Result<(u32, Vec<CharacterSummary>), String> {
+        self.send(&ClientMessage::CharacterList).await?;
+        let msg = self
+            .recv(Duration::from_secs(3))
+            .await?
+            .ok_or_else(|| "server closed connection during CharacterList".to_string())?;
+        match msg {
+            ServerMessage::CharacterListOk {
+                max_characters,
+                characters,
+            } => Ok((max_characters, characters)),
+            other => Err(format!("expected CharacterListOk, got {other:?}")),
+        }
+    }
+
+    /// Perform `CharacterCreate` -> `CharacterCreated`.
+    pub async fn create_character(
+        &mut self,
+        name: &str,
+        appearance: CharacterAppearance,
+    ) -> Result<CharacterSummary, String> {
+        self.send(&ClientMessage::CharacterCreate {
             name: name.to_string(),
+            appearance,
         })
         .await?;
         let msg = self
             .recv(Duration::from_secs(3))
             .await?
-            .ok_or_else(|| "server closed connection during login".to_string())?;
+            .ok_or_else(|| "server closed connection during CharacterCreate".to_string())?;
+        match msg {
+            ServerMessage::CharacterCreated { character } => Ok(character),
+            other => Err(format!(
+                "expected CharacterCreated for '{name}', got {other:?}"
+            )),
+        }
+    }
+
+    /// Perform `CharacterDelete` -> `CharacterDeleted`.
+    pub async fn delete_character(&mut self, character_id: u64) -> Result<u64, String> {
+        self.send(&ClientMessage::CharacterDelete { character_id })
+            .await?;
+        let msg = self
+            .recv(Duration::from_secs(3))
+            .await?
+            .ok_or_else(|| "server closed connection during CharacterDelete".to_string())?;
+        match msg {
+            ServerMessage::CharacterDeleted {
+                character_id: deleted,
+            } if deleted == character_id => Ok(deleted),
+            other => Err(format!(
+                "expected CharacterDeleted({character_id}), got {other:?}"
+            )),
+        }
+    }
+
+    /// Perform `CharacterEnterWorld` -> `LoginOk`.
+    pub async fn enter_world(&mut self, character_id: u64) -> Result<SessionInfo, String> {
+        self.send(&ClientMessage::CharacterEnterWorld { character_id })
+            .await?;
+        let msg = self
+            .recv(Duration::from_secs(3))
+            .await?
+            .ok_or_else(|| "server closed connection during CharacterEnterWorld".to_string())?;
         match msg {
             ServerMessage::LoginOk {
+                character_id,
                 entity_id,
                 zone_id,
                 server_tick,
+                name,
+                appearance,
                 position,
                 yaw,
                 hp,
@@ -355,9 +502,12 @@ impl HeadlessClient {
                 xp,
                 xp_to_next,
             } => Ok(SessionInfo {
+                character_id,
                 entity_id,
                 zone_id,
                 server_tick,
+                name,
+                appearance,
                 position,
                 yaw,
                 hp,
@@ -366,15 +516,80 @@ impl HeadlessClient {
                 xp,
                 xp_to_next,
             }),
-            other => Err(format!("expected LoginOk for '{name}', got {other:?}")),
+            other => Err(format!(
+                "expected LoginOk for character_id {character_id}, got {other:?}"
+            )),
         }
     }
 
-    /// Convenience: connect, handshake, and login.
+    /// Perform `ReturnToCharacterSelect` -> `ReturnedToCharacterSelect`.
+    pub async fn return_to_character_select(
+        &mut self,
+    ) -> Result<(u32, Vec<CharacterSummary>), String> {
+        self.send(&ClientMessage::ReturnToCharacterSelect).await?;
+        self.recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::ReturnedToCharacterSelect {
+                max_characters,
+                characters,
+            } => Some((max_characters, characters)),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Convenience for M1-M3 scenarios: connect, handshake, register-or-login a deterministic
+    /// QA account derived from `name`, create-or-reuse character `name`, and enter world.
     pub async fn connect_and_login(addr: &str, name: &str) -> Result<(Self, SessionInfo), String> {
         let mut client = Self::connect(addr).await?;
         client.handshake().await?;
-        let info = client.login(name).await?;
+        let email = format!("{}@qa.aethervale.test", name.to_ascii_lowercase());
+        let password = "QaPassword123!";
+        client
+            .send(&ClientMessage::AuthRegister {
+                email: email.clone(),
+                password: password.to_string(),
+            })
+            .await?;
+        let auth = match client
+            .recv(Duration::from_secs(10))
+            .await?
+            .ok_or_else(|| "server closed connection during AuthRegister".to_string())?
+        {
+            ServerMessage::AuthOk {
+                account_id,
+                email,
+                max_characters,
+                characters,
+            } => AuthInfo {
+                account_id,
+                email,
+                max_characters,
+                characters,
+            },
+            ServerMessage::AuthReject { reason } if reason == "email_taken" => {
+                client.login_account(&email, password).await?
+            }
+            other => {
+                return Err(format!(
+                    "expected AuthOk or AuthReject(email_taken) for '{email}', got {other:?}"
+                ))
+            }
+        };
+
+        let character_id = if let Some(existing) = auth
+            .characters
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+        {
+            existing.character_id
+        } else {
+            client
+                .create_character(name, CharacterAppearance::default())
+                .await?
+                .character_id
+        };
+
+        let info = client.enter_world(character_id).await?;
         Ok((client, info))
     }
 
