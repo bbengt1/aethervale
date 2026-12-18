@@ -1331,9 +1331,12 @@ pub async fn auth_register_login_negative(addr: &str) -> Result<(), String> {
 
     // Valid registration -> AuthOk with normalized lowercase email & empty roster
     let auth = c1.register_account(&email, password).await?;
-    if auth.email != email_lower {
+    // protocol/messages.md stores emails as entered (trimmed) and matches them
+    // case-insensitively via email_lower, so AuthOk.email may keep the
+    // registered casing. Require the same address ignoring case.
+    if auth.email.to_ascii_lowercase() != email_lower {
         return Err(format!(
-            "expected canonical lowercase email '{email_lower}', got '{}'",
+            "expected AuthOk email matching '{email}' case-insensitively, got '{}'",
             auth.email
         ));
     }
