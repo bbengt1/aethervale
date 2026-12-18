@@ -73,6 +73,15 @@ Both server and client MUST share these exact conventions:
     at `3.0 m`, speed `4.5 m/s`, aggro radius `10.0 m`, leash `25.0 m`, respawn `20 s`, `50 XP`) at
     `(-28.0, 0.0, 22.0)` and `(32.0, 0.0, -30.0)`.
   - Returning/leashing NPCs move back to home at `7.0 m/s` and restore full HP on arrival.
+  - **NPC death & respawn lifecycle:** At `hp == 0`, the NPC **stays spawned** (no `Despawn` /
+    re-`Spawn` churn) and remains in `WorldSnapshot` with `state = "dead"`, `hp = 0`, `speed = 0.0`,
+    and `target_id = null`, emitting `CombatEvent { "kind": "death" }`. Casting damage abilities at
+    a dead NPC returns `Error { "code": "invalid_target" }`. When its respawn timer expires, the
+    server resets it at its home position (`hp = max_hp`, `state = "alive"`, `target_id = null`)
+    and broadcasts `CombatEvent { "kind": "respawn" }` — matching player respawn.
+  - **Respawn timer scale (CI/testing):** Server SHOULD expose `--respawn-scale <f32>` /
+    `AETHERVALE_RESPAWN_SCALE` (default `1.0`, minimum `0.01`) scaling both player and NPC respawn
+    timers so automated tests can verify respawn without a 15–20 s wait.
 
 ---
 
