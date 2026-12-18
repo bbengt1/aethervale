@@ -19,6 +19,7 @@ func _init() -> void:
 	_test_tab_target_cycling()
 	_test_remote_interpolation()
 	_test_login_prefs_roundtrip_and_defaults()
+	_test_terrain_sampler_golden_vectors()
 	await _test_ui_full_rect_roots()
 
 	if _failures > 0:
@@ -300,3 +301,50 @@ func _test_ui_full_rect_roots() -> void:
 	ui_layer.queue_free()
 	await process_frame
 	_remove_user_file(prefs_path)
+
+
+func _test_terrain_sampler_golden_vectors() -> void:
+	# Verify client/data/zone_1.json stays byte-for-byte identical to protocol/terrain/zone_1.json.
+	var client_json_path: String = ProjectSettings.globalize_path("res://data/zone_1.json")
+	var repo_json_path: String = client_json_path.get_base_dir().get_base_dir().get_base_dir().path_join("protocol/terrain/zone_1.json")
+	_assert(FileAccess.file_exists(client_json_path), "client/data/zone_1.json exists")
+	if FileAccess.file_exists(repo_json_path):
+		var client_bytes: PackedByteArray = FileAccess.get_file_as_bytes(client_json_path)
+		var repo_bytes: PackedByteArray = FileAccess.get_file_as_bytes(repo_json_path)
+		_assert(client_bytes == repo_bytes, "client/data/zone_1.json matches protocol/terrain/zone_1.json byte-for-byte")
+
+	var terrain: TerrainSampler = TerrainSampler.load_zone_1()
+	_assert(terrain != null, "TerrainSampler.load_zone_1() loads cleanly")
+	_assert_near(terrain.water_level, -0.35, 0.0001, "water_level is -0.35 m")
+
+	var goldens: Array = terrain.get_golden_samples()
+	_assert(goldens.size() == 12, "zone_1.json has 12 golden terrain samples (got %d)" % goldens.size())
+	for sample in goldens:
+		var sx: float = float(sample["x"])
+		var sz: float = float(sample["z"])
+		var expected_y: float = float(sample["y"])
+		var actual_y: float = terrain.height_at(sx, sz)
+		_assert_near(actual_y, expected_y, 0.002, "golden terrain sample (%s) at (%.1f, %.1f)" % [str(sample.get("label", "")), sx, sz])
+
+	# Flat camp clearing check (r <= 12 m)
+	_assert_near(terrain.height_at(0.0, 0.0), 0.0, 0.0001, "origin height is 0.0")
+	_assert_near(terrain.height_at(6.5, -5.0), 0.0, 0.0001, "training dummy camp clearing height is 0.0")
+	_assert_near(terrain.height_at(11.9, 0.0), 0.0, 0.0001, "inner camp clearing edge height is 0.0")
+
+	# Pond basin underwater check
+	_assert(terrain.is_underwater(-22.0, 8.0), "pond center (-22, 8) is below water_level")
+	_assert(not terrain.is_underwater(0.0, 0.0), "camp origin is above water_level")
+
+	# Bounds clamping check
+	_assert_near(terrain.height_at(500.0, 500.0), terrain.height_at(100.0, 100.0), 0.0001, "terrain clamps +x/+z outside bounds")
+	_assert_near(terrain.height_at(-500.0, -500.0), terrain.height_at(-100.0, -100.0), 0.0001, "terrain clamps -x/-z outside bounds")
+
+	# Analytical normal & path weight checks
+	var n_flat: Vector3 = terrain.normal_at(0.0, 0.0)
+	_assert_near(n_flat.length(), 1.0, 0.001, "terrain normal at origin is unit length")
+	_assert(n_flat.y > 0.99, "terrain normal at flat camp origin points straight up")
+	var n_hill: Vector3 = terrain.normal_at(45.0, -35.0)
+	_assert_near(n_hill.length(), 1.0, 0.001, "terrain normal on hill is unit length")
+	_assert(n_hill.y > 0.5, "terrain normal on hill points upward")
+	_assert(terrain.path_weight_at(15.0, -15.0) > 0.8, "NE wolf trail center has high dirt path weight")
+	_assert(terrain.path_weight_at(60.0, 60.0) < 0.05, "far meadow has near-zero dirt path weight")
