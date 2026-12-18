@@ -1,45 +1,65 @@
-//! Aethervale authoritative game server.
-//!
-//! Milestone 0 scaffolding: prints a startup banner and exits. The network
-//! listener, tick loop, and protocol handling arrive in Milestone 1
-//! (see `docs/MILESTONE-1.md`).
+//! Aethervale authoritative Linux game server binary.
 
-/// Default TCP port the game server will listen on (Milestone 1).
-const DEFAULT_PORT: u16 = 7777;
+use aethervale_server::config::ServerConfig;
+use aethervale_server::protocol::{PROTOCOL_VERSION, TICK_RATE_HZ};
+use aethervale_server::start_server;
+use clap::Parser;
+use tracing::{error, info};
+use tracing_subscriber::EnvFilter;
 
-/// Server simulation tick rate in Hz (Milestone 1 proposal).
-const TICK_RATE_HZ: u32 = 20;
+#[tokio::main]
+async fn main() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 
-/// Builds the startup banner shown when the server launches.
-fn startup_banner(version: &str) -> String {
-    format!(
-        "Aethervale server v{version}\n  tick rate: {TICK_RATE_HZ} Hz\n  listen port: {DEFAULT_PORT} (not yet listening)\n  status: ok"
-    )
+    let config = ServerConfig::parse();
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        protocol_version = PROTOCOL_VERSION,
+        tick_rate_hz = TICK_RATE_HZ,
+        bind = %config.bind,
+        max_players = config.max_players,
+        idle_timeout_ms = config.idle_timeout_ms,
+        "starting Aethervale server"
+    );
+
+    let server = match start_server(config).await {
+        Ok(s) => s,
+        Err(e) => {
+            error!("failed to start server: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    info!(addr = %server.local_addr, "Aethervale server ready");
+
+    wait_for_shutdown_signal().await;
+    info!("shutdown signal received; stopping server");
+
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
+    info!("Aethervale server stopped cleanly");
 }
 
-fn main() {
-    println!("{}", startup_banner(env!("CARGO_PKG_VERSION")));
-}
+async fn wait_for_shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
 
-    #[test]
-    fn banner_contains_name_and_version() {
-        let banner = startup_banner("0.1.0");
-        assert!(banner.contains("Aethervale server"));
-        assert!(banner.contains("v0.1.0"));
-    }
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
 
-    #[test]
-    fn banner_reports_healthy_status() {
-        assert!(startup_banner("0.1.0").contains("status: ok"));
-    }
-
-    #[test]
-    fn defaults_match_milestone_plan() {
-        assert_eq!(DEFAULT_PORT, 7777);
-        assert_eq!(TICK_RATE_HZ, 20);
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
     }
 }
