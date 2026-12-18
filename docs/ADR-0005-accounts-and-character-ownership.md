@@ -32,6 +32,9 @@ Connected --(Hello v3)--> Handshaked --(AuthRegister / AuthLogin)--> Authenticat
 ### 2. Password Hashing & Auth Security
 - **Algorithm:** **Argon2id** (`argon2` crate, pure Rust) with a random 128-bit salt per account,
   stored in standard PHC string format (`$argon2id$...`).
+- **CI-friendly test profile:** Defaults to full OWASP production parameters (`prod`), with an
+  opt-in CLI/env flag (`--argon2-profile fast` / `AETHERVALE_ARGON2_PROFILE=fast`) for automated
+  integration/E2E suites so multi-client auth tests stay fast in CI without weakening production.
 - **Off the tick loop & async runtime:** Every Argon2id hash and verify runs inside
   `tokio::task::spawn_blocking` so CPU-bound hashing never stalls the Tokio runtime or the 20 Hz
   zone actor.

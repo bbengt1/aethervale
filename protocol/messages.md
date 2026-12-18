@@ -269,8 +269,8 @@ Sent when `CharacterCreate`, `CharacterDelete`, or `CharacterEnterWorld` fails. 
 - `action`: `"create"` | `"delete"` | `"enter_world"`.
 - `reason`:
   - for `"create"`: `"name_invalid"` | `"name_taken"` | `"max_characters_reached"` | `"invalid_appearance"`.
-  - for `"delete"`: `"not_found"`.
-  - for `"enter_world"`: `"not_found"` | `"zone_full"` | `"already_in_world"`.
+  - for `"delete"`: `"not_found"` (also returned for another account's `character_id` — prevents cross-account IDOR / enumeration).
+  - for `"enter_world"`: `"not_found"` (including another account's `character_id`) | `"zone_full"` | `"already_in_world"`.
 
 ### `LoginOk` — S -> C
 Sent in response to `CharacterEnterWorld` when the character enters Zone 1; transitions session to `InWorld`.
