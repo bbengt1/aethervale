@@ -1,4 +1,4 @@
-# ADR-0001: Horizontal Scaling Boundaries & Rocky Linux 9 Deployment Target
+# ADR-0001: Horizontal Scaling Boundaries & Ubuntu Linux Deployment Target
 
 - **Status:** Accepted (Milestone 1)
 - **Date:** 2026-12-18
@@ -6,7 +6,7 @@
 
 ## Context
 
-Aethervale starts on a single **Rocky Linux 9** VM in Brent's home lab for Milestone 1, but is
+Aethervale starts on a single **Ubuntu Linux** VM in Brent's home lab for Milestone 1, but is
 intended to grow into a multi-zone, multi-node open-world MMO. If Milestone 1 couples TCP socket
 handling, authentication/session state, and zone simulation into one shared-memory monolith, later
 horizontal scaling (adding Gateway nodes, sharding Zones across Linux hosts, or moving persistence
@@ -17,7 +17,7 @@ Redis, Postgres, NATS, or Kubernetes required to run M1).
 
 ## Decision
 
-Milestone 1 ships as a **single Rust binary (`aethervale-server`)** targeting Rocky Linux 9, but
+Milestone 1 ships as a **single Rust binary (`aethervale-server`)** targeting Ubuntu Linux, but
 internally enforces **strict logical service boundaries** with message-passing interfaces and zero
 shared mutable world state across layers:
 
@@ -70,13 +70,13 @@ shared mutable world state across layers:
 - Communicates with Gateway **exclusively** via typed bounded channels (`ZoneCommand` in,
   `ZoneEvent` / broadcast channel out). Never touches sockets directly.
 - Every message and entity is already scoped by `zone_id: u32`.
-- **M2+ scaling path:** Zones can be sharded across multiple OS processes or Rocky Linux 9 hosts
+- **M2+ scaling path:** Zones can be sharded across multiple OS processes or Ubuntu Linux hosts
   by replacing the in-process mpsc/broadcast channel with a network transport (e.g., gRPC/QUIC or
   NATS), plus a Zone Transfer handshake when a player crosses a zone boundary.
 
-## Rocky Linux 9 Operational Requirements
+## Ubuntu Linux Operational Requirements
 
-To make M1 smooth to run on Brent's Rocky Linux 9 VM:
+To make M1 smooth to run on Brent's Ubuntu Linux VM:
 - **Configuration via CLI flags and environment variables** (with sane defaults):
   - `--bind` / `AETHERVALE_BIND` (default `0.0.0.0:7777`)
   - `--max-players` / `AETHERVALE_MAX_PLAYERS` (default `100`)
@@ -84,8 +84,8 @@ To make M1 smooth to run on Brent's Rocky Linux 9 VM:
   - `RUST_LOG` (default `info`) for structured logging (`tracing`).
 - **Graceful shutdown:** Handle `SIGTERM` and `SIGINT` cleanly (stop accepting connections, notify/close
   sessions, exit `0`).
-- **Packaging:** Provide a simple `systemd` unit example and/or Rocky Linux 9 compatible
-  `Containerfile` (Podman/Docker) under `server/deploy/` so running on Rocky 9 takes one command.
+- **Packaging:** Provide a simple `systemd` unit example and/or Ubuntu Linux compatible
+  `Containerfile` (Docker) under `server/deploy/` so running on Ubuntu takes one command.
 
 ## Consequences
 
