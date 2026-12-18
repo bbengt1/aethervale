@@ -1,10 +1,10 @@
 class_name Protocol
 extends RefCounted
 
-## Protocol v0.2 constants and helpers matching /protocol/messages.md.
+## Protocol v0.3 constants and helpers matching /protocol/messages.md.
 
-const PROTOCOL_VERSION: int = 2
-const CLIENT_VERSION: String = "0.2.0"
+const PROTOCOL_VERSION: int = 3
+const CLIENT_VERSION: String = "0.4.0"
 const DEFAULT_HOST: String = "127.0.0.1"
 const DEFAULT_PORT: int = 7777
 
@@ -14,6 +14,23 @@ const TICK_DT: float = 0.05
 const MAX_FRAME_BYTES: int = 65536
 const PING_INTERVAL_SEC: float = 1.5
 const CHAT_MAX_LEN: int = 256
+
+# Account & character constants (v0.3)
+const MAX_CHARACTERS_PER_ACCOUNT: int = 5
+const PASSWORD_MIN_LEN: int = 8
+const PASSWORD_MAX_LEN: int = 128
+const EMAIL_MIN_LEN: int = 5
+const EMAIL_MAX_LEN: int = 254
+
+# 6 stylized Knight armor/cape palettes (indices 0..=5)
+const APPEARANCE_PALETTES: Array[Dictionary] = [
+	{"id": 0, "name": "Royal Blue", "color": Color(0.24, 0.46, 0.86)},
+	{"id": 1, "name": "Crimson", "color": Color(0.80, 0.22, 0.24)},
+	{"id": 2, "name": "Emerald", "color": Color(0.20, 0.66, 0.36)},
+	{"id": 3, "name": "Gold", "color": Color(0.88, 0.72, 0.24)},
+	{"id": 4, "name": "Violet", "color": Color(0.56, 0.34, 0.82)},
+	{"id": 5, "name": "Obsidian", "color": Color(0.24, 0.26, 0.32)},
+]
 
 # Authoritative movement constants (meters / second, radians / second)
 const RUN_SPEED: float = 7.0
@@ -29,7 +46,7 @@ const ZONE_MAX_Z: float = 100.0
 
 const INV_SQRT2: float = 0.7071067811865475
 
-# Combat & progression constants (v0.2)
+# Combat & progression constants (v0.2+)
 const PLAYER_BASE_MAX_HP: int = 100
 const PLAYER_HP_PER_LEVEL: int = 20
 
@@ -98,6 +115,67 @@ static func is_valid_name(display_name: String) -> bool:
 		if not (is_upper or is_lower or is_digit or is_dash_or_underscore):
 			return false
 	return true
+
+
+static func is_valid_email(raw_email: String) -> bool:
+	var trimmed: String = raw_email.strip_edges()
+	var length: int = trimmed.length()
+	if length < EMAIL_MIN_LEN or length > EMAIL_MAX_LEN:
+		return false
+	var at_count: int = 0
+	var at_idx: int = -1
+	for i in range(length):
+		var c: int = trimmed.unicode_at(i)
+		if c <= 32 or c == 127:
+			return false
+		if c == 64: # '@'
+			at_count += 1
+			at_idx = i
+	if at_count != 1 or at_idx <= 0 or at_idx >= length - 1:
+		return false
+	var domain: String = trimmed.substr(at_idx + 1)
+	var dot_idx: int = domain.find(".")
+	if dot_idx <= 0 or dot_idx >= domain.length() - 1:
+		return false
+	if domain.begins_with(".") or domain.ends_with(".") or domain.contains(".."):
+		return false
+	return true
+
+
+static func is_valid_password(password: String) -> bool:
+	var length: int = password.length()
+	return length >= PASSWORD_MIN_LEN and length <= PASSWORD_MAX_LEN
+
+
+static func is_valid_appearance(appearance: Dictionary) -> bool:
+	if not appearance.has("primary_color") or not appearance.has("accent_color"):
+		return false
+	var p: int = int(appearance["primary_color"])
+	var a: int = int(appearance["accent_color"])
+	return p >= 0 and p < APPEARANCE_PALETTES.size() and a >= 0 and a < APPEARANCE_PALETTES.size()
+
+
+static func normalize_appearance(appearance: Variant) -> Dictionary:
+	var primary: int = 0
+	var accent: int = 3
+	if appearance is Dictionary:
+		var d: Dictionary = appearance
+		primary = clampi(int(d.get("primary_color", 0)), 0, APPEARANCE_PALETTES.size() - 1)
+		accent = clampi(int(d.get("accent_color", 3)), 0, APPEARANCE_PALETTES.size() - 1)
+	return {
+		"primary_color": primary,
+		"accent_color": accent,
+	}
+
+
+static func get_palette_color(index: int) -> Color:
+	var clamped: int = clampi(index, 0, APPEARANCE_PALETTES.size() - 1)
+	return APPEARANCE_PALETTES[clamped]["color"] as Color
+
+
+static func get_palette_name(index: int) -> String:
+	var clamped: int = clampi(index, 0, APPEARANCE_PALETTES.size() - 1)
+	return str(APPEARANCE_PALETTES[clamped]["name"])
 
 
 static func normalize_yaw(yaw: float) -> float:
@@ -255,10 +333,62 @@ static func make_hello() -> Dictionary:
 	}
 
 
-static func make_login(display_name: String) -> Dictionary:
+static func make_auth_register(email: String, password: String) -> Dictionary:
 	return {
-		"type": "Login",
-		"name": display_name,
+		"type": "AuthRegister",
+		"email": email.strip_edges(),
+		"password": password,
+	}
+
+
+static func make_auth_login(email: String, password: String) -> Dictionary:
+	return {
+		"type": "AuthLogin",
+		"email": email.strip_edges(),
+		"password": password,
+	}
+
+
+static func make_auth_logout() -> Dictionary:
+	return {
+		"type": "AuthLogout",
+	}
+
+
+static func make_character_list() -> Dictionary:
+	return {
+		"type": "CharacterList",
+	}
+
+
+static func make_character_create(char_name: String, primary_color: int = 0, accent_color: int = 3) -> Dictionary:
+	return {
+		"type": "CharacterCreate",
+		"name": char_name.strip_edges(),
+		"appearance": normalize_appearance({
+			"primary_color": primary_color,
+			"accent_color": accent_color,
+		}),
+	}
+
+
+static func make_character_delete(character_id: int) -> Dictionary:
+	return {
+		"type": "CharacterDelete",
+		"character_id": character_id,
+	}
+
+
+static func make_character_enter_world(character_id: int) -> Dictionary:
+	return {
+		"type": "CharacterEnterWorld",
+		"character_id": character_id,
+	}
+
+
+static func make_return_to_character_select() -> Dictionary:
+	return {
+		"type": "ReturnToCharacterSelect",
 	}
 
 

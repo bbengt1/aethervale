@@ -3,7 +3,8 @@ extends Node3D
 
 ## Animated CC0 stylized fantasy character & NPC avatar with -Z forward alignment,
 ## AnimationPlayer state machine (Idle / Walk / Run / Attack / Spell / Hit / Death),
-## billboarded nameplate + overhead HP readout, target selection ring, and hit flash.
+## player appearance palette tinting (primary + accent), billboarded nameplate +
+## overhead HP readout, target selection ring, and hit flash.
 
 const MODEL_PATHS := {
 	"player": "res://assets/models/characters/knight.glb",
@@ -38,6 +39,8 @@ var max_hp: int = 100
 var is_dead: bool = false
 var is_targeted: bool = false
 var current_speed: float = 0.0
+var appearance: Dictionary = {"primary_color": 0, "accent_color": 3}
+var show_nameplate: bool = true
 
 var _visual_root: Node3D
 var _model_instance: Node3D
@@ -55,6 +58,8 @@ var _uses_glb: bool = false
 
 var _visual_meshes: Array[MeshInstance3D] = []
 var _flash_materials: Array[StandardMaterial3D] = []
+var _orig_colors: Array[Color] = []
+var _material_roles: Array[String] = [] # "primary" | "accent" | "default"
 var _base_colors: Array[Color] = []
 var _flash_color: Color = Color(1.0, 0.35, 0.35)
 
@@ -68,7 +73,8 @@ func setup(
 	p_level: int = 1,
 	p_hp: int = 100,
 	p_max_hp: int = 100,
-	p_state: String = "alive"
+	p_state: String = "alive",
+	p_appearance: Variant = null
 ) -> void:
 	entity_id = p_entity_id
 	display_name = p_name
@@ -79,8 +85,20 @@ func setup(
 	max_hp = maxi(1, p_max_hp)
 	hp = clampi(p_hp, 0, max_hp)
 	is_dead = (p_state == "dead")
+	appearance = Protocol.normalize_appearance(p_appearance)
+	_apply_appearance_colors()
 	_refresh_labels()
 	_refresh_dead_pose()
+
+
+func set_appearance(p_appearance: Variant) -> void:
+	appearance = Protocol.normalize_appearance(p_appearance)
+	_apply_appearance_colors()
+
+
+func set_nameplate_visible(visible_flag: bool) -> void:
+	show_nameplate = visible_flag
+	_refresh_labels()
 
 
 func update_stats(p_hp: int, p_max_hp: int, p_state: String, p_level: int = -1) -> void:
@@ -146,6 +164,7 @@ func get_nameplate_height() -> float:
 
 func _ready() -> void:
 	_build_visual()
+	_apply_appearance_colors()
 	_refresh_labels()
 	_refresh_dead_pose()
 
@@ -246,6 +265,8 @@ func _build_visual() -> void:
 
 	_visual_meshes.clear()
 	_flash_materials.clear()
+	_orig_colors.clear()
+	_material_roles.clear()
 	_base_colors.clear()
 	_anim_player = null
 	_uses_glb = false
@@ -322,26 +343,61 @@ func _setup_glb_internals(root_node: Node) -> void:
 			var mi: MeshInstance3D = n as MeshInstance3D
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 			_visual_meshes.append(mi)
+			var lower_name: String = mi.name.to_lower()
+			var role: String = "default"
+			if archetype == "player":
+				if (
+					lower_name.contains("cape")
+					or lower_name.contains("cloak")
+					or lower_name.contains("shield")
+					or lower_name.contains("helmet")
+					or lower_name.contains("visor")
+					or lower_name.contains("plume")
+					or lower_name.contains("sword")
+					or lower_name.contains("axe")
+					or lower_name.contains("shoulder")
+				):
+					role = "accent"
+				else:
+					role = "primary"
 			if mi.mesh != null:
 				for surf_idx in range(mi.mesh.get_surface_count()):
 					var orig: Material = mi.get_active_material(surf_idx)
 					if orig is StandardMaterial3D:
 						var dup: StandardMaterial3D = orig.duplicate() as StandardMaterial3D
-						# Tint the farm pig model into a rugged dark-brown forest Wild Boar.
+						var orig_col: Color = dup.albedo_color
 						if archetype == "wild_boar":
-							dup.albedo_color = dup.albedo_color * Color(0.56, 0.40, 0.30)
-						elif archetype == "player" and not is_local:
-							# Subtle unique tunic tint for remote players so players stand apart.
-							var hue: float = fmod(float(absi(entity_id * 37)) / 360.0, 1.0)
-							dup.albedo_color = dup.albedo_color.lerp(Color.from_hsv(hue, 0.35, 0.92), 0.22)
+							orig_col = orig_col * Color(0.56, 0.40, 0.30)
+							dup.albedo_color = orig_col
 						mi.set_surface_override_material(surf_idx, dup)
 						_flash_materials.append(dup)
+						_orig_colors.append(orig_col)
+						_material_roles.append(role)
 						_base_colors.append(dup.albedo_color)
 
 	if _anim_player != null:
 		var idle_clip: String = _pick_anim(["Idle", "AnimalArmature|Idle"])
 		if not idle_clip.is_empty():
 			_play_loop(idle_clip, 0.0)
+
+
+func _apply_appearance_colors() -> void:
+	if _flash_materials.is_empty() or archetype != "player":
+		return
+	var primary_col: Color = Protocol.get_palette_color(int(appearance.get("primary_color", 0)))
+	var accent_col: Color = Protocol.get_palette_color(int(appearance.get("accent_color", 3)))
+	for i in range(_flash_materials.size()):
+		var mat: StandardMaterial3D = _flash_materials[i]
+		var orig_col: Color = _orig_colors[i]
+		var role: String = _material_roles[i]
+		var tinted: Color = orig_col
+		if role == "accent":
+			tinted = orig_col.lerp(accent_col, 0.52)
+		elif role == "primary":
+			tinted = orig_col.lerp(primary_col, 0.42)
+		_base_colors[i] = tinted
+		if _flash_timer <= 0.0:
+			mat.albedo_color = tinted
 
 
 func _build_fallback_mesh() -> void:
@@ -352,12 +408,14 @@ func _build_fallback_mesh() -> void:
 	mi.mesh = cap
 	mi.position = Vector3(0.0, 0.95, 0.0)
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.28, 0.56, 0.88) if is_local else Color(0.75, 0.45, 0.28)
+	mat.albedo_color = Color(0.88, 0.90, 0.94)
 	mat.roughness = 0.72
 	mi.material_override = mat
 	_visual_root.add_child(mi)
 	_visual_meshes.append(mi)
 	_flash_materials.append(mat)
+	_orig_colors.append(mat.albedo_color)
+	_material_roles.append("primary" if archetype == "player" else "default")
 	_base_colors.append(mat.albedo_color)
 
 
@@ -365,6 +423,12 @@ func _refresh_labels() -> void:
 	if _nameplate == null or _hp_label == null:
 		return
 
+	if not show_nameplate:
+		_nameplate.visible = false
+		_hp_label.visible = false
+		return
+
+	_nameplate.visible = true
 	if archetype == "training_dummy":
 		_nameplate.text = display_name
 	else:

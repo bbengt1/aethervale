@@ -47,7 +47,7 @@ func setup(
 	rotation.y = Protocol.normalize_yaw(initial_yaw)
 
 	_avatar = PlayerAvatar.new()
-	_avatar.setup(entity_id, display_name, false, kind, archetype, level, hp, max_hp, state)
+	_avatar.setup(entity_id, display_name, false, kind, archetype, level, hp, max_hp, state, p_stats.get("appearance", null))
 	add_child(_avatar)
 
 	# Click-target collision hitbox

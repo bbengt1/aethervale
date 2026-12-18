@@ -36,6 +36,8 @@ var _entities: Dictionary = {} # entity_id (int) -> RemotePlayer (other players 
 var _entities_root: Node3D
 var _fx_root: Node3D
 var _preview_camera: Camera3D
+var _lobby_preview_avatar: PlayerAvatar = null
+var _lobby_preview_yaw: float = 0.0
 var _campfire_light: OmniLight3D
 var _campfire_time: float = 0.0
 var _active_bolts: Array[Dictionary] = []
@@ -82,6 +84,10 @@ func _process(delta: float) -> void:
 					remaining.append(b)
 		_active_bolts = remaining
 
+	if _lobby_preview_avatar != null and is_instance_valid(_lobby_preview_avatar):
+		_lobby_preview_yaw = Protocol.normalize_yaw(_lobby_preview_yaw + delta * 0.55)
+		_lobby_preview_avatar.rotation.y = _lobby_preview_yaw
+
 	if selected_target_id > 0:
 		_emit_target_info()
 
@@ -108,6 +114,7 @@ func spawn_local_player(
 	yaw: float,
 	stats: Dictionary = {}
 ) -> void:
+	hide_lobby_preview()
 	clear_entities()
 	local_player = LocalPlayer.new()
 	local_player.name = "LocalPlayer_%d" % entity_id
@@ -940,3 +947,40 @@ func _build_preview_camera() -> void:
 	_preview_camera.fov = 60.0
 	add_child(_preview_camera)
 	_preview_camera.look_at(Vector3(0.0, 1.5, -5.0), Vector3.UP)
+
+
+func show_lobby_preview(char_name: String, level: int, appearance: Variant) -> void:
+	if _preview_camera == null:
+		return
+	var stand_x: float = 0.0
+	var stand_z: float = 2.5
+	var ground_y: float = terrain.height_at(stand_x, stand_z) if terrain != null else 0.0
+	if _lobby_preview_avatar == null or not is_instance_valid(_lobby_preview_avatar):
+		_lobby_preview_avatar = PlayerAvatar.new()
+		_lobby_preview_avatar.name = "LobbyPreviewAvatar"
+		_lobby_preview_avatar.setup(0, char_name, true, "player", "player", maxi(1, level), 100, 100, "alive", appearance)
+		_lobby_preview_avatar.set_nameplate_visible(false)
+		_lobby_preview_avatar.position = Vector3(stand_x, ground_y, stand_z)
+		_lobby_preview_yaw = PI * 0.85
+		_lobby_preview_avatar.rotation.y = _lobby_preview_yaw
+		add_child(_lobby_preview_avatar)
+	else:
+		_lobby_preview_avatar.display_name = char_name
+		_lobby_preview_avatar.level = maxi(1, level)
+		_lobby_preview_avatar.set_appearance(appearance)
+		_lobby_preview_avatar.visible = true
+
+	_preview_camera.position = Vector3(stand_x, ground_y + 1.85, stand_z + 4.35)
+	_preview_camera.fov = 52.0
+	_preview_camera.current = true
+	_preview_camera.look_at(Vector3(stand_x, ground_y + 1.15, stand_z), Vector3.UP)
+
+
+func hide_lobby_preview() -> void:
+	if _lobby_preview_avatar != null and is_instance_valid(_lobby_preview_avatar):
+		_lobby_preview_avatar.queue_free()
+	_lobby_preview_avatar = null
+	if _preview_camera != null:
+		_preview_camera.position = Vector3(-13.5, 8.8, 16.5)
+		_preview_camera.fov = 60.0
+		_preview_camera.look_at(Vector3(0.0, 1.5, -5.0), Vector3.UP)

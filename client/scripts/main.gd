@@ -1,13 +1,15 @@
 class_name Main
 extends Node
 
-## Top-level orchestrator wiring NetworkClient, StarterZone, LoginScreen, and GameHUD.
+## Top-level orchestrator wiring NetworkClient, StarterZone, LoginScreen,
+## CharacterSelectScreen, and GameHUD across the v0.3 4-state session flow.
 
 var _net: NetworkClient
 var _zone: StarterZone
 var _login_screen: LoginScreen
+var _char_select_screen: CharacterSelectScreen
 var _hud: GameHUD
-var _pending_name: String = ""
+var _active_char_name: String = ""
 
 
 func _ready() -> void:
@@ -28,13 +30,18 @@ func _ready() -> void:
 	_hud.visible = false
 	ui_layer.add_child(_hud)
 
+	_char_select_screen = CharacterSelectScreen.new()
+	_char_select_screen.name = "CharacterSelectScreen"
+	_char_select_screen.visible = false
+	ui_layer.add_child(_char_select_screen)
+
 	_login_screen = LoginScreen.new()
 	_login_screen.name = "LoginScreen"
 	_login_screen.visible = true
 	ui_layer.add_child(_login_screen)
 
 	_wire_signals()
-	_login_screen.focus_name_input()
+	_login_screen.focus_email_or_password()
 
 
 func _process(_delta: float) -> void:
@@ -43,12 +50,25 @@ func _process(_delta: float) -> void:
 
 
 func _wire_signals() -> void:
-	_login_screen.connect_requested.connect(_on_connect_requested)
+	_login_screen.auth_requested.connect(_on_auth_requested)
+
+	_char_select_screen.enter_world_requested.connect(_on_enter_world_requested)
+	_char_select_screen.create_character_requested.connect(_on_create_character_requested)
+	_char_select_screen.delete_character_requested.connect(_on_delete_character_requested)
+	_char_select_screen.logout_requested.connect(_on_logout_requested)
+	_char_select_screen.preview_character_changed.connect(_on_preview_character_changed)
 
 	_net.connection_state_changed.connect(_on_connection_state_changed)
 	_net.hello_rejected.connect(_on_hello_rejected)
+	_net.auth_succeeded.connect(_on_auth_succeeded)
+	_net.auth_rejected.connect(_on_auth_rejected)
+	_net.auth_logged_out.connect(_on_auth_logged_out)
+	_net.character_list_received.connect(_on_character_list_received)
+	_net.character_created.connect(_on_character_created)
+	_net.character_deleted.connect(_on_character_deleted)
+	_net.character_action_rejected.connect(_on_character_action_rejected)
+	_net.returned_to_character_select.connect(_on_returned_to_character_select)
 	_net.login_succeeded.connect(_on_login_succeeded)
-	_net.login_rejected.connect(_on_login_rejected)
 	_net.entity_spawned.connect(_on_entity_spawned)
 	_net.entity_despawned.connect(_on_entity_despawned)
 	_net.world_snapshot_received.connect(_on_world_snapshot_received)
@@ -74,15 +94,12 @@ func _wire_signals() -> void:
 	_hud.chat_submitted.connect(func(text: String) -> void: _net.send_chat(text))
 	_hud.chat_focus_changed.connect(func(focused: bool) -> void: _zone.set_input_blocked(focused))
 	_hud.ability_clicked.connect(_on_ability_requested)
+	_hud.return_to_characters_requested.connect(_on_return_to_characters_requested)
 	_hud.disconnect_requested.connect(_on_disconnect_requested)
 
 
-func _on_connect_requested(host: String, port: int, display_name: String) -> void:
-	_pending_name = display_name
-	if _net.state == NetworkClient.State.HANDSHAKED and _net.current_host == host and _net.current_port == port:
-		_net.retry_login(display_name)
-	else:
-		_net.connect_to_server(host, port, display_name)
+func _on_auth_requested(host: String, port: int, email: String, password: String, is_register: bool) -> void:
+	_net.connect_and_auth(host, port, email, password, is_register)
 
 
 func _on_connection_state_changed(_state: int, detail: String) -> void:
@@ -98,6 +115,121 @@ func _on_hello_rejected(reason: String, supported_version: int) -> void:
 	)
 
 
+func _on_auth_succeeded(_account_id: int, email: String, max_characters: int, characters: Array) -> void:
+	_login_screen.clear_passwords()
+	_login_screen.set_busy(false)
+	_login_screen.visible = false
+	_hud.visible = false
+	_char_select_screen.visible = true
+	_char_select_screen.set_account_state(email, max_characters, characters)
+
+
+func _on_auth_rejected(reason: String) -> void:
+	_login_screen.set_busy(false)
+	var friendly: String = reason
+	match reason:
+		"invalid_email":
+			friendly = "Enter a valid email address."
+		"weak_password":
+			friendly = "Password must be 8–128 characters long."
+		"email_taken":
+			friendly = "An account with that email already exists. Try Log In instead."
+		"invalid_credentials":
+			friendly = "Incorrect email or password."
+		"account_already_logged_in":
+			friendly = "This account is already signed in elsewhere."
+		"rate_limited":
+			friendly = "Too many attempts. Please wait a moment and try again."
+	_login_screen.set_status(friendly, true)
+
+
+func _on_auth_logged_out() -> void:
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	_zone.clear_entities()
+	_zone.hide_lobby_preview()
+	_hud.visible = false
+	_char_select_screen.visible = false
+	_char_select_screen.set_busy(false)
+	_login_screen.clear_passwords()
+	_login_screen.visible = true
+	_login_screen.set_busy(false)
+	_login_screen.set_status("Signed out.", false)
+	_login_screen.focus_email_or_password()
+
+
+func _on_preview_character_changed(char_name: String, level: int, appearance: Dictionary) -> void:
+	if _char_select_screen.visible:
+		_zone.show_lobby_preview(char_name, level, appearance)
+
+
+func _on_enter_world_requested(character_id: int) -> void:
+	var sel: Dictionary = _char_select_screen.get_selected_character()
+	_active_char_name = str(sel.get("name", "Adventurer"))
+	_net.local_name = _active_char_name
+	_net.send_character_enter_world(character_id)
+
+
+func _on_create_character_requested(char_name: String, primary_color: int, accent_color: int) -> void:
+	_net.send_character_create(char_name, primary_color, accent_color)
+
+
+func _on_delete_character_requested(character_id: int) -> void:
+	_net.send_character_delete(character_id)
+
+
+func _on_logout_requested() -> void:
+	_net.send_auth_logout()
+
+
+func _on_character_list_received(max_characters: int, characters: Array) -> void:
+	_char_select_screen.update_roster(max_characters, characters)
+
+
+func _on_character_created(character: Dictionary) -> void:
+	_char_select_screen.add_created_character(character)
+
+
+func _on_character_deleted(character_id: int) -> void:
+	_char_select_screen.remove_deleted_character(character_id)
+
+
+func _on_character_action_rejected(action: String, reason: String) -> void:
+	_char_select_screen.set_busy(false)
+	var friendly: String = "%s failed (%s)." % [action, reason]
+	match reason:
+		"name_invalid":
+			friendly = "Invalid name. Use 3–20 characters (A-Z, 0-9, _, -)."
+		"name_taken":
+			friendly = "That character name is already taken. Choose another."
+		"max_characters_reached":
+			friendly = "Character limit reached (max %d per account)." % Protocol.MAX_CHARACTERS_PER_ACCOUNT
+		"character_not_found":
+			friendly = "Character not found. Refreshing roster..."
+			_net.send_character_list()
+		"character_in_world":
+			friendly = "That character is currently in-world."
+		"zone_full":
+			friendly = "Starter Valley is currently full. Try again shortly."
+	_char_select_screen.set_status(friendly, true)
+
+
+func _on_return_to_characters_requested() -> void:
+	if _net.state != NetworkClient.State.IN_WORLD:
+		return
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	_net.send_return_to_character_select()
+
+
+func _on_returned_to_character_select(max_characters: int, characters: Array) -> void:
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	_zone.clear_entities()
+	_hud.clear_cooldowns()
+	_hud.visible = false
+	_char_select_screen.visible = true
+	_char_select_screen.update_roster(max_characters, characters)
+	_char_select_screen.set_status("Returned to Character Select.", false)
+
+
 func _on_login_succeeded(
 	entity_id: int,
 	zone_id: int,
@@ -106,31 +238,23 @@ func _on_login_succeeded(
 	yaw: float,
 	stats: Dictionary
 ) -> void:
+	var char_name: String = str(stats.get("name", _active_char_name))
+	if char_name.is_empty():
+		char_name = "Adventurer"
+	_active_char_name = char_name
 	_login_screen.visible = false
-	_login_screen.set_busy(false)
+	_char_select_screen.visible = false
+	_char_select_screen.set_busy(false)
 	_hud.visible = true
 	_hud.clear_chat()
 	_hud.clear_cooldowns()
 	_hud.set_connection_info(_net.current_host, _net.current_port)
 	_hud.set_run_mode(true)
-	_zone.spawn_local_player(entity_id, _pending_name, pos, yaw, stats)
+	_zone.spawn_local_player(entity_id, char_name, pos, yaw, stats)
 	var lvl: int = int(stats.get("level", 1))
 	_hud.append_system_message(
-		"Welcome to Aethervale (Zone %d), %s (Lv. %d)! Press Tab or click an NPC to target, 1/2/3 to cast." % [zone_id, _pending_name, lvl]
+		"Welcome to Aethervale (Zone %d), %s (Lv. %d)! Press Tab or click an NPC to target, 1/2/3 to cast." % [zone_id, char_name, lvl]
 	)
-
-
-func _on_login_rejected(reason: String) -> void:
-	_login_screen.set_busy(false)
-	var friendly: String = reason
-	match reason:
-		"name_taken":
-			friendly = "That character name is already online. Pick another name."
-		"name_invalid":
-			friendly = "Invalid name. Use 3–20 characters (A-Z, 0-9, _, -)."
-		"zone_full":
-			friendly = "The starter zone is currently full. Try again shortly."
-	_login_screen.set_status(friendly, true)
 
 
 func _on_entity_spawned(
@@ -150,7 +274,11 @@ func _on_entity_spawned(
 func _on_entity_despawned(entity_id: int, reason: String) -> void:
 	var departed: Dictionary = _zone.despawn_entity(entity_id)
 	if not departed.is_empty() and str(departed.get("kind", "")) == "player":
-		var suffix: String = " (timed out)" if reason == "timeout" else ""
+		var suffix: String = ""
+		if reason == "timeout":
+			suffix = " (timed out)"
+		elif reason == "returned_to_character_select":
+			suffix = " (character select)"
 		_hud.append_system_message("%s left the zone%s." % [str(departed.get("name", "")), suffix])
 
 
@@ -224,6 +352,9 @@ func _on_server_error_received(code: String, message: String) -> void:
 			"unknown_ability":
 				friendly = "Unknown ability."
 		_hud.append_system_message(friendly if not friendly.is_empty() else "Server error [%s]" % code, true)
+	elif _char_select_screen.visible:
+		_char_select_screen.set_busy(false)
+		_char_select_screen.set_status("Server error [%s]: %s" % [code, message], true)
 	else:
 		_login_screen.set_busy(false)
 		_login_screen.set_status("Server error [%s]: %s" % [code, message], true)
@@ -236,8 +367,12 @@ func _on_disconnect_requested() -> void:
 func _on_disconnected(reason: String) -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_zone.clear_entities()
+	_zone.hide_lobby_preview()
 	_hud.clear_cooldowns()
 	_hud.visible = false
+	_char_select_screen.visible = false
+	_char_select_screen.set_busy(false)
+	_login_screen.clear_passwords()
 	_login_screen.visible = true
 	_login_screen.set_busy(false)
 	_login_screen.set_status(reason, reason != "Disconnected.")

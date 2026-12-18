@@ -93,7 +93,7 @@ func setup(
 	position = _sim_pos
 
 	_avatar = PlayerAvatar.new()
-	_avatar.setup(entity_id, display_name, true, "player", "player", level, hp, max_hp, state)
+	_avatar.setup(entity_id, display_name, true, "player", "player", level, hp, max_hp, state, p_stats.get("appearance", null))
 	_avatar.rotation.y = _char_yaw
 	add_child(_avatar)
 

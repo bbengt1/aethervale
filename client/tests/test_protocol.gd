@@ -1,8 +1,9 @@
 extends SceneTree
 
-## Headless unit tests for Aethervale Godot 4 client protocol v0.2, framing,
-## movement math, combat/progression formulas, Tab targeting, remote interpolation, login preference persistence,
-## and full-rect UI roots.
+## Headless unit tests for Aethervale Godot 4 client protocol v0.3, framing,
+## account/email/password/appearance validation, movement math, combat/progression formulas,
+## Tab targeting, remote interpolation, login preference persistence (never saving passwords),
+## terrain golden vectors, and full-rect UI roots.
 ## Run: godot4 --headless --path client --script res://tests/test_protocol.gd
 
 var _failures: int = 0
@@ -11,6 +12,7 @@ var _failures: int = 0
 func _init() -> void:
 	_test_protocol_version()
 	_test_name_validation()
+	_test_email_password_and_appearance_validation()
 	_test_frame_roundtrip_and_splitting()
 	_test_frame_error_cases()
 	_test_message_builders()
@@ -18,7 +20,7 @@ func _init() -> void:
 	_test_movement_math()
 	_test_tab_target_cycling()
 	_test_remote_interpolation()
-	_test_login_prefs_roundtrip_and_defaults()
+	_test_login_prefs_roundtrip_and_no_password()
 	_test_terrain_sampler_golden_vectors()
 	await _test_ui_full_rect_roots()
 
@@ -43,10 +45,10 @@ func _assert_near(actual: float, expected: float, eps: float, msg: String) -> vo
 
 
 func _test_protocol_version() -> void:
-	_assert(Protocol.PROTOCOL_VERSION == 2, "protocol_version is 2 for v0.2")
+	_assert(Protocol.PROTOCOL_VERSION == 3, "protocol_version is 3 for v0.3")
 	var hello: Dictionary = Protocol.make_hello()
-	_assert(int(hello["protocol_version"]) == 2, "Hello carries protocol_version 2")
-	_assert(str(hello["client_version"]) == "0.2.0", "Hello carries client_version 0.2.0")
+	_assert(int(hello["protocol_version"]) == 3, "Hello carries protocol_version 3")
+	_assert(str(hello["client_version"]) == "0.4.0", "Hello carries client_version 0.4.0")
 
 
 func _test_name_validation() -> void:
@@ -60,10 +62,32 @@ func _test_name_validation() -> void:
 	_assert(not Protocol.is_valid_name("Brent!"), "reject punctuation")
 
 
+func _test_email_password_and_appearance_validation() -> void:
+	_assert(Protocol.is_valid_email("hero@example.com"), "valid standard email")
+	_assert(Protocol.is_valid_email("  brent+m4@aethervale.org  "), "trimmed valid email")
+	_assert(not Protocol.is_valid_email("bad"), "reject email without @")
+	_assert(not Protocol.is_valid_email("a@b"), "reject email without dotted domain")
+	_assert(not Protocol.is_valid_email("a@b..com"), "reject email with double dot")
+	_assert(not Protocol.is_valid_email("a b@example.com"), "reject email with inner space")
+	_assert(not Protocol.is_valid_email("a@b@c.com"), "reject email with two @")
+
+	_assert(Protocol.is_valid_password("12345678"), "valid 8-char password")
+	_assert(Protocol.is_valid_password("  spaced8  "), "passwords are not trimmed")
+	_assert(not Protocol.is_valid_password("1234567"), "reject 7-char password")
+	_assert(not Protocol.is_valid_password("x".repeat(129)), "reject 129-char password")
+
+	_assert(Protocol.APPEARANCE_PALETTES.size() == 6, "6 Knight appearance palettes defined")
+	_assert(Protocol.is_valid_appearance({"primary_color": 0, "accent_color": 5}), "valid appearance bounds 0..5")
+	_assert(not Protocol.is_valid_appearance({"primary_color": -1, "accent_color": 2}), "reject negative palette index")
+	_assert(not Protocol.is_valid_appearance({"primary_color": 2, "accent_color": 6}), "reject out-of-range palette index")
+	var norm: Dictionary = Protocol.normalize_appearance({"primary_color": 99, "accent_color": -5})
+	_assert(int(norm["primary_color"]) == 5 and int(norm["accent_color"]) == 0, "normalize_appearance clamps to 0..5")
+
+
 func _test_frame_roundtrip_and_splitting() -> void:
 	var m1: Dictionary = Protocol.make_hello()
-	var m2: Dictionary = Protocol.make_login("Brent")
-	var m3: Dictionary = Protocol.make_target_select(1000001)
+	var m2: Dictionary = Protocol.make_auth_login("hero@example.com", "supersecret99")
+	var m3: Dictionary = Protocol.make_character_enter_world(42)
 	var m4: Dictionary = Protocol.make_ability_use(Protocol.ABILITY_ARCANE_BOLT, 1000001)
 	var f1: PackedByteArray = Protocol.encode_frame(m1)
 	var f2: PackedByteArray = Protocol.encode_frame(m2)
@@ -93,8 +117,8 @@ func _test_frame_roundtrip_and_splitting() -> void:
 	_assert(str(r2["error"]).is_empty(), "part2 no error")
 	var msgs2: Array = r2["messages"]
 	_assert(msgs2.size() == 3, "part2 yields remaining 3 messages")
-	_assert(str(msgs2[0]["name"]) == "Brent", "msg 2 is Login Brent")
-	_assert(str(msgs2[1]["type"]) == "TargetSelect" and int(msgs2[1]["target_id"]) == 1000001, "msg 3 is TargetSelect")
+	_assert(str(msgs2[0]["type"]) == "AuthLogin" and str(msgs2[0]["email"]) == "hero@example.com", "msg 2 is AuthLogin")
+	_assert(str(msgs2[1]["type"]) == "CharacterEnterWorld" and int(msgs2[1]["character_id"]) == 42, "msg 3 is CharacterEnterWorld")
 	_assert(str(msgs2[2]["type"]) == "AbilityUse" and str(msgs2[2]["ability_id"]) == "arcane_bolt", "msg 4 is AbilityUse")
 	_assert((r2["remaining"] as PackedByteArray).is_empty(), "no trailing bytes")
 
@@ -110,6 +134,32 @@ func _test_frame_error_cases() -> void:
 
 
 func _test_message_builders() -> void:
+	var reg: Dictionary = Protocol.make_auth_register("  hero@example.com ", "MyPass123!")
+	_assert(str(reg["type"]) == "AuthRegister" and str(reg["email"]) == "hero@example.com" and str(reg["password"]) == "MyPass123!", "AuthRegister shape")
+
+	var lgn: Dictionary = Protocol.make_auth_login("hero@example.com", "MyPass123!")
+	_assert(str(lgn["type"]) == "AuthLogin" and str(lgn["email"]) == "hero@example.com", "AuthLogin shape")
+
+	var lgo: Dictionary = Protocol.make_auth_logout()
+	_assert(str(lgo["type"]) == "AuthLogout", "AuthLogout shape")
+
+	var clist: Dictionary = Protocol.make_character_list()
+	_assert(str(clist["type"]) == "CharacterList", "CharacterList shape")
+
+	var ccr: Dictionary = Protocol.make_character_create("Aldric", 1, 3)
+	_assert(str(ccr["type"]) == "CharacterCreate" and str(ccr["name"]) == "Aldric", "CharacterCreate shape")
+	var app: Dictionary = ccr["appearance"]
+	_assert(int(app["primary_color"]) == 1 and int(app["accent_color"]) == 3, "CharacterCreate appearance indices")
+
+	var cdel: Dictionary = Protocol.make_character_delete(9)
+	_assert(str(cdel["type"]) == "CharacterDelete" and int(cdel["character_id"]) == 9, "CharacterDelete shape")
+
+	var cent: Dictionary = Protocol.make_character_enter_world(9)
+	_assert(str(cent["type"]) == "CharacterEnterWorld" and int(cent["character_id"]) == 9, "CharacterEnterWorld shape")
+
+	var ret: Dictionary = Protocol.make_return_to_character_select()
+	_assert(str(ret["type"]) == "ReturnToCharacterSelect", "ReturnToCharacterSelect shape")
+
 	var mv: Dictionary = Protocol.make_move_input(7, 1, -1, 0, 0.5, true)
 	_assert(str(mv["type"]) == "MoveInput", "MoveInput type")
 	_assert(int(mv["seq"]) == 7, "MoveInput seq")
@@ -188,7 +238,7 @@ func _test_remote_interpolation() -> void:
 	_assert_near(float(mid["yaw"]), 0.5, 0.001, "remote interp midpoint yaw")
 
 
-func _test_login_prefs_roundtrip_and_defaults() -> void:
+func _test_login_prefs_roundtrip_and_no_password() -> void:
 	var path: String = "user://test_login_prefs_%d.cfg" % Time.get_ticks_usec()
 	_remove_user_file(path)
 
@@ -196,35 +246,30 @@ func _test_login_prefs_roundtrip_and_defaults() -> void:
 	var missing: Dictionary = LoginScreen.load_login_prefs(path)
 	_assert(str(missing["host"]) == Protocol.DEFAULT_HOST, "missing prefs fall back to default host")
 	_assert(int(missing["port"]) == Protocol.DEFAULT_PORT, "missing prefs fall back to default port")
-	_assert(str(missing["display_name"]) == "", "missing prefs fall back to empty character name")
+	_assert(str(missing["email"]) == "", "missing prefs fall back to empty email")
 
-	# Round-trip save/load.
-	var err: Error = LoginScreen.save_login_prefs("10.0.1.50", 7778, "Brent_Test", path)
+	# Round-trip save/load (host, port, email only — never password!).
+	var err: Error = LoginScreen.save_login_prefs(path, "10.0.1.50", 7778, "brent@example.com")
 	_assert(err == OK, "login prefs save succeeds")
 	_assert(FileAccess.file_exists(path), "login prefs file written to user://")
 	var loaded: Dictionary = LoginScreen.load_login_prefs(path)
 	_assert(str(loaded["host"]) == "10.0.1.50", "login prefs round-trip host")
 	_assert(int(loaded["port"]) == 7778, "login prefs round-trip port")
-	_assert(str(loaded["display_name"]) == "Brent_Test", "login prefs round-trip character name")
+	_assert(str(loaded["email"]) == "brent@example.com", "login prefs round-trip email")
 
-	# Overwrite with newer values.
-	LoginScreen.save_login_prefs("play.example.org", 7000, "Aria-2", path)
-	loaded = LoginScreen.load_login_prefs(path)
-	_assert(
-		str(loaded["host"]) == "play.example.org" and int(loaded["port"]) == 7000
-		and str(loaded["display_name"]) == "Aria-2",
-		"login prefs overwrite keeps latest values"
-	)
+	# Verify raw file contents never contain any password key.
+	var raw_text: String = FileAccess.get_file_as_string(path).to_lower()
+	_assert(not raw_text.contains("password"), "login_prefs.cfg must NEVER store password")
 
 	# Invalid stored port -> default port, other fields kept.
 	var cfg := ConfigFile.new()
-	cfg.set_value(LoginScreen.PREFS_SECTION, "host", "10.0.1.51")
-	cfg.set_value(LoginScreen.PREFS_SECTION, "port", 99999)
-	cfg.set_value(LoginScreen.PREFS_SECTION, "display_name", "Kael")
+	cfg.set_value("connection", "host", "10.0.1.51")
+	cfg.set_value("connection", "port", 99999)
+	cfg.set_value("account", "email", "kael@example.com")
 	cfg.save(path)
 	loaded = LoginScreen.load_login_prefs(path)
 	_assert(int(loaded["port"]) == Protocol.DEFAULT_PORT, "invalid stored port falls back to default")
-	_assert(str(loaded["host"]) == "10.0.1.51" and str(loaded["display_name"]) == "Kael", "valid fields kept alongside invalid port")
+	_assert(str(loaded["host"]) == "10.0.1.51" and str(loaded["email"]) == "kael@example.com", "valid fields kept alongside invalid port")
 
 	_remove_user_file(path)
 	_assert(not FileAccess.file_exists(path), "temp login prefs file cleaned up")
@@ -259,32 +304,36 @@ func _test_ui_full_rect_roots() -> void:
 	var ui_layer := CanvasLayer.new()
 	root.add_child(ui_layer)
 
-	# Login screen with no saved prefs: keeps built-in defaults.
 	var login := LoginScreen.new()
 	login.set_prefs_path(prefs_path)
 	ui_layer.add_child(login)
+
+	var char_select := CharacterSelectScreen.new()
+	ui_layer.add_child(char_select)
+
 	var hud := GameHUD.new()
 	ui_layer.add_child(hud)
+
 	await process_frame
 	await process_frame
 
 	_assert_full_rect(login, "LoginScreen root")
+	_assert_full_rect(char_select, "CharacterSelectScreen root")
 	_assert_full_rect(hud, "GameHUD root")
 	for child in login.get_children():
 		if child is ColorRect or child is CenterContainer:
-			# Containers may exceed the parent by their minimum size, so check anchors/offsets only.
 			_assert_full_rect(child, "LoginScreen child %s" % child.get_class(), false)
 
 	var fields: Dictionary = login.get_login_fields()
 	_assert(
 		str(fields["host"]) == Protocol.DEFAULT_HOST and str(fields["port"]) == str(Protocol.DEFAULT_PORT)
-		and str(fields["display_name"]) == "",
-		"LoginScreen shows defaults when no prefs saved"
+		and str(fields["email"]) == "" and str(fields["password"]) == "",
+		"LoginScreen shows defaults and blank password when no prefs saved"
 	)
 	login.queue_free()
 
-	# Saved prefs prefill a fresh LoginScreen on "next launch".
-	LoginScreen.save_login_prefs("10.0.1.77", 7780, "Remembered", prefs_path)
+	# Saved prefs prefill a fresh LoginScreen on "next launch" (email yes, password blank).
+	LoginScreen.save_login_prefs(prefs_path, "10.0.1.77", 7780, "remembered@example.com")
 	var login2 := LoginScreen.new()
 	login2.set_prefs_path(prefs_path)
 	ui_layer.add_child(login2)
@@ -292,11 +341,12 @@ func _test_ui_full_rect_roots() -> void:
 	fields = login2.get_login_fields()
 	_assert(
 		str(fields["host"]) == "10.0.1.77" and str(fields["port"]) == "7780"
-		and str(fields["display_name"]) == "Remembered",
-		"LoginScreen prefills saved host, port, and character name"
+		and str(fields["email"]) == "remembered@example.com" and str(fields["password"]) == "",
+		"LoginScreen prefills saved host, port, and email with empty password"
 	)
 
 	login2.queue_free()
+	char_select.queue_free()
 	hud.queue_free()
 	ui_layer.queue_free()
 	await process_frame

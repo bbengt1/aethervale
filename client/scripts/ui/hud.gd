@@ -7,6 +7,7 @@ extends Control
 signal chat_submitted(text: String)
 signal chat_focus_changed(is_focused: bool)
 signal ability_clicked(ability_id: String)
+signal return_to_characters_requested
 signal disconnect_requested
 
 var _status_label: Label
@@ -328,11 +329,20 @@ func _build_ui() -> void:
 	top_right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(top_right)
 
+	var top_btn_row := HBoxContainer.new()
+	top_btn_row.size_flags_horizontal = Control.SIZE_SHRINK_END
+	top_btn_row.add_theme_constant_override("separation", 8)
+	top_right.add_child(top_btn_row)
+
+	var chars_btn := Button.new()
+	chars_btn.text = "Characters"
+	chars_btn.pressed.connect(func() -> void: return_to_characters_requested.emit())
+	top_btn_row.add_child(chars_btn)
+
 	var disc_btn := Button.new()
 	disc_btn.text = "Disconnect"
-	disc_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	disc_btn.pressed.connect(func() -> void: disconnect_requested.emit())
-	top_right.add_child(disc_btn)
+	top_btn_row.add_child(disc_btn)
 
 	_controls_panel = PanelContainer.new()
 	_controls_panel.add_theme_stylebox_override("panel", panel_style)
