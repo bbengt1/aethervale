@@ -1,26 +1,39 @@
-//! Character persistence boundary (ADR-0003).
+//! Account & character persistence boundary (ADR-0003 & ADR-0005).
 //!
-//! Defines the pluggable async `CharacterStore` trait and its Milestone 2
-//! embedded SQLite implementation (`SqliteCharacterStore`, WAL mode, all disk
+//! Defines the pluggable async `AccountStore` and `CharacterStore` traits and
+//! their Milestone 4 embedded SQLite implementation (`SqliteStore`, WAL mode,
+//! `PRAGMA foreign_keys = ON`, `PRAGMA user_version = 1` migration, all disk
 //! I/O executed via `tokio::task::spawn_blocking` off the 20 Hz tick loop).
 
 use crate::protocol::{
-    max_hp_for_level, normalize_yaw, PLAYER_START_HP, PLAYER_START_LEVEL, STARTER_ZONE_ID,
-    ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    max_hp_for_level, normalize_yaw, CharacterAppearance, CharacterSummary,
+    MAX_CHARACTERS_PER_ACCOUNT, PLAYER_START_HP, PLAYER_START_LEVEL, STARTER_ZONE_ID, ZONE_MAX_X,
+    ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::{AnalyticalTerrain, TerrainSampler};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode as SqliteErrorCode, OptionalExtension};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-/// Boxed future alias used by `CharacterStore` so the trait stays object-safe.
+/// Boxed future alias used by persistence traits so they stay object-safe.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Persisted character state (ADR-0003).
+/// Persisted player account record (ADR-0005).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRecord {
+    pub id: i64,
+    pub email: String,
+    pub email_lower: String,
+    pub password_hash: String,
+}
+
+/// Persisted character state (ADR-0003 & ADR-0005).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CharacterRecord {
+    pub id: i64,
+    pub account_id: i64,
     pub name: String,
     pub zone_id: u32,
     pub pos_x: f32,
@@ -31,12 +44,20 @@ pub struct CharacterRecord {
     pub max_hp: u32,
     pub level: u32,
     pub xp: u32,
+    pub appearance: CharacterAppearance,
 }
 
 impl CharacterRecord {
     /// Creates a brand-new level 1 starter character at the origin.
-    pub fn new_starter(name: String) -> Self {
+    pub fn new_starter(
+        id: i64,
+        account_id: i64,
+        name: String,
+        appearance: CharacterAppearance,
+    ) -> Self {
         Self {
+            id,
+            account_id,
             name,
             zone_id: STARTER_ZONE_ID,
             pos_x: 0.0,
@@ -47,17 +68,28 @@ impl CharacterRecord {
             max_hp: PLAYER_START_HP,
             level: PLAYER_START_LEVEL,
             xp: 0,
+            appearance,
         }
     }
 
-    /// Sanitizes loaded coordinates, yaw, level, and HP invariants, snapping
-    /// `pos_y` to the authoritative Zone 1 terrain height (ADR-0004) so legacy
-    /// Milestone 2 saves at `y = 0.0` land cleanly on hills on first login.
+    /// Converts this record into a wire `CharacterSummary`.
+    pub fn to_summary(&self) -> CharacterSummary {
+        CharacterSummary {
+            character_id: self.id,
+            name: self.name.clone(),
+            level: self.level,
+            zone_id: self.zone_id,
+            appearance: self.appearance,
+        }
+    }
+
+    /// Sanitizes loaded coordinates, yaw, level, HP, and appearance invariants,
+    /// snapping `pos_y` to the authoritative Zone 1 terrain height (ADR-0004).
     pub fn sanitized(self) -> Self {
         self.sanitized_with_terrain(AnalyticalTerrain::zone_1())
     }
 
-    /// Sanitizes loaded coordinates, yaw, level, and HP invariants using `terrain`.
+    /// Sanitizes loaded coordinates, yaw, level, HP, and appearance invariants using `terrain`.
     pub fn sanitized_with_terrain(mut self, terrain: &dyn TerrainSampler) -> Self {
         self.level = self.level.max(PLAYER_START_LEVEL);
         self.max_hp = max_hp_for_level(self.level);
@@ -76,11 +108,14 @@ impl CharacterRecord {
         };
         self.pos_y = terrain.height_at(self.pos_x, self.pos_z);
         self.yaw = normalize_yaw(self.yaw);
+        if !self.appearance.is_valid() {
+            self.appearance = CharacterAppearance::default();
+        }
         self
     }
 }
 
-/// Errors returned by `CharacterStore`.
+/// Low-level persistence errors.
 #[derive(Debug)]
 pub enum PersistenceError {
     Io(std::io::Error),
@@ -101,35 +136,102 @@ impl std::fmt::Display for PersistenceError {
 impl std::error::Error for PersistenceError {}
 
 impl From<std::io::Error> for PersistenceError {
-    fn from(value: std::io::Error) -> Self {
-        Self::Io(value)
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
     }
 }
 
 impl From<rusqlite::Error> for PersistenceError {
-    fn from(value: rusqlite::Error) -> Self {
-        Self::Sqlite(value)
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e)
     }
 }
 
-/// Pluggable async persistence seam (SQLite in M2, PostgreSQL in M3+).
-pub trait CharacterStore: Send + Sync {
-    fn load_or_create<'a>(
-        &'a self,
-        name: String,
-    ) -> BoxFuture<'a, Result<CharacterRecord, PersistenceError>>;
+/// Errors returned when registering a new account.
+#[derive(Debug)]
+pub enum AccountCreateError {
+    EmailTaken,
+    Persistence(PersistenceError),
+}
 
+/// Errors returned when creating a new character.
+#[derive(Debug)]
+pub enum CharacterCreateError {
+    NameTaken,
+    MaxCharactersReached,
+    Persistence(PersistenceError),
+}
+
+/// Pluggable async account persistence trait (ADR-0005).
+pub trait AccountStore: Send + Sync {
+    fn register_account<'a>(
+        &'a self,
+        email: String,
+        email_lower: String,
+        password_hash: String,
+    ) -> BoxFuture<'a, Result<AccountRecord, AccountCreateError>>;
+
+    fn find_account_by_email<'a>(
+        &'a self,
+        email_lower: String,
+    ) -> BoxFuture<'a, Result<Option<AccountRecord>, PersistenceError>>;
+}
+
+/// Pluggable async character persistence trait (ADR-0003 & ADR-0005).
+pub trait CharacterStore: Send + Sync {
+    fn list_characters<'a>(
+        &'a self,
+        account_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<CharacterSummary>, PersistenceError>>;
+
+    fn create_character<'a>(
+        &'a self,
+        account_id: i64,
+        name: String,
+        appearance: CharacterAppearance,
+    ) -> BoxFuture<'a, Result<CharacterSummary, CharacterCreateError>>;
+
+    /// Deletes a character owned by `account_id`. Returns `Ok(true)` if a row was
+    /// deleted, or `Ok(false)` if not found / owned by another account (no IDOR).
+    fn delete_character<'a>(
+        &'a self,
+        account_id: i64,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>>;
+
+    /// Loads a character only if owned by `account_id`.
+    fn load_owned_character<'a>(
+        &'a self,
+        account_id: i64,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<Option<CharacterRecord>, PersistenceError>>;
+
+    /// Persists an existing character's state by `record.id`.
     fn save<'a>(&'a self, record: CharacterRecord) -> BoxFuture<'a, Result<(), PersistenceError>>;
 }
 
-/// Embedded SQLite `CharacterStore` (WAL mode, `spawn_blocking` off the tick loop).
-#[derive(Clone)]
-pub struct SqliteCharacterStore {
+/// Embedded SQLite store implementing both `AccountStore` and `CharacterStore`.
+pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
 }
 
-impl SqliteCharacterStore {
-    /// Opens or creates a SQLite database at `path` (supports `:memory:`).
+/// Backwards-compatible alias for `SqliteStore`.
+pub type SqliteCharacterStore = SqliteStore;
+
+fn is_unique_violation(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(e, _)
+            if e.code == SqliteErrorCode::ConstraintViolation
+                && (e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                    || e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY)
+    )
+}
+
+impl SqliteStore {
+    /// Opens (or creates) the SQLite database at `path` (`:memory:` supported),
+    /// enables WAL mode and foreign keys, and runs the idempotent `user_version = 1`
+    /// Milestone 4 migration.
     pub fn open(path: &str) -> Result<Self, PersistenceError> {
         let conn = if path == ":memory:" {
             Connection::open_in_memory()?
@@ -144,91 +246,328 @@ impl SqliteCharacterStore {
         };
 
         conn.execute_batch(
-            "
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            PRAGMA busy_timeout = 5000;
-            CREATE TABLE IF NOT EXISTS characters (
-                name_lower TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                zone_id INTEGER NOT NULL,
-                pos_x REAL NOT NULL,
-                pos_y REAL NOT NULL,
-                pos_z REAL NOT NULL,
-                yaw REAL NOT NULL,
-                hp INTEGER NOT NULL,
-                max_hp INTEGER NOT NULL,
-                level INTEGER NOT NULL,
-                xp INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
-            );
-            ",
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
         )?;
+
+        Self::migrate(&conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
     }
+
+    /// Idempotent `PRAGMA user_version` migration (ADR-0005).
+    ///
+    /// When `user_version == 0`, any pre-M4 `characters` table without an
+    /// `account_id` column is renamed to `legacy_characters` (preserving all
+    /// M2/M3 rows with zero data loss), then `accounts` and the new
+    /// account-owned `characters` table are created and `user_version` is set to 1.
+    fn migrate(conn: &Connection) -> Result<(), PersistenceError> {
+        let user_version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+        if user_version >= 1 {
+            return Ok(());
+        }
+
+        let tx = conn.unchecked_transaction()?;
+
+        let has_characters: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'characters')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?
+            != 0;
+
+        if has_characters {
+            let mut stmt = tx.prepare("PRAGMA table_info(characters)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            if !cols.iter().any(|c| c == "account_id") {
+                tx.execute_batch("ALTER TABLE characters RENAME TO legacy_characters;")?;
+            }
+        }
+
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL,
+                email_lower TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT (unixepoch())
+            );
+
+            CREATE TABLE IF NOT EXISTS characters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                name_lower TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                zone_id INTEGER NOT NULL DEFAULT 1,
+                pos_x REAL NOT NULL DEFAULT 0.0,
+                pos_y REAL NOT NULL DEFAULT 0.0,
+                pos_z REAL NOT NULL DEFAULT 0.0,
+                yaw REAL NOT NULL DEFAULT 0.0,
+                hp INTEGER NOT NULL DEFAULT 100,
+                max_hp INTEGER NOT NULL DEFAULT 100,
+                level INTEGER NOT NULL DEFAULT 1,
+                xp INTEGER NOT NULL DEFAULT 0,
+                primary_color INTEGER NOT NULL DEFAULT 0,
+                accent_color INTEGER NOT NULL DEFAULT 3,
+                created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_characters_account_id
+                ON characters(account_id);
+
+            PRAGMA user_version = 1;",
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
 }
 
-impl CharacterStore for SqliteCharacterStore {
-    fn load_or_create<'a>(
+impl AccountStore for SqliteStore {
+    fn register_account<'a>(
         &'a self,
-        name: String,
-    ) -> BoxFuture<'a, Result<CharacterRecord, PersistenceError>> {
+        email: String,
+        email_lower: String,
+        password_hash: String,
+    ) -> BoxFuture<'a, Result<AccountRecord, AccountCreateError>> {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn
-                    .lock()
-                    .map_err(|e| PersistenceError::Join(format!("mutex poisoned: {e}")))?;
-                let key = name.to_ascii_lowercase();
-                let existing = guard
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                match guard.execute(
+                    "INSERT INTO accounts (email, email_lower, password_hash)
+                     VALUES (?1, ?2, ?3)",
+                    params![email, email_lower, password_hash],
+                ) {
+                    Ok(_) => {
+                        let id = guard.last_insert_rowid();
+                        Ok(AccountRecord {
+                            id,
+                            email,
+                            email_lower,
+                            password_hash,
+                        })
+                    }
+                    Err(e) if is_unique_violation(&e) => Err(AccountCreateError::EmailTaken),
+                    Err(e) => Err(AccountCreateError::Persistence(PersistenceError::Sqlite(e))),
+                }
+            })
+            .await
+            .map_err(|e| AccountCreateError::Persistence(PersistenceError::Join(e.to_string())))?
+        })
+    }
+
+    fn find_account_by_email<'a>(
+        &'a self,
+        email_lower: String,
+    ) -> BoxFuture<'a, Result<Option<AccountRecord>, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let found = guard
                     .query_row(
-                        "SELECT name, zone_id, pos_x, pos_y, pos_z, yaw, hp, max_hp, level, xp
-                         FROM characters WHERE name_lower = ?1",
-                        params![key],
+                        "SELECT id, email, email_lower, password_hash
+                         FROM accounts
+                         WHERE email_lower = ?1",
+                        params![email_lower],
                         |row| {
-                            Ok(CharacterRecord {
-                                name: row.get(0)?,
-                                zone_id: row.get::<_, i64>(1)? as u32,
-                                pos_x: row.get::<_, f64>(2)? as f32,
-                                pos_y: row.get::<_, f64>(3)? as f32,
-                                pos_z: row.get::<_, f64>(4)? as f32,
-                                yaw: row.get::<_, f64>(5)? as f32,
-                                hp: row.get::<_, i64>(6)? as u32,
-                                max_hp: row.get::<_, i64>(7)? as u32,
-                                level: row.get::<_, i64>(8)? as u32,
-                                xp: row.get::<_, i64>(9)? as u32,
+                            Ok(AccountRecord {
+                                id: row.get(0)?,
+                                email: row.get(1)?,
+                                email_lower: row.get(2)?,
+                                password_hash: row.get(3)?,
                             })
                         },
                     )
                     .optional()?;
+                Ok(found)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+}
 
-                if let Some(record) = existing {
-                    return Ok(record.sanitized());
+impl CharacterStore for SqliteStore {
+    fn list_characters<'a>(
+        &'a self,
+        account_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<CharacterSummary>, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let mut stmt = guard.prepare(
+                    "SELECT id, name, level, zone_id, primary_color, accent_color
+                     FROM characters
+                     WHERE account_id = ?1
+                     ORDER BY id ASC",
+                )?;
+                let rows = stmt.query_map(params![account_id], |row| {
+                    let app = CharacterAppearance {
+                        primary_color: row.get::<_, u32>(4)? as u8,
+                        accent_color: row.get::<_, u32>(5)? as u8,
+                    };
+                    Ok(CharacterSummary {
+                        character_id: row.get(0)?,
+                        name: row.get(1)?,
+                        level: row.get::<_, u32>(2)?.max(PLAYER_START_LEVEL),
+                        zone_id: row.get(3)?,
+                        appearance: if app.is_valid() {
+                            app
+                        } else {
+                            CharacterAppearance::default()
+                        },
+                    })
+                })?;
+                let mut list = Vec::new();
+                for r in rows {
+                    list.push(r?);
+                }
+                Ok(list)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn create_character<'a>(
+        &'a self,
+        account_id: i64,
+        name: String,
+        appearance: CharacterAppearance,
+    ) -> BoxFuture<'a, Result<CharacterSummary, CharacterCreateError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let mut guard = conn.lock().expect("sqlite mutex poisoned");
+                let tx = guard
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| CharacterCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+
+                let count: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM characters WHERE account_id = ?1",
+                        params![account_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| CharacterCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+
+                if count as usize >= MAX_CHARACTERS_PER_ACCOUNT {
+                    return Err(CharacterCreateError::MaxCharactersReached);
                 }
 
-                let fresh = CharacterRecord::new_starter(name);
-                guard.execute(
-                    "INSERT INTO characters (
-                        name_lower, name, zone_id, pos_x, pos_y, pos_z, yaw, hp, max_hp, level, xp
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                let name_lower = name.to_ascii_lowercase();
+                match tx.execute(
+                    "INSERT INTO characters
+                        (account_id, name_lower, name, zone_id, pos_x, pos_y, pos_z, yaw,
+                         hp, max_hp, level, xp, primary_color, accent_color)
+                     VALUES (?1, ?2, ?3, ?4, 0.0, 0.0, 0.0, 0.0, ?5, ?5, ?6, 0, ?7, ?8)",
                     params![
-                        key,
-                        fresh.name,
-                        fresh.zone_id as i64,
-                        fresh.pos_x as f64,
-                        fresh.pos_y as f64,
-                        fresh.pos_z as f64,
-                        fresh.yaw as f64,
-                        fresh.hp as i64,
-                        fresh.max_hp as i64,
-                        fresh.level as i64,
-                        fresh.xp as i64,
+                        account_id,
+                        name_lower,
+                        name,
+                        STARTER_ZONE_ID,
+                        PLAYER_START_HP,
+                        PLAYER_START_LEVEL,
+                        appearance.primary_color as u32,
+                        appearance.accent_color as u32,
                     ],
+                ) {
+                    Ok(_) => {
+                        let character_id = tx.last_insert_rowid();
+                        tx.commit().map_err(|e| {
+                            CharacterCreateError::Persistence(PersistenceError::Sqlite(e))
+                        })?;
+                        Ok(CharacterSummary {
+                            character_id,
+                            name,
+                            level: PLAYER_START_LEVEL,
+                            zone_id: STARTER_ZONE_ID,
+                            appearance,
+                        })
+                    }
+                    Err(e) if is_unique_violation(&e) => Err(CharacterCreateError::NameTaken),
+                    Err(e) => Err(CharacterCreateError::Persistence(PersistenceError::Sqlite(
+                        e,
+                    ))),
+                }
+            })
+            .await
+            .map_err(|e| CharacterCreateError::Persistence(PersistenceError::Join(e.to_string())))?
+        })
+    }
+
+    fn delete_character<'a>(
+        &'a self,
+        account_id: i64,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let affected = guard.execute(
+                    "DELETE FROM characters WHERE id = ?1 AND account_id = ?2",
+                    params![character_id, account_id],
                 )?;
-                Ok(fresh)
+                Ok(affected > 0)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn load_owned_character<'a>(
+        &'a self,
+        account_id: i64,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<Option<CharacterRecord>, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let existing = guard
+                    .query_row(
+                        "SELECT id, account_id, name, zone_id, pos_x, pos_y, pos_z, yaw,
+                                hp, max_hp, level, xp, primary_color, accent_color
+                         FROM characters
+                         WHERE id = ?1 AND account_id = ?2",
+                        params![character_id, account_id],
+                        |row| {
+                            Ok(CharacterRecord {
+                                id: row.get(0)?,
+                                account_id: row.get(1)?,
+                                name: row.get(2)?,
+                                zone_id: row.get(3)?,
+                                pos_x: row.get::<_, f64>(4)? as f32,
+                                pos_y: row.get::<_, f64>(5)? as f32,
+                                pos_z: row.get::<_, f64>(6)? as f32,
+                                yaw: row.get::<_, f64>(7)? as f32,
+                                hp: row.get(8)?,
+                                max_hp: row.get(9)?,
+                                level: row.get(10)?,
+                                xp: row.get(11)?,
+                                appearance: CharacterAppearance {
+                                    primary_color: row.get::<_, u32>(12)? as u8,
+                                    accent_color: row.get::<_, u32>(13)? as u8,
+                                },
+                            })
+                        },
+                    )
+                    .optional()?;
+                Ok(existing.map(CharacterRecord::sanitized))
             })
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
@@ -239,38 +578,32 @@ impl CharacterStore for SqliteCharacterStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn
-                    .lock()
-                    .map_err(|e| PersistenceError::Join(format!("mutex poisoned: {e}")))?;
-                let key = record.name.to_ascii_lowercase();
+                let guard = conn.lock().expect("sqlite mutex poisoned");
                 guard.execute(
-                    "INSERT INTO characters (
-                        name_lower, name, zone_id, pos_x, pos_y, pos_z, yaw, hp, max_hp, level, xp, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, strftime('%s', 'now'))
-                     ON CONFLICT(name_lower) DO UPDATE SET
-                        name = excluded.name,
-                        zone_id = excluded.zone_id,
-                        pos_x = excluded.pos_x,
-                        pos_y = excluded.pos_y,
-                        pos_z = excluded.pos_z,
-                        yaw = excluded.yaw,
-                        hp = excluded.hp,
-                        max_hp = excluded.max_hp,
-                        level = excluded.level,
-                        xp = excluded.xp,
-                        updated_at = strftime('%s', 'now')",
+                    "UPDATE characters
+                     SET zone_id = ?2,
+                         pos_x = ?3,
+                         pos_y = ?4,
+                         pos_z = ?5,
+                         yaw = ?6,
+                         hp = ?7,
+                         max_hp = ?8,
+                         level = ?9,
+                         xp = ?10,
+                         updated_at = unixepoch()
+                     WHERE id = ?1 AND account_id = ?11",
                     params![
-                        key,
-                        record.name,
-                        record.zone_id as i64,
+                        record.id,
+                        record.zone_id,
                         record.pos_x as f64,
                         record.pos_y as f64,
                         record.pos_z as f64,
                         record.yaw as f64,
-                        record.hp as i64,
-                        record.max_hp as i64,
-                        record.level as i64,
-                        record.xp as i64,
+                        record.hp,
+                        record.max_hp,
+                        record.level,
+                        record.xp,
+                        record.account_id,
                     ],
                 )?;
                 Ok(())
@@ -286,34 +619,192 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn sqlite_roundtrip_and_case_insensitive_lookup() {
-        let store = SqliteCharacterStore::open(":memory:").unwrap();
-        let mut rec = store.load_or_create("Brent".to_string()).await.unwrap();
-        assert_eq!(rec.name, "Brent");
-        assert_eq!(rec.level, 1);
-        assert_eq!(rec.hp, 100);
+    async fn account_and_five_character_cap_and_idor_protection() {
+        let store = SqliteStore::open(":memory:").unwrap();
 
+        let acc1 = store
+            .register_account(
+                "Brent@Example.com".into(),
+                "brent@example.com".into(),
+                "$argon2id$fakehash1".into(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            store
+                .register_account(
+                    "brent@example.com".into(),
+                    "brent@example.com".into(),
+                    "$argon2id$fakehash2".into(),
+                )
+                .await,
+            Err(AccountCreateError::EmailTaken)
+        ));
+
+        let acc2 = store
+            .register_account(
+                "other@example.com".into(),
+                "other@example.com".into(),
+                "$argon2id$fakehash3".into(),
+            )
+            .await
+            .unwrap();
+
+        // Create 5 characters on acc1.
+        let mut ids = Vec::new();
+        for i in 1..=5 {
+            let created = store
+                .create_character(
+                    acc1.id,
+                    format!("Hero_{i}"),
+                    CharacterAppearance {
+                        primary_color: (i % 6) as u8,
+                        accent_color: 3,
+                    },
+                )
+                .await
+                .unwrap();
+            ids.push(created.character_id);
+        }
+
+        // 6th character is rejected with MaxCharactersReached.
+        assert!(matches!(
+            store
+                .create_character(acc1.id, "Hero_6".into(), CharacterAppearance::default())
+                .await,
+            Err(CharacterCreateError::MaxCharactersReached)
+        ));
+
+        // Global case-insensitive name uniqueness across accounts.
+        assert!(matches!(
+            store
+                .create_character(acc2.id, "hero_1".into(), CharacterAppearance::default())
+                .await,
+            Err(CharacterCreateError::NameTaken)
+        ));
+
+        // Cross-account IDOR: acc2 cannot load or delete acc1's character.
+        assert!(store
+            .load_owned_character(acc2.id, ids[0])
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!store.delete_character(acc2.id, ids[0]).await.unwrap());
+
+        // Deleting a character frees a slot on acc1.
+        assert!(store.delete_character(acc1.id, ids[0]).await.unwrap());
+        let replacement = store
+            .create_character(acc1.id, "Hero_6".into(), CharacterAppearance::default())
+            .await
+            .unwrap();
+        assert_eq!(replacement.name, "Hero_6");
+        assert_eq!(store.list_characters(acc1.id).await.unwrap().len(), 5);
+
+        // Save & reload roundtrip restores 0 HP to full max_hp.
+        let mut rec = store
+            .load_owned_character(acc1.id, replacement.character_id)
+            .await
+            .unwrap()
+            .unwrap();
         rec.pos_x = 12.5;
         rec.pos_z = -7.25;
         rec.level = 2;
         rec.max_hp = 120;
-        rec.hp = 0; // Should restore to full max_hp on next load.
+        rec.hp = 0;
         rec.xp = 45;
-        store.save(rec.clone()).await.unwrap();
+        store.save(rec).await.unwrap();
 
-        let loaded = store.load_or_create("bReNt".to_string()).await.unwrap();
-        assert_eq!(loaded.name, "Brent");
+        let loaded = store
+            .load_owned_character(acc1.id, replacement.character_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded.level, 2);
         assert_eq!(loaded.max_hp, 120);
         assert_eq!(loaded.hp, 120);
         assert_eq!(loaded.xp, 45);
-        assert!((loaded.pos_x - 12.5).abs() < 1e-5);
-        assert!((loaded.pos_z + 7.25).abs() < 1e-5);
+    }
+
+    #[tokio::test]
+    async fn migrates_legacy_m2_m3_database_without_data_loss() {
+        let tmp_db =
+            std::env::temp_dir().join(format!("aethervale-m4-migration-{}.db", std::process::id()));
+        let db_str = tmp_db.to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&tmp_db);
+
+        // Seed a legacy M2/M3 SQLite database (PRAGMA user_version = 0, no account_id).
+        {
+            let conn = Connection::open(&tmp_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE characters (
+                    name_lower TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    zone_id INTEGER NOT NULL DEFAULT 1,
+                    pos_x REAL NOT NULL DEFAULT 0.0,
+                    pos_y REAL NOT NULL DEFAULT 0.0,
+                    pos_z REAL NOT NULL DEFAULT 0.0,
+                    yaw REAL NOT NULL DEFAULT 0.0,
+                    hp INTEGER NOT NULL DEFAULT 100,
+                    max_hp INTEGER NOT NULL DEFAULT 100,
+                    level INTEGER NOT NULL DEFAULT 1,
+                    xp INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+                );
+                INSERT INTO characters (name_lower, name, level, xp)
+                VALUES ('brent', 'Brent', 3, 120);",
+            )
+            .unwrap();
+        }
+
+        // Open with M4 SqliteStore: must archive to legacy_characters and allow fresh "Brent".
+        let store = SqliteStore::open(&db_str).unwrap();
+        let acc = store
+            .register_account(
+                "brent@example.com".into(),
+                "brent@example.com".into(),
+                "$argon2id$hash".into(),
+            )
+            .await
+            .unwrap();
+        let new_brent = store
+            .create_character(acc.id, "Brent".into(), CharacterAppearance::default())
+            .await
+            .unwrap();
+        assert_eq!(new_brent.name, "Brent");
+
+        // Verify legacy_characters still holds the old row untouched and user_version == 1.
+        {
+            let conn = Connection::open(&tmp_db).unwrap();
+            let ver: i32 = conn
+                .query_row("PRAGMA user_version;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 1);
+            let legacy_level: u32 = conn
+                .query_row(
+                    "SELECT level FROM legacy_characters WHERE name_lower = 'brent'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(legacy_level, 3);
+        }
+
+        // Re-opening is idempotent.
+        let _reopened = SqliteStore::open(&db_str).unwrap();
+
+        let _ = std::fs::remove_file(&tmp_db);
+        let _ = std::fs::remove_file(format!("{db_str}-wal"));
+        let _ = std::fs::remove_file(format!("{db_str}-shm"));
     }
 
     #[test]
     fn sanitized_lifts_legacy_m2_zero_y_onto_zone_1_hill() {
-        let mut rec = CharacterRecord::new_starter("LegacyHero".to_string());
+        let mut rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "LegacyHero".to_string(),
+            CharacterAppearance::default(),
+        );
         rec.pos_x = 20.0;
         rec.pos_y = 0.0;
         rec.pos_z = -20.0;

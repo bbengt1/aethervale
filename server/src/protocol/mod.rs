@@ -1,14 +1,32 @@
-//! Pure v0.2 wire protocol types, framing, constants, and validation.
+//! Pure v0.3 wire protocol types, framing, constants, and validation.
 //!
-//! Matches `protocol/README.md` and `protocol/messages.md` (v0.2 locked).
+//! Matches `protocol/README.md` and `protocol/messages.md` (v0.3 locked).
 //! Intentionally independent of Tokio sockets and zone internals so headless
 //! QA clients and tests can reuse this module directly.
 
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Locked v0.2 protocol version.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// Locked v0.3 protocol version.
+pub const PROTOCOL_VERSION: u32 = 3;
+
+/// Maximum number of characters allowed per account (ADR-0005).
+pub const MAX_CHARACTERS_PER_ACCOUNT: usize = 5;
+
+/// Account email length bounds.
+pub const MIN_EMAIL_LEN: usize = 5;
+pub const MAX_EMAIL_LEN: usize = 254;
+
+/// Account password length bounds (Unicode scalar values).
+pub const MIN_PASSWORD_LEN: usize = 8;
+pub const MAX_PASSWORD_LEN: usize = 128;
+
+/// Valid appearance palette indices (`0..=5`, 6 Knight color palettes).
+pub const MAX_APPEARANCE_COLOR: u8 = 5;
+
+/// Default auth rate limit (attempts per IP per 60-second window).
+pub const DEFAULT_AUTH_RATE_LIMIT: usize = 10;
+pub const AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 60;
 
 /// Default TCP listen address.
 pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0:7777";
@@ -182,13 +200,71 @@ pub enum HelloRejectReason {
     UnsupportedProtocolVersion,
 }
 
-/// Reason for `LoginReject`.
+/// Knight armor/cape palette appearance (`0..=5` each).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterAppearance {
+    pub primary_color: u8,
+    pub accent_color: u8,
+}
+
+impl Default for CharacterAppearance {
+    fn default() -> Self {
+        Self {
+            primary_color: 0,
+            accent_color: 3,
+        }
+    }
+}
+
+impl CharacterAppearance {
+    pub fn is_valid(self) -> bool {
+        self.primary_color <= MAX_APPEARANCE_COLOR && self.accent_color <= MAX_APPEARANCE_COLOR
+    }
+}
+
+/// Character roster entry returned in `AuthOk`, `CharacterListOk`, `CharacterCreated`,
+/// and `ReturnedToCharacterSelect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterSummary {
+    pub character_id: i64,
+    pub name: String,
+    pub level: u32,
+    pub zone_id: u32,
+    pub appearance: CharacterAppearance,
+}
+
+/// Reason for `AuthReject`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum LoginRejectReason {
+pub enum AuthRejectReason {
+    InvalidEmail,
+    WeakPassword,
+    EmailTaken,
+    InvalidCredentials,
+    AccountAlreadyLoggedIn,
+    RateLimited,
+}
+
+/// Action name in `CharacterActionReject`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CharacterAction {
+    Create,
+    Delete,
+    EnterWorld,
+}
+
+/// Reason for `CharacterActionReject`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CharacterActionRejectReason {
     NameInvalid,
     NameTaken,
+    MaxCharactersReached,
+    InvalidAppearance,
+    NotFound,
     ZoneFull,
+    AlreadyInWorld,
 }
 
 /// Reason for `Despawn`.
@@ -197,6 +273,7 @@ pub enum LoginRejectReason {
 pub enum DespawnReason {
     Disconnected,
     Timeout,
+    ReturnedToCharacterSelect,
 }
 
 /// Canonical v0.2 error codes.
@@ -246,9 +323,27 @@ pub enum ClientMessage {
         protocol_version: u32,
         client_version: String,
     },
-    Login {
-        name: String,
+    AuthRegister {
+        email: String,
+        password: String,
     },
+    AuthLogin {
+        email: String,
+        password: String,
+    },
+    AuthLogout,
+    CharacterList,
+    CharacterCreate {
+        name: String,
+        appearance: CharacterAppearance,
+    },
+    CharacterDelete {
+        character_id: i64,
+    },
+    CharacterEnterWorld {
+        character_id: i64,
+    },
+    ReturnToCharacterSelect,
     MoveInput {
         seq: u32,
         forward: i8,
@@ -286,10 +381,37 @@ pub enum ServerMessage {
         reason: HelloRejectReason,
         supported_version: u32,
     },
+    AuthOk {
+        account_id: i64,
+        email: String,
+        max_characters: usize,
+        characters: Vec<CharacterSummary>,
+    },
+    AuthReject {
+        reason: AuthRejectReason,
+    },
+    AuthLoggedOut,
+    CharacterListOk {
+        max_characters: usize,
+        characters: Vec<CharacterSummary>,
+    },
+    CharacterCreated {
+        character: CharacterSummary,
+    },
+    CharacterDeleted {
+        character_id: i64,
+    },
+    CharacterActionReject {
+        action: CharacterAction,
+        reason: CharacterActionRejectReason,
+    },
     LoginOk {
+        character_id: i64,
         entity_id: u64,
         zone_id: u32,
         server_tick: u64,
+        name: String,
+        appearance: CharacterAppearance,
         position: Vec3,
         yaw: f32,
         hp: u32,
@@ -298,14 +420,17 @@ pub enum ServerMessage {
         xp: u32,
         xp_to_next: u32,
     },
-    LoginReject {
-        reason: LoginRejectReason,
+    ReturnedToCharacterSelect {
+        max_characters: usize,
+        characters: Vec<CharacterSummary>,
     },
     Spawn {
         entity_id: u64,
         kind: EntityKind,
         archetype: String,
         name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        appearance: Option<CharacterAppearance>,
         position: Vec3,
         yaw: f32,
         hp: u32,
@@ -535,6 +660,42 @@ pub fn validate_chat(channel: &str, text: &str) -> Result<String, ChatValidation
     Ok(trimmed.to_string())
 }
 
+/// Validates and normalizes an account email per v0.3 rules.
+///
+/// Returns `Some((trimmed_email, email_lower))` on success.
+pub fn normalize_and_validate_email(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let len = trimmed.chars().count();
+    if !(MIN_EMAIL_LEN..=MAX_EMAIL_LEN).contains(&len) {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_ascii_control())
+    {
+        return None;
+    }
+    let mut parts = trimmed.split('@');
+    let local = parts.next()?;
+    let domain = parts.next()?;
+    if parts.next().is_some() || local.is_empty() || domain.is_empty() {
+        return None;
+    }
+    if !domain.contains('.') {
+        return None;
+    }
+    if domain.split('.').any(|label| label.is_empty()) {
+        return None;
+    }
+    Some((trimmed.to_string(), trimmed.to_ascii_lowercase()))
+}
+
+/// Validates an account password per v0.3 rules (`8..=128` Unicode chars, never trimmed).
+pub fn validate_password(raw: &str) -> bool {
+    let len = raw.chars().count();
+    (MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,5 +834,39 @@ mod tests {
             ..valid
         })
         .is_err());
+    }
+
+    #[test]
+    fn email_password_and_appearance_validation() {
+        assert_eq!(
+            normalize_and_validate_email("  Brent@Example.COM "),
+            Some(("Brent@Example.COM".into(), "brent@example.com".into()))
+        );
+        assert_eq!(normalize_and_validate_email("no-at.com"), None);
+        assert_eq!(normalize_and_validate_email("a@b"), None);
+        assert_eq!(normalize_and_validate_email("a@.com"), None);
+        assert_eq!(normalize_and_validate_email("a b@example.com"), None);
+        assert_eq!(normalize_and_validate_email("a@b@c.com"), None);
+
+        assert!(!validate_password("short77"));
+        assert!(validate_password("12345678"));
+        assert!(validate_password("   8ch  ")); // never trimmed
+        assert!(!validate_password(&"x".repeat(129)));
+
+        assert!(CharacterAppearance {
+            primary_color: 0,
+            accent_color: 5
+        }
+        .is_valid());
+        assert!(!CharacterAppearance {
+            primary_color: 6,
+            accent_color: 0
+        }
+        .is_valid());
+        assert!(!CharacterAppearance {
+            primary_color: 0,
+            accent_color: 6
+        }
+        .is_valid());
     }
 }

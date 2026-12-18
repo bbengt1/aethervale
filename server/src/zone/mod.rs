@@ -8,14 +8,15 @@
 
 use crate::persistence::{CharacterRecord, CharacterStore};
 use crate::protocol::{
-    max_hp_for_level, normalize_yaw, xp_to_next, CombatEventKind, DespawnReason, EntityKind,
-    EntitySnapshot, EntityState, ErrorCode, MoveInputData, ServerMessage, Vec3,
-    ABILITY_ARCANE_BOLT, ABILITY_MELEE_STRIKE, ABILITY_MEND, ABILITY_NPC_ATTACK, ARCHETYPE_PLAYER,
-    ARCHETYPE_TIMBER_WOLF, ARCHETYPE_TRAINING_DUMMY, ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS,
-    BACKPEDAL_SPEED, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED,
-    NPC_MELEE_RANGE, OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, REGEN_INTERVAL_TICKS,
-    RUN_SPEED, SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS,
-    TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    max_hp_for_level, normalize_yaw, xp_to_next, CharacterAppearance, CombatEventKind,
+    DespawnReason, EntityKind, EntitySnapshot, EntityState, ErrorCode, MoveInputData,
+    ServerMessage, Vec3, ABILITY_ARCANE_BOLT, ABILITY_MELEE_STRIKE, ABILITY_MEND,
+    ABILITY_NPC_ATTACK, ARCHETYPE_PLAYER, ARCHETYPE_TIMBER_WOLF, ARCHETYPE_TRAINING_DUMMY,
+    ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED, NPC_AGGRO_RADIUS,
+    NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED, NPC_MELEE_RANGE,
+    OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, REGEN_INTERVAL_TICKS, RUN_SPEED,
+    SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS, TRAINING_DUMMY_REGEN_DELAY_TICKS,
+    WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::{FlatTerrain, TerrainSampler};
 use std::collections::{BTreeMap, HashMap};
@@ -57,6 +58,7 @@ pub enum ZoneCommand {
     Leave {
         entity_id: u64,
         reason: DespawnReason,
+        reply: Option<oneshot::Sender<Option<CharacterRecord>>>,
     },
 }
 
@@ -157,7 +159,34 @@ impl ZoneHandle {
     }
 
     pub async fn leave(&self, entity_id: u64, reason: DespawnReason) {
-        let _ = self.tx.send(ZoneCommand::Leave { entity_id, reason }).await;
+        let _ = self
+            .tx
+            .send(ZoneCommand::Leave {
+                entity_id,
+                reason,
+                reply: None,
+            })
+            .await;
+    }
+
+    /// Removes the player from the zone and returns their final `CharacterRecord`
+    /// so the caller can `await store.save(...)` off the 20 Hz tick loop before
+    /// refreshing the character select roster.
+    pub async fn leave_and_take_record(
+        &self,
+        entity_id: u64,
+        reason: DespawnReason,
+    ) -> Option<CharacterRecord> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ZoneCommand::Leave {
+                entity_id,
+                reason,
+                reply: Some(reply_tx),
+            })
+            .await
+            .ok()?;
+        reply_rx.await.ok().flatten()
     }
 }
 
@@ -165,7 +194,10 @@ impl ZoneHandle {
 #[derive(Debug)]
 struct ZonePlayer {
     entity_id: u64,
+    character_id: i64,
+    account_id: i64,
     name: String,
+    appearance: CharacterAppearance,
     position: Vec3,
     yaw: f32,
     speed: f32,
@@ -187,6 +219,8 @@ struct ZonePlayer {
 impl ZonePlayer {
     fn to_character_record(&self, zone_id: u32) -> CharacterRecord {
         CharacterRecord {
+            id: self.character_id,
+            account_id: self.account_id,
             name: self.name.clone(),
             zone_id,
             pos_x: self.position.x,
@@ -197,6 +231,7 @@ impl ZonePlayer {
             max_hp: self.max_hp,
             level: self.level,
             xp: self.xp,
+            appearance: self.appearance,
         }
     }
 
@@ -270,6 +305,7 @@ impl ZoneNpc {
             kind: EntityKind::Npc,
             archetype: self.archetype.to_string(),
             name: self.name.to_string(),
+            appearance: None,
             position: self.position,
             yaw: self.yaw,
             hp: self.hp,
@@ -661,11 +697,18 @@ impl WorldState {
         };
         let xp = record.xp;
 
+        let character_id = record.id;
+        let account_id = record.account_id;
+        let appearance = record.appearance;
+
         // 1. Send LoginOk to the joining player.
         let _ = outbound.try_send(ServerMessage::LoginOk {
+            character_id,
             entity_id,
             zone_id: self.zone_id,
             server_tick: self.tick,
+            name: name.clone(),
+            appearance,
             position,
             yaw,
             hp,
@@ -682,6 +725,7 @@ impl WorldState {
                 kind: EntityKind::Player,
                 archetype: ARCHETYPE_PLAYER.to_string(),
                 name: existing.name.clone(),
+                appearance: Some(existing.appearance),
                 position: existing.position,
                 yaw: existing.yaw,
                 hp: existing.hp,
@@ -702,6 +746,7 @@ impl WorldState {
             kind: EntityKind::Player,
             archetype: ARCHETYPE_PLAYER.to_string(),
             name: name.clone(),
+            appearance: Some(appearance),
             position,
             yaw,
             hp,
@@ -717,7 +762,10 @@ impl WorldState {
             entity_id,
             ZonePlayer {
                 entity_id,
+                character_id,
+                account_id,
                 name,
+                appearance,
                 position,
                 yaw,
                 speed: 0.0,
@@ -1000,9 +1048,17 @@ impl WorldState {
         self.broadcast(&broadcast);
     }
 
-    fn handle_leave(&mut self, entity_id: u64, reason: DespawnReason) {
+    fn handle_leave(
+        &mut self,
+        entity_id: u64,
+        reason: DespawnReason,
+        spawn_async_save: bool,
+    ) -> Option<CharacterRecord> {
         if let Some(player) = self.players.remove(&entity_id) {
-            self.spawn_save(player.to_character_record(self.zone_id));
+            let record = player.to_character_record(self.zone_id);
+            if spawn_async_save {
+                self.spawn_save(record.clone());
+            }
 
             // Clear any player or NPC targeting the departing player.
             for other in self.players.values_mut() {
@@ -1021,7 +1077,9 @@ impl WorldState {
 
             let despawn = ServerMessage::Despawn { entity_id, reason };
             self.broadcast(&despawn);
+            return Some(record);
         }
+        None
     }
 
     fn step_npcs(&mut self) {
@@ -1384,9 +1442,17 @@ pub fn spawn_zone(
                         ZoneCommand::Chat { entity_id, text } => {
                             world.handle_chat(entity_id, text);
                         }
-                        ZoneCommand::Leave { entity_id, reason } => {
+                        ZoneCommand::Leave {
+                            entity_id,
+                            reason,
+                            reply,
+                        } => {
                             debug!(zone_id, entity_id, ?reason, "player left zone");
-                            world.handle_leave(entity_id, reason);
+                            let spawn_save = reply.is_none();
+                            let rec = world.handle_leave(entity_id, reason, spawn_save);
+                            if let Some(tx) = reply {
+                                let _ = tx.send(rec);
+                            }
                         }
                     }
                 }
@@ -1558,7 +1624,8 @@ mod tests {
             Arc::new(crate::terrain::AnalyticalTerrain::from_zone_1_spec());
         let mut world = WorldState::new(1, 1.0, store, terrain);
         let (tx, _rx) = mpsc::channel(256);
-        let mut rec = CharacterRecord::new_starter("Hero".to_string());
+        let mut rec =
+            CharacterRecord::new_starter(1, 1, "Hero".to_string(), CharacterAppearance::default());
         rec.pos_x = 8.0;
         rec.pos_z = -7.0; // 1.0 m from Training Dummy at (8, 0, -8)
         world.handle_join(1, "Hero".to_string(), rec, false, tx);
@@ -1584,7 +1651,12 @@ mod tests {
             Arc::new(crate::terrain::AnalyticalTerrain::from_zone_1_spec());
         let mut world = WorldState::new(1, 0.05, store, terrain);
         let (tx, mut rx) = mpsc::channel(256);
-        let mut rec = CharacterRecord::new_starter("Slayer".to_string());
+        let mut rec = CharacterRecord::new_starter(
+            2,
+            1,
+            "Slayer".to_string(),
+            CharacterAppearance::default(),
+        );
         rec.pos_x = 20.0;
         rec.pos_z = -18.0; // 2.0 m from Timber Wolf 1_000_001 at (20, 0, -20)
         rec.xp = 80; // 80 + 35 = 115 -> Level 2 with 15 XP!
