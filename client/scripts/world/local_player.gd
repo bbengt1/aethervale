@@ -2,10 +2,15 @@ class_name LocalPlayer
 extends Node3D
 
 ## Local player controller with WoW-style third-person camera, fixed 20 Hz MoveInput
-## streaming, client-side prediction, and authoritative server reconciliation.
+## streaming, client-side prediction, authoritative server reconciliation,
+## click/Tab targeting, and combat ability hotkeys.
 
 signal move_input_ready(seq: int, forward: int, strafe: int, turn: int, yaw: float, run: bool)
 signal run_mode_changed(is_running: bool)
+signal world_clicked(screen_pos: Vector2)
+signal tab_target_requested
+signal clear_target_requested
+signal ability_requested(ability_id: String)
 
 const MIN_ZOOM: float = 3.5
 const MAX_ZOOM: float = 18.0
@@ -15,6 +20,8 @@ const ZOOM_STEP: float = 1.0
 const MIN_PITCH: float = -1.25
 const MAX_PITCH: float = 0.35
 const MOUSE_SENSITIVITY: float = 0.0055
+const CLICK_MAX_DRAG_PX: float = 6.0
+const CLICK_MAX_HOLD_MS: int = 350
 
 const RECONCILE_SNAP_DIST: float = 2.5
 const RECONCILE_EPSILON: float = 0.02
@@ -24,6 +31,13 @@ var entity_id: int = 0
 var display_name: String = "Player"
 var input_blocked: bool = false
 var run_enabled: bool = true
+
+var level: int = 1
+var hp: int = 100
+var max_hp: int = 100
+var xp: int = 0
+var xp_to_next: int = 100
+var state: String = "alive"
 
 var _avatar: PlayerAvatar
 var _camera_pivot: Node3D
@@ -36,6 +50,9 @@ var _cam_zoom: float = DEFAULT_ZOOM
 
 var _lmb_down: bool = false
 var _rmb_down: bool = false
+var _lmb_press_pos: Vector2 = Vector2.ZERO
+var _lmb_press_time_ms: int = 0
+var _lmb_dragged: bool = false
 
 var _tick_accum: float = 0.0
 var _seq: int = 0
@@ -45,9 +62,22 @@ var _last_sent_moving: bool = false
 var _pending_inputs: Array[Dictionary] = []
 
 
-func setup(p_entity_id: int, p_name: String, spawn_pos: Vector3, spawn_yaw: float) -> void:
+func setup(
+	p_entity_id: int,
+	p_name: String,
+	spawn_pos: Vector3,
+	spawn_yaw: float,
+	p_stats: Dictionary = {}
+) -> void:
 	entity_id = p_entity_id
 	display_name = p_name
+	level = maxi(1, int(p_stats.get("level", 1)))
+	max_hp = maxi(1, int(p_stats.get("max_hp", Protocol.max_hp_for_level(level))))
+	hp = clampi(int(p_stats.get("hp", max_hp)), 0, max_hp)
+	xp = maxi(0, int(p_stats.get("xp", 0)))
+	xp_to_next = maxi(1, int(p_stats.get("xp_to_next", Protocol.xp_to_next(level))))
+	state = str(p_stats.get("state", "alive"))
+
 	_sim_pos = Protocol.clamp_to_zone(spawn_pos)
 	_prev_sim_pos = _sim_pos
 	_char_yaw = Protocol.normalize_yaw(spawn_yaw)
@@ -60,7 +90,7 @@ func setup(p_entity_id: int, p_name: String, spawn_pos: Vector3, spawn_yaw: floa
 	position = _sim_pos
 
 	_avatar = PlayerAvatar.new()
-	_avatar.setup(entity_id, display_name, true)
+	_avatar.setup(entity_id, display_name, true, "player", "player", level, hp, max_hp, state)
 	_avatar.rotation.y = _char_yaw
 	add_child(_avatar)
 
@@ -84,7 +114,59 @@ func get_sim_position() -> Vector3:
 	return _sim_pos
 
 
+func get_camera() -> Camera3D:
+	return _camera
+
+
+func is_dead() -> bool:
+	return state == "dead"
+
+
+func get_overhead_pos() -> Vector3:
+	var h: float = _avatar.get_nameplate_height() if _avatar != null else 2.2
+	return position + Vector3(0.0, h + 0.15, 0.0)
+
+
+func update_combat_state(p_hp: int, p_max_hp: int, p_state: String) -> void:
+	max_hp = maxi(1, p_max_hp)
+	hp = clampi(p_hp, 0, max_hp)
+	var prev_state: String = state
+	state = p_state if not p_state.is_empty() else "alive"
+	if state == "dead" and prev_state != "dead":
+		_pending_inputs.clear()
+		_last_sent_moving = false
+	if _avatar != null:
+		_avatar.update_stats(hp, max_hp, state, level)
+
+
+func update_progression(p_level: int, p_xp: int, p_xp_to_next: int, p_max_hp: int, leveled_up: bool) -> void:
+	level = maxi(1, p_level)
+	xp = maxi(0, p_xp)
+	xp_to_next = maxi(1, p_xp_to_next)
+	max_hp = maxi(1, p_max_hp)
+	if leveled_up:
+		hp = max_hp
+	if _avatar != null:
+		_avatar.update_stats(hp, max_hp, state, level)
+
+
+func play_hit_flash(is_heal: bool = false) -> void:
+	if _avatar != null:
+		_avatar.play_hit_flash(is_heal)
+
+
+func play_attack_lunge() -> void:
+	if _avatar != null:
+		_avatar.play_attack_lunge()
+
+
 func reconcile_from_snapshot(server_pos: Vector3, server_yaw: float, last_processed_seq: int) -> void:
+	if is_dead():
+		_pending_inputs.clear()
+		_sim_pos = Protocol.clamp_to_zone(server_pos)
+		_prev_sim_pos = _sim_pos
+		return
+
 	# Drop all inputs already processed by the server
 	var remaining: Array[Dictionary] = []
 	for inp in _pending_inputs:
@@ -122,12 +204,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event
 		if mb.button_index == MOUSE_BUTTON_LEFT:
-			_lmb_down = mb.pressed
-			_sync_mouse_capture()
+			if mb.pressed:
+				_lmb_down = true
+				_lmb_press_pos = mb.position
+				_lmb_press_time_ms = Time.get_ticks_msec()
+				_lmb_dragged = false
+			else:
+				var was_click: bool = _lmb_down and not _lmb_dragged and (Time.get_ticks_msec() - _lmb_press_time_ms) <= CLICK_MAX_HOLD_MS
+				_lmb_down = false
+				_sync_mouse_capture()
+				if was_click:
+					world_clicked.emit(_lmb_press_pos)
 		elif mb.button_index == MOUSE_BUTTON_RIGHT:
 			_rmb_down = mb.pressed
-			if _rmb_down:
-				# Right-click aligns character facing to camera orbit yaw (WoW style)
+			if _rmb_down and not is_dead():
 				_char_yaw = _cam_yaw
 			_sync_mouse_capture()
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -135,21 +225,41 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
 			_cam_zoom = clampf(_cam_zoom + ZOOM_STEP, MIN_ZOOM, MAX_ZOOM)
 	elif event is InputEventMouseMotion:
-		if _lmb_down or _rmb_down:
-			var mm: InputEventMouseMotion = event
+		var mm: InputEventMouseMotion = event
+		if _lmb_down and not _lmb_dragged:
+			if mm.position.distance_to(_lmb_press_pos) >= CLICK_MAX_DRAG_PX:
+				_lmb_dragged = true
+				_sync_mouse_capture()
+		if (_lmb_down and _lmb_dragged) or _rmb_down:
 			_cam_yaw = Protocol.normalize_yaw(_cam_yaw - mm.relative.x * MOUSE_SENSITIVITY)
 			_cam_pitch = clampf(_cam_pitch - mm.relative.y * MOUSE_SENSITIVITY, MIN_PITCH, MAX_PITCH)
-			if _rmb_down:
+			if _rmb_down and not is_dead():
 				_char_yaw = _cam_yaw
 	elif event is InputEventKey and event.pressed and not event.echo:
-		if event.is_action_pressed("toggle_walk"):
+		var ke: InputEventKey = event
+		if ke.is_action_pressed("toggle_walk"):
 			run_enabled = not run_enabled
 			run_mode_changed.emit(run_enabled)
+		elif ke.keycode == KEY_TAB:
+			tab_target_requested.emit()
+			get_viewport().set_input_as_handled()
+		elif ke.keycode == KEY_ESCAPE:
+			clear_target_requested.emit()
+			get_viewport().set_input_as_handled()
+		elif ke.keycode == KEY_1:
+			ability_requested.emit(Protocol.ABILITY_MELEE_STRIKE)
+			get_viewport().set_input_as_handled()
+		elif ke.keycode == KEY_2:
+			ability_requested.emit(Protocol.ABILITY_ARCANE_BOLT)
+			get_viewport().set_input_as_handled()
+		elif ke.keycode == KEY_3:
+			ability_requested.emit(Protocol.ABILITY_MEND)
+			get_viewport().set_input_as_handled()
 
 
 func _process(delta: float) -> void:
 	# Smoothly rotate visual character & camera every render frame
-	if not input_blocked and not _rmb_down:
+	if not input_blocked and not _rmb_down and not is_dead():
 		var turn_dir: int = _read_turn_input()
 		if turn_dir != 0:
 			var yaw_delta: float = -float(turn_dir) * Protocol.TURN_RATE * delta
@@ -158,7 +268,6 @@ func _process(delta: float) -> void:
 				_cam_yaw = _char_yaw
 
 	_tick_accum += delta
-	# Cap accumulator so tab-out / hitch doesn't burst ticks
 	if _tick_accum > Protocol.TICK_DT * 4.0:
 		_tick_accum = Protocol.TICK_DT * 4.0
 
@@ -166,7 +275,6 @@ func _process(delta: float) -> void:
 		_tick_accum -= Protocol.TICK_DT
 		_step_fixed_tick()
 
-	# Smoothly interpolate visual position between 20 Hz simulation ticks
 	var alpha: float = clampf(_tick_accum / Protocol.TICK_DT, 0.0, 1.0)
 	position = _prev_sim_pos.lerp(_sim_pos, alpha)
 	if _avatar != null:
@@ -176,6 +284,11 @@ func _process(delta: float) -> void:
 
 func _step_fixed_tick() -> void:
 	_prev_sim_pos = _sim_pos
+
+	if is_dead():
+		if _avatar != null:
+			_avatar.current_speed = 0.0
+		return
 
 	var forward: int = 0
 	var strafe: int = 0
@@ -193,7 +306,6 @@ func _step_fixed_tick() -> void:
 			strafe += 1
 
 		if _rmb_down:
-			# Holding RMB turns A/D into strafe (classic WoW controls)
 			if Input.is_action_pressed("turn_left"):
 				strafe -= 1
 			if Input.is_action_pressed("turn_right"):
@@ -252,7 +364,7 @@ func _update_camera_transform() -> void:
 
 
 func _sync_mouse_capture() -> void:
-	if _lmb_down or _rmb_down:
+	if (_lmb_down and _lmb_dragged) or _rmb_down:
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 	else:
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
@@ -262,6 +374,7 @@ func _release_mouse_buttons() -> void:
 	if _lmb_down or _rmb_down:
 		_lmb_down = false
 		_rmb_down = false
+		_lmb_dragged = false
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 
 

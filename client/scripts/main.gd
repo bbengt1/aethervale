@@ -52,6 +52,9 @@ func _wire_signals() -> void:
 	_net.entity_spawned.connect(_on_entity_spawned)
 	_net.entity_despawned.connect(_on_entity_despawned)
 	_net.world_snapshot_received.connect(_on_world_snapshot_received)
+	_net.ability_cooldown_received.connect(_on_ability_cooldown_received)
+	_net.combat_event_received.connect(_on_combat_event_received)
+	_net.progression_updated.connect(_on_progression_updated)
 	_net.chat_received.connect(_on_chat_received)
 	_net.server_error_received.connect(_on_server_error_received)
 	_net.rtt_updated.connect(func(ms: int) -> void: _hud.set_rtt(ms))
@@ -63,9 +66,14 @@ func _wire_signals() -> void:
 	)
 	_zone.local_run_mode_changed.connect(func(is_running: bool) -> void: _hud.set_run_mode(is_running))
 	_zone.player_count_changed.connect(func(count: int) -> void: _hud.set_player_count(count))
+	_zone.target_selected.connect(func(tid: int) -> void: _net.send_target_select(tid))
+	_zone.target_info_updated.connect(func(info: Dictionary) -> void: _hud.update_target_info(info))
+	_zone.local_stats_updated.connect(func(stats: Dictionary) -> void: _hud.update_local_stats(stats))
+	_zone.ability_requested.connect(_on_ability_requested)
 
 	_hud.chat_submitted.connect(func(text: String) -> void: _net.send_chat(text))
 	_hud.chat_focus_changed.connect(func(focused: bool) -> void: _zone.set_input_blocked(focused))
+	_hud.ability_clicked.connect(_on_ability_requested)
 	_hud.disconnect_requested.connect(_on_disconnect_requested)
 
 
@@ -95,16 +103,21 @@ func _on_login_succeeded(
 	zone_id: int,
 	_server_tick: int,
 	pos: Vector3,
-	yaw: float
+	yaw: float,
+	stats: Dictionary
 ) -> void:
 	_login_screen.visible = false
 	_login_screen.set_busy(false)
 	_hud.visible = true
 	_hud.clear_chat()
+	_hud.clear_cooldowns()
 	_hud.set_connection_info(_net.current_host, _net.current_port)
 	_hud.set_run_mode(true)
-	_zone.spawn_local_player(entity_id, _pending_name, pos, yaw)
-	_hud.append_system_message("Welcome to Aethervale (Zone %d), %s!" % [zone_id, _pending_name])
+	_zone.spawn_local_player(entity_id, _pending_name, pos, yaw, stats)
+	var lvl: int = int(stats.get("level", 1))
+	_hud.append_system_message(
+		"Welcome to Aethervale (Zone %d), %s (Lv. %d)! Press Tab or click an NPC to target, 1/2/3 to cast." % [zone_id, _pending_name, lvl]
+	)
 
 
 func _on_login_rejected(reason: String) -> void:
@@ -122,24 +135,68 @@ func _on_login_rejected(reason: String) -> void:
 
 func _on_entity_spawned(
 	entity_id: int,
-	_kind: String,
+	kind: String,
+	archetype: String,
 	display_name: String,
 	pos: Vector3,
-	yaw: float
+	yaw: float,
+	stats: Dictionary
 ) -> void:
-	_zone.spawn_remote_player(entity_id, display_name, pos, yaw)
-	_hud.append_system_message("%s entered the zone." % display_name)
+	_zone.spawn_remote_entity(entity_id, kind, archetype, display_name, pos, yaw, stats)
+	if kind == "player":
+		_hud.append_system_message("%s entered the zone." % display_name)
 
 
 func _on_entity_despawned(entity_id: int, reason: String) -> void:
-	var departed_name: String = _zone.despawn_entity(entity_id)
-	if not departed_name.is_empty():
+	var departed: Dictionary = _zone.despawn_entity(entity_id)
+	if not departed.is_empty() and str(departed.get("kind", "")) == "player":
 		var suffix: String = " (timed out)" if reason == "timeout" else ""
-		_hud.append_system_message("%s left the zone%s." % [departed_name, suffix])
+		_hud.append_system_message("%s left the zone%s." % [str(departed.get("name", "")), suffix])
 
 
 func _on_world_snapshot_received(_server_tick: int, last_seq: int, entities: Array) -> void:
 	_zone.apply_world_snapshot(last_seq, entities)
+
+
+func _on_ability_requested(ability_id: String) -> void:
+	if _net.state != NetworkClient.State.IN_WORLD:
+		return
+	var target_id: int = 0 if ability_id == Protocol.ABILITY_MEND else _zone.get_selected_target_id()
+	_net.send_ability_use(ability_id, target_id)
+
+
+func _on_ability_cooldown_received(ability_id: String, cooldown_ms: int, _ready_at_tick: int) -> void:
+	_hud.start_ability_cooldown(ability_id, cooldown_ms)
+
+
+func _on_combat_event_received(ev: Dictionary) -> void:
+	_zone.handle_combat_event(ev)
+	var kind: String = str(ev.get("kind", ""))
+	var target_id: int = int(ev.get("target_id", 0))
+	var source_id: int = int(ev.get("source_id", 0))
+	var local_id: int = _net.local_entity_id
+	if kind == "death" and target_id == local_id:
+		_hud.append_system_message("You were defeated by %s! Respawning in 5 seconds..." % _zone.get_entity_name(source_id), true)
+	elif kind == "death" and source_id == local_id:
+		_hud.append_system_message("You defeated %s!" % _zone.get_entity_name(target_id))
+	elif kind == "respawn" and target_id == local_id:
+		_hud.append_system_message("You have respawned at camp with full health.")
+
+
+func _on_progression_updated(
+	entity_id: int,
+	level: int,
+	xp: int,
+	xp_to_next: int,
+	max_hp: int,
+	leveled_up: bool
+) -> void:
+	_zone.apply_progression_update(entity_id, level, xp, xp_to_next, max_hp, leveled_up)
+	if entity_id == _net.local_entity_id:
+		if leveled_up:
+			_hud.append_system_message("Level up! You reached Level %d (Max HP: %d)." % [level, max_hp])
+		else:
+			_hud.append_system_message("Gained XP (%d / %d toward Lv. %d)." % [xp, xp_to_next, level + 1])
 
 
 func _on_chat_received(
@@ -154,7 +211,19 @@ func _on_chat_received(
 
 func _on_server_error_received(code: String, message: String) -> void:
 	if _hud.visible:
-		_hud.append_system_message("Server error [%s]: %s" % [code, message], true)
+		var friendly: String = message
+		match code:
+			"out_of_range":
+				friendly = "Target is out of range."
+			"on_cooldown":
+				friendly = "That ability is still on cooldown."
+			"invalid_target":
+				friendly = "Invalid target (select a living NPC)."
+			"caster_dead":
+				friendly = "You cannot cast abilities while dead."
+			"unknown_ability":
+				friendly = "Unknown ability."
+		_hud.append_system_message(friendly if not friendly.is_empty() else "Server error [%s]" % code, true)
 	else:
 		_login_screen.set_busy(false)
 		_login_screen.set_status("Server error [%s]: %s" % [code, message], true)
@@ -167,6 +236,7 @@ func _on_disconnect_requested() -> void:
 func _on_disconnected(reason: String) -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_zone.clear_entities()
+	_hud.clear_cooldowns()
 	_hud.visible = false
 	_login_screen.visible = true
 	_login_screen.set_busy(false)

@@ -1,10 +1,12 @@
 class_name GameHUD
 extends Control
 
-## In-world HUD: connection/RTT/position status bar, controls help, and Zone Chat.
+## In-world HUD: status bar, Player & Target unit frames, 3-slot Action Bar with
+## live cooldowns, XP bar, controls legend, and Zone Chat.
 
 signal chat_submitted(text: String)
 signal chat_focus_changed(is_focused: bool)
+signal ability_clicked(ability_id: String)
 signal disconnect_requested
 
 var _status_label: Label
@@ -12,17 +14,43 @@ var _controls_panel: PanelContainer
 var _chat_log: RichTextLabel
 var _chat_input: LineEdit
 
+# Player unit frame
+var _player_name_lbl: Label
+var _player_hp_bar: ProgressBar
+var _player_hp_lbl: Label
+var _death_banner: PanelContainer
+
+# Target unit frame
+var _target_panel: PanelContainer
+var _target_name_lbl: Label
+var _target_meta_lbl: Label
+var _target_hp_bar: ProgressBar
+var _target_hp_lbl: Label
+
+# Action bar & XP bar
+var _ability_buttons: Dictionary = {} # ability_id -> Button
+var _ability_cd_ends_ms: Dictionary = {} # ability_id -> int (Time.get_ticks_msec)
+var _xp_bar: ProgressBar
+var _xp_lbl: Label
+
 var _host_label: String = ""
 var _rtt_ms: int = 0
 var _player_count: int = 1
 var _run_enabled: bool = true
 var _pos: Vector3 = Vector3.ZERO
+var _local_dead: bool = false
+var _current_target: Dictionary = {}
 
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_ui()
+
+
+func _process(_delta: float) -> void:
+	if visible:
+		_refresh_action_bar()
 
 
 func set_connection_info(host: String, port: int) -> void:
@@ -48,6 +76,70 @@ func set_run_mode(is_running: bool) -> void:
 func set_player_position(pos: Vector3) -> void:
 	_pos = pos
 	_refresh_status()
+
+
+func update_local_stats(stats: Dictionary) -> void:
+	var dname: String = str(stats.get("name", "Player"))
+	var lvl: int = maxi(1, int(stats.get("level", 1)))
+	var hp: int = maxi(0, int(stats.get("hp", 100)))
+	var max_hp: int = maxi(1, int(stats.get("max_hp", 100)))
+	var xp: int = maxi(0, int(stats.get("xp", 0)))
+	var xp_next: int = maxi(1, int(stats.get("xp_to_next", Protocol.xp_to_next(lvl))))
+	_local_dead = str(stats.get("state", "alive")) == "dead"
+
+	if _player_name_lbl != null:
+		_player_name_lbl.text = "%s  (Lv. %d)" % [dname, lvl]
+	if _player_hp_bar != null:
+		_player_hp_bar.max_value = float(max_hp)
+		_player_hp_bar.value = float(hp)
+	if _player_hp_lbl != null:
+		_player_hp_lbl.text = "%d / %d HP" % [hp, max_hp]
+	if _death_banner != null:
+		_death_banner.visible = _local_dead
+	if _xp_bar != null:
+		_xp_bar.max_value = float(xp_next)
+		_xp_bar.value = float(xp)
+	if _xp_lbl != null:
+		var pct: int = int(round((float(xp) / float(xp_next)) * 100.0))
+		_xp_lbl.text = "XP: %d / %d (%d%%)" % [xp, xp_next, pct]
+
+
+func update_target_info(info: Dictionary) -> void:
+	_current_target = info
+	if _target_panel == null:
+		return
+	if info.is_empty():
+		_target_panel.visible = false
+		return
+	_target_panel.visible = true
+	var tname: String = str(info.get("name", "Target"))
+	var lvl: int = maxi(1, int(info.get("level", 1)))
+	var kind: String = str(info.get("kind", "npc"))
+	var arch: String = str(info.get("archetype", ""))
+	var hp: int = maxi(0, int(info.get("hp", 0)))
+	var max_hp: int = maxi(1, int(info.get("max_hp", 1)))
+	var dist: float = float(info.get("distance", 0.0))
+	var dead: bool = str(info.get("state", "alive")) == "dead"
+
+	var tag: String = "Player" if kind == "player" else ("Dummy" if arch == "training_dummy" else "Hostile NPC")
+	_target_name_lbl.text = "%s  (Lv. %d)" % [tname, lvl]
+	_target_meta_lbl.text = "%s  •  %.1f m%s" % [tag, dist, "  •  DEAD" if dead else ""]
+	_target_hp_bar.max_value = float(max_hp)
+	_target_hp_bar.value = float(hp)
+	_target_hp_lbl.text = "%d / %d HP" % [hp, max_hp]
+
+
+func start_ability_cooldown(ability_id: String, cooldown_ms: int) -> void:
+	if cooldown_ms <= 0:
+		_ability_cd_ends_ms.erase(ability_id)
+		return
+	_ability_cd_ends_ms[ability_id] = Time.get_ticks_msec() + cooldown_ms
+	_refresh_action_bar()
+
+
+func clear_cooldowns() -> void:
+	_ability_cd_ends_ms.clear()
+	_refresh_action_bar()
 
 
 func is_chat_focused() -> bool:
@@ -93,13 +185,32 @@ func _unhandled_input(event: InputEvent) -> void:
 				_controls_panel.visible = not _controls_panel.visible
 
 
+func _make_panel_style(border_col: Color = Color(0.35, 0.44, 0.58, 0.70)) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(0.06, 0.08, 0.12, 0.82)
+	s.border_color = border_col
+	s.set_border_width_all(1)
+	s.set_corner_radius_all(6)
+	s.set_content_margin_all(10)
+	return s
+
+
+func _make_bar_fill(color: Color) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = color
+	s.set_corner_radius_all(3)
+	return s
+
+
+func _make_bar_bg() -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(0.12, 0.14, 0.18, 0.90)
+	s.set_corner_radius_all(3)
+	return s
+
+
 func _build_ui() -> void:
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.06, 0.08, 0.12, 0.78)
-	panel_style.border_color = Color(0.35, 0.44, 0.58, 0.70)
-	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(6)
-	panel_style.set_content_margin_all(10)
+	var panel_style := _make_panel_style()
 
 	# Top-left status bar
 	var status_panel := PanelContainer.new()
@@ -114,13 +225,104 @@ func _build_ui() -> void:
 	status_panel.add_child(_status_label)
 	_refresh_status()
 
+	# Unit Frames row (Player + Target) below status bar
+	var frames_row := HBoxContainer.new()
+	frames_row.position = Vector2(14.0, 56.0)
+	frames_row.add_theme_constant_override("separation", 12)
+	frames_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(frames_row)
+
+	# Player Unit Frame
+	var player_panel := PanelContainer.new()
+	player_panel.custom_minimum_size = Vector2(230.0, 0.0)
+	player_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.30, 0.65, 0.95, 0.80)))
+	player_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frames_row.add_child(player_panel)
+
+	var pvbox := VBoxContainer.new()
+	pvbox.add_theme_constant_override("separation", 4)
+	player_panel.add_child(pvbox)
+
+	_player_name_lbl = Label.new()
+	_player_name_lbl.text = "Player (Lv. 1)"
+	_player_name_lbl.add_theme_font_size_override("font_size", 14)
+	_player_name_lbl.add_theme_color_override("font_color", Color(0.80, 0.95, 1.0))
+	pvbox.add_child(_player_name_lbl)
+
+	_player_hp_bar = ProgressBar.new()
+	_player_hp_bar.custom_minimum_size = Vector2(205.0, 18.0)
+	_player_hp_bar.show_percentage = false
+	_player_hp_bar.max_value = 100.0
+	_player_hp_bar.value = 100.0
+	_player_hp_bar.add_theme_stylebox_override("background", _make_bar_bg())
+	_player_hp_bar.add_theme_stylebox_override("fill", _make_bar_fill(Color(0.20, 0.72, 0.34)))
+	pvbox.add_child(_player_hp_bar)
+
+	_player_hp_lbl = Label.new()
+	_player_hp_lbl.text = "100 / 100 HP"
+	_player_hp_lbl.add_theme_font_size_override("font_size", 12)
+	_player_hp_lbl.add_theme_color_override("font_color", Color(0.90, 0.95, 0.92))
+	pvbox.add_child(_player_hp_lbl)
+
+	# Target Unit Frame
+	_target_panel = PanelContainer.new()
+	_target_panel.custom_minimum_size = Vector2(240.0, 0.0)
+	_target_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.88, 0.32, 0.28, 0.85)))
+	_target_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_target_panel.visible = false
+	frames_row.add_child(_target_panel)
+
+	var tvbox := VBoxContainer.new()
+	tvbox.add_theme_constant_override("separation", 3)
+	_target_panel.add_child(tvbox)
+
+	_target_name_lbl = Label.new()
+	_target_name_lbl.add_theme_font_size_override("font_size", 14)
+	_target_name_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.75))
+	tvbox.add_child(_target_name_lbl)
+
+	_target_meta_lbl = Label.new()
+	_target_meta_lbl.add_theme_font_size_override("font_size", 11)
+	_target_meta_lbl.add_theme_color_override("font_color", Color(0.76, 0.80, 0.88))
+	tvbox.add_child(_target_meta_lbl)
+
+	_target_hp_bar = ProgressBar.new()
+	_target_hp_bar.custom_minimum_size = Vector2(215.0, 16.0)
+	_target_hp_bar.show_percentage = false
+	_target_hp_bar.add_theme_stylebox_override("background", _make_bar_bg())
+	_target_hp_bar.add_theme_stylebox_override("fill", _make_bar_fill(Color(0.84, 0.24, 0.22)))
+	tvbox.add_child(_target_hp_bar)
+
+	_target_hp_lbl = Label.new()
+	_target_hp_lbl.add_theme_font_size_override("font_size", 12)
+	_target_hp_lbl.add_theme_color_override("font_color", Color(0.96, 0.88, 0.88))
+	tvbox.add_child(_target_hp_lbl)
+
+	# Center Death Banner
+	_death_banner = PanelContainer.new()
+	_death_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.92, 0.25, 0.25, 0.90)))
+	_death_banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_death_banner.offset_left = -180.0
+	_death_banner.offset_top = 80.0
+	_death_banner.offset_right = 180.0
+	_death_banner.offset_bottom = 132.0
+	_death_banner.visible = false
+	add_child(_death_banner)
+
+	var death_lbl := Label.new()
+	death_lbl.text = "YOU HAVE FALLEN — Respawning at camp..."
+	death_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	death_lbl.add_theme_font_size_override("font_size", 15)
+	death_lbl.add_theme_color_override("font_color", Color(1.0, 0.45, 0.42))
+	_death_banner.add_child(death_lbl)
+
 	# Top-right disconnect + controls legend
 	var top_right := VBoxContainer.new()
 	top_right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	top_right.offset_left = -290.0
 	top_right.offset_top = 14.0
 	top_right.offset_right = -14.0
-	top_right.offset_bottom = 260.0
+	top_right.offset_bottom = 320.0
 	top_right.add_theme_constant_override("separation", 8)
 	top_right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(top_right)
@@ -146,8 +348,9 @@ func _build_ui() -> void:
 		+ "Q/E: Strafe Left / Right\n"
 		+ "RMB Drag: Steer & Orbit\n"
 		+ "LMB Drag: Free Orbit\n"
-		+ "LMB+RMB: Run Forward\n"
-		+ "Wheel: Zoom | /: Walk\n"
+		+ "Click / Tab: Target NPC\n"
+		+ "1 / 2 / 3: Combat Abilities\n"
+		+ "Esc: Clear Target | /: Walk\n"
 		+ "Enter: Zone Chat"
 	)
 	_controls_panel.add_child(controls_lbl)
@@ -157,8 +360,8 @@ func _build_ui() -> void:
 	chat_panel.add_theme_stylebox_override("panel", panel_style)
 	chat_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	chat_panel.offset_left = 14.0
-	chat_panel.offset_top = -244.0
-	chat_panel.offset_right = 454.0
+	chat_panel.offset_top = -236.0
+	chat_panel.offset_right = 414.0
 	chat_panel.offset_bottom = -14.0
 	add_child(chat_panel)
 
@@ -181,6 +384,95 @@ func _build_ui() -> void:
 	_chat_input.focus_exited.connect(func() -> void: chat_focus_changed.emit(false))
 	_chat_input.text_submitted.connect(_on_chat_submitted)
 	chat_vbox.add_child(_chat_input)
+
+	# Bottom-center Action Bar + XP Bar
+	var action_panel := PanelContainer.new()
+	action_panel.add_theme_stylebox_override("panel", panel_style)
+	action_panel.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	action_panel.anchor_left = 0.5
+	action_panel.anchor_right = 0.5
+	action_panel.offset_left = -210.0
+	action_panel.offset_top = -114.0
+	action_panel.offset_right = 210.0
+	action_panel.offset_bottom = -14.0
+	add_child(action_panel)
+
+	var action_vbox := VBoxContainer.new()
+	action_vbox.add_theme_constant_override("separation", 6)
+	action_panel.add_child(action_vbox)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 8)
+	action_vbox.add_child(btn_row)
+
+	_ability_buttons.clear()
+	for aid in Protocol.ABILITY_ORDER:
+		var meta: Dictionary = Protocol.ABILITIES[aid]
+		var btn := Button.new()
+		btn.custom_minimum_size = Vector2(124.0, 50.0)
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.text = "[%s] %s" % [meta["hotkey"], meta["label"]]
+		var captured_id: String = aid
+		btn.pressed.connect(func() -> void: ability_clicked.emit(captured_id))
+		btn_row.add_child(btn)
+		_ability_buttons[aid] = btn
+
+	var xp_box := VBoxContainer.new()
+	xp_box.add_theme_constant_override("separation", 2)
+	action_vbox.add_child(xp_box)
+
+	_xp_bar = ProgressBar.new()
+	_xp_bar.custom_minimum_size = Vector2(390.0, 12.0)
+	_xp_bar.show_percentage = false
+	_xp_bar.max_value = 100.0
+	_xp_bar.value = 0.0
+	_xp_bar.add_theme_stylebox_override("background", _make_bar_bg())
+	_xp_bar.add_theme_stylebox_override("fill", _make_bar_fill(Color(0.56, 0.34, 0.88)))
+	xp_box.add_child(_xp_bar)
+
+	_xp_lbl = Label.new()
+	_xp_lbl.text = "XP: 0 / 100 (0%)"
+	_xp_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_xp_lbl.add_theme_font_size_override("font_size", 11)
+	_xp_lbl.add_theme_color_override("font_color", Color(0.84, 0.78, 0.98))
+	xp_box.add_child(_xp_lbl)
+
+
+func _refresh_action_bar() -> void:
+	var now_ms: int = Time.get_ticks_msec()
+	var has_target: bool = not _current_target.is_empty()
+	var target_dist: float = float(_current_target.get("distance", 999.0)) if has_target else 999.0
+	var target_is_alive_npc: bool = (
+		has_target
+		and str(_current_target.get("kind", "")) == "npc"
+		and str(_current_target.get("state", "alive")) == "alive"
+	)
+
+	for aid in Protocol.ABILITY_ORDER:
+		if not _ability_buttons.has(aid):
+			continue
+		var btn: Button = _ability_buttons[aid]
+		var meta: Dictionary = Protocol.ABILITIES[aid]
+		var cd_end: int = int(_ability_cd_ends_ms.get(aid, 0))
+		var rem_ms: int = cd_end - now_ms
+		var is_heal: bool = str(meta["kind"]) == "heal"
+		var rng: float = float(meta["range"])
+
+		if rem_ms > 0:
+			btn.text = "[%s] %s\n(%.1fs)" % [meta["hotkey"], meta["label"], float(rem_ms) / 1000.0]
+			btn.modulate = Color(0.65, 0.65, 0.72)
+		else:
+			if _ability_cd_ends_ms.has(aid):
+				_ability_cd_ends_ms.erase(aid)
+			var range_hint: String = "Self" if is_heal else "%.0fm" % rng
+			btn.text = "[%s] %s\n(%s)" % [meta["hotkey"], meta["label"], range_hint]
+			if _local_dead:
+				btn.modulate = Color(0.55, 0.45, 0.45)
+			elif not is_heal and (not target_is_alive_npc or target_dist > rng):
+				btn.modulate = Color(0.95, 0.65, 0.65)
+			else:
+				btn.modulate = Color.WHITE
 
 
 func _on_chat_submitted(raw_text: String) -> void:
