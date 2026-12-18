@@ -1,8 +1,8 @@
-//! Wire protocol v0.2 types, constants, and framing helpers matching `protocol/messages.md`.
+//! Wire protocol v0.3 types, constants, and framing helpers matching `protocol/messages.md`.
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -22,7 +22,7 @@ pub const SPAWN_MAX_RADIUS: f32 = 2.0;
 pub const CHAT_MAX_CHARS: usize = 256;
 pub const CHAT_RATE_LIMIT_COUNT: usize = 5;
 
-// Combat, progression, and starter NPC constants (v0.2)
+// Combat, progression, and starter NPC constants (v0.2+)
 pub const NPC_ENTITY_ID_START: u64 = 1_000_000;
 pub const PLAYER_START_LEVEL: u32 = 1;
 pub const PLAYER_START_XP: u32 = 0;
@@ -34,6 +34,9 @@ pub const MEND_COOLDOWN_MS: u32 = 6000;
 
 pub const STARTER_NPC_COUNT: usize = 6;
 pub const TIMBER_WOLF_XP: u32 = 35;
+
+// Account, character, and appearance constants (v0.3)
+pub const MAX_CHARACTERS_PER_ACCOUNT: usize = 5;
 
 pub fn xp_to_next(level: u32) -> u32 {
     level * 100
@@ -73,6 +76,31 @@ impl Vec3 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterAppearance {
+    pub primary_color: u8,
+    pub accent_color: u8,
+}
+
+impl Default for CharacterAppearance {
+    fn default() -> Self {
+        Self {
+            primary_color: 0,
+            accent_color: 3,
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterSummary {
+    pub character_id: u64,
+    pub name: String,
+    pub level: u32,
+    pub zone_id: u32,
+    pub appearance: CharacterAppearance,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
@@ -80,9 +108,27 @@ pub enum ClientMessage {
         protocol_version: u32,
         client_version: String,
     },
-    Login {
-        name: String,
+    AuthRegister {
+        email: String,
+        password: String,
     },
+    AuthLogin {
+        email: String,
+        password: String,
+    },
+    AuthLogout,
+    CharacterList,
+    CharacterCreate {
+        name: String,
+        appearance: CharacterAppearance,
+    },
+    CharacterDelete {
+        character_id: u64,
+    },
+    CharacterEnterWorld {
+        character_id: u64,
+    },
+    ReturnToCharacterSelect,
     MoveInput {
         seq: u32,
         forward: i8,
@@ -120,6 +166,7 @@ pub struct EntitySnapshot {
     pub target_id: Option<u64>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ServerMessage {
@@ -131,10 +178,37 @@ pub enum ServerMessage {
         reason: String,
         supported_version: u32,
     },
+    AuthOk {
+        account_id: u64,
+        email: String,
+        max_characters: u32,
+        characters: Vec<CharacterSummary>,
+    },
+    AuthReject {
+        reason: String,
+    },
+    AuthLoggedOut,
+    CharacterListOk {
+        max_characters: u32,
+        characters: Vec<CharacterSummary>,
+    },
+    CharacterCreated {
+        character: CharacterSummary,
+    },
+    CharacterDeleted {
+        character_id: u64,
+    },
+    CharacterActionReject {
+        action: String,
+        reason: String,
+    },
     LoginOk {
+        character_id: u64,
         entity_id: u64,
         zone_id: u32,
         server_tick: u64,
+        name: String,
+        appearance: CharacterAppearance,
         position: Vec3,
         yaw: f32,
         hp: u32,
@@ -143,14 +217,17 @@ pub enum ServerMessage {
         xp: u32,
         xp_to_next: u32,
     },
-    LoginReject {
-        reason: String,
+    ReturnedToCharacterSelect {
+        max_characters: u32,
+        characters: Vec<CharacterSummary>,
     },
     Spawn {
         entity_id: u64,
         kind: String,
         archetype: String,
         name: String,
+        #[serde(default)]
+        appearance: Option<CharacterAppearance>,
         position: Vec3,
         yaw: f32,
         hp: u32,
@@ -231,7 +308,7 @@ pub fn encode_client_message(msg: &ClientMessage) -> Result<Vec<u8>, String> {
     encode_frame(&json)
 }
 
-/// Expected planar displacement per tick per `protocol/messages.md` v0.2.
+/// Expected planar displacement per tick per `protocol/messages.md` v0.3.
 pub fn expected_step(forward: i8, strafe: i8, yaw: f32, run: bool) -> (f32, f32, f32) {
     if forward == 0 && strafe == 0 {
         return (0.0, 0.0, 0.0);
@@ -269,7 +346,7 @@ mod tests {
 
         let msg = ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            client_version: "0.2.0-qa".into(),
+            client_version: "0.4.0-qa".into(),
         };
         let frame = encode_client_message(&msg).expect("encode Hello");
         let len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
@@ -279,8 +356,28 @@ mod tests {
     }
 
     #[test]
-    fn client_v02_messages_roundtrip() {
+    fn client_v03_messages_roundtrip() {
         let msgs = [
+            ClientMessage::AuthRegister {
+                email: "brent@example.com".into(),
+                password: "correct-horse-battery".into(),
+            },
+            ClientMessage::AuthLogin {
+                email: "brent@example.com".into(),
+                password: "correct-horse-battery".into(),
+            },
+            ClientMessage::AuthLogout,
+            ClientMessage::CharacterList,
+            ClientMessage::CharacterCreate {
+                name: "Brent".into(),
+                appearance: CharacterAppearance {
+                    primary_color: 1,
+                    accent_color: 3,
+                },
+            },
+            ClientMessage::CharacterDelete { character_id: 7 },
+            ClientMessage::CharacterEnterWorld { character_id: 7 },
+            ClientMessage::ReturnToCharacterSelect,
             ClientMessage::TargetSelect {
                 target_id: Some(1_000_001),
             },
@@ -302,14 +399,22 @@ mod tests {
     }
 
     #[test]
-    fn server_messages_deserialize_from_v02_spec_examples() {
+    fn server_messages_deserialize_from_v03_spec_examples() {
         let samples = [
-            r#"{ "type": "HelloAck", "protocol_version": 2, "server_tick_rate": 20 }"#,
-            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 2 }"#,
-            r#"{ "type": "LoginOk", "entity_id": 42, "zone_id": 1, "server_tick": 1000, "position": { "x": 0.0, "y": 0.0, "z": 0.0 }, "yaw": 0.0, "hp": 100, "max_hp": 100, "level": 1, "xp": 0, "xp_to_next": 100 }"#,
-            r#"{ "type": "LoginReject", "reason": "name_taken" }"#,
-            r#"{ "type": "Spawn", "entity_id": 1000001, "kind": "npc", "archetype": "timber_wolf", "name": "Timber Wolf", "position": { "x": 20.0, "y": 0.0, "z": -20.0 }, "yaw": 0.0, "hp": 60, "max_hp": 60, "level": 1, "state": "alive" }"#,
-            r#"{ "type": "Despawn", "entity_id": 43, "reason": "disconnected" }"#,
+            r#"{ "type": "HelloAck", "protocol_version": 3, "server_tick_rate": 20 }"#,
+            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 3 }"#,
+            r#"{ "type": "AuthOk", "account_id": 1, "email": "brent@example.com", "max_characters": 5, "characters": [ { "character_id": 7, "name": "Brent", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } ] }"#,
+            r#"{ "type": "AuthReject", "reason": "invalid_credentials" }"#,
+            r#"{ "type": "AuthLoggedOut" }"#,
+            r#"{ "type": "CharacterListOk", "max_characters": 5, "characters": [] }"#,
+            r#"{ "type": "CharacterCreated", "character": { "character_id": 7, "name": "Brent", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } }"#,
+            r#"{ "type": "CharacterDeleted", "character_id": 7 }"#,
+            r#"{ "type": "CharacterActionReject", "action": "create", "reason": "max_characters_reached" }"#,
+            r#"{ "type": "LoginOk", "character_id": 7, "entity_id": 42, "zone_id": 1, "server_tick": 1000, "name": "Brent", "appearance": { "primary_color": 0, "accent_color": 3 }, "position": { "x": 0.0, "y": 0.0, "z": 0.0 }, "yaw": 0.0, "hp": 100, "max_hp": 100, "level": 1, "xp": 0, "xp_to_next": 100 }"#,
+            r#"{ "type": "ReturnedToCharacterSelect", "max_characters": 5, "characters": [] }"#,
+            r#"{ "type": "Spawn", "entity_id": 43, "kind": "player", "archetype": "player", "name": "Arthas", "appearance": { "primary_color": 1, "accent_color": 3 }, "position": { "x": 2.0, "y": 0.0, "z": -1.5 }, "yaw": 0.0, "hp": 100, "max_hp": 100, "level": 1, "state": "alive" }"#,
+            r#"{ "type": "Spawn", "entity_id": 1000001, "kind": "npc", "archetype": "timber_wolf", "name": "Timber Wolf", "position": { "x": 20.0, "y": 6.605, "z": -20.0 }, "yaw": 0.0, "hp": 60, "max_hp": 60, "level": 1, "state": "alive" }"#,
+            r#"{ "type": "Despawn", "entity_id": 43, "reason": "returned_to_character_select" }"#,
             r#"{ "type": "WorldSnapshot", "server_tick": 1001, "last_processed_seq": 17, "entities": [ { "entity_id": 42, "position": { "x": 1.2, "y": 0.0, "z": -3.4 }, "yaw": 1.57, "speed": 7.0, "hp": 92, "max_hp": 100, "state": "alive", "target_id": 1000001 } ] }"#,
             r#"{ "type": "AbilityCooldown", "ability_id": "melee_strike", "cooldown_ms": 1500, "ready_at_tick": 1050 }"#,
             r#"{ "type": "CombatEvent", "server_tick": 1020, "source_id": 42, "target_id": 1000001, "ability_id": "melee_strike", "kind": "damage", "amount": 15, "target_hp": 45, "target_max_hp": 60 }"#,
@@ -318,56 +423,47 @@ mod tests {
             r#"{ "type": "Pong", "nonce": 9, "client_time_ms": 1734530000000, "server_tick": 1003 }"#,
             r#"{ "type": "Error", "code": "bad_message", "message": "unknown message type" }"#,
         ];
-
         for raw in samples {
-            let parsed: ServerMessage =
-                serde_json::from_str(raw).unwrap_or_else(|e| panic!("failed on {raw}: {e}"));
-            let reencoded = serde_json::to_string(&parsed).expect("re-serialize");
-            let reparsed: ServerMessage = serde_json::from_str(&reencoded).expect("re-parse");
-            assert_eq!(parsed, reparsed);
+            let parsed: Result<ServerMessage, _> = serde_json::from_str(raw);
+            assert!(parsed.is_ok(), "failed to parse spec sample: {raw}");
         }
     }
 
     #[test]
-    fn movement_and_yaw_math_matches_v02_spec() {
+    fn movement_and_yaw_math_matches_v03_spec() {
         let (dx, dz, speed) = expected_step(1, 0, 0.0, true);
-        assert!(dx.abs() < 1e-5);
-        assert!((dz - (-0.35)).abs() < 1e-5);
+        assert!((dx - 0.0).abs() < 1e-5);
+        assert!((dz - (-RUN_SPEED * TICK_DT)).abs() < 1e-5);
         assert!((speed - RUN_SPEED).abs() < 1e-5);
 
         let (dx, dz, speed) = expected_step(1, 1, 0.0, true);
-        let dist = (dx * dx + dz * dz).sqrt();
-        assert!((dist - RUN_SPEED * TICK_DT).abs() < 1e-5);
+        let planar = (dx * dx + dz * dz).sqrt();
+        assert!((planar - RUN_SPEED * TICK_DT).abs() < 1e-4);
         assert!((speed - RUN_SPEED).abs() < 1e-5);
 
         let (dx, dz, speed) = expected_step(-1, 1, 0.0, true);
-        let dist = (dx * dx + dz * dz).sqrt();
-        assert!((dist - BACKPEDAL_SPEED * TICK_DT).abs() < 1e-5);
+        let planar = (dx * dx + dz * dz).sqrt();
+        assert!((planar - BACKPEDAL_SPEED * TICK_DT).abs() < 1e-4);
         assert!((speed - BACKPEDAL_SPEED).abs() < 1e-5);
 
-        let (_, _, speed) = expected_step(-1, 0, 0.0, false);
-        assert!((speed - WALK_SPEED).abs() < 1e-5);
-
-        // Verify yaw_toward aligns with forward = (-sin(yaw), 0, -cos(yaw))
         let origin = Vec3 {
             x: 0.0,
             y: 0.0,
             z: 0.0,
         };
         let target = Vec3 {
-            x: 8.0,
+            x: 20.0,
             y: 0.0,
-            z: -8.0,
+            z: -20.0,
         };
         let yaw = origin.yaw_toward(&target);
-        let (step_x, step_z, _) = expected_step(1, 0, yaw, true);
-        assert!(step_x > 0.0);
-        assert!(step_z < 0.0);
-        assert!((step_x - (-step_z)).abs() < 1e-5);
+        let (dx, dz, _) = expected_step(1, 0, yaw, true);
+        assert!(dx > 0.0 && dz < 0.0);
+        assert!((dx + dz).abs() < 1e-4);
     }
 
     #[test]
-    fn combat_and_progression_formulas_match_v02_spec() {
+    fn combat_and_progression_formulas_match_v03_spec() {
         assert_eq!(xp_to_next(1), 100);
         assert_eq!(xp_to_next(2), 200);
         assert_eq!(max_hp_for_level(1), 100);

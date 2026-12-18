@@ -1,12 +1,13 @@
 [package]
 name = "aethervale-server"
-version = "0.2.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 description = "Authoritative Linux game server for Aethervale, an open-source open-world fantasy MMO"
 repository = "https://github.com/bbengt1/aethervale"
 
 [dependencies]
+argon2 = { version = "0.5", features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -14,3 +15,10 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Keep Argon2id fast even in debug/test builds without weakening production params.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

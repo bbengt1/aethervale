@@ -1,23 +1,27 @@
-//! Stateless Gateway / Edge layer (ADR-0001).
+//! Stateless Gateway / Edge layer (ADR-0001 & ADR-0005).
 //!
 //! Owns the TCP listener, `TCP_NODELAY`, per-connection framing & JSON codec,
-//! session state machine (`Connected -> Handshaked -> InWorld`), handshake and
-//! idle timeouts, `Ping`/`Pong`, character record hydration via `CharacterStore`,
-//! and per-session chat rate limiting.
+//! v0.3 4-state session machine (`Connected -> Handshaked -> Authenticated -> InWorld`),
+//! handshake and idle timeouts, `Ping`/`Pong`, Argon2id account auth with
+//! per-IP rate limiting, character CRUD & ownership checks, and per-session
+//! chat rate limiting.
 
+use crate::auth;
 use crate::config::ServerConfig;
-use crate::persistence::CharacterStore;
+use crate::persistence::{AccountCreateError, AccountStore, CharacterCreateError, CharacterStore};
 use crate::protocol::{
-    decode_client_payload, encode_frame, validate_chat, validate_client_version,
-    validate_frame_length, validate_move_input, ClientMessage, DespawnReason, ErrorCode,
-    FrameError, HelloRejectReason, MoveInputData, ServerMessage, CHAT_RATE_LIMIT_MAX,
-    CHAT_RATE_LIMIT_WINDOW_SECS, PROTOCOL_VERSION, TICK_RATE_HZ,
+    decode_client_payload, encode_frame, normalize_and_validate_email, validate_chat,
+    validate_client_version, validate_display_name, validate_frame_length, validate_move_input,
+    validate_password, AuthRejectReason, CharacterAction, CharacterActionRejectReason,
+    ClientMessage, DespawnReason, ErrorCode, FrameError, HelloRejectReason, MoveInputData,
+    ServerMessage, AUTH_RATE_LIMIT_WINDOW_SECS, CHAT_RATE_LIMIT_MAX, CHAT_RATE_LIMIT_WINDOW_SECS,
+    MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION, TICK_RATE_HZ,
 };
-use crate::session::{SessionRecord, SessionStore};
+use crate::session::{SessionStore, WorldSessionRecord};
 use crate::zone::ZoneHandle;
-use std::collections::VecDeque;
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -25,11 +29,19 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
-/// Per-connection session state machine.
+/// Per-connection v0.3 session state machine.
 enum ConnectionState {
     Connected,
     Handshaked,
-    InWorld(SessionRecord),
+    Authenticated {
+        account_id: i64,
+        email: String,
+    },
+    InWorld {
+        account_id: i64,
+        email: String,
+        world: WorldSessionRecord,
+    },
 }
 
 /// Rolling-window chat rate limiter (5 messages / 5 seconds).
@@ -60,6 +72,43 @@ impl ChatRateLimiter {
             return false;
         }
         self.timestamps.push_back(now);
+        true
+    }
+}
+
+/// Rolling-window per-IP rate limiter for `AuthRegister` and `AuthLogin`.
+struct AuthRateLimiter {
+    window: Duration,
+    max_attempts: usize,
+    entries: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+}
+
+impl AuthRateLimiter {
+    fn new(max_attempts: usize) -> Self {
+        Self {
+            window: Duration::from_secs(AUTH_RATE_LIMIT_WINDOW_SECS),
+            max_attempts,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn check_and_record(&self, ip: IpAddr, now: Instant) -> bool {
+        if self.max_attempts == 0 {
+            return true;
+        }
+        let mut map = self.entries.lock().expect("auth rate limiter poisoned");
+        let queue = map.entry(ip).or_default();
+        while let Some(&front) = queue.front() {
+            if now.duration_since(front) >= self.window {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+        if queue.len() >= self.max_attempts {
+            return false;
+        }
+        queue.push_back(now);
         true
     }
 }
@@ -108,13 +157,15 @@ async fn run_writer(mut writer: OwnedWriteHalf, mut rx: mpsc::Receiver<ServerMes
 pub async fn run_gateway<S: SessionStore + 'static>(
     listener: TcpListener,
     config: Arc<ServerConfig>,
+    accounts: Arc<dyn AccountStore>,
+    characters: Arc<dyn CharacterStore>,
     sessions: Arc<S>,
-    store: Arc<dyn CharacterStore>,
     zone: ZoneHandle,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let local_addr = listener.local_addr().ok();
     info!(?local_addr, "gateway listening for TCP connections");
+    let auth_limiter = Arc::new(AuthRateLimiter::new(config.auth_rate_limit));
 
     loop {
         tokio::select! {
@@ -131,12 +182,14 @@ pub async fn run_gateway<S: SessionStore + 'static>(
                 match accept_res {
                     Ok((stream, peer_addr)) => {
                         let cfg = Arc::clone(&config);
+                        let acc = Arc::clone(&accounts);
+                        let ch = Arc::clone(&characters);
                         let sess = Arc::clone(&sessions);
-                        let st = Arc::clone(&store);
                         let z = zone.clone();
+                        let rl = Arc::clone(&auth_limiter);
                         let sd = shutdown.clone();
                         tokio::spawn(async move {
-                            handle_connection(stream, peer_addr, cfg, sess, st, z, sd).await;
+                            handle_connection(stream, peer_addr, cfg, acc, ch, sess, z, rl, sd).await;
                         });
                     }
                     Err(e) => {
@@ -148,13 +201,16 @@ pub async fn run_gateway<S: SessionStore + 'static>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_connection<S: SessionStore>(
     stream: TcpStream,
     peer_addr: SocketAddr,
     config: Arc<ServerConfig>,
+    accounts: Arc<dyn AccountStore>,
+    characters: Arc<dyn CharacterStore>,
     sessions: Arc<S>,
-    store: Arc<dyn CharacterStore>,
     zone: ZoneHandle,
+    auth_limiter: Arc<AuthRateLimiter>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     if let Err(e) = stream.set_nodelay(true) {
@@ -178,7 +234,9 @@ async fn handle_connection<S: SessionStore>(
             ConnectionState::Connected => config
                 .handshake_timeout()
                 .saturating_sub(last_valid_frame.elapsed()),
-            ConnectionState::Handshaked | ConnectionState::InWorld(_) => config
+            ConnectionState::Handshaked
+            | ConnectionState::Authenticated { .. }
+            | ConnectionState::InWorld { .. } => config
                 .idle_timeout()
                 .saturating_sub(last_valid_frame.elapsed()),
         };
@@ -202,7 +260,9 @@ async fn handle_connection<S: SessionStore>(
                     ConnectionState::Connected => {
                         debug!(session_id, %peer_addr, "handshake timeout; closing");
                     }
-                    ConnectionState::Handshaked | ConnectionState::InWorld(_) => {
+                    ConnectionState::Handshaked
+                    | ConnectionState::Authenticated { .. }
+                    | ConnectionState::InWorld { .. } => {
                         debug!(session_id, %peer_addr, "idle timeout; closing");
                         despawn_reason = DespawnReason::Timeout;
                     }
@@ -248,7 +308,9 @@ async fn handle_connection<S: SessionStore>(
                         .await;
                     break;
                 }
-                ConnectionState::Handshaked | ConnectionState::InWorld(_) => {
+                ConnectionState::Handshaked
+                | ConnectionState::Authenticated { .. }
+                | ConnectionState::InWorld { .. } => {
                     last_valid_frame = Instant::now();
                     debug!(session_id, %peer_addr, %err, "invalid message payload");
                     let _ = outbound_tx
@@ -262,6 +324,24 @@ async fn handle_connection<S: SessionStore>(
             },
             Err(FrameError::InvalidLength(_)) => break,
         };
+
+        // Ping is valid in any post-handshake state.
+        if let ClientMessage::Ping {
+            nonce,
+            client_time_ms,
+        } = &msg
+        {
+            if !matches!(state, ConnectionState::Connected) {
+                let _ = outbound_tx
+                    .send(ServerMessage::Pong {
+                        nonce: *nonce,
+                        client_time_ms: *client_time_ms,
+                        server_tick: zone.current_tick(),
+                    })
+                    .await;
+                continue;
+            }
+        }
 
         match &state {
             ConnectionState::Connected => match msg {
@@ -307,76 +387,189 @@ async fn handle_connection<S: SessionStore>(
             },
 
             ConnectionState::Handshaked => match msg {
-                ClientMessage::Login { name } => {
-                    match sessions.create_session(session_id, name).await {
-                        Ok(record) => {
-                            let char_record = match store.load_or_create(record.name.clone()).await
-                            {
-                                Ok(existing) => existing,
-                                Err(err) => {
-                                    warn!(
-                                        session_id,
-                                        name = %record.name,
-                                        "failed to load character record: {err}"
-                                    );
-                                    sessions.remove_session(session_id).await;
-                                    let _ = outbound_tx
-                                        .send(ServerMessage::error(
-                                            ErrorCode::BadMessage,
-                                            "failed to load character persistence",
-                                        ))
-                                        .await;
-                                    break;
-                                }
-                            };
-                            let is_new = char_record.pos_x == 0.0
-                                && char_record.pos_z == 0.0
-                                && char_record.level == 1
-                                && char_record.xp == 0;
-
-                            if zone
-                                .join(
-                                    record.entity_id,
-                                    record.name.clone(),
-                                    char_record,
-                                    is_new,
-                                    outbound_tx.clone(),
-                                )
-                                .await
-                                .is_err()
-                            {
-                                sessions.remove_session(session_id).await;
-                                break;
-                            }
-                            info!(
-                                session_id,
-                                entity_id = record.entity_id,
-                                name = %record.name,
-                                zone_id = record.zone_id,
-                                is_new,
-                                "player logged in"
-                            );
-                            state = ConnectionState::InWorld(record);
-                        }
-                        Err(reason) => {
-                            let _ = outbound_tx
-                                .send(ServerMessage::LoginReject { reason })
-                                .await;
-                        }
+                ClientMessage::AuthRegister { email, password } => {
+                    if !auth_limiter.check_and_record(peer_addr.ip(), Instant::now()) {
+                        let _ = outbound_tx
+                            .send(ServerMessage::AuthReject {
+                                reason: AuthRejectReason::RateLimited,
+                            })
+                            .await;
+                        continue;
                     }
-                }
-                ClientMessage::Ping {
-                    nonce,
-                    client_time_ms,
-                } => {
+
+                    let Some((trimmed_email, email_lower)) = normalize_and_validate_email(&email)
+                    else {
+                        let _ = outbound_tx
+                            .send(ServerMessage::AuthReject {
+                                reason: AuthRejectReason::InvalidEmail,
+                            })
+                            .await;
+                        continue;
+                    };
+
+                    if !validate_password(&password) {
+                        let _ = outbound_tx
+                            .send(ServerMessage::AuthReject {
+                                reason: AuthRejectReason::WeakPassword,
+                            })
+                            .await;
+                        continue;
+                    }
+
+                    let password_hash =
+                        match auth::hash_password(password, config.argon2_profile).await {
+                            Ok(hash) => hash,
+                            Err(err) => {
+                                warn!(session_id, %err, "failed to hash password");
+                                let _ = outbound_tx
+                                    .send(ServerMessage::error(
+                                        ErrorCode::BadMessage,
+                                        "internal authentication error",
+                                    ))
+                                    .await;
+                                continue;
+                            }
+                        };
+
+                    let account = match accounts
+                        .register_account(trimmed_email, email_lower, password_hash)
+                        .await
+                    {
+                        Ok(acc) => acc,
+                        Err(AccountCreateError::EmailTaken) => {
+                            let _ = outbound_tx
+                                .send(ServerMessage::AuthReject {
+                                    reason: AuthRejectReason::EmailTaken,
+                                })
+                                .await;
+                            continue;
+                        }
+                        Err(AccountCreateError::Persistence(err)) => {
+                            warn!(session_id, %err, "failed to register account");
+                            let _ = outbound_tx
+                                .send(ServerMessage::error(
+                                    ErrorCode::BadMessage,
+                                    "failed to create account",
+                                ))
+                                .await;
+                            continue;
+                        }
+                    };
+
+                    if let Err(reason) = sessions.authenticate_account(session_id, account.id).await
+                    {
+                        let _ = outbound_tx.send(ServerMessage::AuthReject { reason }).await;
+                        continue;
+                    }
+
+                    info!(session_id, account_id = account.id, "account registered");
                     let _ = outbound_tx
-                        .send(ServerMessage::Pong {
-                            nonce,
-                            client_time_ms,
-                            server_tick: zone.current_tick(),
+                        .send(ServerMessage::AuthOk {
+                            account_id: account.id,
+                            email: account.email.clone(),
+                            characters: Vec::new(),
+                            max_characters: MAX_CHARACTERS_PER_ACCOUNT,
                         })
                         .await;
+                    state = ConnectionState::Authenticated {
+                        account_id: account.id,
+                        email: account.email,
+                    };
                 }
+
+                ClientMessage::AuthLogin { email, password } => {
+                    if !auth_limiter.check_and_record(peer_addr.ip(), Instant::now()) {
+                        let _ = outbound_tx
+                            .send(ServerMessage::AuthReject {
+                                reason: AuthRejectReason::RateLimited,
+                            })
+                            .await;
+                        continue;
+                    }
+
+                    let email_lower = email.trim().to_ascii_lowercase();
+                    let account = match accounts.find_account_by_email(email_lower).await {
+                        Ok(Some(acc)) => acc,
+                        Ok(None) => {
+                            let _ = outbound_tx
+                                .send(ServerMessage::AuthReject {
+                                    reason: AuthRejectReason::InvalidCredentials,
+                                })
+                                .await;
+                            continue;
+                        }
+                        Err(err) => {
+                            warn!(session_id, %err, "account lookup failed");
+                            let _ = outbound_tx
+                                .send(ServerMessage::error(
+                                    ErrorCode::BadMessage,
+                                    "internal authentication error",
+                                ))
+                                .await;
+                            continue;
+                        }
+                    };
+
+                    let valid = match auth::verify_password(password, account.password_hash.clone())
+                        .await
+                    {
+                        Ok(v) => v,
+                        Err(err) => {
+                            warn!(session_id, %err, "password verify task failed");
+                            false
+                        }
+                    };
+
+                    if !valid {
+                        let _ = outbound_tx
+                            .send(ServerMessage::AuthReject {
+                                reason: AuthRejectReason::InvalidCredentials,
+                            })
+                            .await;
+                        continue;
+                    }
+
+                    if let Err(reason) = sessions.authenticate_account(session_id, account.id).await
+                    {
+                        let _ = outbound_tx.send(ServerMessage::AuthReject { reason }).await;
+                        continue;
+                    }
+
+                    let roster = match characters.list_characters(account.id).await {
+                        Ok(list) => list,
+                        Err(err) => {
+                            warn!(session_id, account_id = account.id, %err, "failed to list characters");
+                            sessions.remove_session(session_id).await;
+                            let _ = outbound_tx
+                                .send(ServerMessage::error(
+                                    ErrorCode::BadMessage,
+                                    "failed to load character list",
+                                ))
+                                .await;
+                            continue;
+                        }
+                    };
+
+                    info!(
+                        session_id,
+                        account_id = account.id,
+                        character_count = roster.len(),
+                        "account authenticated"
+                    );
+                    let _ = outbound_tx
+                        .send(ServerMessage::AuthOk {
+                            account_id: account.id,
+                            email: account.email.clone(),
+                            characters: roster,
+                            max_characters: MAX_CHARACTERS_PER_ACCOUNT,
+                        })
+                        .await;
+                    state = ConnectionState::Authenticated {
+                        account_id: account.id,
+                        email: account.email,
+                    };
+                }
+
                 ClientMessage::Hello { .. } => {
                     let _ = outbound_tx
                         .send(ServerMessage::error(
@@ -385,113 +578,398 @@ async fn handle_connection<S: SessionStore>(
                         ))
                         .await;
                 }
-                ClientMessage::MoveInput { .. }
-                | ClientMessage::TargetSelect { .. }
-                | ClientMessage::AbilityUse { .. }
-                | ClientMessage::ChatSend { .. } => {
+
+                _ => {
                     let _ = outbound_tx
                         .send(ServerMessage::error(
                             ErrorCode::NotLoggedIn,
-                            "must Login before sending gameplay or chat messages",
+                            "must authenticate with AuthRegister or AuthLogin first",
                         ))
                         .await;
                 }
             },
 
-            ConnectionState::InWorld(record) => match msg {
-                ClientMessage::MoveInput {
-                    seq,
-                    forward,
-                    strafe,
-                    turn,
-                    yaw,
-                    run,
-                } => {
-                    let raw = MoveInputData {
+            ConnectionState::Authenticated { account_id, email } => {
+                let account_id = *account_id;
+                let email_owned = email.clone();
+                match msg {
+                    ClientMessage::CharacterList => {
+                        match characters.list_characters(account_id).await {
+                            Ok(roster) => {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterListOk {
+                                        characters: roster,
+                                        max_characters: MAX_CHARACTERS_PER_ACCOUNT,
+                                    })
+                                    .await;
+                            }
+                            Err(err) => {
+                                warn!(session_id, account_id, %err, "failed to list characters");
+                                let _ = outbound_tx
+                                    .send(ServerMessage::error(
+                                        ErrorCode::BadMessage,
+                                        "failed to load character list",
+                                    ))
+                                    .await;
+                            }
+                        }
+                    }
+
+                    ClientMessage::CharacterCreate { name, appearance } => {
+                        let trimmed = name.trim();
+                        if !validate_display_name(trimmed) {
+                            let _ = outbound_tx
+                                .send(ServerMessage::CharacterActionReject {
+                                    action: CharacterAction::Create,
+                                    reason: CharacterActionRejectReason::NameInvalid,
+                                })
+                                .await;
+                            continue;
+                        }
+                        if !appearance.is_valid() {
+                            let _ = outbound_tx
+                                .send(ServerMessage::CharacterActionReject {
+                                    action: CharacterAction::Create,
+                                    reason: CharacterActionRejectReason::InvalidAppearance,
+                                })
+                                .await;
+                            continue;
+                        }
+
+                        match characters
+                            .create_character(account_id, trimmed.to_string(), appearance)
+                            .await
+                        {
+                            Ok(summary) => {
+                                info!(
+                                    session_id,
+                                    account_id,
+                                    character_id = summary.character_id,
+                                    name = %summary.name,
+                                    "character created"
+                                );
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterCreated { character: summary })
+                                    .await;
+                            }
+                            Err(CharacterCreateError::MaxCharactersReached) => {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterActionReject {
+                                        action: CharacterAction::Create,
+                                        reason: CharacterActionRejectReason::MaxCharactersReached,
+                                    })
+                                    .await;
+                            }
+                            Err(CharacterCreateError::NameTaken) => {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterActionReject {
+                                        action: CharacterAction::Create,
+                                        reason: CharacterActionRejectReason::NameTaken,
+                                    })
+                                    .await;
+                            }
+                            Err(CharacterCreateError::Persistence(err)) => {
+                                warn!(session_id, account_id, %err, "failed to create character");
+                                let _ = outbound_tx
+                                    .send(ServerMessage::error(
+                                        ErrorCode::BadMessage,
+                                        "failed to create character",
+                                    ))
+                                    .await;
+                            }
+                        }
+                    }
+
+                    ClientMessage::CharacterDelete { character_id } => {
+                        match characters.delete_character(account_id, character_id).await {
+                            Ok(true) => {
+                                info!(session_id, account_id, character_id, "character deleted");
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterDeleted { character_id })
+                                    .await;
+                            }
+                            Ok(false) => {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterActionReject {
+                                        action: CharacterAction::Delete,
+                                        reason: CharacterActionRejectReason::NotFound,
+                                    })
+                                    .await;
+                            }
+                            Err(err) => {
+                                warn!(session_id, account_id, character_id, %err, "failed to delete character");
+                                let _ = outbound_tx
+                                    .send(ServerMessage::error(
+                                        ErrorCode::BadMessage,
+                                        "failed to delete character",
+                                    ))
+                                    .await;
+                            }
+                        }
+                    }
+
+                    ClientMessage::CharacterEnterWorld { character_id } => {
+                        let char_record = match characters
+                            .load_owned_character(account_id, character_id)
+                            .await
+                        {
+                            Ok(Some(rec)) => rec,
+                            Ok(None) => {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterActionReject {
+                                        action: CharacterAction::EnterWorld,
+                                        reason: CharacterActionRejectReason::NotFound,
+                                    })
+                                    .await;
+                                continue;
+                            }
+                            Err(err) => {
+                                warn!(session_id, account_id, character_id, %err, "failed to load character");
+                                let _ = outbound_tx
+                                    .send(ServerMessage::error(
+                                        ErrorCode::BadMessage,
+                                        "failed to load character",
+                                    ))
+                                    .await;
+                                continue;
+                            }
+                        };
+
+                        let world = match sessions
+                            .enter_world(
+                                session_id,
+                                account_id,
+                                char_record.id,
+                                char_record.name.clone(),
+                                char_record.appearance,
+                            )
+                            .await
+                        {
+                            Ok(w) => w,
+                            Err(reason) => {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterActionReject {
+                                        action: CharacterAction::EnterWorld,
+                                        reason,
+                                    })
+                                    .await;
+                                continue;
+                            }
+                        };
+
+                        let is_new = char_record.pos_x == 0.0
+                            && char_record.pos_z == 0.0
+                            && char_record.level == 1
+                            && char_record.xp == 0;
+
+                        if zone
+                            .join(
+                                world.entity_id,
+                                world.name.clone(),
+                                char_record,
+                                is_new,
+                                outbound_tx.clone(),
+                            )
+                            .await
+                            .is_err()
+                        {
+                            sessions.leave_world(session_id).await;
+                            break;
+                        }
+
+                        info!(
+                            session_id,
+                            account_id,
+                            character_id = world.character_id,
+                            entity_id = world.entity_id,
+                            name = %world.name,
+                            zone_id = world.zone_id,
+                            is_new,
+                            "character entered world"
+                        );
+                        state = ConnectionState::InWorld {
+                            account_id,
+                            email: email_owned,
+                            world,
+                        };
+                    }
+
+                    ClientMessage::AuthLogout => {
+                        sessions.logout_account(session_id).await;
+                        info!(session_id, account_id, "account logged out");
+                        let _ = outbound_tx.send(ServerMessage::AuthLoggedOut).await;
+                        state = ConnectionState::Handshaked;
+                    }
+
+                    ClientMessage::MoveInput { .. }
+                    | ClientMessage::TargetSelect { .. }
+                    | ClientMessage::AbilityUse { .. }
+                    | ClientMessage::ChatSend { .. }
+                    | ClientMessage::ReturnToCharacterSelect => {
+                        let _ = outbound_tx
+                            .send(ServerMessage::error(
+                                ErrorCode::NotLoggedIn,
+                                "must enter world with CharacterEnterWorld first",
+                            ))
+                            .await;
+                    }
+
+                    _ => {
+                        let _ = outbound_tx
+                            .send(ServerMessage::error(
+                                ErrorCode::BadMessage,
+                                "message not valid in Authenticated state",
+                            ))
+                            .await;
+                    }
+                }
+            }
+
+            ConnectionState::InWorld {
+                account_id,
+                email,
+                world,
+            } => {
+                let account_id = *account_id;
+                let email_owned = email.clone();
+                let entity_id = world.entity_id;
+                match msg {
+                    ClientMessage::MoveInput {
                         seq,
                         forward,
                         strafe,
                         turn,
                         yaw,
                         run,
-                    };
-                    match validate_move_input(raw) {
-                        Ok(valid) => {
-                            zone.send_move_input(record.entity_id, valid).await;
-                        }
-                        Err(reason) => {
-                            let _ = outbound_tx
-                                .send(ServerMessage::error(ErrorCode::BadMessage, reason))
-                                .await;
-                        }
-                    }
-                }
-                ClientMessage::TargetSelect { target_id } => {
-                    zone.send_target_select(record.entity_id, target_id).await;
-                }
-                ClientMessage::AbilityUse {
-                    ability_id,
-                    target_id,
-                } => {
-                    zone.send_ability_use(record.entity_id, ability_id, target_id)
-                        .await;
-                }
-                ClientMessage::ChatSend { channel, text } => match validate_chat(&channel, &text) {
-                    Ok(cleaned) => {
-                        if !chat_limiter.check_and_record(Instant::now()) {
-                            let _ = outbound_tx
-                                .send(ServerMessage::error(
-                                    ErrorCode::RateLimited,
-                                    "chat rate limit exceeded (max 5 messages per 5 seconds)",
-                                ))
-                                .await;
-                        } else {
-                            zone.send_chat(record.entity_id, cleaned).await;
+                    } => {
+                        let raw = MoveInputData {
+                            seq,
+                            forward,
+                            strafe,
+                            turn,
+                            yaw,
+                            run,
+                        };
+                        match validate_move_input(raw) {
+                            Ok(valid) => {
+                                zone.send_move_input(entity_id, valid).await;
+                            }
+                            Err(reason) => {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::error(ErrorCode::BadMessage, reason))
+                                    .await;
+                            }
                         }
                     }
-                    Err(err) => {
-                        let _ = outbound_tx
-                            .send(ServerMessage::error(err.error_code(), err.message()))
+                    ClientMessage::TargetSelect { target_id } => {
+                        zone.send_target_select(entity_id, target_id).await;
+                    }
+                    ClientMessage::AbilityUse {
+                        ability_id,
+                        target_id,
+                    } => {
+                        zone.send_ability_use(entity_id, ability_id, target_id)
                             .await;
                     }
-                },
-                ClientMessage::Ping {
-                    nonce,
-                    client_time_ms,
-                } => {
-                    let _ = outbound_tx
-                        .send(ServerMessage::Pong {
-                            nonce,
-                            client_time_ms,
-                            server_tick: zone.current_tick(),
-                        })
-                        .await;
+                    ClientMessage::ChatSend { channel, text } => {
+                        match validate_chat(&channel, &text) {
+                            Ok(cleaned) => {
+                                if !chat_limiter.check_and_record(Instant::now()) {
+                                    let _ = outbound_tx
+                                        .send(ServerMessage::error(
+                                            ErrorCode::RateLimited,
+                                            "chat rate limit exceeded (max 5 messages per 5 seconds)",
+                                        ))
+                                        .await;
+                                } else {
+                                    zone.send_chat(entity_id, cleaned).await;
+                                }
+                            }
+                            Err(err) => {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::error(err.error_code(), err.message()))
+                                    .await;
+                            }
+                        }
+                    }
+                    ClientMessage::ReturnToCharacterSelect => {
+                        if let Some(rec) = zone
+                            .leave_and_take_record(
+                                entity_id,
+                                DespawnReason::ReturnedToCharacterSelect,
+                            )
+                            .await
+                        {
+                            if let Err(err) = characters.save(rec).await {
+                                warn!(
+                                    session_id,
+                                    account_id,
+                                    entity_id,
+                                    %err,
+                                    "failed to save character on ReturnToCharacterSelect"
+                                );
+                            }
+                        }
+                        sessions.leave_world(session_id).await;
+                        let roster = match characters.list_characters(account_id).await {
+                            Ok(list) => list,
+                            Err(err) => {
+                                warn!(session_id, account_id, %err, "failed to reload character list");
+                                Vec::new()
+                            }
+                        };
+                        info!(
+                            session_id,
+                            account_id, entity_id, "returned to character select"
+                        );
+                        let _ = outbound_tx
+                            .send(ServerMessage::ReturnedToCharacterSelect {
+                                characters: roster,
+                                max_characters: MAX_CHARACTERS_PER_ACCOUNT,
+                            })
+                            .await;
+                        state = ConnectionState::Authenticated {
+                            account_id,
+                            email: email_owned,
+                        };
+                    }
+                    _ => {
+                        let _ = outbound_tx
+                            .send(ServerMessage::error(
+                                ErrorCode::BadMessage,
+                                "message not valid in InWorld state",
+                            ))
+                            .await;
+                    }
                 }
-                ClientMessage::Hello { .. } | ClientMessage::Login { .. } => {
-                    let _ = outbound_tx
-                        .send(ServerMessage::error(
-                            ErrorCode::BadMessage,
-                            "duplicate Hello or Login in InWorld state",
-                        ))
-                        .await;
-                }
-            },
+            }
         }
     }
 
     // Cleanup on disconnect.
-    if let ConnectionState::InWorld(record) = state {
-        zone.leave(record.entity_id, despawn_reason).await;
-        sessions.remove_session(session_id).await;
-        info!(
-            session_id,
-            entity_id = record.entity_id,
-            name = %record.name,
-            ?despawn_reason,
-            "player disconnected"
-        );
-    } else {
-        info!(session_id, %peer_addr, "connection closed");
+    match state {
+        ConnectionState::InWorld {
+            account_id, world, ..
+        } => {
+            zone.leave(world.entity_id, despawn_reason).await;
+            sessions.remove_session(session_id).await;
+            info!(
+                session_id,
+                account_id,
+                character_id = world.character_id,
+                entity_id = world.entity_id,
+                name = %world.name,
+                ?despawn_reason,
+                "player disconnected"
+            );
+        }
+        ConnectionState::Authenticated { account_id, .. } => {
+            sessions.remove_session(session_id).await;
+            info!(session_id, account_id, %peer_addr, "authenticated client disconnected");
+        }
+        ConnectionState::Connected | ConnectionState::Handshaked => {
+            info!(session_id, %peer_addr, "connection closed");
+        }
     }
 
     drop(outbound_tx);
@@ -511,5 +989,21 @@ mod tests {
         }
         assert!(!limiter.check_and_record(t0 + Duration::from_secs(4)));
         assert!(limiter.check_and_record(t0 + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn auth_rate_limiter_enforces_per_ip_window() {
+        let limiter = AuthRateLimiter::new(2);
+        let ip1: IpAddr = "127.0.0.1".parse().unwrap();
+        let ip2: IpAddr = "10.0.0.2".parse().unwrap();
+        let t0 = Instant::now();
+
+        assert!(limiter.check_and_record(ip1, t0));
+        assert!(limiter.check_and_record(ip1, t0 + Duration::from_secs(1)));
+        assert!(!limiter.check_and_record(ip1, t0 + Duration::from_secs(2)));
+        // Independent IP is unaffected.
+        assert!(limiter.check_and_record(ip2, t0 + Duration::from_secs(2)));
+        // Window expires after 60s.
+        assert!(limiter.check_and_record(ip1, t0 + Duration::from_secs(61)));
     }
 }

@@ -1,11 +1,20 @@
 //! Server configuration loaded from CLI flags and environment variables.
 
 use crate::protocol::{
-    DEFAULT_BIND_ADDR, DEFAULT_DB_PATH, DEFAULT_HANDSHAKE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS,
-    DEFAULT_MAX_PLAYERS, DEFAULT_RESPAWN_SCALE, MIN_RESPAWN_SCALE,
+    DEFAULT_AUTH_RATE_LIMIT, DEFAULT_BIND_ADDR, DEFAULT_DB_PATH, DEFAULT_HANDSHAKE_TIMEOUT_MS,
+    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_PLAYERS, DEFAULT_RESPAWN_SCALE, MIN_RESPAWN_SCALE,
 };
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use std::time::Duration;
+
+/// Argon2id cost profile (ADR-0005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Argon2Profile {
+    /// OWASP production Argon2id parameters (19 MiB, t=2, p=1).
+    Prod,
+    /// Low-cost Argon2id parameters for automated CI / E2E suites.
+    Fast,
+}
 
 /// CLI and environment configuration for `aethervale-server`.
 #[derive(Debug, Clone, Parser)]
@@ -50,6 +59,23 @@ pub struct ServerConfig {
         default_value_t = DEFAULT_RESPAWN_SCALE
     )]
     pub respawn_scale: f32,
+
+    /// Argon2id password hashing profile (`prod` default, `fast` for CI/E2E).
+    #[arg(
+        long,
+        value_enum,
+        env = "AETHERVALE_ARGON2_PROFILE",
+        default_value_t = Argon2Profile::Prod
+    )]
+    pub argon2_profile: Argon2Profile,
+
+    /// Max auth attempts (`AuthRegister` + `AuthLogin`) per IP per 60 seconds.
+    #[arg(
+        long,
+        env = "AETHERVALE_AUTH_RATE_LIMIT",
+        default_value_t = DEFAULT_AUTH_RATE_LIMIT
+    )]
+    pub auth_rate_limit: usize,
 }
 
 impl Default for ServerConfig {
@@ -61,6 +87,8 @@ impl Default for ServerConfig {
             handshake_timeout_ms: DEFAULT_HANDSHAKE_TIMEOUT_MS,
             db_path: DEFAULT_DB_PATH.to_string(),
             respawn_scale: DEFAULT_RESPAWN_SCALE,
+            argon2_profile: Argon2Profile::Prod,
+            auth_rate_limit: DEFAULT_AUTH_RATE_LIMIT,
         }
     }
 }

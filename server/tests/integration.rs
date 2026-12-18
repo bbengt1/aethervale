@@ -1,10 +1,11 @@
 //! End-to-end TCP integration tests for Milestone 2 (`protocol/messages.md` v0.2).
 
-use aethervale_server::config::ServerConfig;
+use aethervale_server::config::{Argon2Profile, ServerConfig};
 use aethervale_server::protocol::{
-    decode_server_payload, encode_frame, ClientMessage, DespawnReason, ErrorCode,
-    HelloRejectReason, LoginRejectReason, ServerMessage, PROTOCOL_VERSION, RUN_SPEED, TICK_DT,
-    TICK_RATE_HZ, ZONE_MAX_X,
+    decode_server_payload, encode_frame, AuthRejectReason, CharacterAction,
+    CharacterActionRejectReason, CharacterAppearance, ClientMessage, DespawnReason, ErrorCode,
+    HelloRejectReason, ServerMessage, PROTOCOL_VERSION, RUN_SPEED, TICK_DT, TICK_RATE_HZ,
+    ZONE_MAX_X,
 };
 use aethervale_server::start_server;
 use std::net::SocketAddr;
@@ -58,10 +59,10 @@ impl TestClient {
         panic!("did not receive matching ServerMessage within 40 frames");
     }
 
-    async fn hello_and_login(&mut self, name: &str) -> u64 {
+    async fn hello(&mut self) {
         self.send(&ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            client_version: "0.1.0-test".into(),
+            client_version: "0.4.0-test".into(),
         })
         .await;
         match self.recv().await.expect("HelloAck") {
@@ -74,11 +75,33 @@ impl TestClient {
             }
             other => panic!("expected HelloAck, got {other:?}"),
         }
+    }
 
-        self.send(&ClientMessage::Login {
-            name: name.to_string(),
+    async fn hello_and_login(&mut self, name: &str) -> u64 {
+        self.hello().await;
+        let email = format!("{}@aethervale.test", name.to_ascii_lowercase());
+        self.send(&ClientMessage::AuthRegister {
+            email,
+            password: "Password123!".into(),
         })
         .await;
+        match self.recv().await.expect("AuthOk") {
+            ServerMessage::AuthOk { .. } => {}
+            other => panic!("expected AuthOk, got {other:?}"),
+        }
+
+        self.send(&ClientMessage::CharacterCreate {
+            name: name.to_string(),
+            appearance: CharacterAppearance::default(),
+        })
+        .await;
+        let character_id = match self.recv().await.expect("CharacterCreated") {
+            ServerMessage::CharacterCreated { character } => character.character_id,
+            other => panic!("expected CharacterCreated, got {other:?}"),
+        };
+
+        self.send(&ClientMessage::CharacterEnterWorld { character_id })
+            .await;
         match self.recv().await.expect("LoginOk") {
             ServerMessage::LoginOk { entity_id, .. } => entity_id,
             other => panic!("expected LoginOk, got {other:?}"),
@@ -94,6 +117,8 @@ fn test_config() -> ServerConfig {
         handshake_timeout_ms: 2_000,
         db_path: ":memory:".to_string(),
         respawn_scale: 0.05,
+        argon2_profile: Argon2Profile::Fast,
+        auth_rate_limit: 100,
     }
 }
 
@@ -271,28 +296,43 @@ async fn login_rejects_keep_connection_open_for_retry() {
     let server = start_server(cfg).await.expect("start_server");
 
     let mut c1 = TestClient::connect(server.local_addr).await;
-    c1.send(&ClientMessage::Hello {
-        protocol_version: PROTOCOL_VERSION,
-        client_version: "0.1.0".into(),
+    c1.hello().await;
+    c1.send(&ClientMessage::AuthRegister {
+        email: "alice@aethervale.test".into(),
+        password: "Password123!".into(),
     })
     .await;
     assert!(matches!(
         c1.recv().await,
-        Some(ServerMessage::HelloAck { .. })
+        Some(ServerMessage::AuthOk { .. })
     ));
 
-    // Invalid name -> LoginReject(NameInvalid), socket stays open.
-    c1.send(&ClientMessage::Login { name: "x".into() }).await;
+    // Invalid character name -> CharacterActionReject(Create, NameInvalid), socket stays open.
+    c1.send(&ClientMessage::CharacterCreate {
+        name: "x".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
     assert_eq!(
         c1.recv().await,
-        Some(ServerMessage::LoginReject {
-            reason: LoginRejectReason::NameInvalid
+        Some(ServerMessage::CharacterActionReject {
+            action: CharacterAction::Create,
+            reason: CharacterActionRejectReason::NameInvalid,
         })
     );
 
     // Retry with valid name succeeds on same socket.
-    c1.send(&ClientMessage::Login {
+    c1.send(&ClientMessage::CharacterCreate {
         name: "Alice".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    let alice_id = match c1.recv().await {
+        Some(ServerMessage::CharacterCreated { character }) => character.character_id,
+        other => panic!("expected CharacterCreated, got {other:?}"),
+    };
+    c1.send(&ClientMessage::CharacterEnterWorld {
+        character_id: alice_id,
     })
     .await;
     assert!(matches!(
@@ -300,34 +340,50 @@ async fn login_rejects_keep_connection_open_for_retry() {
         Some(ServerMessage::LoginOk { .. })
     ));
 
-    // Second client hits NameTaken (case-insensitive) and then ZoneFull.
+    // Second account hits NameTaken (case-insensitive) on create and ZoneFull on enter_world.
     let mut c2 = TestClient::connect(server.local_addr).await;
-    c2.send(&ClientMessage::Hello {
-        protocol_version: PROTOCOL_VERSION,
-        client_version: "0.1.0".into(),
+    c2.hello().await;
+    c2.send(&ClientMessage::AuthRegister {
+        email: "bob@aethervale.test".into(),
+        password: "Password123!".into(),
     })
     .await;
     assert!(matches!(
         c2.recv().await,
-        Some(ServerMessage::HelloAck { .. })
+        Some(ServerMessage::AuthOk { .. })
     ));
 
-    c2.send(&ClientMessage::Login {
+    c2.send(&ClientMessage::CharacterCreate {
         name: "alice".into(),
+        appearance: CharacterAppearance::default(),
     })
     .await;
     assert_eq!(
         c2.recv().await,
-        Some(ServerMessage::LoginReject {
-            reason: LoginRejectReason::NameTaken
+        Some(ServerMessage::CharacterActionReject {
+            action: CharacterAction::Create,
+            reason: CharacterActionRejectReason::NameTaken,
         })
     );
 
-    c2.send(&ClientMessage::Login { name: "Bob".into() }).await;
+    c2.send(&ClientMessage::CharacterCreate {
+        name: "Bob".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    let bob_id = match c2.recv().await {
+        Some(ServerMessage::CharacterCreated { character }) => character.character_id,
+        other => panic!("expected CharacterCreated, got {other:?}"),
+    };
+    c2.send(&ClientMessage::CharacterEnterWorld {
+        character_id: bob_id,
+    })
+    .await;
     assert_eq!(
         c2.recv().await,
-        Some(ServerMessage::LoginReject {
-            reason: LoginRejectReason::ZoneFull
+        Some(ServerMessage::CharacterActionReject {
+            action: CharacterAction::EnterWorld,
+            reason: CharacterActionRejectReason::ZoneFull,
         })
     );
 
@@ -487,8 +543,9 @@ async fn negative_protocol_cases_disconnect_cleanly() {
     // 5. Non-Hello message in Connected state sends Error(NotLoggedIn) and closes.
     {
         let mut c = TestClient::connect(server.local_addr).await;
-        c.send(&ClientMessage::Login {
-            name: "Early".into(),
+        c.send(&ClientMessage::AuthLogin {
+            email: "early@aethervale.test".into(),
+            password: "Password123!".into(),
         })
         .await;
         assert!(matches!(
@@ -727,14 +784,21 @@ async fn character_position_persists_across_server_restart() {
         let server = start_server(cfg).await.expect("start_server #2");
 
         let mut c1 = TestClient::connect(server.local_addr).await;
-        c1.send(&ClientMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            client_version: "0.2.0-test".into(),
+        c1.hello().await;
+        c1.send(&ClientMessage::AuthLogin {
+            email: "persistenthero@aethervale.test".into(),
+            password: "Password123!".into(),
         })
         .await;
-        let _ = c1.recv().await.expect("HelloAck");
-        c1.send(&ClientMessage::Login {
-            name: "PersistentHero".to_string(),
+        let char_id = match c1.recv().await.expect("AuthOk") {
+            ServerMessage::AuthOk { characters, .. } => {
+                assert_eq!(characters.len(), 1);
+                characters[0].character_id
+            }
+            other => panic!("expected AuthOk, got {other:?}"),
+        };
+        c1.send(&ClientMessage::CharacterEnterWorld {
+            character_id: char_id,
         })
         .await;
         match c1.recv().await.expect("LoginOk") {
@@ -775,36 +839,59 @@ async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
     let db_str = tmp_db.to_string_lossy().to_string();
     let _ = std::fs::remove_file(&tmp_db);
 
-    // Seed a legacy M2 character saved on a hill with pos_y = 0.0.
+    // Seed an account + character saved on a hill with legacy pos_y = 0.0.
+    let hill_char_id: i64;
     {
+        use aethervale_server::auth;
+        use aethervale_server::persistence::AccountStore;
         let store = SqliteCharacterStore::open(&db_str).expect("open db");
-        let mut legacy = CharacterRecord::new_starter("HillHero".to_string());
+        let hash = auth::hash_password("Password123!".into(), Argon2Profile::Fast)
+            .await
+            .expect("hash");
+        let acc = store
+            .register_account(
+                "hill@aethervale.test".into(),
+                "hill@aethervale.test".into(),
+                hash,
+            )
+            .await
+            .expect("register");
+        let summary = store
+            .create_character(acc.id, "HillHero".into(), CharacterAppearance::default())
+            .await
+            .expect("create");
+        hill_char_id = summary.character_id;
+        let mut legacy = CharacterRecord::new_starter(
+            hill_char_id,
+            acc.id,
+            "HillHero".to_string(),
+            CharacterAppearance::default(),
+        );
         legacy.pos_x = 20.0;
         legacy.pos_y = 0.0;
         legacy.pos_z = -20.0;
         store.save(legacy).await.expect("seed legacy save");
     }
 
-    let cfg = ServerConfig {
-        bind: "127.0.0.1:0".into(),
-        max_players: 16,
-        handshake_timeout_ms: 5_000,
-        idle_timeout_ms: 5_000,
-        db_path: db_str.clone(),
-        respawn_scale: 0.05,
-    };
+    let mut cfg = test_config();
+    cfg.max_players = 16;
+    cfg.db_path = db_str.clone();
     let server = start_server(cfg).await.expect("start server");
 
-    // 1. Legacy M2 character logs in and gets lifted to authoritative hill height.
+    // 1. Saved character with pos_y=0.0 logs in and gets lifted to authoritative hill height.
     let mut c1 = TestClient::connect(server.local_addr).await;
-    c1.send(&ClientMessage::Hello {
-        protocol_version: PROTOCOL_VERSION,
-        client_version: "0.2.0-test".into(),
+    c1.hello().await;
+    c1.send(&ClientMessage::AuthLogin {
+        email: "hill@aethervale.test".into(),
+        password: "Password123!".into(),
     })
     .await;
-    let _ = c1.recv().await.expect("HelloAck");
-    c1.send(&ClientMessage::Login {
-        name: "HillHero".to_string(),
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+    c1.send(&ClientMessage::CharacterEnterWorld {
+        character_id: hill_char_id,
     })
     .await;
     let expected_hill_y = terrain.height_at(20.0, -20.0);
@@ -892,4 +979,384 @@ async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
     let _ = std::fs::remove_file(&tmp_db);
     let _ = std::fs::remove_file(format!("{db_str}-wal"));
     let _ = std::fs::remove_file(format!("{db_str}-shm"));
+}
+
+#[tokio::test]
+async fn auth_register_login_duplicate_session_and_rate_limit() {
+    let mut cfg = test_config();
+    cfg.auth_rate_limit = 5;
+    let server = start_server(cfg).await.expect("start_server");
+
+    let mut c1 = TestClient::connect(server.local_addr).await;
+    c1.hello().await;
+
+    // 1. Invalid email & weak password.
+    c1.send(&ClientMessage::AuthRegister {
+        email: "not-an-email".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert_eq!(
+        c1.recv().await,
+        Some(ServerMessage::AuthReject {
+            reason: AuthRejectReason::InvalidEmail
+        })
+    );
+
+    c1.send(&ClientMessage::AuthRegister {
+        email: "hero@aethervale.test".into(),
+        password: "short".into(),
+    })
+    .await;
+    assert_eq!(
+        c1.recv().await,
+        Some(ServerMessage::AuthReject {
+            reason: AuthRejectReason::WeakPassword
+        })
+    );
+
+    // 2. Successful registration.
+    c1.send(&ClientMessage::AuthRegister {
+        email: "Hero@Aethervale.Test".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk {
+            max_characters: 5,
+            ..
+        })
+    ));
+
+    // 3. Second socket: duplicate session rejected, bad password returns InvalidCredentials.
+    let mut c2 = TestClient::connect(server.local_addr).await;
+    c2.hello().await;
+    c2.send(&ClientMessage::AuthLogin {
+        email: "hero@aethervale.test".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert_eq!(
+        c2.recv().await,
+        Some(ServerMessage::AuthReject {
+            reason: AuthRejectReason::AccountAlreadyLoggedIn
+        })
+    );
+
+    c2.send(&ClientMessage::AuthLogin {
+        email: "hero@aethervale.test".into(),
+        password: "WrongPassword!".into(),
+    })
+    .await;
+    assert_eq!(
+        c2.recv().await,
+        Some(ServerMessage::AuthReject {
+            reason: AuthRejectReason::InvalidCredentials
+        })
+    );
+
+    // 4. 6th auth attempt from 127.0.0.1 hits RateLimited (limit = 5).
+    c2.send(&ClientMessage::AuthLogin {
+        email: "nobody@aethervale.test".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert_eq!(
+        c2.recv().await,
+        Some(ServerMessage::AuthReject {
+            reason: AuthRejectReason::RateLimited
+        })
+    );
+
+    // 5. AuthLogout returns c1 to Handshaked cleanly.
+    c1.send(&ClientMessage::AuthLogout).await;
+    assert_eq!(c1.recv().await, Some(ServerMessage::AuthLoggedOut));
+
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
+}
+
+#[tokio::test]
+async fn five_character_cap_delete_frees_slot_and_cross_account_idor() {
+    let server = start_server(test_config()).await.expect("start_server");
+
+    let mut c1 = TestClient::connect(server.local_addr).await;
+    c1.hello().await;
+    c1.send(&ClientMessage::AuthRegister {
+        email: "owner@aethervale.test".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+
+    let mut created_ids = Vec::new();
+    for i in 1..=5 {
+        c1.send(&ClientMessage::CharacterCreate {
+            name: format!("HeroSlot{i}"),
+            appearance: CharacterAppearance {
+                primary_color: (i as u8) % 6,
+                accent_color: ((i + 1) as u8) % 6,
+            },
+        })
+        .await;
+        match c1.recv().await {
+            Some(ServerMessage::CharacterCreated { character }) => {
+                created_ids.push(character.character_id);
+            }
+            other => panic!("expected CharacterCreated, got {other:?}"),
+        }
+    }
+
+    // 6th character rejected with MaxCharactersReached.
+    c1.send(&ClientMessage::CharacterCreate {
+        name: "HeroSlot6".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    assert_eq!(
+        c1.recv().await,
+        Some(ServerMessage::CharacterActionReject {
+            action: CharacterAction::Create,
+            reason: CharacterActionRejectReason::MaxCharactersReached,
+        })
+    );
+
+    // Account B cannot delete or enter Account A's character (non-leaking NotFound).
+    let mut c2 = TestClient::connect(server.local_addr).await;
+    c2.hello().await;
+    c2.send(&ClientMessage::AuthRegister {
+        email: "other@aethervale.test".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(
+        c2.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+
+    c2.send(&ClientMessage::CharacterDelete {
+        character_id: created_ids[0],
+    })
+    .await;
+    assert_eq!(
+        c2.recv().await,
+        Some(ServerMessage::CharacterActionReject {
+            action: CharacterAction::Delete,
+            reason: CharacterActionRejectReason::NotFound,
+        })
+    );
+
+    c2.send(&ClientMessage::CharacterEnterWorld {
+        character_id: created_ids[0],
+    })
+    .await;
+    assert_eq!(
+        c2.recv().await,
+        Some(ServerMessage::CharacterActionReject {
+            action: CharacterAction::EnterWorld,
+            reason: CharacterActionRejectReason::NotFound,
+        })
+    );
+
+    // Account A deletes slot 1 and can now create slot 6.
+    c1.send(&ClientMessage::CharacterDelete {
+        character_id: created_ids[0],
+    })
+    .await;
+    assert_eq!(
+        c1.recv().await,
+        Some(ServerMessage::CharacterDeleted {
+            character_id: created_ids[0],
+        })
+    );
+
+    c1.send(&ClientMessage::CharacterCreate {
+        name: "HeroSlot6".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::CharacterCreated { .. })
+    ));
+
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
+}
+
+#[tokio::test]
+async fn return_to_character_select_persists_and_switches_characters() {
+    let server = start_server(test_config()).await.expect("start_server");
+
+    // Observer in world.
+    let mut observer = TestClient::connect(server.local_addr).await;
+    let _obs_id = observer.hello_and_login("Observer").await;
+
+    // Switcher registers and creates 2 characters with distinct appearances.
+    let mut switcher = TestClient::connect(server.local_addr).await;
+    switcher.hello().await;
+    switcher
+        .send(&ClientMessage::AuthRegister {
+            email: "switcher@aethervale.test".into(),
+            password: "Password123!".into(),
+        })
+        .await;
+    assert!(matches!(
+        switcher.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+
+    switcher
+        .send(&ClientMessage::CharacterCreate {
+            name: "FirstHero".into(),
+            appearance: CharacterAppearance {
+                primary_color: 1,
+                accent_color: 3,
+            },
+        })
+        .await;
+    let char1_id = match switcher.recv().await {
+        Some(ServerMessage::CharacterCreated { character }) => character.character_id,
+        other => panic!("expected CharacterCreated, got {other:?}"),
+    };
+
+    let char2_appearance = CharacterAppearance {
+        primary_color: 4,
+        accent_color: 2,
+    };
+    switcher
+        .send(&ClientMessage::CharacterCreate {
+            name: "SecondHero".into(),
+            appearance: char2_appearance,
+        })
+        .await;
+    let char2_id = match switcher.recv().await {
+        Some(ServerMessage::CharacterCreated { character }) => character.character_id,
+        other => panic!("expected CharacterCreated, got {other:?}"),
+    };
+
+    // Enter world as FirstHero and move forward 5 ticks.
+    switcher
+        .send(&ClientMessage::CharacterEnterWorld {
+            character_id: char1_id,
+        })
+        .await;
+    let first_entity_id = match switcher.recv().await {
+        Some(ServerMessage::LoginOk {
+            entity_id,
+            character_id,
+            ..
+        }) => {
+            assert_eq!(character_id, char1_id);
+            entity_id
+        }
+        other => panic!("expected LoginOk, got {other:?}"),
+    };
+
+    for seq in 1..=5 {
+        switcher
+            .send(&ClientMessage::MoveInput {
+                seq,
+                forward: 1,
+                strafe: 0,
+                turn: 0,
+                yaw: 0.0,
+                run: true,
+            })
+            .await;
+        let _ = switcher
+            .recv_matching(|m| {
+                matches!(
+                    m,
+                    ServerMessage::WorldSnapshot {
+                        last_processed_seq,
+                        ..
+                    } if *last_processed_seq == seq
+                )
+            })
+            .await;
+    }
+
+    // Return to Character Select -> observer gets Despawn(ReturnedToCharacterSelect).
+    switcher.send(&ClientMessage::ReturnToCharacterSelect).await;
+    let ret = switcher
+        .recv_matching(|m| matches!(m, ServerMessage::ReturnedToCharacterSelect { .. }))
+        .await;
+    assert!(matches!(
+        ret,
+        ServerMessage::ReturnedToCharacterSelect {
+            ref characters,
+            max_characters: 5
+        } if characters.len() == 2
+    ));
+
+    let despawn = observer
+        .recv_matching(|m| {
+            matches!(
+                m,
+                ServerMessage::Despawn {
+                    entity_id,
+                    reason: DespawnReason::ReturnedToCharacterSelect
+                } if *entity_id == first_entity_id
+            )
+        })
+        .await;
+    assert!(matches!(despawn, ServerMessage::Despawn { .. }));
+
+    // Enter world as SecondHero -> observer sees Spawn with custom appearance.
+    switcher
+        .send(&ClientMessage::CharacterEnterWorld {
+            character_id: char2_id,
+        })
+        .await;
+    let second_entity_id = match switcher.recv().await {
+        Some(ServerMessage::LoginOk {
+            entity_id,
+            appearance,
+            ..
+        }) => {
+            assert_eq!(appearance, char2_appearance);
+            entity_id
+        }
+        other => panic!("expected LoginOk for SecondHero, got {other:?}"),
+    };
+
+    let spawn = observer
+        .recv_matching(|m| matches!(m, ServerMessage::Spawn { entity_id, .. } if *entity_id == second_entity_id))
+        .await;
+    assert!(matches!(
+        spawn,
+        ServerMessage::Spawn {
+            appearance: Some(app),
+            ..
+        } if app == char2_appearance
+    ));
+
+    // Switch back to FirstHero -> verify moved position was persisted on ReturnToCharacterSelect!
+    switcher.send(&ClientMessage::ReturnToCharacterSelect).await;
+    let _ = switcher
+        .recv_matching(|m| matches!(m, ServerMessage::ReturnedToCharacterSelect { .. }))
+        .await;
+    switcher
+        .send(&ClientMessage::CharacterEnterWorld {
+            character_id: char1_id,
+        })
+        .await;
+    match switcher.recv().await {
+        Some(ServerMessage::LoginOk { position, .. }) => {
+            assert!(
+                position.z < -1.0,
+                "expected persisted z < -1.0 after ReturnToCharacterSelect, got {}",
+                position.z
+            );
+        }
+        other => panic!("expected LoginOk for FirstHero re-entry, got {other:?}"),
+    }
+
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
 }
