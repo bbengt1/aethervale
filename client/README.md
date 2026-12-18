@@ -1,6 +1,6 @@
 # Aethervale Client (Godot 4)
 
-The Aethervale game client, built with **Godot 4.3+** and **GDScript**. The first target is
+The Aethervale game client, built with **Godot 4.8+** and **GDScript**. The first target is
 **M-series macOS**; Godot also exports to Windows and Linux.
 
 ## Status
@@ -21,7 +21,7 @@ cannot run Forward+, switch to the **Compatibility** (OpenGL) renderer in
 
 ## Opening & running on macOS
 
-1. Install Godot 4.3 or newer: https://godotengine.org/download (or `brew install --cask godot`).
+1. Install Godot 4.8 or newer: https://godotengine.org/download (or `brew install --cask godot`).
 2. In the Project Manager choose **Import** and select this folder's `project.godot`.
 3. Press **Play (F5)**, enter your server host/port (default `127.0.0.1:7777`) and a display name, and click **Enter Aethervale**.
 

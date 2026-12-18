@@ -110,3 +110,22 @@ jobs:
             cat /tmp/aethervale-server.log
             exit 1
           fi
+
+  client:
+    name: Godot client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Godot 4.8 (headless Linux)
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip" -o /tmp/godot.zip
+          unzip -oq /tmp/godot.zip -d /tmp/godot
+          install -m 0755 /tmp/godot/Godot_v4.8-stable_linux.x86_64 /usr/local/bin/godot4
+
+      - name: Headless import
+        run: godot4 --headless --path client --import
+
+      - name: Run GDScript unit tests
+        run: godot4 --headless --path client --script res://tests/test_protocol.gd
