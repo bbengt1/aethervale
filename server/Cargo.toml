@@ -1,0 +1,9 @@
+[package]
+name = "aethervale-server"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Authoritative Linux game server for Aethervale, an open-source open-world fantasy MMO"
+repository = "https://github.com/bbengt1/aethervale"
+
+[dependencies]
