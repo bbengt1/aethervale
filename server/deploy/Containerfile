@@ -1,0 +1,27 @@
+# Multi-stage Containerfile targeting Rocky Linux 9 (Podman / Docker).
+FROM rust:1.85-slim AS builder
+
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+
+RUN cargo build --release --locked
+
+FROM rockylinux:9-minimal
+
+RUN microdnf install -y shadow-utils && \
+    useradd --system --no-create-home --shell /sbin/nologin aethervale && \
+    microdnf clean all
+
+COPY --from=builder /build/target/release/aethervale-server /usr/local/bin/aethervale-server
+
+USER aethervale
+
+ENV AETHERVALE_BIND=0.0.0.0:7777 \
+    AETHERVALE_MAX_PLAYERS=100 \
+    AETHERVALE_IDLE_TIMEOUT_MS=5000 \
+    RUST_LOG=info
+
+EXPOSE 7777/tcp
+
+ENTRYPOINT ["/usr/local/bin/aethervale-server"]

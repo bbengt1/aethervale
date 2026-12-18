@@ -1,0 +1,53 @@
+# Aethervale Server (`aethervale-server`)
+
+Authoritative Linux game server for Aethervale written in Rust, implementing the locked
+[v0.1 protocol](../protocol/messages.md) and [ADR-0001](../docs/ADR-0001-horizontal-scaling.md)
+module boundaries (`protocol`, `gateway`, `session`, `zone`).
+
+## Local Development
+
+```bash
+cd server
+cargo run -- --bind 0.0.0.0:7777
+```
+
+Configuration flags / environment variables:
+
+| Flag | Env Var | Default | Description |
+| --- | --- | --- | --- |
+| `--bind` | `AETHERVALE_BIND` | `0.0.0.0:7777` | TCP listen address |
+| `--max-players` | `AETHERVALE_MAX_PLAYERS` | `100` | Starter zone player cap |
+| `--idle-timeout-ms` | `AETHERVALE_IDLE_TIMEOUT_MS` | `5000` | Idle disconnect timeout (ms) |
+| `--handshake-timeout-ms` | `AETHERVALE_HANDSHAKE_TIMEOUT_MS` | `5000` | `Hello` handshake timeout (ms) |
+| — | `RUST_LOG` | `info` | Structured log filter (`tracing`) |
+
+Run quality checks locally:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Rocky Linux 9 Deployment
+
+### Option A: Podman / Docker (`deploy/Containerfile`)
+
+```bash
+cd server
+podman build -f deploy/Containerfile -t aethervale-server:0.1.0 .
+podman run --rm -p 7777:7777 aethervale-server:0.1.0
+```
+
+### Option B: Native binary + `systemd` (`deploy/aethervale-server.service`)
+
+```bash
+cd server
+cargo build --release
+sudo useradd --system --no-create-home --shell /sbin/nologin aethervale
+sudo install -m 0755 target/release/aethervale-server /usr/local/bin/aethervale-server
+sudo install -m 0644 deploy/aethervale-server.service /etc/systemd/system/aethervale-server.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now aethervale-server
+sudo firewall-cmd --permanent --add-port=7777/tcp && sudo firewall-cmd --reload
+```
