@@ -24,7 +24,7 @@ Both server and client MUST share these exact conventions:
 - **Movement speeds (authoritative server constants):**
   - `RUN_SPEED = 7.0` m/s (`run = true`, moving forward or strafing)
   - `WALK_SPEED = 2.5` m/s (`run = false`)
-  - `BACKPEDAL_SPEED = 4.5` m/s (`forward = -1` when `run = true`; capped at `WALK_SPEED` when `run = false`)
+  - `BACKPEDAL_SPEED = 4.5` m/s (any input with `forward = -1` — including diagonal backpedal `forward = -1 && strafe != 0` — when `run = true`; capped at `WALK_SPEED` when `run = false`)
   - `TURN_RATE = π` rad/s (`3.14159265` rad/s, 180°/s for keyboard turning)
   - Diagonal movement (`forward != 0 && strafe != 0`) MUST be normalized by `1 / √2` so total
     planar speed never exceeds the allowed speed.
@@ -182,8 +182,10 @@ and computes displacement using fixed `TICK_DT = 0.05 s`.
 - **Validation:**
   - Any `forward`/`strafe`/`turn` outside `{-1, 0, 1}` or non-finite `yaw` MUST be rejected with
     `Error { "code": "bad_message" }` and not applied.
-  - **Anti-speed-hack rule:** The server applies **at most one `TICK_DT` (50 ms) movement step per
-    server tick** per entity, using the latest valid `MoveInput` received before the tick executes.
+  - **Tick consumption & anti-speed-hack rule:** Each valid `MoveInput` is **consumed on the tick**
+    it is processed. The server applies **at most one `TICK_DT` (50 ms) movement step per server
+    tick** per entity, using the latest valid `MoveInput` received since the previous tick. If no
+    new `MoveInput` arrived for a tick, the entity does not move on that tick (`speed = 0.0`).
     Flooding `MoveInput` frames cannot accelerate a player.
 
 ### `WorldSnapshot` — S -> C
