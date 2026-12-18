@@ -65,7 +65,8 @@ Both server and client MUST share these exact conventions:
 - **Starter Zone NPC Roster (deterministic on zone boot):**
   - Entity IDs for zone-spawned NPCs start at `1_000_000` (keeping player IDs cleanly separated).
   - `Training Dummy` (`archetype: "training_dummy"`, L1, `max_hp: 200`, stationary at `(8.0, 0.0, -8.0)`,
-    passive / never aggros, regenerates to full HP 5 s after last hit, `0 XP`).
+    passive / never aggros, unkillable — clamps at `1 HP` on lethal hits, never enters `dead`,
+    regenerates to full HP 5 s after last hit, `0 XP`).
   - 3× `Timber Wolf` (`archetype: "timber_wolf"`, L1, `max_hp: 60`, melee damage `8` every `2000 ms`
     at `3.0 m`, speed `5.0 m/s`, aggro radius `10.0 m`, leash `25.0 m`, respawn `15 s`, `35 XP`) at
     `(20.0, 0.0, -20.0)`, `(-22.0, 0.0, -18.0)`, and `(15.0, 0.0, 24.0)`.
