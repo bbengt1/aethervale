@@ -1,13 +1,14 @@
-//! Live Milestone 1, Milestone 2, and Milestone 3 integration and negative test scenarios against `aethervale-server`.
+//! Live Milestone 1–4 integration and negative test scenarios against `aethervale-server`.
 
 use crate::client::{HeadlessClient, NpcSpawn};
 use crate::protocol::{
     arcane_bolt_damage, expected_step, max_hp_for_level, melee_strike_damage, xp_to_next,
-    ClientMessage, EntitySnapshot, ServerMessage, Vec3, ARCANE_BOLT_COOLDOWN_MS, CHAT_MAX_CHARS,
-    CHAT_RATE_LIMIT_COUNT, MAX_FRAME_LEN, MELEE_STRIKE_COOLDOWN_MS, MEND_COOLDOWN_MS,
-    NPC_ENTITY_ID_START, PLAYER_START_HP, PLAYER_START_LEVEL, PLAYER_START_XP, PROTOCOL_VERSION,
-    RUN_SPEED, SPAWN_MAX_RADIUS, STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP, ZONE_MAX_X,
-    ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    CharacterAppearance, ClientMessage, EntitySnapshot, ServerMessage, Vec3,
+    ARCANE_BOLT_COOLDOWN_MS, CHAT_MAX_CHARS, CHAT_RATE_LIMIT_COUNT, MAX_CHARACTERS_PER_ACCOUNT,
+    MAX_FRAME_LEN, MELEE_STRIKE_COOLDOWN_MS, MEND_COOLDOWN_MS, NPC_ENTITY_ID_START,
+    PLAYER_START_HP, PLAYER_START_LEVEL, PLAYER_START_XP, PROTOCOL_VERSION, RUN_SPEED,
+    SPAWN_MAX_RADIUS, STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP, ZONE_MAX_X, ZONE_MAX_Z,
+    ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::AnalyticalTerrain;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -406,15 +407,21 @@ pub async fn chat_limits(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Scenario 5: Login name validation and case-insensitive uniqueness.
+/// Scenario 5: Character name validation on v0.3 (too short, illegal chars, too long, case-insensitive duplicate).
 pub async fn login_validation(addr: &str) -> Result<(), String> {
     let tag = unique_suffix();
     let mut c = HeadlessClient::connect(addr).await?;
     c.handshake().await?;
+    c.register_account(
+        &format!("qaname1_{tag}@qa.aethervale.test"),
+        "QaPassword123!",
+    )
+    .await?;
 
     for bad_name in ["ab", "bad name", "bad@name", "this_name_is_way_too_long_21"] {
-        c.send(&ClientMessage::Login {
+        c.send(&ClientMessage::CharacterCreate {
             name: bad_name.into(),
+            appearance: CharacterAppearance::default(),
         })
         .await?;
         let resp = c
@@ -422,22 +429,32 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
             .await?
             .ok_or_else(|| format!("server closed socket on invalid name '{bad_name}'"))?;
         match resp {
-            ServerMessage::LoginReject { reason } if reason == "name_invalid" => {}
+            ServerMessage::CharacterActionReject { action, reason }
+                if action == "create" && reason == "name_invalid" => {}
             other => {
                 return Err(format!(
-                    "expected LoginReject(name_invalid) for '{bad_name}', got {other:?}"
+                    "expected CharacterActionReject(create, name_invalid) for '{bad_name}', got {other:?}"
                 ))
             }
         }
     }
 
     let valid = format!("QaName_{tag}");
-    c.login(&valid).await?;
+    let created = c
+        .create_character(&valid, CharacterAppearance::default())
+        .await?;
+    c.enter_world(created.character_id).await?;
 
     let mut c2 = HeadlessClient::connect(addr).await?;
     c2.handshake().await?;
-    c2.send(&ClientMessage::Login {
+    c2.register_account(
+        &format!("qaname2_{tag}@qa.aethervale.test"),
+        "QaPassword123!",
+    )
+    .await?;
+    c2.send(&ClientMessage::CharacterCreate {
         name: valid.to_lowercase(),
+        appearance: CharacterAppearance::default(),
     })
     .await?;
     let resp = c2
@@ -445,21 +462,25 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
         .await?
         .ok_or_else(|| "server closed socket on name_taken".to_string())?;
     match resp {
-        ServerMessage::LoginReject { reason } if reason == "name_taken" => {}
+        ServerMessage::CharacterActionReject { action, reason }
+            if action == "create" && reason == "name_taken" => {}
         other => {
             return Err(format!(
-                "expected LoginReject(name_taken) for case-insensitive duplicate, got {other:?}"
+                "expected CharacterActionReject(create, name_taken) for case-insensitive duplicate, got {other:?}"
             ))
         }
     }
-    c2.login(&format!("QaName2_{tag}")).await?;
+    let c2_char = c2
+        .create_character(&format!("QaName2_{tag}"), CharacterAppearance::default())
+        .await?;
+    c2.enter_world(c2_char.character_id).await?;
     Ok(())
 }
 
 /// Scenario 6: Negative framing, v0.1 & unknown protocol_version rejection, malformed JSON/UTF-8, state violations.
 pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
-    // 6a: Legacy protocol_version = 1 AND unknown version = 99 -> HelloReject(supported_version: 2) + close.
-    for bad_ver in [1u32, 99u32] {
+    // 6a: Legacy protocol_version = 1, 2 AND unknown version = 99 -> HelloReject(supported_version: 3) + close.
+    for bad_ver in [1u32, 2u32, 99u32] {
         let mut c = HeadlessClient::connect(addr).await?;
         c.send(&ClientMessage::Hello {
             protocol_version: bad_ver,
@@ -515,8 +536,9 @@ pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
     // 6f: Non-Hello in Connected state -> Error("not_logged_in") + close.
     {
         let mut c = HeadlessClient::connect(addr).await?;
-        c.send(&ClientMessage::Login {
-            name: "EarlyBird".into(),
+        c.send(&ClientMessage::AuthLogin {
+            email: "early@qa.aethervale.test".into(),
+            password: "QaPassword123!".into(),
         })
         .await?;
         let seen = c.expect_closed(Duration::from_secs(3)).await?;
@@ -525,26 +547,32 @@ pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
             .any(|m| matches!(m, ServerMessage::Error { code, .. } if code == "not_logged_in"));
         if !got_err {
             return Err(format!(
-                "expected Error(not_logged_in) before close for pre-Hello Login, saw {seen:?}"
+                "expected Error(not_logged_in) before close for pre-Hello AuthLogin, saw {seen:?}"
             ));
         }
     }
 
-    // 6g: Gameplay message in Handshaked state -> Error("not_logged_in") + keep open.
+    // 6g: Lobby and gameplay messages in Handshaked state -> Error("not_logged_in") + keep open.
     {
         let mut c = HeadlessClient::connect(addr).await?;
         c.handshake().await?;
-        c.send(&ClientMessage::ChatSend {
-            channel: "zone".into(),
-            text: "too early".into(),
-        })
-        .await?;
-        c.recv_until(Duration::from_secs(2), |msg| match msg {
-            ServerMessage::Error { code, .. } if code == "not_logged_in" => Some(()),
-            _ => None,
-        })
-        .await
-        .map_err(|e| format!("expected not_logged_in in Handshaked state: {e}"))?;
+        for early_msg in [
+            ClientMessage::CharacterList,
+            ClientMessage::ChatSend {
+                channel: "zone".into(),
+                text: "too early".into(),
+            },
+        ] {
+            c.send(&early_msg).await?;
+            c.recv_until(Duration::from_secs(2), |msg| match msg {
+                ServerMessage::Error { code, .. } if code == "not_logged_in" => Some(()),
+                _ => None,
+            })
+            .await
+            .map_err(|e| {
+                format!("expected not_logged_in in Handshaked state for {early_msg:?}: {e}")
+            })?;
+        }
         c.ping(7, 777).await?;
     }
 
@@ -1235,6 +1263,466 @@ pub async fn terrain_elevation_sync(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Scenario 12 (M4): Account registration, login, logout, negative validation, non-enumeration,
+/// single-session enforcement, and Authenticated-state gameplay rejection.
+pub async fn auth_register_login_negative(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let email = format!("QaAuth_{tag}@Example.COM");
+    let email_lower = email.to_ascii_lowercase();
+    let password = "StrongPassword123!";
+
+    let mut c1 = HeadlessClient::connect(addr).await?;
+    c1.handshake().await?;
+
+    // Invalid email rejection
+    for bad_email in ["", "not-an-email", "@missing.com", "no-domain@"] {
+        c1.send(&ClientMessage::AuthRegister {
+            email: bad_email.into(),
+            password: password.into(),
+        })
+        .await?;
+        let resp = c1
+            .recv(Duration::from_secs(3))
+            .await?
+            .ok_or_else(|| format!("server closed on invalid email '{bad_email}'"))?;
+        match resp {
+            ServerMessage::AuthReject { reason } if reason == "invalid_email" => {}
+            other => {
+                return Err(format!(
+                    "expected AuthReject(invalid_email) for '{bad_email}', got {other:?}"
+                ))
+            }
+        }
+    }
+
+    // Weak password rejection (< 8 chars)
+    c1.send(&ClientMessage::AuthRegister {
+        email: email.clone(),
+        password: "short77".into(),
+    })
+    .await?;
+    match c1
+        .recv(Duration::from_secs(3))
+        .await?
+        .ok_or_else(|| "server closed on weak_password".to_string())?
+    {
+        ServerMessage::AuthReject { reason } if reason == "weak_password" => {}
+        other => return Err(format!("expected AuthReject(weak_password), got {other:?}")),
+    }
+
+    // Unknown email login -> generic invalid_credentials (non-enumeration)
+    c1.send(&ClientMessage::AuthLogin {
+        email: format!("nobody_{tag}@qa.aethervale.test"),
+        password: password.into(),
+    })
+    .await?;
+    match c1
+        .recv(Duration::from_secs(10))
+        .await?
+        .ok_or_else(|| "server closed on unknown email login".to_string())?
+    {
+        ServerMessage::AuthReject { reason } if reason == "invalid_credentials" => {}
+        other => {
+            return Err(format!(
+                "expected AuthReject(invalid_credentials) for unknown email, got {other:?}"
+            ))
+        }
+    }
+
+    // Valid registration -> AuthOk with normalized lowercase email & empty roster
+    let auth = c1.register_account(&email, password).await?;
+    if auth.email != email_lower {
+        return Err(format!(
+            "expected canonical lowercase email '{email_lower}', got '{}'",
+            auth.email
+        ));
+    }
+    if auth.max_characters as usize != MAX_CHARACTERS_PER_ACCOUNT {
+        return Err(format!(
+            "expected max_characters == {MAX_CHARACTERS_PER_ACCOUNT}, got {}",
+            auth.max_characters
+        ));
+    }
+    if !auth.characters.is_empty() {
+        return Err(format!(
+            "expected empty character list on new account, got {:?}",
+            auth.characters
+        ));
+    }
+
+    // Gameplay message while Authenticated (not yet InWorld) -> Error("not_logged_in") + keep open
+    c1.send(&ClientMessage::ChatSend {
+        channel: "zone".into(),
+        text: "lobby chat should fail".into(),
+    })
+    .await?;
+    c1.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "not_logged_in" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected not_logged_in for Authenticated ChatSend: {e}"))?;
+
+    // Second client tests duplicate email, wrong password, and single active session enforcement
+    let mut c2 = HeadlessClient::connect(addr).await?;
+    c2.handshake().await?;
+
+    c2.send(&ClientMessage::AuthRegister {
+        email: email.to_ascii_uppercase(),
+        password: password.into(),
+    })
+    .await?;
+    match c2
+        .recv(Duration::from_secs(10))
+        .await?
+        .ok_or_else(|| "server closed on duplicate email".to_string())?
+    {
+        ServerMessage::AuthReject { reason } if reason == "email_taken" => {}
+        other => return Err(format!("expected AuthReject(email_taken), got {other:?}")),
+    }
+
+    c2.send(&ClientMessage::AuthLogin {
+        email: email.clone(),
+        password: "WrongPassword999!".into(),
+    })
+    .await?;
+    match c2
+        .recv(Duration::from_secs(10))
+        .await?
+        .ok_or_else(|| "server closed on wrong password".to_string())?
+    {
+        ServerMessage::AuthReject { reason } if reason == "invalid_credentials" => {}
+        other => {
+            return Err(format!(
+                "expected AuthReject(invalid_credentials) for wrong password, got {other:?}"
+            ))
+        }
+    }
+
+    c2.send(&ClientMessage::AuthLogin {
+        email: email.clone(),
+        password: password.into(),
+    })
+    .await?;
+    match c2
+        .recv(Duration::from_secs(10))
+        .await?
+        .ok_or_else(|| "server closed on account_already_logged_in".to_string())?
+    {
+        ServerMessage::AuthReject { reason } if reason == "account_already_logged_in" => {}
+        other => {
+            return Err(format!(
+                "expected AuthReject(account_already_logged_in), got {other:?}"
+            ))
+        }
+    }
+
+    // c1 logs out -> c2 can now log in cleanly
+    c1.logout_account().await?;
+    let auth2 = c2.login_account(&email, password).await?;
+    if auth2.account_id != auth.account_id {
+        return Err(format!(
+            "expected same account_id {}, got {}",
+            auth.account_id, auth2.account_id
+        ));
+    }
+    Ok(())
+}
+
+/// Scenario 13 (M4): Character CRUD, appearance validation, 5-character cap, cross-account
+/// IDOR isolation (`not_found`), and slot freeing after delete.
+pub async fn character_crud_and_five_cap(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let mut a = HeadlessClient::connect(addr).await?;
+    a.handshake().await?;
+    a.register_account(
+        &format!("qacrud_a_{tag}@qa.aethervale.test"),
+        "QaPassword123!",
+    )
+    .await?;
+
+    // Invalid appearance rejected (color index > 5)
+    a.send(&ClientMessage::CharacterCreate {
+        name: format!("BadApp_{tag}"),
+        appearance: CharacterAppearance {
+            primary_color: 6,
+            accent_color: 0,
+        },
+    })
+    .await?;
+    match a
+        .recv(Duration::from_secs(3))
+        .await?
+        .ok_or_else(|| "server closed on invalid_appearance".to_string())?
+    {
+        ServerMessage::CharacterActionReject { action, reason }
+            if action == "create" && reason == "invalid_appearance" => {}
+        other => {
+            return Err(format!(
+                "expected CharacterActionReject(create, invalid_appearance), got {other:?}"
+            ))
+        }
+    }
+
+    // Create 5 characters with varied appearances
+    let mut created_ids = Vec::with_capacity(MAX_CHARACTERS_PER_ACCOUNT);
+    for i in 0..MAX_CHARACTERS_PER_ACCOUNT {
+        let app = CharacterAppearance {
+            primary_color: (i as u8) % 6,
+            accent_color: ((i as u8) + 1) % 6,
+        };
+        let cname = format!("QaCap{i}_{tag}");
+        let summary = a.create_character(&cname, app).await?;
+        if summary.name != cname || summary.appearance != app {
+            return Err(format!(
+                "character summary mismatch for {cname}: got {summary:?}"
+            ));
+        }
+        created_ids.push(summary.character_id);
+    }
+
+    let (max_chars, list) = a.list_characters().await?;
+    if max_chars as usize != MAX_CHARACTERS_PER_ACCOUNT || list.len() != MAX_CHARACTERS_PER_ACCOUNT
+    {
+        return Err(format!(
+            "expected {MAX_CHARACTERS_PER_ACCOUNT} characters, got max={max_chars} len={}",
+            list.len()
+        ));
+    }
+
+    // 6th character must be rejected with max_characters_reached
+    a.send(&ClientMessage::CharacterCreate {
+        name: format!("QaCap6_{tag}"),
+        appearance: CharacterAppearance::default(),
+    })
+    .await?;
+    match a
+        .recv(Duration::from_secs(3))
+        .await?
+        .ok_or_else(|| "server closed on max_characters_reached".to_string())?
+    {
+        ServerMessage::CharacterActionReject { action, reason }
+            if action == "create" && reason == "max_characters_reached" => {}
+        other => {
+            return Err(format!(
+                "expected CharacterActionReject(create, max_characters_reached), got {other:?}"
+            ))
+        }
+    }
+
+    // Cross-account IDOR protection: Account B cannot delete or enter world with Account A's character
+    let mut b = HeadlessClient::connect(addr).await?;
+    b.handshake().await?;
+    b.register_account(
+        &format!("qacrud_b_{tag}@qa.aethervale.test"),
+        "QaPassword123!",
+    )
+    .await?;
+
+    let victim_id = created_ids[0];
+    b.send(&ClientMessage::CharacterDelete {
+        character_id: victim_id,
+    })
+    .await?;
+    match b
+        .recv(Duration::from_secs(3))
+        .await?
+        .ok_or_else(|| "server closed on cross-account CharacterDelete".to_string())?
+    {
+        ServerMessage::CharacterActionReject { action, reason }
+            if action == "delete" && reason == "not_found" => {}
+        other => {
+            return Err(format!(
+                "expected CharacterActionReject(delete, not_found) for cross-account IDOR, got {other:?}"
+            ))
+        }
+    }
+
+    b.send(&ClientMessage::CharacterEnterWorld {
+        character_id: victim_id,
+    })
+    .await?;
+    match b
+        .recv(Duration::from_secs(3))
+        .await?
+        .ok_or_else(|| "server closed on cross-account CharacterEnterWorld".to_string())?
+    {
+        ServerMessage::CharacterActionReject { action, reason }
+            if action == "enter_world" && reason == "not_found" => {}
+        other => {
+            return Err(format!(
+                "expected CharacterActionReject(enter_world, not_found) for cross-account IDOR, got {other:?}"
+            ))
+        }
+    }
+
+    // Account A deletes slot #5 -> frees a slot -> can create a replacement 5th character
+    let deleted_id = created_ids[4];
+    a.delete_character(deleted_id).await?;
+    let (_, list_after_del) = a.list_characters().await?;
+    if list_after_del.len() != MAX_CHARACTERS_PER_ACCOUNT - 1 {
+        return Err(format!(
+            "expected {} characters after delete, got {}",
+            MAX_CHARACTERS_PER_ACCOUNT - 1,
+            list_after_del.len()
+        ));
+    }
+
+    let replacement = a
+        .create_character(
+            &format!("QaCapNew_{tag}"),
+            CharacterAppearance {
+                primary_color: 5,
+                accent_color: 2,
+            },
+        )
+        .await?;
+    if replacement.character_id == deleted_id {
+        return Err("replacement character unexpectedly reused deleted character_id".into());
+    }
+    Ok(())
+}
+
+/// Scenario 14 (M4): In-world character switching via `ReturnToCharacterSelect`, appearance
+/// replication on `Spawn`, `Despawn("returned_to_character_select")` to observers, and per-character
+/// position persistence.
+pub async fn character_switch_and_persistence(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let (mut observer, _) =
+        HeadlessClient::connect_and_login(addr, &format!("QaSwObs_{tag}")).await?;
+
+    let mut player = HeadlessClient::connect(addr).await?;
+    player.handshake().await?;
+    player
+        .register_account(
+            &format!("qaswitch_{tag}@qa.aethervale.test"),
+            "QaPassword123!",
+        )
+        .await?;
+
+    let app_a = CharacterAppearance {
+        primary_color: 1,
+        accent_color: 4,
+    };
+    let app_b = CharacterAppearance {
+        primary_color: 5,
+        accent_color: 2,
+    };
+    let char_a = player
+        .create_character(&format!("QaSwA_{tag}"), app_a)
+        .await?;
+    let char_b = player
+        .create_character(&format!("QaSwB_{tag}"), app_b)
+        .await?;
+
+    // Enter world with Char A
+    let info_a = player.enter_world(char_a.character_id).await?;
+    if info_a.character_id != char_a.character_id || info_a.appearance != app_a {
+        return Err(format!(
+            "LoginOk mismatch for Char A: got id={} app={:?}",
+            info_a.character_id, info_a.appearance
+        ));
+    }
+
+    // Observer must receive Spawn for Char A carrying app_a
+    observer
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::Spawn {
+                entity_id,
+                appearance,
+                ..
+            } if entity_id == info_a.entity_id => Some(appearance),
+            _ => None,
+        })
+        .await
+        .and_then(|seen_app| {
+            if seen_app == Some(app_a) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected Observer Spawn for Char A to have appearance {app_a:?}, got {seen_app:?}"
+                ))
+            }
+        })?;
+
+    // Walk Char A to a distinct position away from origin
+    let target = Vec3 {
+        x: 16.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    let moved_a = player
+        .walk_within_range(info_a.entity_id, target, 2.0, 80)
+        .await?;
+    if moved_a.x < 10.0 {
+        return Err(format!(
+            "Char A did not walk far enough before switching: {moved_a:?}"
+        ));
+    }
+
+    // ReturnToCharacterSelect -> observer sees Despawn("returned_to_character_select")
+    let (_, roster) = player.return_to_character_select().await?;
+    if roster.len() != 2 {
+        return Err(format!(
+            "expected 2 characters in ReturnedToCharacterSelect, got {}",
+            roster.len()
+        ));
+    }
+
+    observer
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::Despawn { entity_id, reason }
+                if entity_id == info_a.entity_id && reason == "returned_to_character_select" =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("observer missed Despawn(returned_to_character_select): {e}"))?;
+
+    // Enter world with Char B on the same TCP connection -> verify appearance on LoginOk & Observer Spawn
+    let info_b = player.enter_world(char_b.character_id).await?;
+    if info_b.character_id != char_b.character_id || info_b.appearance != app_b {
+        return Err(format!(
+            "LoginOk mismatch for Char B: got id={} app={:?}",
+            info_b.character_id, info_b.appearance
+        ));
+    }
+
+    observer
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::Spawn {
+                entity_id,
+                appearance,
+                ..
+            } if entity_id == info_b.entity_id => Some(appearance),
+            _ => None,
+        })
+        .await
+        .and_then(|seen_app| {
+            if seen_app == Some(app_b) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected Observer Spawn for Char B to have appearance {app_b:?}, got {seen_app:?}"
+                ))
+            }
+        })?;
+
+    // Switch back to Char A and confirm its moved position persisted independently of Char B
+    player.return_to_character_select().await?;
+    let info_a2 = player.enter_world(char_a.character_id).await?;
+    let drift = info_a2.position.planar_distance(&moved_a);
+    if drift > 1.5 {
+        return Err(format!(
+            "Char A position did not persist across character switch: saved {moved_a:?}, restored {:?} (drift {drift:.2}m)",
+            info_a2.position
+        ));
+    }
+    Ok(())
+}
+
 pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<ScenarioResult> {
     let mut results = Vec::new();
     let run_all = suite == "all";
@@ -1330,6 +1818,36 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = terrain_elevation_sync(addr).await;
         results.push(ScenarioResult {
             name: "terrain_elevation_sync",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "auth" {
+        let t = Instant::now();
+        let outcome = auth_register_login_negative(addr).await;
+        results.push(ScenarioResult {
+            name: "auth_register_login_negative",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "characters" {
+        let t = Instant::now();
+        let outcome = character_crud_and_five_cap(addr).await;
+        results.push(ScenarioResult {
+            name: "character_crud_and_five_cap",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "character_switch" {
+        let t = Instant::now();
+        let outcome = character_switch_and_persistence(addr).await;
+        results.push(ScenarioResult {
+            name: "character_switch_and_persistence",
             outcome,
             elapsed: t.elapsed(),
         });

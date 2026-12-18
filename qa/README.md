@@ -1,6 +1,6 @@
 # Aethervale QA Harness (`aethervale-qa`)
 
-Black-box headless multi-client test harness for Milestones 1–3 (`protocol/messages.md` v0.2, `protocol_version = 2`, plus shared Zone 1 terrain elevation parity via `protocol/terrain/zone_1.json`).
+Black-box headless multi-client test harness for Milestones 1–4 (`protocol/messages.md` v0.3, `protocol_version = 3`, accounts & character ownership, plus shared Zone 1 terrain elevation parity via `protocol/terrain/zone_1.json`).
 
 ## Running unit tests (no live server required)
 
@@ -11,7 +11,7 @@ cargo test
 
 ## Running the live verification suite
 
-Start `aethervale-server` locally (or on the Ubuntu server), then run:
+Start `aethervale-server` locally (for fast E2E runs on `127.0.0.1`, pass `--argon2-profile fast` and an appropriate `--auth-rate-limit`), then run:
 
 ```bash
 cd qa
@@ -19,15 +19,18 @@ cargo run -- --addr 127.0.0.1:7777 --suite all
 ```
 
 Available `--suite` values:
-- `all` (default) — runs every scenario below
-- `smoke` — v0.2 handshake/login/ping + two-client spawn, movement, chat (<250 ms), clean despawn (<5 s)
+- `all` (default) — runs all 14 scenarios below
+- `smoke` — v0.3 handshake/auth/character/ping + two-client spawn, movement, chat (<250 ms), clean despawn (<5 s)
 - `movement` — anti-speed-hack flood, no ghost-running, zone bounds, stale `seq`, invalid `MoveInput`
-- `chat` — bad channel, whitespace-only, >256 char rejection, 5/5 s rate limit, login name validation & case-insensitive uniqueness
-- `negative` — legacy `protocol_version = 1` & unknown version rejection (`HelloReject { supported_version: 2 }`), 0-length frame, >64 KiB frame, malformed JSON, invalid UTF-8, state-machine violations, post-attack liveness
+- `chat` — bad channel, whitespace-only, >256 char rejection, 5/5 s rate limit, character name validation & case-insensitive uniqueness
+- `negative` — legacy `protocol_version = 1` & `2` + unknown version rejection (`HelloReject { supported_version: 3 }`), 0-length frame, >64 KiB frame, malformed JSON, invalid UTF-8, state-machine violations (`Connected` / `Handshaked`), post-attack liveness
 - `combat_negative` — `unknown_ability`, `invalid_target` (bogus ID, PvP, self-damage), `out_of_range` (`melee_strike` & `arcane_bolt`), and `on_cooldown`
 - `combat` — deterministic 6-NPC starter roster verification, `TargetSelect`, `arcane_bolt`/`melee_strike`/`mend` cooldowns & `CombatEvent`s, killing 3 Timber Wolves (dead NPC state in `WorldSnapshot`, XP, Level 2 `ProgressionUpdate`), and target clear
-- `persistence` — move to a distinct location, clean disconnect, case-insensitive reconnect, verify saved position & stats restored from SQLite
+- `persistence` — move to a distinct location, clean disconnect, reconnect with the same account & character, verify saved position & stats restored from SQLite
 - `terrain` — authoritative `Position.y` within `0.01 m` of `protocol/terrain/zone_1.json` for all 6 spawned NPCs, live `WorldSnapshot`s, player movement across hills and the sunken pond basin, and persisted `pos_y` across reconnect
+- `auth` — `AuthRegister` / `AuthLogin` / `AuthLogout`, `invalid_email`, `weak_password`, `email_taken` (case-insensitive), non-enumerating `invalid_credentials`, single active session (`account_already_logged_in`), and `Authenticated`-state gameplay rejection
+- `characters` — character CRUD, `invalid_appearance` (>5), 5-character per-account cap (`max_characters_reached`), cross-account IDOR isolation (`delete` and `enter_world` return `not_found`), and slot freeing after `CharacterDelete`
+- `character_switch` — `ReturnToCharacterSelect` + `Despawn("returned_to_character_select")` to observers, `appearance` replication on `LoginOk` and `Spawn`, same-connection character switching, and independent per-character position persistence
 - `timeout` — silent client idle-timeout `Despawn("timeout")` (pass `--idle-timeout-ms` if server uses a non-default value)
 
 ## Running in Docker (Ubuntu 24.04)
