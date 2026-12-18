@@ -1,4 +1,6 @@
 # Multi-stage Containerfile / Dockerfile targeting Ubuntu 24.04 LTS (Docker / Podman).
+# Build from the repository root so `protocol/terrain/zone_1.json` is available at compile time:
+#   docker build -f server/deploy/Containerfile -t aethervale-server:latest .
 # Builder uses ubuntu:24.04 so the binary links against Ubuntu 24.04's glibc cleanly.
 FROM ubuntu:24.04 AS builder
 
@@ -10,9 +12,11 @@ RUN apt-get update && \
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /build
-COPY Cargo.toml Cargo.lock ./
-COPY src ./src
+COPY protocol/terrain ./protocol/terrain
+COPY server/Cargo.toml server/Cargo.lock ./server/
+COPY server/src ./server/src
 
+WORKDIR /build/server
 RUN cargo build --release --locked
 
 FROM ubuntu:24.04
@@ -21,7 +25,7 @@ RUN useradd --system --no-create-home --shell /usr/sbin/nologin aethervale && \
     mkdir -p /data && \
     chown aethervale:aethervale /data
 
-COPY --from=builder /build/target/release/aethervale-server /usr/local/bin/aethervale-server
+COPY --from=builder /build/server/target/release/aethervale-server /usr/local/bin/aethervale-server
 
 USER aethervale
 

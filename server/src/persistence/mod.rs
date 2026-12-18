@@ -8,6 +8,7 @@ use crate::protocol::{
     max_hp_for_level, normalize_yaw, PLAYER_START_HP, PLAYER_START_LEVEL, STARTER_ZONE_ID,
     ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
+use crate::terrain::{AnalyticalTerrain, TerrainSampler};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::future::Future;
 use std::path::Path;
@@ -49,8 +50,15 @@ impl CharacterRecord {
         }
     }
 
-    /// Sanitizes loaded coordinates, yaw, level, and HP invariants.
-    pub fn sanitized(mut self) -> Self {
+    /// Sanitizes loaded coordinates, yaw, level, and HP invariants, snapping
+    /// `pos_y` to the authoritative Zone 1 terrain height (ADR-0004) so legacy
+    /// Milestone 2 saves at `y = 0.0` land cleanly on hills on first login.
+    pub fn sanitized(self) -> Self {
+        self.sanitized_with_terrain(AnalyticalTerrain::zone_1())
+    }
+
+    /// Sanitizes loaded coordinates, yaw, level, and HP invariants using `terrain`.
+    pub fn sanitized_with_terrain(mut self, terrain: &dyn TerrainSampler) -> Self {
         self.level = self.level.max(PLAYER_START_LEVEL);
         self.max_hp = max_hp_for_level(self.level);
         if self.hp == 0 || self.hp > self.max_hp {
@@ -61,12 +69,12 @@ impl CharacterRecord {
         } else {
             0.0
         };
-        self.pos_y = 0.0;
         self.pos_z = if self.pos_z.is_finite() {
             self.pos_z.clamp(ZONE_MIN_Z, ZONE_MAX_Z)
         } else {
             0.0
         };
+        self.pos_y = terrain.height_at(self.pos_x, self.pos_z);
         self.yaw = normalize_yaw(self.yaw);
         self
     }
@@ -301,5 +309,21 @@ mod tests {
         assert_eq!(loaded.xp, 45);
         assert!((loaded.pos_x - 12.5).abs() < 1e-5);
         assert!((loaded.pos_z + 7.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sanitized_lifts_legacy_m2_zero_y_onto_zone_1_hill() {
+        let mut rec = CharacterRecord::new_starter("LegacyHero".to_string());
+        rec.pos_x = 20.0;
+        rec.pos_y = 0.0;
+        rec.pos_z = -20.0;
+        let sanitized = rec.sanitized();
+        let expected_y = AnalyticalTerrain::zone_1().height_at(20.0, -20.0);
+        assert!(
+            (sanitized.pos_y - expected_y).abs() < 0.002,
+            "expected lifted y={expected_y}, got {}",
+            sanitized.pos_y
+        );
+        assert!(sanitized.pos_y > 6.0, "timber_wolf_1 hill should be > 6m");
     }
 }

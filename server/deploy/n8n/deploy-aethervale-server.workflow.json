@@ -1,5 +1,5 @@
 {
-  "name": "Deploy Aethervale Server (Ubuntu — Manual)",
+  "name": "Deploy Aethervale Server (Ubuntu \u2014 Manual)",
   "nodes": [
     {
       "parameters": {},
@@ -7,16 +7,31 @@
       "name": "Manual Trigger",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
-      "position": [200, 300]
+      "position": [
+        200,
+        300
+      ]
     },
     {
       "parameters": {
         "values": {
           "string": [
-            { "name": "repo", "value": "bbengt1/aethervale" },
-            { "name": "ref", "value": "main" },
-            { "name": "deploy_dir", "value": "/opt/aethervale" },
-            { "name": "deploy_mode", "value": "systemd" }
+            {
+              "name": "repo",
+              "value": "bbengt1/aethervale"
+            },
+            {
+              "name": "ref",
+              "value": "main"
+            },
+            {
+              "name": "deploy_dir",
+              "value": "/opt/aethervale"
+            },
+            {
+              "name": "deploy_mode",
+              "value": "systemd"
+            }
           ]
         }
       },
@@ -24,7 +39,10 @@
       "name": "Deploy Config",
       "type": "n8n-nodes-base.set",
       "typeVersion": 2,
-      "position": [420, 300]
+      "position": [
+        420,
+        300
+      ]
     },
     {
       "parameters": {
@@ -38,8 +56,14 @@
         },
         "headerParametersUi": {
           "parameter": [
-            { "name": "Accept", "value": "application/vnd.github+json" },
-            { "name": "User-Agent", "value": "aethervale-n8n-deploy" }
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "aethervale-n8n-deploy"
+            }
           ]
         }
       },
@@ -47,7 +71,10 @@
       "name": "Check GitHub CI",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4,
-      "position": [640, 300]
+      "position": [
+        640,
+        300
+      ]
     },
     {
       "parameters": {
@@ -57,17 +84,23 @@
       "name": "Verify All CI Checks Green",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [860, 300]
+      "position": [
+        860,
+        300
+      ]
     },
     {
       "parameters": {
-        "command": "=set -euo pipefail\nDEPLOY_DIR=\"{{ $json.deploy_dir }}\"\nSHA=\"{{ $json.sha }}\"\nMODE=\"{{ $json.deploy_mode }}\"\nif [ ! -d \"$DEPLOY_DIR/.git\" ]; then\n  git clone https://github.com/{{ $json.repo }}.git \"$DEPLOY_DIR\"\nfi\ncd \"$DEPLOY_DIR\"\ngit fetch origin\ngit checkout --detach \"$SHA\"\nif [ \"$MODE\" = \"container\" ]; then\n  docker build -f server/deploy/Containerfile -t aethervale-server:latest server\n  docker rm -f aethervale-server || true\n  docker run -d --name aethervale-server --restart=always -p 7777:7777 aethervale-server:latest\nelse\n  (cd server && cargo build --release --locked)\n  sudo install -m 0755 server/target/release/aethervale-server /usr/local/bin/aethervale-server\n  sudo systemctl restart aethervale-server\nfi\n(cd qa && cargo build --release --locked)"
+        "command": "=set -euo pipefail\nDEPLOY_DIR=\"{{ $json.deploy_dir }}\"\nSHA=\"{{ $json.sha }}\"\nMODE=\"{{ $json.deploy_mode }}\"\nif [ ! -d \"$DEPLOY_DIR/.git\" ]; then\n  git clone https://github.com/{{ $json.repo }}.git \"$DEPLOY_DIR\"\nfi\ncd \"$DEPLOY_DIR\"\ngit fetch origin\ngit checkout --detach \"$SHA\"\nif [ \"$MODE\" = \"container\" ]; then\n  docker build -f server/deploy/Containerfile -t aethervale-server:latest .\n  docker stop -t 15 aethervale-server || true\n  docker rm -f aethervale-server || true\n  docker run -d --name aethervale-server --restart=always -p 7777:7777 -v aethervale-data:/data -e AETHERVALE_DB_PATH=/data/aethervale.db aethervale-server:latest\nelse\n  (cd server && cargo build --release --locked)\n  sudo install -m 0755 server/target/release/aethervale-server /usr/local/bin/aethervale-server\n  sudo systemctl restart aethervale-server\nfi\n(cd qa && cargo build --release --locked)"
       },
       "id": "ssh-deploy",
       "name": "SSH Deploy & Restart",
       "type": "n8n-nodes-base.ssh",
       "typeVersion": 1,
-      "position": [1100, 300],
+      "position": [
+        1100,
+        300
+      ],
       "credentials": {
         "sshPrivateKey": {
           "id": "REPLACE_WITH_N8N_SSH_CREDENTIAL_ID",
@@ -83,7 +116,10 @@
       "name": "Post-Deploy QA Smoke",
       "type": "n8n-nodes-base.ssh",
       "typeVersion": 1,
-      "position": [1340, 300],
+      "position": [
+        1340,
+        300
+      ],
       "credentials": {
         "sshPrivateKey": {
           "id": "REPLACE_WITH_N8N_SSH_CREDENTIAL_ID",
@@ -94,19 +130,59 @@
   ],
   "connections": {
     "Manual Trigger": {
-      "main": [[{ "node": "Deploy Config", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Deploy Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Deploy Config": {
-      "main": [[{ "node": "Check GitHub CI", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Check GitHub CI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Check GitHub CI": {
-      "main": [[{ "node": "Verify All CI Checks Green", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Verify All CI Checks Green",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Verify All CI Checks Green": {
-      "main": [[{ "node": "SSH Deploy & Restart", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "SSH Deploy & Restart",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "SSH Deploy & Restart": {
-      "main": [[{ "node": "Post-Deploy QA Smoke", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Post-Deploy QA Smoke",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "settings": {
