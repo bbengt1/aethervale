@@ -1,6 +1,6 @@
 # Aethervale QA Harness (`aethervale-qa`)
 
-Black-box headless multi-client test harness for Milestone 1 (`protocol/messages.md` v0.1).
+Black-box headless multi-client test harness for Milestone 1 & Milestone 2 (`protocol/messages.md` v0.2, `protocol_version = 2`).
 
 ## Running unit tests (no live server required)
 
@@ -9,7 +9,7 @@ cd qa
 cargo test
 ```
 
-## Running the live Milestone 1 verification suite
+## Running the live verification suite
 
 Start `aethervale-server` locally (or on the Ubuntu server), then run:
 
@@ -20,10 +20,13 @@ cargo run -- --addr 127.0.0.1:7777 --suite all
 
 Available `--suite` values:
 - `all` (default) — runs every scenario below
-- `smoke` — handshake/login/ping + two-client spawn, movement, chat (<250 ms), clean despawn (<5 s)
+- `smoke` — v0.2 handshake/login/ping + two-client spawn, movement, chat (<250 ms), clean despawn (<5 s)
 - `movement` — anti-speed-hack flood, no ghost-running, zone bounds, stale `seq`, invalid `MoveInput`
 - `chat` — bad channel, whitespace-only, >256 char rejection, 5/5 s rate limit, login name validation & case-insensitive uniqueness
-- `negative` — unsupported protocol version, 0-length frame, >64 KiB frame, malformed JSON, invalid UTF-8, state-machine violations, post-attack liveness
+- `negative` — legacy `protocol_version = 1` & unknown version rejection (`HelloReject { supported_version: 2 }`), 0-length frame, >64 KiB frame, malformed JSON, invalid UTF-8, state-machine violations, post-attack liveness
+- `combat_negative` — `unknown_ability`, `invalid_target` (bogus ID, PvP, self-damage), `out_of_range` (`melee_strike` & `arcane_bolt`), and `on_cooldown`
+- `combat` — deterministic 6-NPC starter roster verification, `TargetSelect`, `arcane_bolt`/`melee_strike`/`mend` cooldowns & `CombatEvent`s, killing 3 Timber Wolves (dead NPC state in `WorldSnapshot`, XP, Level 2 `ProgressionUpdate`), and target clear
+- `persistence` — move to a distinct location, clean disconnect, case-insensitive reconnect, verify saved position & stats restored from SQLite
 - `timeout` — silent client idle-timeout `Despawn("timeout")` (pass `--idle-timeout-ms` if server uses a non-default value)
 
 ## Running in Docker (Ubuntu 24.04)

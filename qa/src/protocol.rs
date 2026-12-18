@@ -1,8 +1,8 @@
-//! Wire protocol v0.1 types, constants, and framing helpers matching `protocol/messages.md`.
+//! Wire protocol v0.2 types, constants, and framing helpers matching `protocol/messages.md`.
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -22,6 +22,35 @@ pub const SPAWN_MAX_RADIUS: f32 = 2.0;
 pub const CHAT_MAX_CHARS: usize = 256;
 pub const CHAT_RATE_LIMIT_COUNT: usize = 5;
 
+// Combat, progression, and starter NPC constants (v0.2)
+pub const NPC_ENTITY_ID_START: u64 = 1_000_000;
+pub const PLAYER_START_LEVEL: u32 = 1;
+pub const PLAYER_START_XP: u32 = 0;
+pub const PLAYER_START_HP: u32 = 100;
+
+pub const MELEE_STRIKE_COOLDOWN_MS: u32 = 1500;
+pub const ARCANE_BOLT_COOLDOWN_MS: u32 = 2500;
+pub const MEND_COOLDOWN_MS: u32 = 6000;
+
+pub const STARTER_NPC_COUNT: usize = 6;
+pub const TIMBER_WOLF_XP: u32 = 35;
+
+pub fn xp_to_next(level: u32) -> u32 {
+    level * 100
+}
+
+pub fn max_hp_for_level(level: u32) -> u32 {
+    100 + (level.saturating_sub(1)) * 20
+}
+
+pub fn melee_strike_damage(level: u32) -> u32 {
+    15 + (level.saturating_sub(1)) * 3
+}
+
+pub fn arcane_bolt_damage(level: u32) -> u32 {
+    12 + (level.saturating_sub(1)) * 2
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Vec3 {
     pub x: f32,
@@ -34,6 +63,13 @@ impl Vec3 {
         let dx = self.x - other.x;
         let dz = self.z - other.z;
         (dx * dx + dz * dz).sqrt()
+    }
+
+    /// Yaw in radians matching `protocol/messages.md` (`forward = (-sin(yaw), 0, -cos(yaw))`).
+    pub fn yaw_toward(&self, target: &Self) -> f32 {
+        let dx = target.x - self.x;
+        let dz = target.z - self.z;
+        (-dx).atan2(-dz)
     }
 }
 
@@ -55,6 +91,13 @@ pub enum ClientMessage {
         yaw: f32,
         run: bool,
     },
+    TargetSelect {
+        target_id: Option<u64>,
+    },
+    AbilityUse {
+        ability_id: String,
+        target_id: Option<u64>,
+    },
     ChatSend {
         channel: String,
         text: String,
@@ -71,6 +114,10 @@ pub struct EntitySnapshot {
     pub position: Vec3,
     pub yaw: f32,
     pub speed: f32,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub state: String,
+    pub target_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,6 +137,11 @@ pub enum ServerMessage {
         server_tick: u64,
         position: Vec3,
         yaw: f32,
+        hp: u32,
+        max_hp: u32,
+        level: u32,
+        xp: u32,
+        xp_to_next: u32,
     },
     LoginReject {
         reason: String,
@@ -97,9 +149,14 @@ pub enum ServerMessage {
     Spawn {
         entity_id: u64,
         kind: String,
+        archetype: String,
         name: String,
         position: Vec3,
         yaw: f32,
+        hp: u32,
+        max_hp: u32,
+        level: u32,
+        state: String,
     },
     Despawn {
         entity_id: u64,
@@ -109,6 +166,29 @@ pub enum ServerMessage {
         server_tick: u64,
         last_processed_seq: u32,
         entities: Vec<EntitySnapshot>,
+    },
+    AbilityCooldown {
+        ability_id: String,
+        cooldown_ms: u32,
+        ready_at_tick: u64,
+    },
+    CombatEvent {
+        server_tick: u64,
+        source_id: u64,
+        target_id: u64,
+        ability_id: String,
+        kind: String,
+        amount: u32,
+        target_hp: u32,
+        target_max_hp: u32,
+    },
+    ProgressionUpdate {
+        entity_id: u64,
+        level: u32,
+        xp: u32,
+        xp_to_next: u32,
+        max_hp: u32,
+        leveled_up: bool,
     },
     ChatBroadcast {
         channel: String,
@@ -151,7 +231,7 @@ pub fn encode_client_message(msg: &ClientMessage) -> Result<Vec<u8>, String> {
     encode_frame(&json)
 }
 
-/// Expected planar displacement per tick per `protocol/messages.md` v0.1.
+/// Expected planar displacement per tick per `protocol/messages.md` v0.2.
 pub fn expected_step(forward: i8, strafe: i8, yaw: f32, run: bool) -> (f32, f32, f32) {
     if forward == 0 && strafe == 0 {
         return (0.0, 0.0, 0.0);
@@ -189,7 +269,7 @@ mod tests {
 
         let msg = ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            client_version: "0.1.0-qa".into(),
+            client_version: "0.2.0-qa".into(),
         };
         let frame = encode_client_message(&msg).expect("encode Hello");
         let len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
@@ -199,15 +279,41 @@ mod tests {
     }
 
     #[test]
-    fn server_messages_deserialize_from_spec_examples() {
+    fn client_v02_messages_roundtrip() {
+        let msgs = [
+            ClientMessage::TargetSelect {
+                target_id: Some(1_000_001),
+            },
+            ClientMessage::TargetSelect { target_id: None },
+            ClientMessage::AbilityUse {
+                ability_id: "melee_strike".into(),
+                target_id: Some(1_000_001),
+            },
+            ClientMessage::AbilityUse {
+                ability_id: "mend".into(),
+                target_id: None,
+            },
+        ];
+        for msg in msgs {
+            let encoded = serde_json::to_string(&msg).expect("serialize");
+            let decoded: ClientMessage = serde_json::from_str(&encoded).expect("deserialize");
+            assert_eq!(decoded, msg);
+        }
+    }
+
+    #[test]
+    fn server_messages_deserialize_from_v02_spec_examples() {
         let samples = [
-            r#"{ "type": "HelloAck", "protocol_version": 1, "server_tick_rate": 20 }"#,
-            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 1 }"#,
-            r#"{ "type": "LoginOk", "entity_id": 42, "zone_id": 1, "server_tick": 1000, "position": { "x": 0.0, "y": 0.0, "z": 0.0 }, "yaw": 0.0 }"#,
+            r#"{ "type": "HelloAck", "protocol_version": 2, "server_tick_rate": 20 }"#,
+            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 2 }"#,
+            r#"{ "type": "LoginOk", "entity_id": 42, "zone_id": 1, "server_tick": 1000, "position": { "x": 0.0, "y": 0.0, "z": 0.0 }, "yaw": 0.0, "hp": 100, "max_hp": 100, "level": 1, "xp": 0, "xp_to_next": 100 }"#,
             r#"{ "type": "LoginReject", "reason": "name_taken" }"#,
-            r#"{ "type": "Spawn", "entity_id": 43, "kind": "player", "name": "Stacey", "position": { "x": 0.0, "y": 0.0, "z": 0.0 }, "yaw": 0.0 }"#,
+            r#"{ "type": "Spawn", "entity_id": 1000001, "kind": "npc", "archetype": "timber_wolf", "name": "Timber Wolf", "position": { "x": 20.0, "y": 0.0, "z": -20.0 }, "yaw": 0.0, "hp": 60, "max_hp": 60, "level": 1, "state": "alive" }"#,
             r#"{ "type": "Despawn", "entity_id": 43, "reason": "disconnected" }"#,
-            r#"{ "type": "WorldSnapshot", "server_tick": 1001, "last_processed_seq": 17, "entities": [ { "entity_id": 42, "position": { "x": 1.2, "y": 0.0, "z": -3.4 }, "yaw": 1.57, "speed": 7.0 } ] }"#,
+            r#"{ "type": "WorldSnapshot", "server_tick": 1001, "last_processed_seq": 17, "entities": [ { "entity_id": 42, "position": { "x": 1.2, "y": 0.0, "z": -3.4 }, "yaw": 1.57, "speed": 7.0, "hp": 92, "max_hp": 100, "state": "alive", "target_id": 1000001 } ] }"#,
+            r#"{ "type": "AbilityCooldown", "ability_id": "melee_strike", "cooldown_ms": 1500, "ready_at_tick": 1050 }"#,
+            r#"{ "type": "CombatEvent", "server_tick": 1020, "source_id": 42, "target_id": 1000001, "ability_id": "melee_strike", "kind": "damage", "amount": 15, "target_hp": 45, "target_max_hp": 60 }"#,
+            r#"{ "type": "ProgressionUpdate", "entity_id": 42, "level": 2, "xp": 10, "xp_to_next": 200, "max_hp": 120, "leveled_up": true }"#,
             r#"{ "type": "ChatBroadcast", "channel": "zone", "from_entity_id": 42, "from_name": "Brent", "text": "Hello, Aethervale!", "server_tick": 1002 }"#,
             r#"{ "type": "Pong", "nonce": 9, "client_time_ms": 1734530000000, "server_tick": 1003 }"#,
             r#"{ "type": "Error", "code": "bad_message", "message": "unknown message type" }"#,
@@ -223,27 +329,52 @@ mod tests {
     }
 
     #[test]
-    fn movement_math_matches_v01_spec() {
-        // Forward at yaw = 0 faces -Z at RUN_SPEED (7.0 m/s -> 0.35 m/tick).
+    fn movement_and_yaw_math_matches_v02_spec() {
         let (dx, dz, speed) = expected_step(1, 0, 0.0, true);
         assert!(dx.abs() < 1e-5);
         assert!((dz - (-0.35)).abs() < 1e-5);
         assert!((speed - RUN_SPEED).abs() < 1e-5);
 
-        // Diagonal run is normalized so planar step length == RUN_SPEED * TICK_DT.
         let (dx, dz, speed) = expected_step(1, 1, 0.0, true);
         let dist = (dx * dx + dz * dz).sqrt();
         assert!((dist - RUN_SPEED * TICK_DT).abs() < 1e-5);
         assert!((speed - RUN_SPEED).abs() < 1e-5);
 
-        // Diagonal backpedal uses BACKPEDAL_SPEED (4.5 m/s) normalized.
         let (dx, dz, speed) = expected_step(-1, 1, 0.0, true);
         let dist = (dx * dx + dz * dz).sqrt();
         assert!((dist - BACKPEDAL_SPEED * TICK_DT).abs() < 1e-5);
         assert!((speed - BACKPEDAL_SPEED).abs() < 1e-5);
 
-        // Walk backpedal caps at WALK_SPEED (2.5 m/s).
         let (_, _, speed) = expected_step(-1, 0, 0.0, false);
         assert!((speed - WALK_SPEED).abs() < 1e-5);
+
+        // Verify yaw_toward aligns with forward = (-sin(yaw), 0, -cos(yaw))
+        let origin = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let target = Vec3 {
+            x: 8.0,
+            y: 0.0,
+            z: -8.0,
+        };
+        let yaw = origin.yaw_toward(&target);
+        let (step_x, step_z, _) = expected_step(1, 0, yaw, true);
+        assert!(step_x > 0.0);
+        assert!(step_z < 0.0);
+        assert!((step_x - (-step_z)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn combat_and_progression_formulas_match_v02_spec() {
+        assert_eq!(xp_to_next(1), 100);
+        assert_eq!(xp_to_next(2), 200);
+        assert_eq!(max_hp_for_level(1), 100);
+        assert_eq!(max_hp_for_level(2), 120);
+        assert_eq!(melee_strike_damage(1), 15);
+        assert_eq!(melee_strike_damage(2), 18);
+        assert_eq!(arcane_bolt_damage(1), 12);
+        assert_eq!(arcane_bolt_damage(2), 14);
     }
 }

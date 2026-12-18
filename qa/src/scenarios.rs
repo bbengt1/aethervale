@@ -1,10 +1,13 @@
-//! Live Milestone 1 integration and negative test scenarios against a running `aethervale-server`.
+//! Live Milestone 1 + Milestone 2 integration and negative test scenarios against `aethervale-server`.
 
-use crate::client::HeadlessClient;
+use crate::client::{HeadlessClient, NpcSpawn};
 use crate::protocol::{
-    expected_step, ClientMessage, EntitySnapshot, ServerMessage, Vec3, CHAT_MAX_CHARS,
-    CHAT_RATE_LIMIT_COUNT, MAX_FRAME_LEN, PROTOCOL_VERSION, RUN_SPEED, SPAWN_MAX_RADIUS, TICK_DT,
-    ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    arcane_bolt_damage, expected_step, max_hp_for_level, melee_strike_damage, xp_to_next,
+    ClientMessage, EntitySnapshot, ServerMessage, Vec3, ARCANE_BOLT_COOLDOWN_MS, CHAT_MAX_CHARS,
+    CHAT_RATE_LIMIT_COUNT, MAX_FRAME_LEN, MELEE_STRIKE_COOLDOWN_MS, MEND_COOLDOWN_MS,
+    NPC_ENTITY_ID_START, PLAYER_START_HP, PLAYER_START_LEVEL, PLAYER_START_XP, PROTOCOL_VERSION,
+    RUN_SPEED, SPAWN_MAX_RADIUS, STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP, ZONE_MAX_X,
+    ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
@@ -27,12 +30,20 @@ fn find_entity(entities: &[EntitySnapshot], id: u64) -> Option<&EntitySnapshot> 
     entities.iter().find(|e| e.entity_id == id)
 }
 
-/// Scenario 1: Basic handshake, login, spawn bounds, and Ping/Pong keep-alive.
+/// Scenario 1: Basic v0.2 handshake, login, initial stats/spawn bounds, and Ping/Pong keep-alive.
 pub async fn handshake_login_ping(addr: &str) -> Result<(), String> {
     let name = format!("QaPing_{}", unique_suffix());
     let (mut client, info) = HeadlessClient::connect_and_login(addr, &name).await?;
     if info.zone_id != 1 {
         return Err(format!("expected zone_id 1, got {}", info.zone_id));
+    }
+    if info.level != PLAYER_START_LEVEL
+        || info.xp != PLAYER_START_XP
+        || info.hp != PLAYER_START_HP
+        || info.max_hp != PLAYER_START_HP
+        || info.xp_to_next != xp_to_next(PLAYER_START_LEVEL)
+    {
+        return Err(format!("unexpected initial character stats: {info:?}"));
     }
     let origin = Vec3 {
         x: 0.0,
@@ -80,9 +91,16 @@ pub async fn two_client_walk_chat_despawn(addr: &str) -> Result<(), String> {
         ServerMessage::Spawn {
             entity_id,
             kind,
+            archetype,
             name,
             ..
-        } if entity_id == info_b.entity_id && kind == "player" && name == name_b => Some(()),
+        } if entity_id == info_b.entity_id
+            && kind == "player"
+            && archetype == "player"
+            && name == name_b =>
+        {
+            Some(())
+        }
         _ => None,
     })
     .await
@@ -93,9 +111,16 @@ pub async fn two_client_walk_chat_despawn(addr: &str) -> Result<(), String> {
         ServerMessage::Spawn {
             entity_id,
             kind,
+            archetype,
             name,
             ..
-        } if entity_id == info_a.entity_id && kind == "player" && name == name_a => Some(()),
+        } if entity_id == info_a.entity_id
+            && kind == "player"
+            && archetype == "player"
+            && name == name_a =>
+        {
+            Some(())
+        }
         _ => None,
     })
     .await
@@ -146,7 +171,7 @@ pub async fn two_client_walk_chat_despawn(addr: &str) -> Result<(), String> {
     .await
     .map_err(|e| format!("Client B did not observe Client A movement: {e}"))?;
 
-    // Zone chat from A -> both A and B receive ChatBroadcast within 250ms (AC #6).
+    // Zone chat from A -> both A and B receive ChatBroadcast within 250ms.
     let chat_text = format!("Hello Aethervale {tag}");
     let chat_start = Instant::now();
     a.send(&ClientMessage::ChatSend {
@@ -198,7 +223,7 @@ pub async fn two_client_walk_chat_despawn(addr: &str) -> Result<(), String> {
         )
     })?;
 
-    // Clean disconnect of B -> A must receive Despawn("disconnected") within 5s (AC #7).
+    // Clean disconnect of B -> A must receive Despawn("disconnected") within 5s.
     drop(b);
     a.recv_until(Duration::from_secs(5), |msg| match msg {
         ServerMessage::Despawn { entity_id, reason }
@@ -241,7 +266,6 @@ pub async fn movement_validation(addr: &str) -> Result<(), String> {
     let ent = find_entity(&snap, info.entity_id)
         .ok_or_else(|| "player missing from snapshot".to_string())?;
     let dist = ent.position.planar_distance(&info.position);
-    // At most ~2 ticks could elapse during the burst; definitely nowhere near 30 * 0.35 = 10.5m.
     let max_allowed = RUN_SPEED * TICK_DT * 4.0;
     if dist > max_allowed {
         return Err(format!(
@@ -265,14 +289,13 @@ pub async fn movement_validation(addr: &str) -> Result<(), String> {
     .await
     .map_err(|e| format!("player kept moving after MoveInput stopped (ghost-running): {e}"))?;
 
-    // Bounds sanity check on current position.
     if !(ZONE_MIN_X..=ZONE_MAX_X).contains(&ent.position.x)
         || !(ZONE_MIN_Z..=ZONE_MAX_Z).contains(&ent.position.z)
     {
         return Err(format!("entity escaped zone bounds: {:?}", ent.position));
     }
 
-    // Stale seq (1 <= last_seq) must be ignored silently without Error and keep socket open.
+    // Stale seq ignored silently.
     c.send(&ClientMessage::MoveInput {
         seq: 1,
         forward: 1,
@@ -300,10 +323,8 @@ pub async fn movement_validation(addr: &str) -> Result<(), String> {
     .await
     .map_err(|e| format!("expected Error(bad_message) for forward=2: {e}"))?;
 
-    // Connection must still be open -> Ping succeeds.
     c.ping(99, 12345).await?;
 
-    // Confirm our local expected_step helper aligns with spec constants (compile-time sanity).
     let (_, _, diag_back_speed) = expected_step(-1, 1, 0.0, true);
     if (diag_back_speed - 4.5).abs() > 1e-4 {
         return Err("internal expected_step mismatch".into());
@@ -317,7 +338,6 @@ pub async fn chat_limits(addr: &str) -> Result<(), String> {
     let name = format!("QaChat_{}", unique_suffix());
     let (mut c, _) = HeadlessClient::connect_and_login(addr, &name).await?;
 
-    // Bad channel -> Error("bad_message"), keep open.
     c.send(&ClientMessage::ChatSend {
         channel: "global".into(),
         text: "hello".into(),
@@ -330,7 +350,6 @@ pub async fn chat_limits(addr: &str) -> Result<(), String> {
     .await
     .map_err(|e| format!("expected bad_message for invalid channel: {e}"))?;
 
-    // Empty/whitespace text -> Error("bad_message"), keep open.
     c.send(&ClientMessage::ChatSend {
         channel: "zone".into(),
         text: "   ".into(),
@@ -343,7 +362,6 @@ pub async fn chat_limits(addr: &str) -> Result<(), String> {
     .await
     .map_err(|e| format!("expected bad_message for whitespace-only chat: {e}"))?;
 
-    // 257 chars -> Error("chat_too_long"), keep open.
     c.send(&ClientMessage::ChatSend {
         channel: "zone".into(),
         text: "a".repeat(CHAT_MAX_CHARS + 1),
@@ -356,7 +374,6 @@ pub async fn chat_limits(addr: &str) -> Result<(), String> {
     .await
     .map_err(|e| format!("expected chat_too_long for 257-char chat: {e}"))?;
 
-    // Send 5 valid messages (should all broadcast) then a 6th (should return rate_limited).
     for i in 1..=CHAT_RATE_LIMIT_COUNT {
         let text = format!("rate-test-{i}");
         c.send(&ClientMessage::ChatSend {
@@ -384,7 +401,6 @@ pub async fn chat_limits(addr: &str) -> Result<(), String> {
     .await
     .map_err(|e| format!("expected rate_limited on 6th chat message: {e}"))?;
 
-    // Connection must still be open.
     c.ping(101, 54321).await?;
     Ok(())
 }
@@ -414,11 +430,9 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
         }
     }
 
-    // Same connection must still be able to log in with a valid name.
     let valid = format!("QaName_{tag}");
     c.login(&valid).await?;
 
-    // Second client with case-variant name must get LoginReject("name_taken") and stay open.
     let mut c2 = HeadlessClient::connect(addr).await?;
     c2.handshake().await?;
     c2.send(&ClientMessage::Login {
@@ -441,13 +455,13 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Scenario 6: Negative framing, bad protocol version, malformed JSON/UTF-8, and state violations (AC #8).
+/// Scenario 6: Negative framing, v0.1 & unknown protocol_version rejection, malformed JSON/UTF-8, state violations.
 pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
-    // 6a: Unsupported protocol version -> HelloReject + close.
-    {
+    // 6a: Legacy protocol_version = 1 AND unknown version = 99 -> HelloReject(supported_version: 2) + close.
+    for bad_ver in [1u32, 99u32] {
         let mut c = HeadlessClient::connect(addr).await?;
         c.send(&ClientMessage::Hello {
-            protocol_version: 99,
+            protocol_version: bad_ver,
             client_version: "0.1.0-qa".into(),
         })
         .await?;
@@ -462,7 +476,9 @@ pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
             )
         });
         if !got_reject {
-            return Err(format!("expected HelloReject before close, saw {seen:?}"));
+            return Err(format!(
+                "expected HelloReject(supported_version={PROTOCOL_VERSION}) for version {bad_ver}, saw {seen:?}"
+            ));
         }
     }
 
@@ -481,7 +497,7 @@ pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
         c.expect_closed(Duration::from_secs(3)).await?;
     }
 
-    // 6d: Malformed JSON -> server closes cleanly (optional Error("bad_message")).
+    // 6d: Malformed JSON -> server closes cleanly.
     {
         let mut c = HeadlessClient::connect(addr).await?;
         c.send_raw_payload(b"{not valid json").await?;
@@ -531,11 +547,10 @@ pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
         c.ping(7, 777).await?;
     }
 
-    // 6h: Server liveness check after all negative cases.
     handshake_login_ping(addr).await
 }
 
-/// Scenario 7: Silent network drop / idle timeout triggers Despawn("timeout") within idle_timeout + 1.5s.
+/// Scenario 7: Silent network drop / idle timeout triggers Despawn("timeout") within idle_timeout + 2s.
 pub async fn idle_timeout_despawn(addr: &str, idle_timeout_ms: u64) -> Result<(), String> {
     let tag = unique_suffix();
     let (mut observer, _) =
@@ -543,7 +558,6 @@ pub async fn idle_timeout_despawn(addr: &str, idle_timeout_ms: u64) -> Result<()
     let (silent, info_silent) =
         HeadlessClient::connect_and_login(addr, &format!("QaIdle_{tag}")).await?;
 
-    // Wait for Spawn of silent client on observer.
     observer
         .recv_until(Duration::from_secs(2), |msg| match msg {
             ServerMessage::Spawn { entity_id, .. } if entity_id == info_silent.entity_id => {
@@ -553,7 +567,6 @@ pub async fn idle_timeout_despawn(addr: &str, idle_timeout_ms: u64) -> Result<()
         })
         .await?;
 
-    // Keep observer alive with periodic Pings while `silent` stays open and sends nothing.
     let deadline = Instant::now() + Duration::from_millis(idle_timeout_ms + 2_000);
     let mut last_ping = Instant::now();
     let mut nonce = 1u64;
@@ -582,7 +595,7 @@ pub async fn idle_timeout_despawn(addr: &str, idle_timeout_ms: u64) -> Result<()
             }
             Ok(Some(_)) => {}
             Ok(None) => return Err("observer disconnected unexpectedly".into()),
-            Err(_) => {} // poll timeout
+            Err(_) => {}
         }
     }
 
@@ -591,6 +604,522 @@ pub async fn idle_timeout_despawn(addr: &str, idle_timeout_ms: u64) -> Result<()
         return Err(format!(
             "silent client {} did not despawn within {}ms + 2s",
             info_silent.entity_id, idle_timeout_ms
+        ));
+    }
+    Ok(())
+}
+
+fn verify_starter_npc_roster(npcs: &[NpcSpawn]) -> Result<(), String> {
+    if npcs.len() != STARTER_NPC_COUNT {
+        return Err(format!(
+            "expected {STARTER_NPC_COUNT} starter NPCs, got {}",
+            npcs.len()
+        ));
+    }
+    let mut dummies = 0;
+    let mut wolves = 0;
+    let mut boars = 0;
+    for npc in npcs {
+        if npc.entity_id < NPC_ENTITY_ID_START {
+            return Err(format!(
+                "NPC '{}' entity_id {} < {}",
+                npc.name, npc.entity_id, NPC_ENTITY_ID_START
+            ));
+        }
+        if npc.hp > npc.max_hp {
+            return Err(format!(
+                "NPC '{}' hp {} exceeds max_hp {}",
+                npc.name, npc.hp, npc.max_hp
+            ));
+        }
+        if npc.state != "alive" && npc.state != "dead" {
+            return Err(format!(
+                "NPC '{}' has invalid state '{}'",
+                npc.name, npc.state
+            ));
+        }
+        match npc.archetype.as_str() {
+            "training_dummy" => {
+                if npc.max_hp != 200 || npc.level != 1 {
+                    return Err(format!("unexpected Training Dummy stats: {npc:?}"));
+                }
+                dummies += 1;
+            }
+            "timber_wolf" => {
+                if npc.max_hp != 60 || npc.level != 1 {
+                    return Err(format!("unexpected Timber Wolf stats: {npc:?}"));
+                }
+                wolves += 1;
+            }
+            "wild_boar" => {
+                if npc.max_hp != 90 || npc.level != 2 {
+                    return Err(format!("unexpected Wild Boar stats: {npc:?}"));
+                }
+                boars += 1;
+            }
+            other => return Err(format!("unexpected NPC archetype '{other}'")),
+        }
+    }
+    if dummies != 1 || wolves != 3 || boars != 2 {
+        return Err(format!(
+            "unexpected starter NPC roster counts: dummies={dummies}, wolves={wolves}, boars={boars}"
+        ));
+    }
+    Ok(())
+}
+
+/// Scenario 8 (M2): Combat negative rules (unknown_ability, invalid_target/PvP, out_of_range, on_cooldown).
+pub async fn combat_negative_rules(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let (mut a, info_a) = HeadlessClient::connect_and_login(addr, &format!("QaNegA_{tag}")).await?;
+    let npcs = a
+        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
+        .await?;
+    verify_starter_npc_roster(&npcs)?;
+
+    let (mut b, info_b) = HeadlessClient::connect_and_login(addr, &format!("QaNegB_{tag}")).await?;
+
+    let dummy = npcs
+        .iter()
+        .find(|n| n.archetype == "training_dummy")
+        .ok_or_else(|| "training_dummy missing".to_string())?;
+    let boar = npcs
+        .iter()
+        .find(|n| n.archetype == "wild_boar")
+        .ok_or_else(|| "wild_boar missing".to_string())?;
+
+    // 1. unknown_ability -> Error("unknown_ability"), keep open.
+    a.use_ability("fireball", Some(dummy.entity_id)).await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "unknown_ability" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected unknown_ability: {e}"))?;
+
+    // 2. Bogus target_id -> Error("invalid_target"), keep open.
+    a.select_target(Some(9_999_999)).await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected invalid_target for bogus target_id: {e}"))?;
+
+    // 3. PvP disabled -> damage ability on another player returns Error("invalid_target").
+    a.use_ability("arcane_bolt", Some(info_b.entity_id)).await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected invalid_target for PvP arcane_bolt: {e}"))?;
+
+    a.use_ability("melee_strike", Some(info_b.entity_id))
+        .await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected invalid_target for PvP melee_strike: {e}"))?;
+
+    // 4. Self-damage -> Error("invalid_target").
+    a.use_ability("arcane_bolt", Some(info_a.entity_id)).await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected invalid_target for self-damage: {e}"))?;
+
+    // 5. out_of_range: melee_strike on Training Dummy (~11.3 m away > 3.5 m) and arcane_bolt on Wild Boar (> 30 m > 20 m).
+    a.use_ability("melee_strike", Some(dummy.entity_id)).await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected out_of_range for distant melee_strike: {e}"))?;
+
+    a.use_ability("arcane_bolt", Some(boar.entity_id)).await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected out_of_range for distant arcane_bolt: {e}"))?;
+
+    // 6. on_cooldown: cast arcane_bolt at dummy (in range), then immediately cast again.
+    a.use_ability("arcane_bolt", Some(dummy.entity_id)).await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::AbilityCooldown { ability_id, .. } if ability_id == "arcane_bolt" => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected AbilityCooldown for initial arcane_bolt: {e}"))?;
+
+    a.use_ability("arcane_bolt", Some(dummy.entity_id)).await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "on_cooldown" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected on_cooldown for immediate recast: {e}"))?;
+
+    // Both connections remain healthy.
+    a.ping(201, 20100).await?;
+    b.ping(202, 20200).await?;
+    Ok(())
+}
+
+/// Helper: kill a targeted NPC using `arcane_bolt` + `melee_strike` (and `mend` when injured),
+/// returning the `ProgressionUpdate` received on kill.
+async fn fight_and_kill_npc(
+    client: &mut HeadlessClient,
+    self_id: u64,
+    npc: &NpcSpawn,
+    mend_verified: &mut bool,
+) -> Result<(u32, u32, u32, u32, bool), String> {
+    // Walk within 12 m of the wolf so arcane_bolt is in range and the wolf aggros/chases us.
+    client
+        .walk_within_range(self_id, npc.position, 12.0, 180)
+        .await?;
+    client.select_target(Some(npc.entity_id)).await?;
+
+    let mut next_melee = Instant::now();
+    let mut next_bolt = Instant::now();
+    let mut next_mend = Instant::now();
+    let mut last_ping = Instant::now();
+    let mut ping_nonce = 500u64;
+
+    let mut npc_dead = false;
+    let mut progression: Option<(u32, u32, u32, u32, bool)> = None;
+    let deadline = Instant::now() + Duration::from_secs(20);
+
+    while Instant::now() < deadline && (!npc_dead || progression.is_none()) {
+        if last_ping.elapsed() >= Duration::from_millis(1_500) {
+            client
+                .send(&ClientMessage::Ping {
+                    nonce: ping_nonce,
+                    client_time_ms: ping_nonce,
+                })
+                .await?;
+            ping_nonce += 1;
+            last_ping = Instant::now();
+        }
+
+        match client.recv(Duration::from_millis(150)).await? {
+            None => return Err("connection closed mid-combat".into()),
+            Some(ServerMessage::CombatEvent {
+                target_id,
+                kind,
+                ability_id,
+                ..
+            }) => {
+                if target_id == npc.entity_id && kind == "death" {
+                    npc_dead = true;
+                }
+                if target_id == self_id && kind == "heal" && ability_id == "mend" {
+                    *mend_verified = true;
+                }
+            }
+            Some(ServerMessage::ProgressionUpdate {
+                entity_id,
+                level,
+                xp,
+                xp_to_next,
+                max_hp,
+                leveled_up,
+            }) if entity_id == self_id => {
+                progression = Some((level, xp, xp_to_next, max_hp, leveled_up));
+            }
+            Some(ServerMessage::WorldSnapshot { entities, .. }) if !npc_dead => {
+                let me = find_entity(&entities, self_id);
+                let target = find_entity(&entities, npc.entity_id);
+                if let (Some(me), Some(target)) = (me, target) {
+                    if target.state == "dead" {
+                        npc_dead = true;
+                        continue;
+                    }
+                    let dist = me.position.planar_distance(&target.position);
+                    let now = Instant::now();
+                    if me.hp < me.max_hp && now >= next_mend {
+                        client.use_ability("mend", None).await?;
+                        next_mend = now + Duration::from_millis(u64::from(MEND_COOLDOWN_MS) + 150);
+                    }
+                    if dist <= 19.0 && now >= next_bolt {
+                        client.use_ability("arcane_bolt", None).await?;
+                        next_bolt =
+                            now + Duration::from_millis(u64::from(ARCANE_BOLT_COOLDOWN_MS) + 150);
+                    }
+                    if dist <= 3.2 && now >= next_melee {
+                        client.use_ability("melee_strike", None).await?;
+                        next_melee =
+                            now + Duration::from_millis(u64::from(MELEE_STRIKE_COOLDOWN_MS) + 150);
+                    } else if dist > 3.0 {
+                        let yaw = me.position.yaw_toward(&target.position);
+                        client.send_move(1, 0, 0, yaw, true).await?;
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    if !npc_dead {
+        return Err(format!(
+            "NPC {} ({}) did not die within 20s",
+            npc.name, npc.entity_id
+        ));
+    }
+    let prog = progression.ok_or_else(|| {
+        format!(
+            "missing ProgressionUpdate after killing {} ({})",
+            npc.name, npc.entity_id
+        )
+    })?;
+
+    // Verify dead NPC remains in WorldSnapshot with state = "dead", hp = 0 (no Despawn churn).
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::WorldSnapshot { entities, .. } => {
+                let dead = find_entity(&entities, npc.entity_id)?;
+                if dead.state == "dead" && dead.hp == 0 && dead.target_id.is_none() {
+                    Some(())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| {
+            format!(
+                "dead NPC {} missing or not state='dead'/hp=0 in snapshot: {e}",
+                npc.entity_id
+            )
+        })?;
+
+    Ok(prog)
+}
+
+/// Scenario 9 (M2): Starter NPC roster, targeting, melee/ranged/heal abilities, wolf kills, XP & level-up.
+pub async fn npc_roster_and_combat_progression(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let (mut c, info) = HeadlessClient::connect_and_login(addr, &format!("QaCombat_{tag}")).await?;
+    let npcs = c
+        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
+        .await?;
+    verify_starter_npc_roster(&npcs)?;
+
+    let dummy = npcs
+        .iter()
+        .find(|n| n.archetype == "training_dummy")
+        .ok_or_else(|| "training_dummy missing".to_string())?
+        .clone();
+    let wolves: Vec<NpcSpawn> = npcs
+        .iter()
+        .filter(|n| n.archetype == "timber_wolf")
+        .cloned()
+        .collect();
+
+    // Select Training Dummy and verify WorldSnapshot reflects target_id.
+    c.select_target(Some(dummy.entity_id)).await?;
+    c.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::WorldSnapshot { entities, .. } => {
+            let me = find_entity(&entities, info.entity_id)?;
+            if me.target_id == Some(dummy.entity_id) {
+                Some(())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("WorldSnapshot did not reflect TargetSelect on dummy: {e}"))?;
+
+    // Cast arcane_bolt using selected target (target_id: None) and verify cooldown + damage event.
+    c.use_ability("arcane_bolt", None).await?;
+    let mut got_cd = false;
+    let mut got_dmg = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && (!got_cd || !got_dmg) {
+        match c.recv(Duration::from_millis(500)).await? {
+            Some(ServerMessage::AbilityCooldown {
+                ability_id,
+                cooldown_ms,
+                ..
+            }) if ability_id == "arcane_bolt" && cooldown_ms == ARCANE_BOLT_COOLDOWN_MS => {
+                got_cd = true;
+            }
+            Some(ServerMessage::CombatEvent {
+                source_id,
+                target_id,
+                ability_id,
+                kind,
+                amount,
+                ..
+            }) if source_id == info.entity_id
+                && target_id == dummy.entity_id
+                && ability_id == "arcane_bolt"
+                && kind == "damage"
+                && amount == arcane_bolt_damage(1) =>
+            {
+                got_dmg = true;
+            }
+            Some(_) => {}
+            None => return Err("connection closed during arcane_bolt check".into()),
+        }
+    }
+    if !got_cd || !got_dmg {
+        return Err(format!(
+            "arcane_bolt check incomplete: got_cd={got_cd}, got_dmg={got_dmg}"
+        ));
+    }
+
+    // Walk into melee range of Training Dummy and cast melee_strike.
+    c.walk_within_range(info.entity_id, dummy.position, 2.5, 100)
+        .await?;
+    c.use_ability("melee_strike", Some(dummy.entity_id)).await?;
+    let mut got_melee_cd = false;
+    let mut got_melee_dmg = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && (!got_melee_cd || !got_melee_dmg) {
+        match c.recv(Duration::from_millis(500)).await? {
+            Some(ServerMessage::AbilityCooldown {
+                ability_id,
+                cooldown_ms,
+                ..
+            }) if ability_id == "melee_strike" && cooldown_ms == MELEE_STRIKE_COOLDOWN_MS => {
+                got_melee_cd = true;
+            }
+            Some(ServerMessage::CombatEvent {
+                source_id,
+                target_id,
+                ability_id,
+                kind,
+                amount,
+                ..
+            }) if source_id == info.entity_id
+                && target_id == dummy.entity_id
+                && ability_id == "melee_strike"
+                && kind == "damage"
+                && amount == melee_strike_damage(1) =>
+            {
+                got_melee_dmg = true;
+            }
+            Some(_) => {}
+            None => return Err("connection closed during melee_strike check".into()),
+        }
+    }
+    if !got_melee_cd || !got_melee_dmg {
+        return Err(format!(
+            "melee_strike check incomplete: got_cd={got_melee_cd}, got_dmg={got_melee_dmg}"
+        ));
+    }
+
+    // Kill all 3 Timber Wolves (3 * 35 XP = 105 XP -> Level 2 with 5 XP, max_hp = 120).
+    let mut mend_verified = false;
+    for (idx, wolf) in wolves.iter().enumerate() {
+        let (level, xp, next_xp, max_hp, leveled_up) =
+            fight_and_kill_npc(&mut c, info.entity_id, wolf, &mut mend_verified).await?;
+        let kill_num = (idx + 1) as u32;
+        if kill_num < 3 {
+            let expected_xp = kill_num * TIMBER_WOLF_XP;
+            if level != 1 || xp != expected_xp || next_xp != xp_to_next(1) || leveled_up {
+                return Err(format!(
+                    "unexpected progression after wolf #{kill_num}: level={level} xp={xp}/{next_xp} leveled_up={leveled_up}"
+                ));
+            }
+        } else {
+            let expected_carry = 3 * TIMBER_WOLF_XP - xp_to_next(1);
+            if level != 2
+                || xp != expected_carry
+                || next_xp != xp_to_next(2)
+                || max_hp != max_hp_for_level(2)
+                || !leveled_up
+            {
+                return Err(format!(
+                    "expected level-up to L2 (xp={expected_carry}/200, max_hp=120) after 3rd wolf, got level={level} xp={xp}/{next_xp} max_hp={max_hp} leveled_up={leveled_up}"
+                ));
+            }
+        }
+    }
+
+    // Ensure Mend works even if wolves didn't land a hit before dying.
+    if !mend_verified {
+        c.use_ability("mend", None).await?;
+        c.recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::AbilityCooldown {
+                ability_id,
+                cooldown_ms,
+                ..
+            } if ability_id == "mend" && cooldown_ms == MEND_COOLDOWN_MS => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected AbilityCooldown for mend: {e}"))?;
+    }
+
+    // Clear target and confirm target_id == None in WorldSnapshot.
+    c.select_target(None).await?;
+    c.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::WorldSnapshot { entities, .. } => {
+            let me = find_entity(&entities, info.entity_id)?;
+            if me.target_id.is_none() {
+                Some(())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("WorldSnapshot did not clear target_id after TargetSelect(null): {e}"))?;
+
+    Ok(())
+}
+
+/// Scenario 10 (M2): Character position persists across clean disconnect + case-insensitive reconnect.
+pub async fn persistence_across_reconnect(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let name = format!("QaPers_{tag}");
+    let dest = Vec3 {
+        x: -12.0,
+        y: 0.0,
+        z: 0.0,
+    };
+
+    let (mut c, info) = HeadlessClient::connect_and_login(addr, &name).await?;
+    let reached = c.walk_within_range(info.entity_id, dest, 1.5, 120).await?;
+
+    // Stop moving and read settled position from WorldSnapshot.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let snap = c.next_snapshot(Duration::from_secs(2)).await?;
+    let saved_pos = find_entity(&snap, info.entity_id)
+        .map(|e| e.position)
+        .unwrap_or(reached);
+
+    // Clean disconnect -> server persists character on Leave.
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Reconnect with lowercase variant to verify case-insensitive CharacterStore lookup.
+    let (_c2, info2) = HeadlessClient::connect_and_login(addr, &name.to_lowercase()).await?;
+    let drift = info2.position.planar_distance(&saved_pos);
+    if drift > 0.5 {
+        return Err(format!(
+            "persisted position mismatch after reconnect: saved={saved_pos:?}, loaded={:?} (drift={drift:.2}m)",
+            info2.position
+        ));
+    }
+    if info2.level != info.level || info2.xp != info.xp || info2.max_hp != info.max_hp {
+        return Err(format!(
+            "persisted stats mismatch after reconnect: before={info:?}, after={info2:?}"
         ));
     }
     Ok(())
@@ -651,6 +1180,36 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = negative_protocol_and_framing(addr).await;
         results.push(ScenarioResult {
             name: "negative_protocol_and_framing",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "combat_negative" {
+        let t = Instant::now();
+        let outcome = combat_negative_rules(addr).await;
+        results.push(ScenarioResult {
+            name: "combat_negative_rules",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "combat" {
+        let t = Instant::now();
+        let outcome = npc_roster_and_combat_progression(addr).await;
+        results.push(ScenarioResult {
+            name: "npc_roster_and_combat_progression",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "persistence" {
+        let t = Instant::now();
+        let outcome = persistence_across_reconnect(addr).await;
+        results.push(ScenarioResult {
+            name: "persistence_across_reconnect",
             outcome,
             elapsed: t.elapsed(),
         });
