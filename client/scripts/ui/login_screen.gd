@@ -11,11 +11,88 @@ var _name_edit: LineEdit
 var _connect_btn: Button
 var _status_label: Label
 
+## Last-used login fields, persisted locally in user:// so the login screen can
+## prefill them on the next launch. Never stores secrets (login is name-only).
+const DEFAULT_CONFIG_PATH: String = "user://login_prefs.cfg"
+const PREFS_SECTION: String = "login"
+
+var _prefs_path: String = DEFAULT_CONFIG_PATH
+
+
+static func default_login_prefs() -> Dictionary:
+	return {
+		"host": Protocol.DEFAULT_HOST,
+		"port": Protocol.DEFAULT_PORT,
+		"display_name": "",
+	}
+
+
+## Returns {"host": String, "port": int, "display_name": String}.
+## Falls back to defaults when the file is missing, unreadable, or holds invalid values.
+static func load_login_prefs(config_path: String = DEFAULT_CONFIG_PATH) -> Dictionary:
+	var prefs: Dictionary = default_login_prefs()
+	if not FileAccess.file_exists(config_path):
+		return prefs
+	var cfg := ConfigFile.new()
+	if cfg.load(config_path) != OK:
+		return prefs
+
+	var host: Variant = cfg.get_value(PREFS_SECTION, "host", prefs["host"])
+	if host is String and not (host as String).strip_edges().is_empty():
+		prefs["host"] = (host as String).strip_edges()
+
+	var port: Variant = cfg.get_value(PREFS_SECTION, "port", prefs["port"])
+	if (port is int or port is float) and int(port) >= 1 and int(port) <= 65535:
+		prefs["port"] = int(port)
+	elif port is String and (port as String).is_valid_int():
+		var p: int = (port as String).to_int()
+		if p >= 1 and p <= 65535:
+			prefs["port"] = p
+
+	var dname: Variant = cfg.get_value(PREFS_SECTION, "display_name", prefs["display_name"])
+	if dname is String:
+		prefs["display_name"] = (dname as String).strip_edges()
+	return prefs
+
+
+## Saves the last-used login fields. Returns the ConfigFile save error code.
+static func save_login_prefs(
+	host: String, port: int, display_name: String, config_path: String = DEFAULT_CONFIG_PATH
+) -> Error:
+	var cfg := ConfigFile.new()
+	cfg.set_value(PREFS_SECTION, "host", host.strip_edges())
+	cfg.set_value(PREFS_SECTION, "port", port)
+	cfg.set_value(PREFS_SECTION, "display_name", display_name.strip_edges())
+	return cfg.save(config_path)
+
+
+## Override the prefs file (used by tests to avoid touching the real user:// file).
+func set_prefs_path(path: String) -> void:
+	_prefs_path = path
+
+
+func get_login_fields() -> Dictionary:
+	return {
+		"host": _host_edit.text if _host_edit != null else "",
+		"port": _port_edit.text if _port_edit != null else "",
+		"display_name": _name_edit.text if _name_edit != null else "",
+	}
+
+
+func _apply_saved_prefs() -> void:
+	var prefs: Dictionary = load_login_prefs(_prefs_path)
+	_host_edit.text = str(prefs["host"])
+	_port_edit.text = str(int(prefs["port"]))
+	_name_edit.text = str(prefs["display_name"])
+
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# Use anchors AND offsets: set_anchors_preset() keeps the initial 0x0 rect,
+	# which under a CanvasLayer leaves the root collapsed (dark patch in fullscreen).
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_build_ui()
+	_apply_saved_prefs()
 
 
 func set_status(text: String, is_error: bool = false) -> void:
@@ -47,12 +124,12 @@ func focus_name_input() -> void:
 
 func _build_ui() -> void:
 	var backdrop := ColorRect.new()
-	backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	backdrop.color = Color(0.04, 0.06, 0.10, 0.45)
 	add_child(backdrop)
 
 	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(center)
 
 	var panel := PanelContainer.new()
@@ -161,6 +238,9 @@ func _attempt_connect() -> void:
 	if not Protocol.is_valid_name(dname):
 		set_status("Name must be 3–20 characters (letters, digits, _ or -).", true)
 		return
+
+	# Remember what the player entered, even if this connection attempt fails.
+	save_login_prefs(host, port, dname, _prefs_path)
 
 	set_busy(true)
 	set_status("Connecting to %s:%d..." % [host, port], false)
