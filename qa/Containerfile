@@ -2,8 +2,8 @@
 # Builds the aethervale-qa headless harness so post-deploy smoke tests can run
 # without installing Rust on the host.
 #
-# Build (from the repo root):
-#   docker build -f qa/Containerfile -t aethervale-qa:latest qa
+# Build (from the repo root `.` so `protocol/terrain/zone_1.json` is in context):
+#   docker build -f qa/Containerfile -t aethervale-qa:latest .
 # Run against a server listening on the host's port 7777:
 #   docker run --rm --network host aethervale-qa:latest --suite smoke --addr 127.0.0.1:7777
 FROM ubuntu:24.04 AS builder
@@ -16,16 +16,18 @@ RUN apt-get update && \
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /build
-COPY Cargo.toml Cargo.lock ./
-COPY src ./src
+COPY protocol/terrain ./protocol/terrain
+COPY qa/Cargo.toml qa/Cargo.lock ./qa/
+COPY qa/src ./qa/src
 
+WORKDIR /build/qa
 RUN cargo build --release --locked
 
 FROM ubuntu:24.04
 
 RUN useradd --system --no-create-home --shell /usr/sbin/nologin aethervale
 
-COPY --from=builder /build/target/release/aethervale-qa /usr/local/bin/aethervale-qa
+COPY --from=builder /build/qa/target/release/aethervale-qa /usr/local/bin/aethervale-qa
 
 USER aethervale
 

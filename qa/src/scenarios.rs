@@ -1,4 +1,4 @@
-//! Live Milestone 1 + Milestone 2 integration and negative test scenarios against `aethervale-server`.
+//! Live Milestone 1, Milestone 2, and Milestone 3 integration and negative test scenarios against `aethervale-server`.
 
 use crate::client::{HeadlessClient, NpcSpawn};
 use crate::protocol::{
@@ -9,6 +9,7 @@ use crate::protocol::{
     RUN_SPEED, SPAWN_MAX_RADIUS, STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP, ZONE_MAX_X,
     ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
+use crate::terrain::AnalyticalTerrain;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
@@ -1125,6 +1126,115 @@ pub async fn persistence_across_reconnect(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Tolerance (meters) for live authoritative `Position.y` vs `protocol/terrain/zone_1.json`.
+const TERRAIN_LIVE_TOLERANCE_M: f32 = 0.01;
+
+fn assert_y_matches_terrain(
+    terrain: &AnalyticalTerrain,
+    label: &str,
+    pos: Vec3,
+) -> Result<(), String> {
+    let expected = terrain.height_at(pos.x, pos.z);
+    let diff = (pos.y - expected).abs();
+    if !pos.y.is_finite() || diff > TERRAIN_LIVE_TOLERANCE_M {
+        return Err(format!(
+            "{label} elevation mismatch at ({:.2}, {:.2}): expected y={expected:.4}, got y={:.4} (diff={diff:.4}m > {TERRAIN_LIVE_TOLERANCE_M}m)",
+            pos.x, pos.z, pos.y
+        ));
+    }
+    Ok(())
+}
+
+/// Scenario 11 (M3): Authoritative terrain elevation sync for NPC spawns, player hill/pond movement, and persisted reconnect.
+pub async fn terrain_elevation_sync(addr: &str) -> Result<(), String> {
+    let terrain = AnalyticalTerrain::zone_1();
+    let tag = unique_suffix();
+    let name = format!("QaTerr_{tag}");
+
+    let (mut c, info) = HeadlessClient::connect_and_login(addr, &name).await?;
+    assert_y_matches_terrain(&terrain, "player initial spawn", info.position)?;
+
+    // Collect all 6 starter NPCs and verify every Spawn.position.y matches Zone 1 terrain.
+    let npcs = c
+        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
+        .await?;
+    let mut elevated_npcs = 0usize;
+    for npc in &npcs {
+        assert_y_matches_terrain(
+            &terrain,
+            &format!("NPC '{}' (id={}) spawn", npc.name, npc.entity_id),
+            npc.position,
+        )?;
+        if npc.position.y.abs() > 0.5 {
+            elevated_npcs += 1;
+        }
+    }
+    if elevated_npcs < 5 {
+        return Err(format!(
+            "expected at least 5 of {} starter NPCs on non-zero hill elevation, got {elevated_npcs}",
+            STARTER_NPC_COUNT
+        ));
+    }
+
+    // Verify WorldSnapshot entities also report authoritative terrain height.
+    let snap = c.next_snapshot(Duration::from_secs(2)).await?;
+    for entity in &snap {
+        assert_y_matches_terrain(
+            &terrain,
+            &format!("WorldSnapshot entity {}", entity.entity_id),
+            entity.position,
+        )?;
+    }
+
+    // Walk onto the eastern hill slope (safe from hostile NPC aggro) and assert non-zero y > 1.0 m.
+    let hill_dest = Vec3 {
+        x: 24.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    let hill_pos = c
+        .walk_within_range(info.entity_id, hill_dest, 1.5, 160)
+        .await?;
+    assert_y_matches_terrain(&terrain, "player on eastern hill", hill_pos)?;
+    if hill_pos.y <= 0.5 {
+        return Err(format!(
+            "expected positive hill elevation (> 0.5m) at {:?}, got y={:.4}",
+            hill_pos, hill_pos.y
+        ));
+    }
+
+    // Walk to the sunken pond basin bank (safe from hostile NPC aggro) and assert negative y < 0.0 m.
+    let pond_dest = Vec3 {
+        x: -18.0,
+        y: 0.0,
+        z: 6.0,
+    };
+    let pond_pos = c
+        .walk_within_range(info.entity_id, pond_dest, 1.5, 260)
+        .await?;
+    assert_y_matches_terrain(&terrain, "player at pond bank", pond_pos)?;
+    if pond_pos.y >= 0.0 {
+        return Err(format!(
+            "expected sunken pond bank elevation (< 0.0m) at {:?}, got y={:.4}",
+            pond_pos, pond_pos.y
+        ));
+    }
+
+    // Clean disconnect and reconnect: persisted position must remain snapped to terrain_height(x, z).
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (_c2, info2) = HeadlessClient::connect_and_login(addr, &name).await?;
+    assert_y_matches_terrain(&terrain, "player persisted reconnect", info2.position)?;
+    if info2.position.y >= 0.0 {
+        return Err(format!(
+            "expected persisted pond bank elevation (< 0.0m) after reconnect, got {:?}",
+            info2.position
+        ));
+    }
+
+    Ok(())
+}
+
 pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<ScenarioResult> {
     let mut results = Vec::new();
     let run_all = suite == "all";
@@ -1210,6 +1320,16 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = persistence_across_reconnect(addr).await;
         results.push(ScenarioResult {
             name: "persistence_across_reconnect",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "terrain" {
+        let t = Instant::now();
+        let outcome = terrain_elevation_sync(addr).await;
+        results.push(ScenarioResult {
+            name: "terrain_elevation_sync",
             outcome,
             elapsed: t.elapsed(),
         });

@@ -1,6 +1,6 @@
 # Aethervale QA Harness (`aethervale-qa`)
 
-Black-box headless multi-client test harness for Milestone 1 & Milestone 2 (`protocol/messages.md` v0.2, `protocol_version = 2`).
+Black-box headless multi-client test harness for Milestones 1–3 (`protocol/messages.md` v0.2, `protocol_version = 2`, plus shared Zone 1 terrain elevation parity via `protocol/terrain/zone_1.json`).
 
 ## Running unit tests (no live server required)
 
@@ -27,15 +27,16 @@ Available `--suite` values:
 - `combat_negative` — `unknown_ability`, `invalid_target` (bogus ID, PvP, self-damage), `out_of_range` (`melee_strike` & `arcane_bolt`), and `on_cooldown`
 - `combat` — deterministic 6-NPC starter roster verification, `TargetSelect`, `arcane_bolt`/`melee_strike`/`mend` cooldowns & `CombatEvent`s, killing 3 Timber Wolves (dead NPC state in `WorldSnapshot`, XP, Level 2 `ProgressionUpdate`), and target clear
 - `persistence` — move to a distinct location, clean disconnect, case-insensitive reconnect, verify saved position & stats restored from SQLite
+- `terrain` — authoritative `Position.y` within `0.01 m` of `protocol/terrain/zone_1.json` for all 6 spawned NPCs, live `WorldSnapshot`s, player movement across hills and the sunken pond basin, and persisted `pos_y` across reconnect
 - `timeout` — silent client idle-timeout `Despawn("timeout")` (pass `--idle-timeout-ms` if server uses a non-default value)
 
 ## Running in Docker (Ubuntu 24.04)
 
-`qa/Containerfile` builds `aethervale-qa` in a multi-stage Ubuntu 24.04 image, so no Rust toolchain is needed on the host.
+`qa/Containerfile` builds `aethervale-qa` in a multi-stage Ubuntu 24.04 image from the repo root `.` (so `protocol/terrain/zone_1.json` is available at compile time), requiring no Rust toolchain on the host.
 
 ```bash
 # from the repo root
-docker build -f qa/Containerfile -t aethervale-qa:latest qa
+docker build -f qa/Containerfile -t aethervale-qa:latest .
 # host networking lets the container reach a server bound on the same host
 docker run --rm --network host aethervale-qa:latest --suite smoke --addr 127.0.0.1:7777
 ```
