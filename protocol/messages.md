@@ -30,13 +30,15 @@ Both server and client MUST share these exact conventions:
   - Diagonal movement (`forward != 0 && strafe != 0`) MUST be normalized by `1 / √2` so total
     planar speed never exceeds the allowed speed.
 - **Starter Zone (`zone_id = 1`) bounds:**
-  - Flat ground plane at `y = 0.0`.
+  - Authoritative ground elevation: `y = terrain_height(x, z)` defined in
+    [protocol/terrain/zone_1.json](terrain/zone_1.json) (see ADR-0004). The camp clearing around
+    `(0.0, 0.0)` (`r <= 12.0 m`, including the Training Dummy) is level at `y = 0.0`.
   - Playable area: `x ∈ [-100.0, 100.0]`, `z ∈ [-100.0, 100.0]` (200 m × 200 m).
   - Default spawn for brand-new characters: `{ "x": 0.0, "y": 0.0, "z": 0.0 }`, `yaw = 0.0` (with
     up to 2.0 m offset radius so simultaneous new logins do not overlap). Returning characters spawn
-    at their last persisted position (clamped to zone bounds).
+    at their last persisted `(x, z)` clamped to zone bounds with `y = terrain_height(x, z)`.
   - Out-of-bounds movement is **clamped** by the server to `x ∈ [-100.0, 100.0]`,
-    `z ∈ [-100.0, 100.0]`, `y = 0.0`.
+    `z ∈ [-100.0, 100.0]`, and `y = terrain_height(x, z)`.
 
 ---
 
