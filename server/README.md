@@ -29,25 +29,27 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-## Rocky Linux 9 Deployment
+## Ubuntu Server Deployment
 
-### Option A: Podman / Docker (`deploy/Containerfile`)
+### Option A: Docker (`deploy/Containerfile`)
 
 ```bash
 cd server
-podman build -f deploy/Containerfile -t aethervale-server:0.1.0 .
-podman run --rm -p 7777:7777 aethervale-server:0.1.0
+docker build -f deploy/Containerfile -t aethervale-server:0.1.0 .
+docker run --rm -p 7777:7777 aethervale-server:0.1.0
 ```
 
 ### Option B: Native binary + `systemd` (`deploy/aethervale-server.service`)
 
 ```bash
 cd server
-cargo build --release
-sudo useradd --system --no-create-home --shell /sbin/nologin aethervale
+cargo build --release --locked
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin aethervale
 sudo install -m 0755 target/release/aethervale-server /usr/local/bin/aethervale-server
 sudo install -m 0644 deploy/aethervale-server.service /etc/systemd/system/aethervale-server.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now aethervale-server
-sudo firewall-cmd --permanent --add-port=7777/tcp && sudo firewall-cmd --reload
+sudo ufw allow 7777/tcp
 ```
+
+Override defaults on Ubuntu by creating `/etc/default/aethervale-server`.
