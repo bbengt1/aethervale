@@ -1,5 +1,12 @@
 # Multi-stage Containerfile targeting Rocky Linux 9 (Podman / Docker).
-FROM rust:1.85-slim AS builder
+# Builder uses rockylinux:9 so the binary links against Rocky 9's glibc 2.34.
+FROM rockylinux:9 AS builder
+
+RUN dnf install -y --allowerasing gcc curl ca-certificates && \
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.85.1 --profile minimal && \
+    dnf clean all
+
+ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
