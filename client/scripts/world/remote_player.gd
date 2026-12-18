@@ -18,6 +18,7 @@ var state: String = "alive"
 var target_id: int = 0
 
 var _avatar: PlayerAvatar
+var _terrain: TerrainSampler
 var _hitbox: StaticBody3D
 var _snapshots: Array[Dictionary] = []
 
@@ -29,8 +30,10 @@ func setup(
 	initial_yaw: float,
 	p_kind: String = "player",
 	p_archetype: String = "player",
-	p_stats: Dictionary = {}
+	p_stats: Dictionary = {},
+	p_terrain: TerrainSampler = null
 ) -> void:
+	_terrain = p_terrain
 	entity_id = p_entity_id
 	display_name = p_name
 	kind = p_kind
@@ -100,9 +103,9 @@ func play_hit_flash(is_heal: bool = false) -> void:
 		_avatar.play_hit_flash(is_heal)
 
 
-func play_attack_lunge() -> void:
+func play_attack_lunge(ability_id: String = "") -> void:
 	if _avatar != null:
-		_avatar.play_attack_lunge()
+		_avatar.play_attack_lunge(ability_id)
 
 
 func get_overhead_pos() -> Vector3:
@@ -129,7 +132,10 @@ func _process(_delta: float) -> void:
 		return
 	var render_time_ms: float = float(Time.get_ticks_msec()) - INTERP_DELAY_MS
 	var sampled: Dictionary = sample_snapshot_buffer(_snapshots, render_time_ms)
-	position = sampled["position"]
+	var interp_pos: Vector3 = sampled["position"]
+	if _terrain != null:
+		interp_pos.y = _terrain.height_at(interp_pos.x, interp_pos.z)
+	position = interp_pos
 	rotation.y = float(sampled["yaw"])
 	if _avatar != null:
 		_avatar.current_speed = 0.0 if state == "dead" else float(sampled["speed"])
