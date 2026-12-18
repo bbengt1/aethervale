@@ -1,8 +1,8 @@
 class_name NetworkClient
 extends Node
 
-## Authoritative v0.1 TCP network client with length-prefixed JSON framing,
-## automatic Hello/Login handshake, and 1.5s Ping/Pong keep-alive.
+## Authoritative v0.2 TCP network client with length-prefixed JSON framing,
+## automatic Hello/Login handshake, combat/targeting messages, and 1.5s Ping/Pong keep-alive.
 
 enum State {
 	DISCONNECTED,
@@ -14,11 +14,36 @@ enum State {
 
 signal connection_state_changed(state: int, detail: String)
 signal hello_rejected(reason: String, supported_version: int)
-signal login_succeeded(entity_id: int, zone_id: int, server_tick: int, position: Vector3, yaw: float)
+signal login_succeeded(
+	entity_id: int,
+	zone_id: int,
+	server_tick: int,
+	position: Vector3,
+	yaw: float,
+	stats: Dictionary
+)
 signal login_rejected(reason: String)
-signal entity_spawned(entity_id: int, kind: String, display_name: String, position: Vector3, yaw: float)
+signal entity_spawned(
+	entity_id: int,
+	kind: String,
+	archetype: String,
+	display_name: String,
+	position: Vector3,
+	yaw: float,
+	stats: Dictionary
+)
 signal entity_despawned(entity_id: int, reason: String)
 signal world_snapshot_received(server_tick: int, last_processed_seq: int, entities: Array)
+signal ability_cooldown_received(ability_id: String, cooldown_ms: int, ready_at_tick: int)
+signal combat_event_received(event: Dictionary)
+signal progression_updated(
+	entity_id: int,
+	level: int,
+	xp: int,
+	xp_to_next: int,
+	max_hp: int,
+	leveled_up: bool
+)
 signal chat_received(channel: String, from_entity_id: int, from_name: String, text: String, server_tick: int)
 signal server_error_received(code: String, message: String)
 signal rtt_updated(rtt_ms: int)
@@ -103,6 +128,18 @@ func send_move_input(seq: int, forward: int, strafe: int, turn: int, yaw: float,
 	if state != State.IN_WORLD:
 		return
 	send_message(Protocol.make_move_input(seq, forward, strafe, turn, yaw, run))
+
+
+func send_target_select(target_id: int) -> void:
+	if state != State.IN_WORLD:
+		return
+	send_message(Protocol.make_target_select(target_id))
+
+
+func send_ability_use(ability_id: String, target_id: int = 0) -> void:
+	if state != State.IN_WORLD:
+		return
+	send_message(Protocol.make_ability_use(ability_id, target_id))
 
 
 func send_chat(text: String) -> void:
@@ -212,18 +249,37 @@ func _handle_message(msg: Dictionary) -> void:
 			var server_tick: int = int(msg.get("server_tick", 0))
 			var pos: Vector3 = Protocol.vec3_from_dict(msg.get("position", {}))
 			var yaw: float = float(msg.get("yaw", 0.0))
+			var level: int = int(msg.get("level", 1))
+			var max_hp: int = int(msg.get("max_hp", Protocol.max_hp_for_level(level)))
+			var stats: Dictionary = {
+				"hp": int(msg.get("hp", max_hp)),
+				"max_hp": max_hp,
+				"level": level,
+				"xp": int(msg.get("xp", 0)),
+				"xp_to_next": int(msg.get("xp_to_next", Protocol.xp_to_next(level))),
+				"state": "alive",
+			}
 			_set_state(State.IN_WORLD, "In world (zone %d)" % zone_id)
-			login_succeeded.emit(local_entity_id, zone_id, server_tick, pos, yaw)
+			login_succeeded.emit(local_entity_id, zone_id, server_tick, pos, yaw, stats)
 		"LoginReject":
 			var reason: String = str(msg.get("reason", "name_invalid"))
 			login_rejected.emit(reason)
 		"Spawn":
 			var eid: int = int(msg.get("entity_id", 0))
 			var kind: String = str(msg.get("kind", "player"))
-			var dname: String = str(msg.get("name", "Player"))
+			var archetype: String = str(msg.get("archetype", kind))
+			var dname: String = str(msg.get("name", "Entity"))
 			var pos: Vector3 = Protocol.vec3_from_dict(msg.get("position", {}))
 			var yaw: float = float(msg.get("yaw", 0.0))
-			entity_spawned.emit(eid, kind, dname, pos, yaw)
+			var level: int = int(msg.get("level", 1))
+			var max_hp: int = int(msg.get("max_hp", Protocol.PLAYER_BASE_MAX_HP))
+			var stats: Dictionary = {
+				"hp": int(msg.get("hp", max_hp)),
+				"max_hp": max_hp,
+				"level": level,
+				"state": str(msg.get("state", "alive")),
+			}
+			entity_spawned.emit(eid, kind, archetype, dname, pos, yaw, stats)
 		"Despawn":
 			var eid: int = int(msg.get("entity_id", 0))
 			var reason: String = str(msg.get("reason", "disconnected"))
@@ -233,6 +289,31 @@ func _handle_message(msg: Dictionary) -> void:
 			var last_seq: int = int(msg.get("last_processed_seq", 0))
 			var entities: Array = msg.get("entities", [])
 			world_snapshot_received.emit(server_tick, last_seq, entities)
+		"AbilityCooldown":
+			var ability_id: String = str(msg.get("ability_id", ""))
+			var cooldown_ms: int = int(msg.get("cooldown_ms", 0))
+			var ready_at_tick: int = int(msg.get("ready_at_tick", 0))
+			ability_cooldown_received.emit(ability_id, cooldown_ms, ready_at_tick)
+		"CombatEvent":
+			var ev: Dictionary = {
+				"server_tick": int(msg.get("server_tick", 0)),
+				"source_id": int(msg.get("source_id", 0)),
+				"target_id": int(msg.get("target_id", 0)),
+				"ability_id": str(msg.get("ability_id", "")),
+				"kind": str(msg.get("kind", "")),
+				"amount": int(msg.get("amount", 0)),
+				"target_hp": int(msg.get("target_hp", 0)),
+				"target_max_hp": int(msg.get("target_max_hp", 0)),
+			}
+			combat_event_received.emit(ev)
+		"ProgressionUpdate":
+			var eid: int = int(msg.get("entity_id", 0))
+			var level: int = int(msg.get("level", 1))
+			var xp: int = int(msg.get("xp", 0))
+			var xp_next: int = int(msg.get("xp_to_next", Protocol.xp_to_next(level)))
+			var max_hp: int = int(msg.get("max_hp", Protocol.max_hp_for_level(level)))
+			var leveled_up: bool = bool(msg.get("leveled_up", false))
+			progression_updated.emit(eid, level, xp, xp_next, max_hp, leveled_up)
 		"ChatBroadcast":
 			var channel: String = str(msg.get("channel", "zone"))
 			var from_id: int = int(msg.get("from_entity_id", 0))

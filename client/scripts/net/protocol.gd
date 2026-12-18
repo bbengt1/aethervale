@@ -1,10 +1,10 @@
 class_name Protocol
 extends RefCounted
 
-## Protocol v0.1 constants and helpers matching /protocol/messages.md.
+## Protocol v0.2 constants and helpers matching /protocol/messages.md.
 
-const PROTOCOL_VERSION: int = 1
-const CLIENT_VERSION: String = "0.1.0"
+const PROTOCOL_VERSION: int = 2
+const CLIENT_VERSION: String = "0.2.0"
 const DEFAULT_HOST: String = "127.0.0.1"
 const DEFAULT_PORT: int = 7777
 
@@ -28,6 +28,61 @@ const ZONE_MIN_Z: float = -100.0
 const ZONE_MAX_Z: float = 100.0
 
 const INV_SQRT2: float = 0.7071067811865475
+
+# Combat & progression constants (v0.2)
+const PLAYER_BASE_MAX_HP: int = 100
+const PLAYER_HP_PER_LEVEL: int = 20
+
+const ABILITY_MELEE_STRIKE: String = "melee_strike"
+const ABILITY_ARCANE_BOLT: String = "arcane_bolt"
+const ABILITY_MEND: String = "mend"
+
+const ABILITY_ORDER: Array[String] = [
+	ABILITY_MELEE_STRIKE,
+	ABILITY_ARCANE_BOLT,
+	ABILITY_MEND,
+]
+
+const ABILITIES: Dictionary = {
+	ABILITY_MELEE_STRIKE: {
+		"id": ABILITY_MELEE_STRIKE,
+		"label": "Melee Strike",
+		"hotkey": "1",
+		"kind": "damage",
+		"range": 3.5,
+		"cooldown_ms": 1500,
+	},
+	ABILITY_ARCANE_BOLT: {
+		"id": ABILITY_ARCANE_BOLT,
+		"label": "Arcane Bolt",
+		"hotkey": "2",
+		"kind": "damage",
+		"range": 20.0,
+		"cooldown_ms": 2500,
+	},
+	ABILITY_MEND: {
+		"id": ABILITY_MEND,
+		"label": "Mend",
+		"hotkey": "3",
+		"kind": "heal",
+		"range": 0.0,
+		"cooldown_ms": 6000,
+	},
+}
+
+
+static func xp_to_next(level: int) -> int:
+	return maxi(1, level) * 100
+
+
+static func max_hp_for_level(level: int) -> int:
+	return PLAYER_BASE_MAX_HP + (maxi(1, level) - 1) * PLAYER_HP_PER_LEVEL
+
+
+static func planar_distance(a: Vector3, b: Vector3) -> float:
+	var dx: float = a.x - b.x
+	var dz: float = a.z - b.z
+	return sqrt(dx * dx + dz * dz)
 
 
 static func is_valid_name(display_name: String) -> bool:
@@ -223,6 +278,21 @@ static func make_move_input(
 		"turn": clampi(turn, -1, 1),
 		"yaw": normalize_yaw(yaw),
 		"run": run,
+	}
+
+
+static func make_target_select(target_id: int) -> Dictionary:
+	return {
+		"type": "TargetSelect",
+		"target_id": target_id if target_id > 0 else null,
+	}
+
+
+static func make_ability_use(ability_id: String, target_id: int = 0) -> Dictionary:
+	return {
+		"type": "AbilityUse",
+		"ability_id": ability_id,
+		"target_id": target_id if target_id > 0 else null,
 	}
 
 

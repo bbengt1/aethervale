@@ -1,27 +1,69 @@
 class_name RemotePlayer
 extends Node3D
 
-## Remote player entity with 100 ms snapshot interpolation buffer.
+## Remote entity (other player or authoritative NPC) with 100 ms snapshot
+## interpolation buffer, combat state, and click-target hitbox.
 
 const INTERP_DELAY_MS: float = 100.0
 const MAX_BUFFER_SNAPSHOTS: int = 24
 
 var entity_id: int = 0
-var display_name: String = "Player"
+var display_name: String = "Entity"
+var kind: String = "player"
+var archetype: String = "player"
+var level: int = 1
+var hp: int = 100
+var max_hp: int = 100
+var state: String = "alive"
+var target_id: int = 0
 
 var _avatar: PlayerAvatar
+var _hitbox: StaticBody3D
 var _snapshots: Array[Dictionary] = []
 
 
-func setup(p_entity_id: int, p_name: String, initial_pos: Vector3, initial_yaw: float) -> void:
+func setup(
+	p_entity_id: int,
+	p_name: String,
+	initial_pos: Vector3,
+	initial_yaw: float,
+	p_kind: String = "player",
+	p_archetype: String = "player",
+	p_stats: Dictionary = {}
+) -> void:
 	entity_id = p_entity_id
 	display_name = p_name
+	kind = p_kind
+	archetype = p_archetype if not p_archetype.is_empty() else p_kind
+	level = maxi(1, int(p_stats.get("level", 1)))
+	max_hp = maxi(1, int(p_stats.get("max_hp", Protocol.PLAYER_BASE_MAX_HP)))
+	hp = clampi(int(p_stats.get("hp", max_hp)), 0, max_hp)
+	state = str(p_stats.get("state", "alive"))
+
 	position = initial_pos
 	rotation.y = Protocol.normalize_yaw(initial_yaw)
 
 	_avatar = PlayerAvatar.new()
-	_avatar.setup(entity_id, display_name, false)
+	_avatar.setup(entity_id, display_name, false, kind, archetype, level, hp, max_hp, state)
 	add_child(_avatar)
+
+	# Click-target collision hitbox
+	_hitbox = StaticBody3D.new()
+	_hitbox.name = "ClickHitbox"
+	_hitbox.set_meta("entity_id", entity_id)
+	var shape_node := CollisionShape3D.new()
+	var cap := CapsuleShape3D.new()
+	if archetype == "timber_wolf" or archetype == "wild_boar":
+		cap.radius = 0.65
+		cap.height = 1.4
+		shape_node.position = Vector3(0.0, 0.70, 0.0)
+	else:
+		cap.radius = 0.60
+		cap.height = 2.0
+		shape_node.position = Vector3(0.0, 1.0, 0.0)
+	shape_node.shape = cap
+	_hitbox.add_child(shape_node)
+	add_child(_hitbox)
 
 	_snapshots.clear()
 	push_snapshot(initial_pos, initial_yaw, 0.0, float(Time.get_ticks_msec()))
@@ -39,6 +81,49 @@ func push_snapshot(pos: Vector3, yaw: float, speed: float, recv_time_ms: float =
 		_snapshots.pop_front()
 
 
+func update_combat_state(p_hp: int, p_max_hp: int, p_state: String, p_target_id: int) -> void:
+	max_hp = maxi(1, p_max_hp)
+	hp = clampi(p_hp, 0, max_hp)
+	state = p_state if not p_state.is_empty() else "alive"
+	target_id = p_target_id
+	if _avatar != null:
+		_avatar.update_stats(hp, max_hp, state)
+
+
+func set_targeted(targeted: bool) -> void:
+	if _avatar != null:
+		_avatar.set_targeted(targeted)
+
+
+func play_hit_flash(is_heal: bool = false) -> void:
+	if _avatar != null:
+		_avatar.play_hit_flash(is_heal)
+
+
+func play_attack_lunge() -> void:
+	if _avatar != null:
+		_avatar.play_attack_lunge()
+
+
+func get_overhead_pos() -> Vector3:
+	var h: float = _avatar.get_nameplate_height() if _avatar != null else 2.0
+	return position + Vector3(0.0, h + 0.15, 0.0)
+
+
+func to_target_info(local_pos: Vector3) -> Dictionary:
+	return {
+		"entity_id": entity_id,
+		"name": display_name,
+		"kind": kind,
+		"archetype": archetype,
+		"level": level,
+		"hp": hp,
+		"max_hp": max_hp,
+		"state": state,
+		"distance": Protocol.planar_distance(local_pos, position),
+	}
+
+
 func _process(_delta: float) -> void:
 	if _snapshots.is_empty():
 		return
@@ -47,7 +132,7 @@ func _process(_delta: float) -> void:
 	position = sampled["position"]
 	rotation.y = float(sampled["yaw"])
 	if _avatar != null:
-		_avatar.current_speed = float(sampled["speed"])
+		_avatar.current_speed = 0.0 if state == "dead" else float(sampled["speed"])
 
 	# Prune snapshots well behind render time while keeping at least 2 entries
 	while _snapshots.size() > 2 and float(_snapshots[1]["time_ms"]) < render_time_ms:
