@@ -11,7 +11,7 @@ Environment=RUST_LOG=info
 Environment=AETHERVALE_BIND=0.0.0.0:7777
 Environment=AETHERVALE_MAX_PLAYERS=100
 Environment=AETHERVALE_IDLE_TIMEOUT_MS=5000
-EnvironmentFile=-/etc/sysconfig/aethervale-server
+EnvironmentFile=-/etc/default/aethervale-server
 ExecStart=/usr/local/bin/aethervale-server
 Restart=on-failure
 RestartSec=3

@@ -1,10 +1,11 @@
-# Multi-stage Containerfile targeting Rocky Linux 9 (Podman / Docker).
-# Builder uses rockylinux:9 so the binary links against Rocky 9's glibc 2.34.
-FROM rockylinux:9 AS builder
+# Multi-stage Containerfile / Dockerfile targeting Ubuntu 24.04 LTS (Docker / Podman).
+# Builder uses ubuntu:24.04 so the binary links against Ubuntu 24.04's glibc cleanly.
+FROM ubuntu:24.04 AS builder
 
-RUN dnf install -y --allowerasing gcc curl ca-certificates && \
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends build-essential curl ca-certificates && \
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.85.1 --profile minimal && \
-    dnf clean all
+    rm -rf /var/lib/apt/lists/*
 
 ENV PATH="/root/.cargo/bin:${PATH}"
 
@@ -14,11 +15,9 @@ COPY src ./src
 
 RUN cargo build --release --locked
 
-FROM rockylinux:9-minimal
+FROM ubuntu:24.04
 
-RUN microdnf install -y shadow-utils && \
-    useradd --system --no-create-home --shell /sbin/nologin aethervale && \
-    microdnf clean all
+RUN useradd --system --no-create-home --shell /usr/sbin/nologin aethervale
 
 COPY --from=builder /build/target/release/aethervale-server /usr/local/bin/aethervale-server
 
