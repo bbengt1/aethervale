@@ -18,6 +18,8 @@ async fn main() {
         protocol_version = PROTOCOL_VERSION,
         tick_rate_hz = TICK_RATE_HZ,
         bind = %config.bind,
+        db_path = %config.db_path,
+        respawn_scale = config.effective_respawn_scale(),
         max_players = config.max_players,
         idle_timeout_ms = config.idle_timeout_ms,
         "starting Aethervale server"

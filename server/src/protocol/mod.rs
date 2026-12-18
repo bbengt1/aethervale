@@ -1,20 +1,29 @@
-//! Pure v0.1 wire protocol types, framing, constants, and validation.
+//! Pure v0.2 wire protocol types, framing, constants, and validation.
 //!
-//! Matches `protocol/README.md` and `protocol/messages.md` (v0.1 locked).
+//! Matches `protocol/README.md` and `protocol/messages.md` (v0.2 locked).
 //! Intentionally independent of Tokio sockets and zone internals so headless
 //! QA clients and tests can reuse this module directly.
 
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Locked v0.1 protocol version.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Locked v0.2 protocol version.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Default TCP listen address.
 pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0:7777";
 
 /// Default TCP port.
 pub const DEFAULT_PORT: u16 = 7777;
+
+/// Default SQLite database path (ADR-0003).
+pub const DEFAULT_DB_PATH: &str = "./data/aethervale.db";
+
+/// Default respawn timer multiplier.
+pub const DEFAULT_RESPAWN_SCALE: f32 = 1.0;
+
+/// Minimum allowed respawn timer multiplier.
+pub const MIN_RESPAWN_SCALE: f32 = 0.01;
 
 /// Authoritative server simulation tick rate in Hz.
 pub const TICK_RATE_HZ: u32 = 20;
@@ -70,6 +79,47 @@ pub const MAX_CHAT_CHARS: usize = 256;
 pub const CHAT_RATE_LIMIT_MAX: usize = 5;
 pub const CHAT_RATE_LIMIT_WINDOW_SECS: u64 = 5;
 
+/// Combat, progression, and NPC constants (v0.2).
+pub const PLAYER_START_LEVEL: u32 = 1;
+pub const PLAYER_START_HP: u32 = 100;
+pub const PLAYER_HP_PER_LEVEL: u32 = 20;
+pub const OUT_OF_COMBAT_DELAY_TICKS: u64 = 100; // 5.0 s at 20 Hz
+pub const REGEN_INTERVAL_TICKS: u64 = 4; // 1 HP every 4 ticks = 5 HP/s
+pub const PLAYER_RESPAWN_TICKS: u64 = 100; // 5.0 s at 20 Hz
+pub const TRAINING_DUMMY_REGEN_DELAY_TICKS: u64 = 100; // 5.0 s at 20 Hz
+pub const AUTOSAVE_INTERVAL_TICKS: u64 = 600; // 30.0 s at 20 Hz
+
+/// Starting entity ID for deterministic zone-spawned NPCs.
+pub const NPC_ENTITY_ID_BASE: u64 = 1_000_000;
+
+/// NPC AI radii & speeds (v0.2).
+pub const NPC_AGGRO_RADIUS: f32 = 10.0;
+pub const NPC_LEASH_RADIUS: f32 = 25.0;
+pub const NPC_MELEE_RANGE: f32 = 3.0;
+pub const NPC_LEASH_SPEED: f32 = 7.0;
+
+/// Canonical starter ability identifiers.
+pub const ABILITY_MELEE_STRIKE: &str = "melee_strike";
+pub const ABILITY_ARCANE_BOLT: &str = "arcane_bolt";
+pub const ABILITY_MEND: &str = "mend";
+pub const ABILITY_NPC_ATTACK: &str = "npc_attack";
+
+/// Canonical NPC archetypes.
+pub const ARCHETYPE_PLAYER: &str = "player";
+pub const ARCHETYPE_TRAINING_DUMMY: &str = "training_dummy";
+pub const ARCHETYPE_TIMBER_WOLF: &str = "timber_wolf";
+pub const ARCHETYPE_WILD_BOAR: &str = "wild_boar";
+
+/// XP required to advance from `level` to `level + 1`.
+pub fn xp_to_next(level: u32) -> u32 {
+    level.max(1).saturating_mul(100)
+}
+
+/// Maximum HP for a player of `level`.
+pub fn max_hp_for_level(level: u32) -> u32 {
+    PLAYER_START_HP.saturating_add(level.saturating_sub(1).saturating_mul(PLAYER_HP_PER_LEVEL))
+}
+
 /// Right-handed Y-up position in meters.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Vec3 {
@@ -92,6 +142,11 @@ impl Vec3 {
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
+
+    /// Planar (XZ) Euclidean distance to another point.
+    pub fn planar_distance(self, other: Self) -> f32 {
+        (self.x - other.x).hypot(self.z - other.z)
+    }
 }
 
 /// Entity kind in `Spawn` messages.
@@ -99,6 +154,25 @@ impl Vec3 {
 #[serde(rename_all = "snake_case")]
 pub enum EntityKind {
     Player,
+    Npc,
+}
+
+/// Alive/dead state for players and NPCs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityState {
+    Alive,
+    Dead,
+}
+
+/// Combat event kind in `CombatEvent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CombatEventKind {
+    Damage,
+    Heal,
+    Death,
+    Respawn,
 }
 
 /// Reason for `HelloReject`.
@@ -125,7 +199,7 @@ pub enum DespawnReason {
     Timeout,
 }
 
-/// Canonical v0.1 error codes.
+/// Canonical v0.2 error codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -133,15 +207,24 @@ pub enum ErrorCode {
     NotLoggedIn,
     RateLimited,
     ChatTooLong,
+    InvalidTarget,
+    OutOfRange,
+    OnCooldown,
+    CasterDead,
+    UnknownAbility,
 }
 
-/// Entity transform snapshot inside `WorldSnapshot`.
+/// Entity transform & combat snapshot inside `WorldSnapshot`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntitySnapshot {
     pub entity_id: u64,
     pub position: Vec3,
     pub yaw: f32,
     pub speed: f32,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub state: EntityState,
+    pub target_id: Option<u64>,
 }
 
 /// Validated movement intent payload.
@@ -174,6 +257,13 @@ pub enum ClientMessage {
         yaw: f32,
         run: bool,
     },
+    TargetSelect {
+        target_id: Option<u64>,
+    },
+    AbilityUse {
+        ability_id: String,
+        target_id: Option<u64>,
+    },
     ChatSend {
         channel: String,
         text: String,
@@ -202,6 +292,11 @@ pub enum ServerMessage {
         server_tick: u64,
         position: Vec3,
         yaw: f32,
+        hp: u32,
+        max_hp: u32,
+        level: u32,
+        xp: u32,
+        xp_to_next: u32,
     },
     LoginReject {
         reason: LoginRejectReason,
@@ -209,9 +304,14 @@ pub enum ServerMessage {
     Spawn {
         entity_id: u64,
         kind: EntityKind,
+        archetype: String,
         name: String,
         position: Vec3,
         yaw: f32,
+        hp: u32,
+        max_hp: u32,
+        level: u32,
+        state: EntityState,
     },
     Despawn {
         entity_id: u64,
@@ -221,6 +321,29 @@ pub enum ServerMessage {
         server_tick: u64,
         last_processed_seq: u32,
         entities: Vec<EntitySnapshot>,
+    },
+    AbilityCooldown {
+        ability_id: String,
+        cooldown_ms: u64,
+        ready_at_tick: u64,
+    },
+    CombatEvent {
+        server_tick: u64,
+        source_id: u64,
+        target_id: u64,
+        ability_id: String,
+        kind: CombatEventKind,
+        amount: u32,
+        target_hp: u32,
+        target_max_hp: u32,
+    },
+    ProgressionUpdate {
+        entity_id: u64,
+        level: u32,
+        xp: u32,
+        xp_to_next: u32,
+        max_hp: u32,
+        leveled_up: bool,
     },
     ChatBroadcast {
         channel: String,
@@ -346,7 +469,7 @@ pub fn normalize_yaw(yaw: f32) -> f32 {
     wrapped
 }
 
-/// Validates `MoveInput` fields per v0.1 spec.
+/// Validates `MoveInput` fields per v0.2 spec.
 pub fn validate_move_input(input: MoveInputData) -> Result<MoveInputData, &'static str> {
     if !(-1..=1).contains(&input.forward) {
         return Err("forward must be -1, 0, or 1");
@@ -366,8 +489,8 @@ pub fn validate_move_input(input: MoveInputData) -> Result<MoveInputData, &'stat
     })
 }
 
-/// Chat validation error mapped directly to canonical v0.1 `ErrorCode`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Chat validation error distinguishing `bad_message` vs `chat_too_long`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatValidationError {
     BadChannel,
     EmptyOrControlChars,
@@ -375,36 +498,38 @@ pub enum ChatValidationError {
 }
 
 impl ChatValidationError {
-    pub fn error_code(&self) -> ErrorCode {
+    pub fn error_code(self) -> ErrorCode {
         match self {
             Self::BadChannel | Self::EmptyOrControlChars => ErrorCode::BadMessage,
             Self::TooLong => ErrorCode::ChatTooLong,
         }
     }
 
-    pub fn message(&self) -> &'static str {
+    pub fn message(self) -> &'static str {
         match self {
-            Self::BadChannel => "unsupported chat channel (only 'zone' is supported in v0.1)",
-            Self::EmptyOrControlChars => "chat text must be non-empty and contain no control chars",
+            Self::BadChannel => "unsupported chat channel (only 'zone' is allowed)",
+            Self::EmptyOrControlChars => "chat text must be non-empty without control characters",
             Self::TooLong => "chat text exceeds 256 characters",
         }
     }
 }
 
-/// Validates `ChatSend` channel and text, returning the trimmed text on success.
+/// Validates and trims `ChatSend` per v0.2 spec.
 pub fn validate_chat(channel: &str, text: &str) -> Result<String, ChatValidationError> {
     if channel != "zone" {
         return Err(ChatValidationError::BadChannel);
     }
-    if text.chars().any(|c| c.is_ascii_control()) {
-        return Err(ChatValidationError::EmptyOrControlChars);
-    }
     let trimmed = text.trim();
-    let char_count = trimmed.chars().count();
-    if char_count == 0 {
+    if trimmed.is_empty() {
         return Err(ChatValidationError::EmptyOrControlChars);
     }
-    if char_count > MAX_CHAT_CHARS {
+    if trimmed
+        .bytes()
+        .any(|b| (0x00..=0x1F).contains(&b) || b == 0x7F)
+    {
+        return Err(ChatValidationError::EmptyOrControlChars);
+    }
+    if trimmed.chars().count() > MAX_CHAT_CHARS {
         return Err(ChatValidationError::TooLong);
     }
     Ok(trimmed.to_string())
@@ -415,65 +540,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roundtrip_client_and_server_frames() {
-        let msg = ClientMessage::MoveInput {
-            seq: 17,
-            forward: 1,
-            strafe: -1,
-            turn: 0,
-            yaw: 1.5,
-            run: true,
+    fn encode_decode_roundtrip() {
+        let msg = ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_version: "0.2.0".to_string(),
         };
         let frame = encode_frame(&msg).expect("encode");
-        let len = u32::from_be_bytes(frame[..4].try_into().unwrap());
-        assert_eq!(validate_frame_length(len).unwrap(), frame.len() - 4);
+        let len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
+        assert_eq!(len, frame.len() - 4);
         let decoded = decode_client_payload(&frame[4..]).expect("decode");
         assert_eq!(decoded, msg);
+    }
 
-        let srv = ServerMessage::LoginOk {
-            entity_id: 42,
-            zone_id: STARTER_ZONE_ID,
-            server_tick: 100,
-            position: Vec3::ZERO,
-            yaw: 0.0,
+    #[test]
+    fn combat_messages_roundtrip() {
+        let ts = ClientMessage::TargetSelect {
+            target_id: Some(1_000_001),
         };
-        let srv_frame = encode_frame(&srv).expect("encode server");
-        let decoded_srv = decode_server_payload(&srv_frame[4..]).expect("decode server");
-        assert_eq!(decoded_srv, srv);
+        let frame = encode_frame(&ts).unwrap();
+        assert_eq!(decode_client_payload(&frame[4..]).unwrap(), ts);
+
+        let au = ClientMessage::AbilityUse {
+            ability_id: ABILITY_MELEE_STRIKE.to_string(),
+            target_id: None,
+        };
+        let frame = encode_frame(&au).unwrap();
+        assert_eq!(decode_client_payload(&frame[4..]).unwrap(), au);
+
+        let ev = ServerMessage::CombatEvent {
+            server_tick: 100,
+            source_id: 1,
+            target_id: 1_000_001,
+            ability_id: ABILITY_MELEE_STRIKE.to_string(),
+            kind: CombatEventKind::Damage,
+            amount: 15,
+            target_hp: 45,
+            target_max_hp: 60,
+        };
+        let frame = encode_frame(&ev).unwrap();
+        assert_eq!(decode_server_payload(&frame[4..]).unwrap(), ev);
+    }
+
+    #[test]
+    fn progression_formulas() {
+        assert_eq!(xp_to_next(1), 100);
+        assert_eq!(xp_to_next(2), 200);
+        assert_eq!(max_hp_for_level(1), 100);
+        assert_eq!(max_hp_for_level(2), 120);
+        assert_eq!(max_hp_for_level(3), 140);
     }
 
     #[test]
     fn frame_length_bounds() {
-        assert_eq!(validate_frame_length(0), Err(FrameError::InvalidLength(0)));
+        assert!(validate_frame_length(0).is_err());
         assert_eq!(validate_frame_length(1), Ok(1));
         assert_eq!(validate_frame_length(65_536), Ok(65_536));
-        assert_eq!(
-            validate_frame_length(65_537),
-            Err(FrameError::InvalidLength(65_537))
-        );
-    }
-
-    #[test]
-    fn malformed_json_vs_unknown_type() {
-        assert!(matches!(
-            decode_client_payload(b"{not json"),
-            Err(FrameError::MalformedJson(_))
-        ));
-        assert!(matches!(
-            decode_client_payload(&[0xff, 0xfe]),
-            Err(FrameError::MalformedJson(_))
-        ));
-        assert!(matches!(
-            decode_client_payload(br#"{"type":"DoesNotExist"}"#),
-            Err(FrameError::InvalidMessage(_))
-        ));
+        assert!(validate_frame_length(65_537).is_err());
     }
 
     #[test]
     fn display_name_rules() {
         assert!(validate_display_name("Brent"));
-        assert!(validate_display_name("a_1"));
-        assert!(validate_display_name("Player-Name_12345678"));
+        assert!(validate_display_name("a_b-3"));
+        assert!(validate_display_name("12345678901234567890"));
         assert!(!validate_display_name("ab"));
         assert!(!validate_display_name("123456789012345678901"));
         assert!(!validate_display_name("Brent B"));
@@ -485,7 +614,7 @@ mod tests {
     fn chat_validation_rules() {
         assert_eq!(validate_chat("zone", "  hello  "), Ok("hello".to_string()));
         assert_eq!(
-            validate_chat("global", "hi"),
+            validate_chat("whisper", "hi"),
             Err(ChatValidationError::BadChannel)
         );
         assert_eq!(

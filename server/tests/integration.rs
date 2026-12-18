@@ -1,4 +1,4 @@
-//! End-to-end TCP integration tests for Milestone 1 (`protocol/messages.md` v0.1).
+//! End-to-end TCP integration tests for Milestone 2 (`protocol/messages.md` v0.2).
 
 use aethervale_server::config::ServerConfig;
 use aethervale_server::protocol::{
@@ -92,6 +92,8 @@ fn test_config() -> ServerConfig {
         max_players: 10,
         idle_timeout_ms: 5_000,
         handshake_timeout_ms: 2_000,
+        db_path: ":memory:".to_string(),
+        respawn_scale: 0.05,
     }
 }
 
@@ -506,4 +508,258 @@ async fn negative_protocol_cases_disconnect_cleanly() {
 
     let _ = server.shutdown_tx.send(true);
     let _ = server.join_handle.await;
+}
+
+#[tokio::test]
+async fn starter_npcs_spawn_and_combat_rules_enforced() {
+    use aethervale_server::protocol::{
+        CombatEventKind, EntityKind, ABILITY_ARCANE_BOLT, ABILITY_MELEE_STRIKE, ABILITY_MEND,
+        NPC_ENTITY_ID_BASE,
+    };
+
+    let server = start_server(test_config()).await.expect("start_server");
+    let mut c1 = TestClient::connect(server.local_addr).await;
+    let id1 = c1.hello_and_login("Ranger").await;
+
+    // Collect all 6 starter NPC Spawns (1_000_000..=1_000_005).
+    let mut npc_ids = Vec::new();
+    for _ in 0..6 {
+        let msg = c1
+            .recv_matching(|m| {
+                matches!(
+                    m,
+                    ServerMessage::Spawn {
+                        kind: EntityKind::Npc,
+                        ..
+                    }
+                )
+            })
+            .await;
+        if let ServerMessage::Spawn { entity_id, .. } = msg {
+            npc_ids.push(entity_id);
+        }
+    }
+    npc_ids.sort();
+    assert_eq!(
+        npc_ids,
+        (NPC_ENTITY_ID_BASE..NPC_ENTITY_ID_BASE + 6).collect::<Vec<_>>()
+    );
+
+    // Target Training Dummy (at (8, 0, -8) -> ~11.3 m from origin).
+    c1.send(&ClientMessage::TargetSelect {
+        target_id: Some(NPC_ENTITY_ID_BASE),
+    })
+    .await;
+
+    // Melee strike from origin (~11.3 m > 3.5 m) must return out_of_range.
+    c1.send(&ClientMessage::AbilityUse {
+        ability_id: ABILITY_MELEE_STRIKE.to_string(),
+        target_id: Some(NPC_ENTITY_ID_BASE),
+    })
+    .await;
+    let err = c1
+        .recv_matching(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        err,
+        ServerMessage::Error {
+            code: ErrorCode::OutOfRange,
+            ..
+        }
+    ));
+
+    // Arcane bolt (range 20 m) hits the Training Dummy and puts arcane_bolt on cooldown.
+    c1.send(&ClientMessage::AbilityUse {
+        ability_id: ABILITY_ARCANE_BOLT.to_string(),
+        target_id: None, // uses selected target
+    })
+    .await;
+    let cd = c1
+        .recv_matching(|m| matches!(m, ServerMessage::AbilityCooldown { .. }))
+        .await;
+    assert!(matches!(
+        cd,
+        ServerMessage::AbilityCooldown {
+            ref ability_id,
+            cooldown_ms: 2500,
+            ..
+        } if ability_id == ABILITY_ARCANE_BOLT
+    ));
+    let dmg = c1
+        .recv_matching(|m| {
+            matches!(
+                m,
+                ServerMessage::CombatEvent {
+                    kind: CombatEventKind::Damage,
+                    ..
+                }
+            )
+        })
+        .await;
+    assert!(matches!(
+        dmg,
+        ServerMessage::CombatEvent {
+            source_id,
+            target_id,
+            amount: 12,
+            target_hp: 188,
+            target_max_hp: 200,
+            ..
+        } if source_id == id1 && target_id == NPC_ENTITY_ID_BASE
+    ));
+
+    // Immediate recast returns on_cooldown.
+    c1.send(&ClientMessage::AbilityUse {
+        ability_id: ABILITY_ARCANE_BOLT.to_string(),
+        target_id: Some(NPC_ENTITY_ID_BASE),
+    })
+    .await;
+    let cd_err = c1
+        .recv_matching(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        cd_err,
+        ServerMessage::Error {
+            code: ErrorCode::OnCooldown,
+            ..
+        }
+    ));
+
+    // PvP disabled: attacking another player returns invalid_target.
+    let mut c2 = TestClient::connect(server.local_addr).await;
+    let id2 = c2.hello_and_login("Friend").await;
+    c1.send(&ClientMessage::AbilityUse {
+        ability_id: ABILITY_MELEE_STRIKE.to_string(),
+        target_id: Some(id2),
+    })
+    .await;
+    let pvp_err = c1
+        .recv_matching(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        pvp_err,
+        ServerMessage::Error {
+            code: ErrorCode::InvalidTarget,
+            ..
+        }
+    ));
+
+    // Self-heal Mend emits AbilityCooldown + CombatEvent(Heal).
+    c1.send(&ClientMessage::AbilityUse {
+        ability_id: ABILITY_MEND.to_string(),
+        target_id: None,
+    })
+    .await;
+    let heal = c1
+        .recv_matching(|m| {
+            matches!(
+                m,
+                ServerMessage::CombatEvent {
+                    kind: CombatEventKind::Heal,
+                    ..
+                }
+            )
+        })
+        .await;
+    assert!(matches!(
+        heal,
+        ServerMessage::CombatEvent {
+            source_id,
+            target_id,
+            amount: 25,
+            ..
+        } if source_id == id1 && target_id == id1
+    ));
+
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
+}
+
+#[tokio::test]
+async fn character_position_persists_across_server_restart() {
+    let tmp_db =
+        std::env::temp_dir().join(format!("aethervale-m2-persist-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&tmp_db);
+    let db_str = tmp_db.to_string_lossy().to_string();
+
+    // Run 1: login, move forward 5 ticks, disconnect, and shut down server.
+    {
+        let mut cfg = test_config();
+        cfg.db_path = db_str.clone();
+        let server = start_server(cfg).await.expect("start_server #1");
+
+        let mut c1 = TestClient::connect(server.local_addr).await;
+        let _id1 = c1.hello_and_login("PersistentHero").await;
+
+        for seq in 1..=5 {
+            c1.send(&ClientMessage::MoveInput {
+                seq,
+                forward: 1,
+                strafe: 0,
+                turn: 0,
+                yaw: 0.0,
+                run: true,
+            })
+            .await;
+            let _ = c1
+                .recv_matching(|m| {
+                    matches!(
+                        m,
+                        ServerMessage::WorldSnapshot {
+                            last_processed_seq,
+                            ..
+                        } if *last_processed_seq == seq
+                    )
+                })
+                .await;
+        }
+
+        drop(c1);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = server.shutdown_tx.send(true);
+        let _ = server.join_handle.await;
+    }
+
+    // Run 2: restart server against the exact same SQLite DB and verify restored position.
+    {
+        let mut cfg = test_config();
+        cfg.db_path = db_str.clone();
+        let server = start_server(cfg).await.expect("start_server #2");
+
+        let mut c1 = TestClient::connect(server.local_addr).await;
+        c1.send(&ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_version: "0.2.0-test".into(),
+        })
+        .await;
+        let _ = c1.recv().await.expect("HelloAck");
+        c1.send(&ClientMessage::Login {
+            name: "PersistentHero".to_string(),
+        })
+        .await;
+        match c1.recv().await.expect("LoginOk") {
+            ServerMessage::LoginOk {
+                position,
+                level,
+                max_hp,
+                ..
+            } => {
+                assert!(
+                    position.z < -1.0,
+                    "expected saved z < -1.0 after restart, got {}",
+                    position.z
+                );
+                assert_eq!(level, 1);
+                assert_eq!(max_hp, 100);
+            }
+            other => panic!("expected LoginOk, got {other:?}"),
+        }
+
+        let _ = server.shutdown_tx.send(true);
+        let _ = server.join_handle.await;
+    }
+
+    let _ = std::fs::remove_file(&tmp_db);
+    let _ = std::fs::remove_file(format!("{db_str}-wal"));
+    let _ = std::fs::remove_file(format!("{db_str}-shm"));
 }

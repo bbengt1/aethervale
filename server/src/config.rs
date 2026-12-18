@@ -1,7 +1,8 @@
 //! Server configuration loaded from CLI flags and environment variables.
 
 use crate::protocol::{
-    DEFAULT_BIND_ADDR, DEFAULT_HANDSHAKE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_PLAYERS,
+    DEFAULT_BIND_ADDR, DEFAULT_DB_PATH, DEFAULT_HANDSHAKE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS,
+    DEFAULT_MAX_PLAYERS, DEFAULT_RESPAWN_SCALE, MIN_RESPAWN_SCALE,
 };
 use clap::Parser;
 use std::time::Duration;
@@ -37,6 +38,18 @@ pub struct ServerConfig {
         default_value_t = DEFAULT_HANDSHAKE_TIMEOUT_MS
     )]
     pub handshake_timeout_ms: u64,
+
+    /// SQLite database file path (or `:memory:` for ephemeral/test runs).
+    #[arg(long, env = "AETHERVALE_DB_PATH", default_value = DEFAULT_DB_PATH)]
+    pub db_path: String,
+
+    /// Multiplier for player and NPC respawn timers (default 1.0, min 0.01).
+    #[arg(
+        long,
+        env = "AETHERVALE_RESPAWN_SCALE",
+        default_value_t = DEFAULT_RESPAWN_SCALE
+    )]
+    pub respawn_scale: f32,
 }
 
 impl Default for ServerConfig {
@@ -46,6 +59,8 @@ impl Default for ServerConfig {
             max_players: DEFAULT_MAX_PLAYERS,
             idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
             handshake_timeout_ms: DEFAULT_HANDSHAKE_TIMEOUT_MS,
+            db_path: DEFAULT_DB_PATH.to_string(),
+            respawn_scale: DEFAULT_RESPAWN_SCALE,
         }
     }
 }
@@ -57,5 +72,13 @@ impl ServerConfig {
 
     pub fn handshake_timeout(&self) -> Duration {
         Duration::from_millis(self.handshake_timeout_ms)
+    }
+
+    pub fn effective_respawn_scale(&self) -> f32 {
+        if self.respawn_scale.is_finite() {
+            self.respawn_scale.max(MIN_RESPAWN_SCALE)
+        } else {
+            DEFAULT_RESPAWN_SCALE
+        }
     }
 }
