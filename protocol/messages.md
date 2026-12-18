@@ -1,6 +1,6 @@
-# Protocol Messages — v0.2 (Locked)
+# Protocol Messages — v0.3 (Locked)
 
-> **Status:** Locked for Milestone 2 (Combat, NPCs & Character Persistence). Changes require
+> **Status:** Locked for Milestone 4 (Player Accounts, Login & Character Creation). Changes require
 > Architect review and must land with matching server/client/test updates.
 
 All messages are UTF-8 JSON objects framed per [README.md](README.md) (`[u32 BE length][JSON]`).
@@ -88,53 +88,201 @@ Both server and client MUST share these exact conventions:
 
 ---
 
-## Session State Machine
+## Account, Character & Appearance Constants (v0.3)
 
-Each TCP connection moves linearly through three states:
-
-1. **`Connected`** — Expects `Hello` within **5 seconds**. Any other message returns
-   `Error { "code": "not_logged_in" }` and closes the connection.
-2. **`Handshaked`** — Expects `Login` (or `Ping`). Any gameplay/chat message returns
-   `Error { "code": "not_logged_in" }`. Duplicate `Hello` returns `Error { "code": "bad_message" }`.
-3. **`InWorld`** — Accepts `MoveInput`, `TargetSelect`, `AbilityUse`, `ChatSend`, and `Ping`.
-   Duplicate `Hello` or `Login` returns `Error { "code": "bad_message" }`.
+- **Max characters per account:** `MAX_CHARACTERS_PER_ACCOUNT = 5`.
+- **Email rules:** Trimmed, `5..=254` characters, single `@` with non-empty local part and dotted
+  domain (`local@domain.tld`), no whitespace or ASCII control characters; stored and matched
+  case-insensitively (`email_lower`).
+- **Password rules:** `8..=128` characters (never trimmed, never logged, hashed with Argon2id via
+  `spawn_blocking`).
+- **Character name rules:** `^[A-Za-z0-9_-]{3,20}$`, globally unique case-insensitively (`name_lower`).
+- **Appearance (`CharacterAppearance`):** `{ "primary_color": u8, "accent_color": u8 }`, each in
+  `0..=5` (6 stylized Knight armor/cape palettes shared by client preview and in-world avatars):
+  `0` Royal Blue, `1` Crimson, `2` Emerald, `3` Gold, `4` Violet, `5` Obsidian.
+- **CharacterSummary object:**
+  ```json
+  {
+    "character_id": 7,
+    "name": "Brent",
+    "level": 1,
+    "zone_id": 1,
+    "appearance": { "primary_color": 0, "accent_color": 3 }
+  }
+  ```
 
 ---
 
-## Connection & Login
+## Session State Machine
+
+Each TCP connection moves through four states:
+
+1. **`Connected`** — Expects `Hello` (`protocol_version = 3`) within **5 seconds**. Any other
+   message returns `Error { "code": "not_logged_in" }` and closes the connection.
+2. **`Handshaked`** — Accepts `AuthRegister`, `AuthLogin`, and `Ping`. Any character-lobby or
+   gameplay message returns `Error { "code": "not_logged_in" }`. Duplicate `Hello` returns
+   `Error { "code": "bad_message" }`.
+3. **`Authenticated` (Character Select Lobby)** — Accepts `CharacterList`, `CharacterCreate`,
+   `CharacterDelete`, `CharacterEnterWorld`, `AuthLogout`, and `Ping`. Any in-world gameplay
+   message returns `Error { "code": "not_logged_in" }`. Duplicate `Hello`/`AuthRegister`/`AuthLogin`
+   returns `Error { "code": "bad_message" }`.
+4. **`InWorld`** — Accepts `MoveInput`, `TargetSelect`, `AbilityUse`, `ChatSend`,
+   `ReturnToCharacterSelect`, and `Ping`. Duplicate `Hello`, auth, or character-lobby messages
+   return `Error { "code": "bad_message" }`.
+
+---
+
+## Connection & Account Authentication
 
 ### `Hello` — C -> S
 ```json
-{ "type": "Hello", "protocol_version": 2, "client_version": "0.2.0" }
+{ "type": "Hello", "protocol_version": 3, "client_version": "0.4.0" }
 ```
 
 ### `HelloAck` — S -> C
 ```json
-{ "type": "HelloAck", "protocol_version": 2, "server_tick_rate": 20 }
+{ "type": "HelloAck", "protocol_version": 3, "server_tick_rate": 20 }
 ```
 
 ### `HelloReject` — S -> C
 Sent immediately before closing the connection.
 ```json
-{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 2 }
+{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 3 }
 ```
 
-### `Login` — C -> S
+### `AuthRegister` — C -> S
+Creates a new player account and immediately authenticates the session on success.
 ```json
-{ "type": "Login", "name": "Brent" }
+{ "type": "AuthRegister", "email": "brent@example.com", "password": "correct-horse-battery" }
 ```
 
-- **Name rules:** `^[A-Za-z0-9_-]{3,20}$`, case-insensitive unique among currently connected players.
-- Character lookup in `CharacterStore` is also case-insensitive on `name`; if a saved character
-  exists, its saved position, level, XP, and HP (if `0`, restored to full HP) are loaded.
+### `AuthLogin` — C -> S
+Authenticates an existing player account with Argon2id verification.
+```json
+{ "type": "AuthLogin", "email": "brent@example.com", "password": "correct-horse-battery" }
+```
+
+### `AuthOk` — S -> C
+Transitions session from `Handshaked` to `Authenticated` and delivers the account's character roster.
+```json
+{
+  "type": "AuthOk",
+  "account_id": 1,
+  "email": "brent@example.com",
+  "max_characters": 5,
+  "characters": [
+    {
+      "character_id": 7,
+      "name": "Brent",
+      "level": 1,
+      "zone_id": 1,
+      "appearance": { "primary_color": 0, "accent_color": 3 }
+    }
+  ]
+}
+```
+
+### `AuthReject` — S -> C
+Connection remains open in `Handshaked`.
+```json
+{ "type": "AuthReject", "reason": "invalid_credentials" }
+```
+- `reason` (for `AuthRegister`): `"invalid_email"` | `"weak_password"` | `"email_taken"` | `"rate_limited"`.
+- `reason` (for `AuthLogin`): `"invalid_credentials"` (used for both unknown email and wrong password) | `"account_already_logged_in"` | `"rate_limited"`.
+
+### `AuthLogout` — C -> S
+Valid in `Authenticated`. Ends the authenticated account session without closing the TCP connection.
+```json
+{ "type": "AuthLogout" }
+```
+
+### `AuthLoggedOut` — S -> C
+Transitions session from `Authenticated` back to `Handshaked`.
+```json
+{ "type": "AuthLoggedOut" }
+```
+
+---
+
+## Character Select, Creation & Entering the World
+
+### `CharacterList` — C -> S
+Requests a fresh copy of the authenticated account's character roster.
+```json
+{ "type": "CharacterList" }
+```
+
+### `CharacterListOk` — S -> C
+```json
+{
+  "type": "CharacterListOk",
+  "max_characters": 5,
+  "characters": []
+}
+```
+
+### `CharacterCreate` — C -> S
+```json
+{
+  "type": "CharacterCreate",
+  "name": "Brent",
+  "appearance": { "primary_color": 0, "accent_color": 3 }
+}
+```
+
+### `CharacterCreated` — S -> C
+```json
+{
+  "type": "CharacterCreated",
+  "character": {
+    "character_id": 7,
+    "name": "Brent",
+    "level": 1,
+    "zone_id": 1,
+    "appearance": { "primary_color": 0, "accent_color": 3 }
+  }
+}
+```
+
+### `CharacterDelete` — C -> S
+Permanently deletes an owned character to free one of the account's 5 slots.
+```json
+{ "type": "CharacterDelete", "character_id": 7 }
+```
+
+### `CharacterDeleted` — S -> C
+```json
+{ "type": "CharacterDeleted", "character_id": 7 }
+```
+
+### `CharacterEnterWorld` — C -> S
+Enters Zone 1 with an owned character.
+```json
+{ "type": "CharacterEnterWorld", "character_id": 7 }
+```
+
+### `CharacterActionReject` — S -> C
+Sent when `CharacterCreate`, `CharacterDelete`, or `CharacterEnterWorld` fails. Session remains `Authenticated`.
+```json
+{ "type": "CharacterActionReject", "action": "create", "reason": "max_characters_reached" }
+```
+- `action`: `"create"` | `"delete"` | `"enter_world"`.
+- `reason`:
+  - for `"create"`: `"name_invalid"` | `"name_taken"` | `"max_characters_reached"` | `"invalid_appearance"`.
+  - for `"delete"`: `"not_found"`.
+  - for `"enter_world"`: `"not_found"` | `"zone_full"` | `"already_in_world"`.
 
 ### `LoginOk` — S -> C
+Sent in response to `CharacterEnterWorld` when the character enters Zone 1; transitions session to `InWorld`.
 ```json
 {
   "type": "LoginOk",
+  "character_id": 7,
   "entity_id": 42,
   "zone_id": 1,
   "server_tick": 1000,
+  "name": "Brent",
+  "appearance": { "primary_color": 0, "accent_color": 3 },
   "position": { "x": 0.0, "y": 0.0, "z": 0.0 },
   "yaw": 0.0,
   "hp": 100,
@@ -144,16 +292,25 @@ Sent immediately before closing the connection.
   "xp_to_next": 100
 }
 ```
-
-- Immediately after `LoginOk`, the server sends one `Spawn` message to the new client for every
+- Immediately after `LoginOk`, the server sends one `Spawn` message to the entering client for every
   other active player **and** every active NPC in the zone, and broadcasts a `Spawn` message for
-  the new player to all other players in the zone.
+  the entering player to all other players in the zone.
 
-### `LoginReject` — S -> C
+### `ReturnToCharacterSelect` — C -> S
+Valid in `InWorld`. Despawns the character from Zone 1, persists its latest state to SQLite, and
+returns the session to the `Authenticated` lobby.
 ```json
-{ "type": "LoginReject", "reason": "name_invalid" }
+{ "type": "ReturnToCharacterSelect" }
 ```
-- `reason`: `"name_invalid"` | `"name_taken"` | `"zone_full"`. Connection remains open in `Handshaked`.
+
+### `ReturnedToCharacterSelect` — S -> C
+```json
+{
+  "type": "ReturnedToCharacterSelect",
+  "max_characters": 5,
+  "characters": []
+}
+```
 
 ---
 
@@ -165,28 +322,31 @@ An entity (another player or an NPC) has entered the zone/view.
 ```json
 {
   "type": "Spawn",
-  "entity_id": 1000001,
-  "kind": "npc",
-  "archetype": "timber_wolf",
-  "name": "Timber Wolf",
-  "position": { "x": 20.0, "y": 0.0, "z": -20.0 },
+  "entity_id": 43,
+  "kind": "player",
+  "archetype": "player",
+  "name": "Arthas",
+  "appearance": { "primary_color": 1, "accent_color": 3 },
+  "position": { "x": 2.0, "y": 0.0, "z": -1.5 },
   "yaw": 0.0,
-  "hp": 60,
-  "max_hp": 60,
+  "hp": 100,
+  "max_hp": 100,
   "level": 1,
   "state": "alive"
 }
 ```
 
 - `kind`: `"player"` | `"npc"`.
-- `archetype`: `"player"` for players; `"training_dummy"` | `"timber_wolf"` | `"wild_boar"` for M2 NPCs.
+- `archetype`: `"player"` for players; `"training_dummy"` | `"timber_wolf"` | `"wild_boar"` for NPCs.
+- `appearance`: Present (`{ "primary_color": u8, "accent_color": u8 }`) for `kind == "player"`,
+  omitted or `null` for `kind == "npc"`.
 - `state`: `"alive"` | `"dead"`.
 
 ### `Despawn` — S -> C
 ```json
 { "type": "Despawn", "entity_id": 43, "reason": "disconnected" }
 ```
-- `reason`: `"disconnected"` | `"timeout"`.
+- `reason`: `"disconnected"` | `"timeout"` | `"returned_to_character_select"`.
 
 ---
 
