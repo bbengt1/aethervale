@@ -17,17 +17,22 @@ RUN cargo build --release --locked
 
 FROM ubuntu:24.04
 
-RUN useradd --system --no-create-home --shell /usr/sbin/nologin aethervale
+RUN useradd --system --no-create-home --shell /usr/sbin/nologin aethervale && \
+    mkdir -p /data && \
+    chown aethervale:aethervale /data
 
 COPY --from=builder /build/target/release/aethervale-server /usr/local/bin/aethervale-server
 
 USER aethervale
 
 ENV AETHERVALE_BIND=0.0.0.0:7777 \
+    AETHERVALE_DB_PATH=/data/aethervale.db \
     AETHERVALE_MAX_PLAYERS=100 \
     AETHERVALE_IDLE_TIMEOUT_MS=5000 \
+    AETHERVALE_RESPAWN_SCALE=1.0 \
     RUST_LOG=info
 
+VOLUME ["/data"]
 EXPOSE 7777/tcp
 
 ENTRYPOINT ["/usr/local/bin/aethervale-server"]

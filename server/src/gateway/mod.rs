@@ -2,9 +2,11 @@
 //!
 //! Owns the TCP listener, `TCP_NODELAY`, per-connection framing & JSON codec,
 //! session state machine (`Connected -> Handshaked -> InWorld`), handshake and
-//! idle timeouts, `Ping`/`Pong`, and per-session chat rate limiting.
+//! idle timeouts, `Ping`/`Pong`, character record hydration via `CharacterStore`,
+//! and per-session chat rate limiting.
 
 use crate::config::ServerConfig;
+use crate::persistence::CharacterStore;
 use crate::protocol::{
     decode_client_payload, encode_frame, validate_chat, validate_client_version,
     validate_frame_length, validate_move_input, ClientMessage, DespawnReason, ErrorCode,
@@ -107,6 +109,7 @@ pub async fn run_gateway<S: SessionStore + 'static>(
     listener: TcpListener,
     config: Arc<ServerConfig>,
     sessions: Arc<S>,
+    store: Arc<dyn CharacterStore>,
     zone: ZoneHandle,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -129,10 +132,11 @@ pub async fn run_gateway<S: SessionStore + 'static>(
                     Ok((stream, peer_addr)) => {
                         let cfg = Arc::clone(&config);
                         let sess = Arc::clone(&sessions);
+                        let st = Arc::clone(&store);
                         let z = zone.clone();
                         let sd = shutdown.clone();
                         tokio::spawn(async move {
-                            handle_connection(stream, peer_addr, cfg, sess, z, sd).await;
+                            handle_connection(stream, peer_addr, cfg, sess, st, z, sd).await;
                         });
                     }
                     Err(e) => {
@@ -149,6 +153,7 @@ async fn handle_connection<S: SessionStore>(
     peer_addr: SocketAddr,
     config: Arc<ServerConfig>,
     sessions: Arc<S>,
+    store: Arc<dyn CharacterStore>,
     zone: ZoneHandle,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -160,7 +165,7 @@ async fn handle_connection<S: SessionStore>(
     info!(session_id, %peer_addr, "client connected");
 
     let (mut reader, writer) = stream.into_split();
-    let (outbound_tx, outbound_rx) = mpsc::channel::<ServerMessage>(64);
+    let (outbound_tx, outbound_rx) = mpsc::channel::<ServerMessage>(128);
     let writer_handle = tokio::spawn(run_writer(writer, outbound_rx));
 
     let mut state = ConnectionState::Connected;
@@ -205,7 +210,6 @@ async fn handle_connection<S: SessionStore>(
                 break;
             }
             Ok(Ok(None)) => {
-                // Clean EOF or socket error.
                 break;
             }
             Ok(Ok(Some(bytes))) => bytes,
@@ -306,8 +310,38 @@ async fn handle_connection<S: SessionStore>(
                 ClientMessage::Login { name } => {
                     match sessions.create_session(session_id, name).await {
                         Ok(record) => {
+                            let char_record = match store.load_or_create(record.name.clone()).await
+                            {
+                                Ok(existing) => existing,
+                                Err(err) => {
+                                    warn!(
+                                        session_id,
+                                        name = %record.name,
+                                        "failed to load character record: {err}"
+                                    );
+                                    sessions.remove_session(session_id).await;
+                                    let _ = outbound_tx
+                                        .send(ServerMessage::error(
+                                            ErrorCode::BadMessage,
+                                            "failed to load character persistence",
+                                        ))
+                                        .await;
+                                    break;
+                                }
+                            };
+                            let is_new = char_record.pos_x == 0.0
+                                && char_record.pos_z == 0.0
+                                && char_record.level == 1
+                                && char_record.xp == 0;
+
                             if zone
-                                .join(record.entity_id, record.name.clone(), outbound_tx.clone())
+                                .join(
+                                    record.entity_id,
+                                    record.name.clone(),
+                                    char_record,
+                                    is_new,
+                                    outbound_tx.clone(),
+                                )
                                 .await
                                 .is_err()
                             {
@@ -319,6 +353,7 @@ async fn handle_connection<S: SessionStore>(
                                 entity_id = record.entity_id,
                                 name = %record.name,
                                 zone_id = record.zone_id,
+                                is_new,
                                 "player logged in"
                             );
                             state = ConnectionState::InWorld(record);
@@ -350,7 +385,10 @@ async fn handle_connection<S: SessionStore>(
                         ))
                         .await;
                 }
-                ClientMessage::MoveInput { .. } | ClientMessage::ChatSend { .. } => {
+                ClientMessage::MoveInput { .. }
+                | ClientMessage::TargetSelect { .. }
+                | ClientMessage::AbilityUse { .. }
+                | ClientMessage::ChatSend { .. } => {
                     let _ = outbound_tx
                         .send(ServerMessage::error(
                             ErrorCode::NotLoggedIn,
@@ -387,6 +425,16 @@ async fn handle_connection<S: SessionStore>(
                                 .await;
                         }
                     }
+                }
+                ClientMessage::TargetSelect { target_id } => {
+                    zone.send_target_select(record.entity_id, target_id).await;
+                }
+                ClientMessage::AbilityUse {
+                    ability_id,
+                    target_id,
+                } => {
+                    zone.send_ability_use(record.entity_id, ability_id, target_id)
+                        .await;
                 }
                 ClientMessage::ChatSend { channel, text } => match validate_chat(&channel, &text) {
                     Ok(cleaned) => {
@@ -446,7 +494,6 @@ async fn handle_connection<S: SessionStore>(
         info!(session_id, %peer_addr, "connection closed");
     }
 
-    // Drop sender so writer flushes any queued terminal message before exiting.
     drop(outbound_tx);
     let _ = writer_handle.await;
 }
