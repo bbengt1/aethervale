@@ -256,9 +256,11 @@ Delivered to all `InWorld` clients in the zone (including the sender).
 { "type": "Pong", "nonce": 9, "client_time_ms": 1734530000000, "server_tick": 1003 }
 ```
 
-- Clients SHOULD send `Ping` every **3 seconds**.
-- **Idle timeout:** If the server receives no valid frame from a client for **15 seconds**, it
-  closes the connection and broadcasts `Despawn { "entity_id": ..., "reason": "timeout" }`.
+- Clients SHOULD send `Ping` every **1.5 seconds**.
+- **Idle timeout:** Default **5 seconds** (configurable via `--idle-timeout-ms` /
+  `AETHERVALE_IDLE_TIMEOUT_MS`, default `5000`) to satisfy Milestone 1 AC #7 (~5 s despawn on
+  hard network drop). If the server receives no valid frame from a client within the idle timeout,
+  it closes the connection and broadcasts `Despawn { "entity_id": ..., "reason": "timeout" }`.
 
 ---
 
@@ -269,11 +271,22 @@ Delivered to all `InWorld` clients in the zone (including the sender).
 { "type": "Error", "code": "bad_message", "message": "unknown message type" }
 ```
 
-Canonical v0.1 error codes:
-- `"bad_message"` — malformed JSON, unknown message type, missing/invalid fields, or out-of-state message
-- `"not_logged_in"` — gameplay/chat message sent before `LoginOk`
-- `"rate_limited"` — chat rate limit exceeded
-- `"chat_too_long"` — chat message exceeds 256 characters
+Canonical v0.1 error codes and connection behavior:
+
+| Condition / Code | Server Action | Connection |
+| --- | --- | --- |
+| Frame length `0` or `> 65536` bytes | Drop without allocating payload | **Close** |
+| Invalid UTF-8 or malformed JSON | Optional `Error("bad_message")` | **Close** |
+| Unsupported `protocol_version` | Send `HelloReject` | **Close** |
+| Handshake timeout (`5 s` without `Hello`) | Close silently | **Close** |
+| Idle timeout (`5 s` without valid frame) | Broadcast `Despawn("timeout")` | **Close** |
+| Any non-`Hello` frame in `Connected` state | Send `Error("not_logged_in")` | **Close** |
+| `LoginReject` (`name_invalid` / `name_taken` / `zone_full`) | Stay in `Handshaked` | **Keep open** |
+| `Error("not_logged_in")` in `Handshaked` state | Ignore message | **Keep open** |
+| `Error("bad_message")` (unknown type, bad `MoveInput` fields, bad channel/empty chat, duplicate `Hello`/`Login`) | Ignore message | **Keep open** |
+| `Error("chat_too_long")` (> 256 chars) | Ignore message | **Keep open** |
+| `Error("rate_limited")` (> 5 chat msgs / 5 s) | Ignore message | **Keep open** |
+| Out-of-bounds movement or stale `MoveInput.seq` | Clamp bounds / ignore stale `seq` silently (no `Error`) | **Keep open** |
 
 ---
 

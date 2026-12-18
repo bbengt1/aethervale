@@ -78,13 +78,13 @@ Milestone 1 is done when all of the following are true:
 - Fixed 20 Hz zone tick loop (`zone`); apply `MoveInput` (max 1 step/tick); validate speed and clamp bounds.
 - Broadcast `WorldSnapshot`; `Spawn`/`Despawn` on join/leave/timeout.
 - `ChatSend` → `ChatBroadcast` to the zone, with length/control-char validation and 5 msg / 5 s rate limit.
-- `Ping`/`Pong` keep-alive and 15 s idle timeout.
+- `Ping`/`Pong` keep-alive and 5 s idle timeout (configurable).
 - Rocky Linux 9 systemd unit / Containerfile recipe and graceful shutdown (`SIGTERM`/`SIGINT`).
 - Unit tests for codec, framing, session rules, and movement validation.
 
 ### Client Dev
 - Starter zone scene: 200 m × 200 m ground plane (`[-100, 100]`), lighting, placeholder character models (e.g., CC0 assets from Kenney or Quaternius).
-- Network client: TCP connection, framing, JSON codec, message dispatch, 3 s `Ping` keep-alive.
+- Network client: TCP connection, framing, JSON codec, message dispatch, 1.5 s `Ping` keep-alive.
 - WoW-style camera and movement controls; send `MoveInput` at up to 20 Hz; local prediction + reconciliation via `last_processed_seq`.
 - Spawn/despawn remote players; interpolate remote movement ~100 ms behind snapshots.
 - Login screen (host/port/display name) and Chat UI (input box + message log).

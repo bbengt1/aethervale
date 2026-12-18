@@ -49,7 +49,7 @@ shared mutable world state across layers:
 
 ### 2. Gateway / Edge Layer (`server/src/gateway/`)
 - Owns TCP listener, `TCP_NODELAY`, per-connection Tokio read/write tasks, 64 KiB frame cap,
-  `Hello` handshake timeout (5 s), idle timeout (15 s), `Ping`/`Pong`, and per-session chat rate
+  `Hello` handshake timeout (5 s), idle timeout (default 5 s, configurable), `Ping`/`Pong`, and per-session chat rate
   limiting.
 - Holds **no game world state**. Translates validated client messages into `ZoneCommand`s and
   forwards `ZoneEvent`s back to the socket.
@@ -80,6 +80,7 @@ To make M1 smooth to run on Brent's Rocky Linux 9 VM:
 - **Configuration via CLI flags and environment variables** (with sane defaults):
   - `--bind` / `AETHERVALE_BIND` (default `0.0.0.0:7777`)
   - `--max-players` / `AETHERVALE_MAX_PLAYERS` (default `100`)
+  - `--idle-timeout-ms` / `AETHERVALE_IDLE_TIMEOUT_MS` (default `5000`)
   - `RUST_LOG` (default `info`) for structured logging (`tracing`).
 - **Graceful shutdown:** Handle `SIGTERM` and `SIGINT` cleanly (stop accepting connections, notify/close
   sessions, exit `0`).
