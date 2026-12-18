@@ -1,5 +1,5 @@
 {
-  "name": "Deploy Aethervale Server (Rocky 9 — Manual)",
+  "name": "Deploy Aethervale Server (Ubuntu — Manual)",
   "nodes": [
     {
       "parameters": {},
@@ -61,7 +61,7 @@
     },
     {
       "parameters": {
-        "command": "=set -euo pipefail\nDEPLOY_DIR=\"{{ $json.deploy_dir }}\"\nSHA=\"{{ $json.sha }}\"\nMODE=\"{{ $json.deploy_mode }}\"\nif [ ! -d \"$DEPLOY_DIR/.git\" ]; then\n  git clone https://github.com/{{ $json.repo }}.git \"$DEPLOY_DIR\"\nfi\ncd \"$DEPLOY_DIR\"\ngit fetch origin\ngit checkout --detach \"$SHA\"\nif [ \"$MODE\" = \"container\" ]; then\n  podman build -f server/deploy/Containerfile -t aethervale-server:latest server\n  podman rm -f aethervale-server || true\n  podman run -d --name aethervale-server --restart=always -p 7777:7777 aethervale-server:latest\nelse\n  (cd server && cargo build --release --locked)\n  sudo install -m 0755 server/target/release/aethervale-server /usr/local/bin/aethervale-server\n  sudo systemctl restart aethervale-server\nfi\n(cd qa && cargo build --release --locked)"
+        "command": "=set -euo pipefail\nDEPLOY_DIR=\"{{ $json.deploy_dir }}\"\nSHA=\"{{ $json.sha }}\"\nMODE=\"{{ $json.deploy_mode }}\"\nif [ ! -d \"$DEPLOY_DIR/.git\" ]; then\n  git clone https://github.com/{{ $json.repo }}.git \"$DEPLOY_DIR\"\nfi\ncd \"$DEPLOY_DIR\"\ngit fetch origin\ngit checkout --detach \"$SHA\"\nif [ \"$MODE\" = \"container\" ]; then\n  docker build -f server/deploy/Containerfile -t aethervale-server:latest server\n  docker rm -f aethervale-server || true\n  docker run -d --name aethervale-server --restart=always -p 7777:7777 aethervale-server:latest\nelse\n  (cd server && cargo build --release --locked)\n  sudo install -m 0755 server/target/release/aethervale-server /usr/local/bin/aethervale-server\n  sudo systemctl restart aethervale-server\nfi\n(cd qa && cargo build --release --locked)"
       },
       "id": "ssh-deploy",
       "name": "SSH Deploy & Restart",
@@ -71,7 +71,7 @@
       "credentials": {
         "sshPrivateKey": {
           "id": "REPLACE_WITH_N8N_SSH_CREDENTIAL_ID",
-          "name": "Aethervale Rocky 9 SSH"
+          "name": "Aethervale Ubuntu SSH"
         }
       }
     },
@@ -87,7 +87,7 @@
       "credentials": {
         "sshPrivateKey": {
           "id": "REPLACE_WITH_N8N_SSH_CREDENTIAL_ID",
-          "name": "Aethervale Rocky 9 SSH"
+          "name": "Aethervale Ubuntu SSH"
         }
       }
     }

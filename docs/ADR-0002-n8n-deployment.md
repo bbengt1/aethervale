@@ -1,4 +1,4 @@
-# ADR-0002: Rocky Linux 9 Deployment Pipeline via n8n
+# ADR-0002: Ubuntu Linux Deployment Pipeline via n8n
 
 - **Status:** Accepted (Milestone 1)
 - **Date:** 2026-12-18
@@ -6,8 +6,8 @@
 
 ## Context
 
-`bbengt1/aethervale` is a public MIT repository targeting a home-lab **Rocky Linux 9** VM for
-Milestone 1 (and multi-node Rocky Linux 9 hosts in later milestones). Exposing SSH directly to
+`bbengt1/aethervale` is a public MIT repository targeting a home-lab **Ubuntu Linux** VM for
+Milestone 1 (and multi-node Ubuntu Linux hosts in later milestones). Exposing SSH directly to
 GitHub Actions runners or embedding home-lab hostnames, LAN IPs, or deploy keys in the public
 repository is unacceptable.
 
@@ -30,9 +30,9 @@ importable workflow template tracked in `server/deploy/n8n/`.
      - Aborts unless every required CI check on that SHA succeeded
           │
           ▼
-  2. Rocky Linux 9 Deploy (n8n SSH node, using n8n SSH Credential)
+  2. Ubuntu Linux Deploy (n8n SSH node, using n8n SSH Credential)
      - Updates checkout on the Aethervale VM to the verified SHA
-     - Rebuilds & restarts `aethervale-server` (systemd unit or Podman/Docker container)
+     - Rebuilds & restarts `aethervale-server` (systemd unit or Docker container)
           │
           ▼
   3. Post-Deploy Smoke Gate (n8n SSH node)
@@ -52,7 +52,7 @@ importable workflow template tracked in `server/deploy/n8n/`.
 
 - **Automatic deploys:** Swap or add an authenticated n8n Webhook trigger invoked by GitHub Actions
   after green CI on `main` or release tags (`v*`), without changing the deploy or smoke nodes.
-- **Multi-node Rocky Linux 9 fleet:** Fan out the SSH/container rollout across stateless Gateway
+- **Multi-node Ubuntu Linux fleet:** Fan out the SSH/container rollout across stateless Gateway
   nodes and sharded Zone nodes (ADR-0001) using an n8n inventory list, running `aethervale-qa`
   against each node before marking the rollout green.
 
@@ -61,4 +61,4 @@ importable workflow template tracked in `server/deploy/n8n/`.
 - **Positive:** No inbound SSH exposure to the public internet, auditable deploy history inside n8n,
   and an automated post-deploy `aethervale-qa --suite smoke` verification on every rollout.
 - **Trade-off:** Initial one-time import of the sanitized workflow JSON and SSH credential setup in
-  n8n once the Rocky Linux 9 VM is provisioned.
+  n8n once the Ubuntu Linux VM is provisioned.

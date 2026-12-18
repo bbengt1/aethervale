@@ -3,7 +3,7 @@
 ## Goal
 
 Two Godot 4 clients on M-series Macs connect to an authoritative Rust server running on
-**Rocky Linux 9**, spawn into a starter 3D zone, walk around with WoW-style controls, see each
+**Ubuntu Linux**, spawn into a starter 3D zone, walk around with WoW-style controls, see each
 other move smoothly, and exchange zone chat.
 
 This milestone exists to prove the foundation: transport, protocol, server tick loop,
@@ -21,7 +21,7 @@ Everything later builds on it.
 - Other players appear, move smoothly, and disappear when they disconnect.
 - Zone chat: type a message, everyone in the zone sees `[Name]: message`.
 - Keep-alive (ping/pong) and clean disconnect handling.
-- Rocky Linux 9 deployment path (configurable bind address, structured logs, graceful shutdown,
+- Ubuntu Linux deployment path (configurable bind address, structured logs, graceful shutdown,
   systemd/container recipe).
 
 **Out of scope (later milestones)**
@@ -48,13 +48,13 @@ boundaries in [docs/ADR-0001-horizontal-scaling.md](ADR-0001-horizontal-scaling.
 | Remote players | **Client interpolation** between recent snapshots, rendered ~100 ms (2 ticks) behind | Smooth motion despite jitter and 50 ms snapshot interval. |
 | Local player | Render immediately from local input; reconcile toward server position using `last_processed_seq` | Responsive feel without giving up server authority. |
 | Coordinates | Right-handed, Y-up, meters (Godot default); `yaw = 0` faces `-Z`, radians in `[-π, π]` | Identical convention on both sides. |
-| Concurrency & scaling | Tokio async runtime; strict `gateway` / `session` / `zone` boundaries over typed channels (ADR-0001) | Deterministic single-zone loop in M1; horizontal scaling to multi-node Rocky Linux 9 in M2+ without a rewrite. |
+| Concurrency & scaling | Tokio async runtime; strict `gateway` / `session` / `zone` boundaries over typed channels (ADR-0001) | Deterministic single-zone loop in M1; horizontal scaling to multi-node Ubuntu Linux in M2+ without a rewrite. |
 
 ## Acceptance criteria
 
 Milestone 1 is done when all of the following are true:
 
-1. The Rust server starts on Rocky Linux 9 (and any Linux host), listens on a configurable port (default `7777`), and logs connections.
+1. The Rust server starts on Ubuntu Linux (and any Linux host), listens on a configurable port (default `7777`), and logs connections.
 2. Two Godot 4 clients on M-series macOS connect to the server and each spawn a character in the starter zone.
 3. Each client can move its character with WoW-style controls at a server-enforced speed.
 4. Each client sees the other player's character move **smoothly** (no visible stutter at normal network conditions).
@@ -69,7 +69,7 @@ Milestone 1 is done when all of the following are true:
 
 ### Architect
 - [x] Finalize and lock v0.1 protocol in `protocol/messages.md` (message shapes, field types, error codes, name rules, movement constants, zone bounds).
-- [x] Confirm tick rate, transport, framing, and encoding decisions; document horizontal-scaling boundaries and Rocky Linux 9 target in `docs/ADR-0001-horizontal-scaling.md`.
+- [x] Confirm tick rate, transport, framing, and encoding decisions; document horizontal-scaling boundaries and Ubuntu Linux target in `docs/ADR-0001-horizontal-scaling.md`.
 - [ ] Review all Milestone 1 PRs for protocol consistency, horizontal-scaling boundaries, and scope.
 
 ### Server Dev
@@ -79,7 +79,7 @@ Milestone 1 is done when all of the following are true:
 - Broadcast `WorldSnapshot`; `Spawn`/`Despawn` on join/leave/timeout.
 - `ChatSend` → `ChatBroadcast` to the zone, with length/control-char validation and 5 msg / 5 s rate limit.
 - `Ping`/`Pong` keep-alive and 5 s idle timeout (configurable).
-- Rocky Linux 9 systemd unit / Containerfile recipe and graceful shutdown (`SIGTERM`/`SIGINT`).
+- Ubuntu Linux systemd unit / Containerfile recipe and graceful shutdown (`SIGTERM`/`SIGINT`).
 - Unit tests for codec, framing, session rules, and movement validation.
 
 ### Client Dev
