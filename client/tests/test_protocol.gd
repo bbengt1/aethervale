@@ -1,7 +1,8 @@
 extends SceneTree
 
 ## Headless unit tests for Aethervale Godot 4 client protocol v0.2, framing,
-## movement math, combat/progression formulas, Tab targeting, and remote interpolation.
+## movement math, combat/progression formulas, Tab targeting, remote interpolation, login preference persistence,
+## and full-rect UI roots.
 ## Run: godot4 --headless --path client --script res://tests/test_protocol.gd
 
 var _failures: int = 0
@@ -17,6 +18,8 @@ func _init() -> void:
 	_test_movement_math()
 	_test_tab_target_cycling()
 	_test_remote_interpolation()
+	_test_login_prefs_roundtrip_and_defaults()
+	await _test_ui_full_rect_roots()
 
 	if _failures > 0:
 		printerr("FAILED: %d assertion(s) failed." % _failures)
@@ -182,3 +185,118 @@ func _test_remote_interpolation() -> void:
 	var mid_pos: Vector3 = mid["position"]
 	_assert_near(mid_pos.x, 5.0, 0.001, "remote interp midpoint x")
 	_assert_near(float(mid["yaw"]), 0.5, 0.001, "remote interp midpoint yaw")
+
+
+func _test_login_prefs_roundtrip_and_defaults() -> void:
+	var path: String = "user://test_login_prefs_%d.cfg" % Time.get_ticks_usec()
+	_remove_user_file(path)
+
+	# Missing file -> defaults.
+	var missing: Dictionary = LoginScreen.load_login_prefs(path)
+	_assert(str(missing["host"]) == Protocol.DEFAULT_HOST, "missing prefs fall back to default host")
+	_assert(int(missing["port"]) == Protocol.DEFAULT_PORT, "missing prefs fall back to default port")
+	_assert(str(missing["display_name"]) == "", "missing prefs fall back to empty character name")
+
+	# Round-trip save/load.
+	var err: Error = LoginScreen.save_login_prefs("10.0.1.50", 7778, "Brent_Test", path)
+	_assert(err == OK, "login prefs save succeeds")
+	_assert(FileAccess.file_exists(path), "login prefs file written to user://")
+	var loaded: Dictionary = LoginScreen.load_login_prefs(path)
+	_assert(str(loaded["host"]) == "10.0.1.50", "login prefs round-trip host")
+	_assert(int(loaded["port"]) == 7778, "login prefs round-trip port")
+	_assert(str(loaded["display_name"]) == "Brent_Test", "login prefs round-trip character name")
+
+	# Overwrite with newer values.
+	LoginScreen.save_login_prefs("play.example.org", 7000, "Aria-2", path)
+	loaded = LoginScreen.load_login_prefs(path)
+	_assert(
+		str(loaded["host"]) == "play.example.org" and int(loaded["port"]) == 7000
+		and str(loaded["display_name"]) == "Aria-2",
+		"login prefs overwrite keeps latest values"
+	)
+
+	# Invalid stored port -> default port, other fields kept.
+	var cfg := ConfigFile.new()
+	cfg.set_value(LoginScreen.PREFS_SECTION, "host", "10.0.1.51")
+	cfg.set_value(LoginScreen.PREFS_SECTION, "port", 99999)
+	cfg.set_value(LoginScreen.PREFS_SECTION, "display_name", "Kael")
+	cfg.save(path)
+	loaded = LoginScreen.load_login_prefs(path)
+	_assert(int(loaded["port"]) == Protocol.DEFAULT_PORT, "invalid stored port falls back to default")
+	_assert(str(loaded["host"]) == "10.0.1.51" and str(loaded["display_name"]) == "Kael", "valid fields kept alongside invalid port")
+
+	_remove_user_file(path)
+	_assert(not FileAccess.file_exists(path), "temp login prefs file cleaned up")
+
+
+func _remove_user_file(path: String) -> void:
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func _assert_full_rect(c: Control, label: String, check_size: bool = true) -> void:
+	_assert(
+		is_equal_approx(c.anchor_left, 0.0) and is_equal_approx(c.anchor_top, 0.0)
+		and is_equal_approx(c.anchor_right, 1.0) and is_equal_approx(c.anchor_bottom, 1.0),
+		"%s has full-rect anchors (0,0,1,1)" % label
+	)
+	_assert(
+		is_zero_approx(c.offset_left) and is_zero_approx(c.offset_top)
+		and is_zero_approx(c.offset_right) and is_zero_approx(c.offset_bottom),
+		"%s has zeroed offsets (got %.1f, %.1f, %.1f, %.1f)" % [label, c.offset_left, c.offset_top, c.offset_right, c.offset_bottom]
+	)
+	if not check_size:
+		return
+	var vp: Vector2 = c.get_viewport_rect().size
+	_assert(c.size.is_equal_approx(vp), "%s fills the viewport (%s vs %s)" % [label, c.size, vp])
+
+
+func _test_ui_full_rect_roots() -> void:
+	var prefs_path: String = "user://test_login_prefs_ui_%d.cfg" % Time.get_ticks_usec()
+	_remove_user_file(prefs_path)
+
+	var ui_layer := CanvasLayer.new()
+	root.add_child(ui_layer)
+
+	# Login screen with no saved prefs: keeps built-in defaults.
+	var login := LoginScreen.new()
+	login.set_prefs_path(prefs_path)
+	ui_layer.add_child(login)
+	var hud := GameHUD.new()
+	ui_layer.add_child(hud)
+	await process_frame
+	await process_frame
+
+	_assert_full_rect(login, "LoginScreen root")
+	_assert_full_rect(hud, "GameHUD root")
+	for child in login.get_children():
+		if child is ColorRect or child is CenterContainer:
+			# Containers may exceed the parent by their minimum size, so check anchors/offsets only.
+			_assert_full_rect(child, "LoginScreen child %s" % child.get_class(), false)
+
+	var fields: Dictionary = login.get_login_fields()
+	_assert(
+		str(fields["host"]) == Protocol.DEFAULT_HOST and str(fields["port"]) == str(Protocol.DEFAULT_PORT)
+		and str(fields["display_name"]) == "",
+		"LoginScreen shows defaults when no prefs saved"
+	)
+	login.queue_free()
+
+	# Saved prefs prefill a fresh LoginScreen on "next launch".
+	LoginScreen.save_login_prefs("10.0.1.77", 7780, "Remembered", prefs_path)
+	var login2 := LoginScreen.new()
+	login2.set_prefs_path(prefs_path)
+	ui_layer.add_child(login2)
+	await process_frame
+	fields = login2.get_login_fields()
+	_assert(
+		str(fields["host"]) == "10.0.1.77" and str(fields["port"]) == "7780"
+		and str(fields["display_name"]) == "Remembered",
+		"LoginScreen prefills saved host, port, and character name"
+	)
+
+	login2.queue_free()
+	hud.queue_free()
+	ui_layer.queue_free()
+	await process_frame
+	_remove_user_file(prefs_path)
