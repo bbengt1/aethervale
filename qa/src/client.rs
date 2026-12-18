@@ -1,8 +1,8 @@
 //! Async headless TCP client for black-box testing against `aethervale-server`.
 
 use crate::protocol::{
-    encode_client_message, encode_frame, ClientMessage, ServerMessage, Vec3, MAX_FRAME_LEN,
-    MIN_FRAME_LEN, PROTOCOL_VERSION, SERVER_TICK_RATE,
+    encode_client_message, encode_frame, ClientMessage, EntitySnapshot, ServerMessage, Vec3,
+    MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION, SERVER_TICK_RATE,
 };
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -16,6 +16,23 @@ pub struct SessionInfo {
     pub server_tick: u64,
     pub position: Vec3,
     pub yaw: f32,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub level: u32,
+    pub xp: u32,
+    pub xp_to_next: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct NpcSpawn {
+    pub entity_id: u64,
+    pub archetype: String,
+    pub name: String,
+    pub position: Vec3,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub level: u32,
+    pub state: String,
 }
 
 pub struct HeadlessClient {
@@ -81,6 +98,24 @@ impl HeadlessClient {
         Ok(seq)
     }
 
+    /// Send `TargetSelect`.
+    pub async fn select_target(&mut self, target_id: Option<u64>) -> Result<(), String> {
+        self.send(&ClientMessage::TargetSelect { target_id }).await
+    }
+
+    /// Send `AbilityUse`.
+    pub async fn use_ability(
+        &mut self,
+        ability_id: &str,
+        target_id: Option<u64>,
+    ) -> Result<(), String> {
+        self.send(&ClientMessage::AbilityUse {
+            ability_id: ability_id.to_string(),
+            target_id,
+        })
+        .await
+    }
+
     /// Read one `ServerMessage` within `wait`, returning `Ok(None)` on clean EOF/reset.
     pub async fn recv(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
         let mut header = [0u8; 4];
@@ -143,6 +178,109 @@ impl HeadlessClient {
         }
     }
 
+    /// Collect `expected_npcs` NPC `Spawn` messages sent immediately after `LoginOk`.
+    pub async fn collect_npc_spawns(
+        &mut self,
+        expected_npcs: usize,
+        wait: Duration,
+    ) -> Result<Vec<NpcSpawn>, String> {
+        let mut npcs = Vec::with_capacity(expected_npcs);
+        let deadline = Instant::now() + wait;
+        while npcs.len() < expected_npcs {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!(
+                    "timed out after {wait:?} waiting for {expected_npcs} NPC spawns (got {})",
+                    npcs.len()
+                ));
+            }
+            match self.recv(remaining).await? {
+                None => return Err("connection closed while collecting NPC spawns".into()),
+                Some(ServerMessage::Spawn {
+                    entity_id,
+                    kind,
+                    archetype,
+                    name,
+                    position,
+                    hp,
+                    max_hp,
+                    level,
+                    state,
+                    ..
+                }) if kind == "npc" => {
+                    npcs.push(NpcSpawn {
+                        entity_id,
+                        archetype,
+                        name,
+                        position,
+                        hp,
+                        max_hp,
+                        level,
+                        state,
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(npcs)
+    }
+
+    /// Fetch the next `WorldSnapshot` and return its entity list.
+    pub async fn next_snapshot(&mut self, wait: Duration) -> Result<Vec<EntitySnapshot>, String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::WorldSnapshot { entities, .. } => Some(entities),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Walk toward `target` until within `stop_dist` meters (or fail after `max_steps` ticks).
+    pub async fn walk_within_range(
+        &mut self,
+        self_id: u64,
+        target: Vec3,
+        stop_dist: f32,
+        max_steps: usize,
+    ) -> Result<Vec3, String> {
+        let mut current = self
+            .next_snapshot(Duration::from_secs(2))
+            .await?
+            .into_iter()
+            .find(|e| e.entity_id == self_id)
+            .map(|e| e.position)
+            .ok_or_else(|| "self missing from WorldSnapshot".to_string())?;
+
+        for _ in 0..max_steps {
+            if current.planar_distance(&target) <= stop_dist {
+                return Ok(current);
+            }
+            let yaw = current.yaw_toward(&target);
+            let seq = self.send_move(1, 0, 0, yaw, true).await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let entities = self
+                .recv_until(Duration::from_secs(2), |msg| match msg {
+                    ServerMessage::WorldSnapshot {
+                        last_processed_seq,
+                        entities,
+                        ..
+                    } if last_processed_seq >= seq => Some(entities),
+                    _ => None,
+                })
+                .await?;
+            if let Some(me) = entities.into_iter().find(|e| e.entity_id == self_id) {
+                current = me.position;
+            }
+        }
+        if current.planar_distance(&target) <= stop_dist {
+            Ok(current)
+        } else {
+            Err(format!(
+                "failed to reach within {stop_dist:.1}m of {target:?} (ended at {current:?}, dist {:.2}m)",
+                current.planar_distance(&target)
+            ))
+        }
+    }
+
     /// Assert that the server closes the connection within `wait` (ignoring an optional final `Error` frame).
     pub async fn expect_closed(&mut self, wait: Duration) -> Result<Vec<ServerMessage>, String> {
         let deadline = Instant::now() + wait;
@@ -162,11 +300,11 @@ impl HeadlessClient {
         }
     }
 
-    /// Perform the standard v0.1 `Hello` -> `HelloAck` handshake.
+    /// Perform the standard v0.2 `Hello` -> `HelloAck` handshake.
     pub async fn handshake(&mut self) -> Result<(), String> {
         self.send(&ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            client_version: "0.1.0-qa".into(),
+            client_version: "0.2.0-qa".into(),
         })
         .await?;
         let msg = self
@@ -211,12 +349,22 @@ impl HeadlessClient {
                 server_tick,
                 position,
                 yaw,
+                hp,
+                max_hp,
+                level,
+                xp,
+                xp_to_next,
             } => Ok(SessionInfo {
                 entity_id,
                 zone_id,
                 server_tick,
                 position,
                 yaw,
+                hp,
+                max_hp,
+                level,
+                xp,
+                xp_to_next,
             }),
             other => Err(format!("expected LoginOk for '{name}', got {other:?}")),
         }
@@ -271,7 +419,7 @@ mod tests {
             assert!(matches!(
                 hello,
                 ClientMessage::Hello {
-                    protocol_version: 1,
+                    protocol_version: PROTOCOL_VERSION,
                     ..
                 }
             ));

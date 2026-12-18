@@ -1,17 +1,17 @@
 # Milestone 1 — Two-Mac Manual QA Checklist
 
 Mapped 1:1 to the 10 acceptance criteria in [MILESTONE-1.md](MILESTONE-1.md) and locked
-[protocol/messages.md](../protocol/messages.md) v0.1.
+[protocol/messages.md](../protocol/messages.md).
 
 ## Test Setup
 
-- **Server:** `aethervale-server` running on Linux (Rocky Linux 9 VM or local Linux host), default port `7777`.
-- **Client A & Client B:** Two Godot 4.3+ clients on M-series macOS on the same LAN.
+- **Server:** `aethervale-server` running on Ubuntu 24.04 (via manual n8n deploy or local Linux host), default port `7777`.
+- **Client A & Client B:** Two Godot 4.8 clients on M-series macOS on the same LAN.
 - **Automated harness:** `cd qa && cargo run -- --addr <server-ip>:7777 --suite all` passes before manual testing.
 
 ## Acceptance Criteria Checklist
 
-- [ ] **AC #1 — Server startup & logging:** Start `aethervale-server` on Linux (default port `7777` and custom `--port`/`AETHERVALE_PORT`). Confirm startup log, listening socket, and connection/disconnect log lines.
+- [ ] **AC #1 — Server startup & logging:** Start `aethervale-server` on Ubuntu (default port `7777` and custom `--port`/`AETHERVALE_PORT`). Confirm startup log, listening socket, and connection/disconnect log lines.
 - [ ] **AC #2 — Two-Mac connect & spawn:** Connect Client A (`Brent`) and Client B (`Stacey`) from two M-series Macs. Confirm both spawn on the starter zone ground plane (`y = 0.0`, within `2.0 m` of origin) and see each other's avatar and nameplate.
 - [ ] **AC #3 — WoW-style controls & authoritative speed:** On both Macs verify:
   - `W`/`S` forward (`7.0 m/s` run, `2.5 m/s` walk) and backpedal (`4.5 m/s` run, `2.5 m/s` walk)
