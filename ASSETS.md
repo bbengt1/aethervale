@@ -10,10 +10,31 @@ licensed (compatible with unrestricted open-source redistribution) and tracked i
 - **Format:** Runtime-ready `.glb` (glTF 2.0 binary) and compressed textures only — do not commit
   source `.blend`, `.fbx`, `.psd`, or unused pack variants.
 - **Size budget:** Keep total third-party binary assets in `client/assets/` under **25 MB** for
-  Milestone 3 so clones and CI remain fast.
+  Milestone 3 so clones and CI remain fast. (Current total: ~5.1 MB across 22 `.glb` models.)
 
 ## Asset Attribution Table
 
 | Asset / Pack | Path in Repo | Author | License | Source URL |
 | --- | --- | --- | --- | --- |
-| *(Milestone 3 assets added by Client Dev)* | `client/assets/...` | — | CC0 / MIT | — |
+| KayKit Adventurers 1.0 — Knight | `client/assets/models/characters/knight.glb` | Kay Lousberg (KayKit) | CC0-1.0 | https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0 |
+| Ultimate Animated Animal Pack — Wolf | `client/assets/models/creatures/wolf.glb` | Quaternius | CC0-1.0 | https://github.com/trebeljahr/quaternius-showcase (Quaternius CC0 Pack) |
+| Farm Animal Pack — Pig (tinted as Wild Boar) | `client/assets/models/creatures/boar.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Fantasy RPG Props — Training Dummy | `client/assets/models/props/training_dummy.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Stylized Nature / Survival Pack — Tent | `client/assets/models/props/tent.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Survival Pack — Campfire | `client/assets/models/props/campfire.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Medieval Village Pack — Barrel | `client/assets/models/props/barrel.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Medieval Village Pack — Crate | `client/assets/models/props/crate.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Medieval Village Pack — Banner | `client/assets/models/props/banner.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Nature Pack — Wood Log | `client/assets/models/props/wood_log.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Medieval Village Pack — Dock | `client/assets/models/props/pond_dock.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Textured Fantasy Nature — Big Tree | `client/assets/models/nature/big_tree.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Textured Fantasy Nature — Big Tree 2 | `client/assets/models/nature/big_tree_2.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Textured Fantasy Nature — Tree | `client/assets/models/nature/tree.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Textured Fantasy Nature — Small Tree | `client/assets/models/nature/small_tree.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Textured Fantasy Nature — Big Bush | `client/assets/models/nature/big_bush.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Textured Fantasy Nature — Bush | `client/assets/models/nature/bush.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Textured Fantasy Nature — Flower | `client/assets/models/nature/flower.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Textured Fantasy Nature — Flower 2 | `client/assets/models/nature/flower_2.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Medieval Village Pack — Rock 1 | `client/assets/models/nature/rock_1.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Medieval Village Pack — Rock 2 | `client/assets/models/nature/rock_2.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| Medieval Village Pack — Rock 3 | `client/assets/models/nature/rock_3.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |

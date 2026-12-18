@@ -40,6 +40,7 @@ var xp_to_next: int = 100
 var state: String = "alive"
 
 var _avatar: PlayerAvatar
+var _terrain: TerrainSampler
 var _camera_pivot: Node3D
 var _camera: Camera3D
 
@@ -67,8 +68,10 @@ func setup(
 	p_name: String,
 	spawn_pos: Vector3,
 	spawn_yaw: float,
-	p_stats: Dictionary = {}
+	p_stats: Dictionary = {},
+	p_terrain: TerrainSampler = null
 ) -> void:
+	_terrain = p_terrain
 	entity_id = p_entity_id
 	display_name = p_name
 	level = maxi(1, int(p_stats.get("level", 1)))
@@ -78,7 +81,7 @@ func setup(
 	xp_to_next = maxi(1, int(p_stats.get("xp_to_next", Protocol.xp_to_next(level))))
 	state = str(p_stats.get("state", "alive"))
 
-	_sim_pos = Protocol.clamp_to_zone(spawn_pos)
+	_sim_pos = _snap_to_terrain(Protocol.clamp_to_zone(spawn_pos))
 	_prev_sim_pos = _sim_pos
 	_char_yaw = Protocol.normalize_yaw(spawn_yaw)
 	_cam_yaw = _char_yaw
@@ -155,15 +158,15 @@ func play_hit_flash(is_heal: bool = false) -> void:
 		_avatar.play_hit_flash(is_heal)
 
 
-func play_attack_lunge() -> void:
+func play_attack_lunge(ability_id: String = "") -> void:
 	if _avatar != null:
-		_avatar.play_attack_lunge()
+		_avatar.play_attack_lunge(ability_id)
 
 
 func reconcile_from_snapshot(server_pos: Vector3, server_yaw: float, last_processed_seq: int) -> void:
 	if is_dead():
 		_pending_inputs.clear()
-		_sim_pos = Protocol.clamp_to_zone(server_pos)
+		_sim_pos = _snap_to_terrain(Protocol.clamp_to_zone(server_pos))
 		_prev_sim_pos = _sim_pos
 		return
 
@@ -175,7 +178,7 @@ func reconcile_from_snapshot(server_pos: Vector3, server_yaw: float, last_proces
 	_pending_inputs = remaining
 
 	# Replay unacknowledged inputs on top of authoritative server position
-	var reconciled_pos: Vector3 = Protocol.clamp_to_zone(server_pos)
+	var reconciled_pos: Vector3 = _snap_to_terrain(Protocol.clamp_to_zone(server_pos))
 	for inp in _pending_inputs:
 		var stepped: Dictionary = Protocol.step_movement(
 			reconciled_pos,
@@ -185,7 +188,7 @@ func reconcile_from_snapshot(server_pos: Vector3, server_yaw: float, last_proces
 			bool(inp["run"]),
 			Protocol.TICK_DT
 		)
-		reconciled_pos = stepped["position"]
+		reconciled_pos = _snap_to_terrain(stepped["position"])
 
 	var err_dist: float = reconciled_pos.distance_to(_sim_pos)
 	if err_dist > RECONCILE_SNAP_DIST:
@@ -326,7 +329,7 @@ func _step_fixed_tick() -> void:
 		run_enabled,
 		Protocol.TICK_DT
 	)
-	_sim_pos = stepped["position"]
+	_sim_pos = _snap_to_terrain(stepped["position"])
 	if _avatar != null:
 		_avatar.current_speed = float(stepped["speed"])
 
@@ -361,6 +364,12 @@ func _update_camera_transform() -> void:
 		return
 	_camera_pivot.rotation = Vector3(_cam_pitch, _cam_yaw, 0.0)
 	_camera.position = Vector3(0.0, 0.0, _cam_zoom)
+	if _terrain != null:
+		var cam_world: Vector3 = _camera_pivot.to_global(_camera.position)
+		var min_y: float = _terrain.height_at(cam_world.x, cam_world.z) + 0.45
+		if cam_world.y < min_y:
+			cam_world.y = min_y
+			_camera.position = _camera_pivot.to_local(cam_world)
 
 
 func _sync_mouse_capture() -> void:
@@ -381,3 +390,9 @@ func _release_mouse_buttons() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		_release_mouse_buttons()
+
+
+func _snap_to_terrain(pos: Vector3) -> Vector3:
+	if _terrain != null:
+		return Vector3(pos.x, _terrain.height_at(pos.x, pos.z), pos.z)
+	return pos

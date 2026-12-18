@@ -1,8 +1,10 @@
 class_name StarterZone
 extends Node3D
 
-## Starter Zone (zone_id = 1): 200m x 200m flat ground plane at y = 0.0
-## with stylized fantasy camp/props, NPCs, targeting, floating combat text, and entity management.
+## Starter Zone (zone_id = 1): 200m x 200m sculpted fantasy valley driven by the
+## shared ADR-0004 analytical heightfield (TerrainSampler), with vertex-splatted
+## terrain shader, golden-hour sky & fog, animated pond water, instanced wind-swaying
+## grass, CC0 fantasy camp/nature props, NPCs, targeting, and combat FX.
 
 signal local_move_input(seq: int, forward: int, strafe: int, turn: int, yaw: float, run: bool)
 signal local_run_mode_changed(is_running: bool)
@@ -13,18 +15,36 @@ signal local_stats_updated(stats: Dictionary)
 signal ability_requested(ability_id: String)
 
 const TAB_TARGET_RANGE: float = 35.0
+const TERRAIN_GRID_RES: int = 128
+const GRASS_TUFT_COUNT: int = 3600
+
+# Keep trees/rocks clear of starter NPC spawn points (wolf/boar/dummy homes).
+const NPC_CLEAR_ZONES := [
+	Vector2(6.5, -5.0),
+	Vector2(22.0, -18.0),
+	Vector2(30.0, -12.0),
+	Vector2(-24.0, -20.0),
+	Vector2(-28.0, 18.0),
+	Vector2(18.0, 26.0),
+]
 
 var local_player: LocalPlayer = null
 var selected_target_id: int = 0
+var terrain: TerrainSampler = null
 
 var _entities: Dictionary = {} # entity_id (int) -> RemotePlayer (other players & NPCs)
 var _entities_root: Node3D
 var _fx_root: Node3D
 var _preview_camera: Camera3D
+var _campfire_light: OmniLight3D
+var _campfire_time: float = 0.0
 var _active_bolts: Array[Dictionary] = []
+var _model_cache: Dictionary = {}
 
 
 func _ready() -> void:
+	terrain = TerrainSampler.load_zone_1()
+
 	_entities_root = Node3D.new()
 	_entities_root.name = "Entities"
 	add_child(_entities_root)
@@ -35,11 +55,17 @@ func _ready() -> void:
 
 	_build_environment()
 	_build_ground()
+	_build_pond()
+	_build_grass()
 	_build_props()
 	_build_preview_camera()
 
 
 func _process(delta: float) -> void:
+	if _campfire_light != null:
+		_campfire_time += delta
+		_campfire_light.light_energy = 2.6 + sin(_campfire_time * 7.3) * 0.28 + cos(_campfire_time * 13.1) * 0.14
+
 	if not _active_bolts.is_empty():
 		var remaining: Array[Dictionary] = []
 		for b in _active_bolts:
@@ -85,7 +111,7 @@ func spawn_local_player(
 	clear_entities()
 	local_player = LocalPlayer.new()
 	local_player.name = "LocalPlayer_%d" % entity_id
-	local_player.setup(entity_id, display_name, pos, yaw, stats)
+	local_player.setup(entity_id, display_name, pos, yaw, stats, terrain)
 	local_player.move_input_ready.connect(
 		func(seq: int, fwd: int, strf: int, turn: int, y: float, run: bool) -> void:
 			local_move_input.emit(seq, fwd, strf, turn, y, run)
@@ -125,9 +151,12 @@ func spawn_remote_entity(
 			existing.target_id
 		)
 		return
+	var spawn_pos: Vector3 = pos
+	if terrain != null:
+		spawn_pos.y = terrain.height_at(pos.x, pos.z)
 	var rp := RemotePlayer.new()
 	rp.name = "%s_%d" % ["NPC" if kind == "npc" else "RemotePlayer", entity_id]
-	rp.setup(entity_id, display_name, pos, yaw, kind, archetype, stats)
+	rp.setup(entity_id, display_name, spawn_pos, yaw, kind, archetype, stats, terrain)
 	_entities_root.add_child(rp)
 	_entities[entity_id] = rp
 	_emit_player_count()
@@ -200,16 +229,16 @@ func handle_combat_event(ev: Dictionary) -> void:
 	var target_hp: int = int(ev.get("target_hp", 0))
 	var target_max_hp: int = int(ev.get("target_max_hp", 100))
 
-	# Play caster lunge / bolt FX
 	if kind == "damage":
-		_play_attack_lunge(source_id)
+		_play_attack_lunge(source_id, ability_id)
 		if ability_id == Protocol.ABILITY_ARCANE_BOLT:
 			var from_pos: Vector3 = _get_entity_center(source_id)
 			var to_pos: Vector3 = _get_entity_center(target_id)
 			if from_pos != Vector3.ZERO or to_pos != Vector3.ZERO:
 				_spawn_arcane_bolt(from_pos, to_pos)
+	elif kind == "heal":
+		_play_attack_lunge(source_id, ability_id)
 
-	# Update target visuals + floating combat text
 	var overhead: Vector3 = _get_entity_overhead(target_id)
 	var is_local_target: bool = local_player != null and target_id == local_player.entity_id
 	var is_local_source: bool = local_player != null and source_id == local_player.entity_id
@@ -338,7 +367,6 @@ func _on_world_clicked(screen_pos: Vector2) -> void:
 		if collider != null and collider.has_meta("entity_id"):
 			select_target(int(collider.get_meta("entity_id")))
 			return
-	# Clicking empty ground clears target
 	select_target(0)
 
 
@@ -395,11 +423,11 @@ func _play_hit_flash(entity_id: int, is_heal: bool) -> void:
 		(_entities[entity_id] as RemotePlayer).play_hit_flash(is_heal)
 
 
-func _play_attack_lunge(entity_id: int) -> void:
+func _play_attack_lunge(entity_id: int, ability_id: String = "") -> void:
 	if local_player != null and local_player.entity_id == entity_id:
-		local_player.play_attack_lunge()
+		local_player.play_attack_lunge(ability_id)
 	elif _entities.has(entity_id):
-		(_entities[entity_id] as RemotePlayer).play_attack_lunge()
+		(_entities[entity_id] as RemotePlayer).play_attack_lunge(ability_id)
 
 
 func _spawn_floating_text(text: String, color: Color, world_pos: Vector3, font_size: int = 40, duration: float = 1.15) -> void:
@@ -419,10 +447,10 @@ func _spawn_arcane_bolt(from_pos: Vector3, to_pos: Vector3) -> void:
 	sphere.height = 0.44
 	orb.mesh = sphere
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.55, 0.80, 1.0)
+	mat.albedo_color = Color(0.55, 0.82, 1.0)
 	mat.emission_enabled = true
-	mat.emission = Color(0.35, 0.65, 1.0)
-	mat.emission_energy_multiplier = 2.2
+	mat.emission = Color(0.35, 0.68, 1.0)
+	mat.emission_energy_multiplier = 2.4
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	orb.material_override = mat
 	orb.position = from_pos
@@ -432,278 +460,483 @@ func _spawn_arcane_bolt(from_pos: Vector3, to_pos: Vector3) -> void:
 		"from": from_pos,
 		"to": to_pos,
 		"elapsed": 0.0,
-		"duration": 0.22,
+		"duration": 0.24,
 	})
 
 
 func _build_environment() -> void:
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.22, 0.48, 0.82)
-	sky_mat.sky_horizon_color = Color(0.68, 0.82, 0.94)
-	sky_mat.ground_bottom_color = Color(0.18, 0.24, 0.16)
-	sky_mat.ground_horizon_color = Color(0.54, 0.65, 0.56)
-
+	var env := Environment.new()
 	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.24, 0.50, 0.84)
+	sky_mat.sky_horizon_color = Color(0.95, 0.78, 0.56)
+	sky_mat.sky_curve = 0.14
+	sky_mat.ground_bottom_color = Color(0.20, 0.28, 0.18)
+	sky_mat.ground_horizon_color = Color(0.76, 0.66, 0.52)
+	sky_mat.sun_angle_max = 28.0
+	sky_mat.sun_curve = 0.08
 	sky.sky_material = sky_mat
 
-	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.78
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.ambient_light_energy = 0.72
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.04
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.86, 0.82, 0.74)
+	env.fog_light_energy = 0.95
+	env.fog_density = 0.0042
+	env.fog_sky_affect = 0.32
+	env.glow_enabled = true
+	env.glow_intensity = 0.35
+	env.glow_bloom = 0.08
+	env.glow_hdr_threshold = 1.1
 
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
 	world_env.environment = env
 	add_child(world_env)
 
+	# Warm golden-hour primary sun casting soft valley shadows
 	var sun := DirectionalLight3D.new()
-	sun.name = "SunLight"
-	sun.rotation_degrees = Vector3(-48.0, 35.0, 0.0)
-	sun.light_energy = 1.15
-	sun.light_color = Color(1.0, 0.96, 0.88)
+	sun.name = "Sun"
+	sun.rotation_degrees = Vector3(-34.0, 38.0, 0.0)
+	sun.light_color = Color(1.0, 0.91, 0.76)
+	sun.light_energy = 1.38
 	sun.shadow_enabled = true
+	sun.shadow_blur = 1.6
+	sun.directional_shadow_max_distance = 140.0
 	add_child(sun)
+
+	# Soft cool sky-bounce fill from opposite direction so shadows stay vibrant
+	var fill := DirectionalLight3D.new()
+	fill.name = "SkyFill"
+	fill.rotation_degrees = Vector3(-22.0, -142.0, 0.0)
+	fill.light_color = Color(0.65, 0.80, 1.0)
+	fill.light_energy = 0.28
+	fill.shadow_enabled = false
+	add_child(fill)
 
 
 func _build_ground() -> void:
-	var ground := MeshInstance3D.new()
-	ground.name = "StarterGround"
+	var res: int = TERRAIN_GRID_RES
+	var vert_count: int = (res + 1) * (res + 1)
+	var min_x: float = terrain.min_x
+	var max_x: float = terrain.max_x
+	var min_z: float = terrain.min_z
+	var max_z: float = terrain.max_z
+	var water_y: float = terrain.water_level
+
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var uvs := PackedVector2Array()
+	verts.resize(vert_count)
+	normals.resize(vert_count)
+	colors.resize(vert_count)
+	uvs.resize(vert_count)
+
+	var idx: int = 0
+	for iz in range(res + 1):
+		var tz: float = float(iz) / float(res)
+		var wz: float = lerpf(min_z, max_z, tz)
+		for ix in range(res + 1):
+			var tx: float = float(ix) / float(res)
+			var wx: float = lerpf(min_x, max_x, tx)
+			var wy: float = terrain.height_at(wx, wz)
+			var nrm: Vector3 = terrain.normal_at(wx, wz)
+
+			# R = dirt path + worn camp plaza
+			var pw: float = terrain.path_weight_at(wx, wz)
+			var camp_r: float = Vector2(wx, wz).length()
+			var camp_plaza: float = 0.0
+			if camp_r < 11.5:
+				var ct: float = clampf((11.5 - camp_r) / 4.5, 0.0, 1.0)
+				camp_plaza = ct * ct * (3.0 - 2.0 * ct) * 0.72
+			var dirt_w: float = clampf(maxf(pw, camp_plaza), 0.0, 1.0)
+
+			# G = sandy shoreline / wet pond bed
+			var shore_w: float = 0.0
+			if wy < water_y + 0.95:
+				var st: float = clampf((water_y + 0.95 - wy) / 1.15, 0.0, 1.0)
+				shore_w = st * st * (3.0 - 2.0 * st)
+
+			# B = meadow hue tint
+			var tint: float = clampf(0.5 + 0.5 * sin(wx * 0.055 + 0.4) * cos(wz * 0.055 - 0.3), 0.0, 1.0)
+
+			verts[idx] = Vector3(wx, wy, wz)
+			normals[idx] = nrm
+			colors[idx] = Color(dirt_w, shore_w, tint, 1.0)
+			uvs[idx] = Vector2(tx, tz)
+			idx += 1
+
+	var indices := PackedInt32Array()
+	indices.resize(res * res * 6)
+	var ii: int = 0
+	var stride: int = res + 1
+	for iz in range(res):
+		for ix in range(res):
+			var i00: int = iz * stride + ix
+			var i10: int = i00 + 1
+			var i01: int = i00 + stride
+			var i11: int = i01 + 1
+			indices[ii] = i00
+			indices[ii + 1] = i10
+			indices[ii + 2] = i11
+			indices[ii + 3] = i00
+			indices[ii + 4] = i11
+			indices[ii + 5] = i01
+			ii += 6
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+
+	var terrain_mesh := ArrayMesh.new()
+	terrain_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+
+	var ground_body := StaticBody3D.new()
+	ground_body.name = "Ground"
+	add_child(ground_body)
+
+	var ground_mesh_inst := MeshInstance3D.new()
+	ground_mesh_inst.name = "TerrainMesh"
+	ground_mesh_inst.mesh = terrain_mesh
+	ground_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+
+	var shader_path: String = "res://shaders/terrain_valley.gdshader"
+	if ResourceLoader.exists(shader_path):
+		var sh: Shader = load(shader_path) as Shader
+		var smat := ShaderMaterial.new()
+		smat.shader = sh
+		ground_mesh_inst.material_override = smat
+	else:
+		var fallback_mat := StandardMaterial3D.new()
+		fallback_mat.albedo_color = Color(0.28, 0.48, 0.22)
+		fallback_mat.roughness = 0.90
+		ground_mesh_inst.material_override = fallback_mat
+	ground_body.add_child(ground_mesh_inst)
+
+	# Build matching triangle collision shape for mouse picking & ground queries
+	var faces := PackedVector3Array()
+	faces.resize(indices.size())
+	for k in range(indices.size()):
+		faces[k] = verts[indices[k]]
+	var col := CollisionShape3D.new()
+	var shape := ConcavePolygonShape3D.new()
+	shape.set_faces(faces)
+	col.shape = shape
+	ground_body.add_child(col)
+
+
+func _build_pond() -> void:
+	var pond := MeshInstance3D.new()
+	pond.name = "ValleyPond"
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(200.0, 200.0)
-	ground.mesh = plane
+	plane.size = Vector2(30.0, 30.0)
+	plane.subdivide_width = 24
+	plane.subdivide_depth = 24
+	pond.mesh = plane
+	pond.position = Vector3(-22.0, terrain.water_level, 8.0)
+	pond.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
-	var c1 := Color(0.27, 0.47, 0.24)
-	var c2 := Color(0.24, 0.43, 0.21)
-	for y in range(64):
-		for x in range(64):
-			var tile: bool = ((x / 32) + (y / 32)) % 2 == 0
-			img.set_pixel(x, y, c1 if tile else c2)
-	var tex := ImageTexture.create_from_image(img)
+	var shader_path: String = "res://shaders/pond_water.gdshader"
+	if ResourceLoader.exists(shader_path):
+		var sh: Shader = load(shader_path) as Shader
+		var wmat := ShaderMaterial.new()
+		wmat.shader = sh
+		pond.material_override = wmat
+	else:
+		var wmat := StandardMaterial3D.new()
+		wmat.albedo_color = Color(0.14, 0.56, 0.68, 0.80)
+		wmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		wmat.roughness = 0.12
+		pond.material_override = wmat
+	add_child(pond)
 
-	var mat := StandardMaterial3D.new()
-	mat.albedo_texture = tex
-	mat.uv1_scale = Vector3(25.0, 25.0, 1.0)
-	mat.roughness = 0.95
-	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	ground.material_override = mat
-	add_child(ground)
+
+func _build_grass() -> void:
+	var tuft_mesh := _create_grass_tuft_mesh()
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = tuft_mesh
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261218
+
+	var transforms: Array[Transform3D] = []
+	var tints: Array[Color] = []
+	var attempts: int = 0
+	var max_attempts: int = GRASS_TUFT_COUNT * 4
+
+	while transforms.size() < GRASS_TUFT_COUNT and attempts < max_attempts:
+		attempts += 1
+		var wx: float = rng.randf_range(-92.0, 92.0)
+		var wz: float = rng.randf_range(-92.0, 92.0)
+		if Vector2(wx, wz).length() < 11.2:
+			continue
+		if terrain.path_weight_at(wx, wz) > 0.25:
+			continue
+		var wy: float = terrain.height_at(wx, wz)
+		if wy < terrain.water_level + 0.38:
+			continue
+		var nrm: Vector3 = terrain.normal_at(wx, wz)
+		if nrm.y < 0.84:
+			continue
+
+		var rot_y: float = rng.randf_range(0.0, TAU)
+		var sx: float = rng.randf_range(0.75, 1.35)
+		var sy: float = rng.randf_range(0.70, 1.40)
+		var basis := Basis(Vector3.UP, rot_y).scaled(Vector3(sx, sy, sx))
+		transforms.append(Transform3D(basis, Vector3(wx, wy - 0.03, wz)))
+
+		var warm: float = rng.randf_range(-0.08, 0.08)
+		tints.append(Color(0.95 + warm, 1.0 + warm * 0.5, 0.90 - warm * 0.5, 1.0))
+
+	mm.instance_count = transforms.size()
+	for i in range(transforms.size()):
+		mm.set_instance_transform(i, transforms[i])
+		mm.set_instance_color(i, tints[i])
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "StylizedGrass"
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var shader_path: String = "res://shaders/stylized_grass.gdshader"
+	if ResourceLoader.exists(shader_path):
+		var sh: Shader = load(shader_path) as Shader
+		var gmat := ShaderMaterial.new()
+		gmat.shader = sh
+		mmi.material_override = gmat
+	else:
+		var gmat := StandardMaterial3D.new()
+		gmat.albedo_color = Color(0.28, 0.58, 0.22)
+		gmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mmi.material_override = gmat
+	add_child(mmi)
+
+
+func _create_grass_tuft_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	# Three crossed tapered blades per tuft for lush volume from every camera angle
+	var angles := [0.0, PI / 3.0, 2.0 * PI / 3.0]
+	for ang in angles:
+		var dx: float = cos(ang) * 0.16
+		var dz: float = sin(ang) * 0.16
+		var lean_x: float = -sin(ang) * 0.05
+		var lean_z: float = cos(ang) * 0.05
+		var h: float = 0.52
+
+		var b0 := Vector3(-dx, 0.0, -dz)
+		var b1 := Vector3(dx, 0.0, dz)
+		var tip := Vector3(lean_x, h, lean_z)
+		var nrm := Vector3(0.0, 1.0, 0.0)
+
+		st.set_normal(nrm)
+		st.set_uv(Vector2(0.0, 1.0))
+		st.add_vertex(b0)
+
+		st.set_normal(nrm)
+		st.set_uv(Vector2(1.0, 1.0))
+		st.add_vertex(b1)
+
+		st.set_normal(nrm)
+		st.set_uv(Vector2(0.5, 0.0))
+		st.add_vertex(tip)
+
+	return st.commit()
 
 
 func _build_props() -> void:
-	var props_root := Node3D.new()
-	props_root.name = "Props"
-	add_child(props_root)
+	var props := Node3D.new()
+	props.name = "Props"
+	add_child(props)
 
-	var stone_mat := StandardMaterial3D.new()
-	stone_mat.albedo_color = Color(0.56, 0.56, 0.54)
-	stone_mat.roughness = 0.9
+	# --- Starter Camp Clearing ---
+	_place_model(props, "res://assets/models/props/campfire.glb", Vector2(0.0, -4.2), 0.65, 0.4, 0.02)
+	_campfire_light = OmniLight3D.new()
+	_campfire_light.name = "CampfireLight"
+	_campfire_light.position = Vector3(0.0, terrain.height_at(0.0, -4.2) + 1.15, -4.2)
+	_campfire_light.light_color = Color(1.0, 0.62, 0.28)
+	_campfire_light.light_energy = 2.6
+	_campfire_light.omni_range = 16.0
+	_campfire_light.shadow_enabled = false
+	props.add_child(_campfire_light)
 
-	var dark_stone_mat := StandardMaterial3D.new()
-	dark_stone_mat.albedo_color = Color(0.42, 0.43, 0.44)
-	dark_stone_mat.roughness = 0.92
+	# Camp log benches around the fire
+	_place_model(props, "res://assets/models/props/wood_log.glb", Vector2(-2.7, -3.5), 0.44, 1.25, 0.03)
+	_place_model(props, "res://assets/models/props/wood_log.glb", Vector2(2.6, -4.8), 0.44, -1.15, 0.03)
 
-	var wood_mat := StandardMaterial3D.new()
-	wood_mat.albedo_color = Color(0.38, 0.25, 0.14)
-	wood_mat.roughness = 0.9
+	# Adventurer tents
+	_place_model(props, "res://assets/models/props/tent.glb", Vector2(-7.5, -6.2), 0.24, 0.65, 0.05)
+	_place_model(props, "res://assets/models/props/tent.glb", Vector2(7.8, -5.8), 0.24, -0.75, 0.05)
 
-	var foliage_mat := StandardMaterial3D.new()
-	foliage_mat.albedo_color = Color(0.14, 0.36, 0.18)
-	foliage_mat.roughness = 0.85
+	# Supply barrels & crates near tents
+	_place_model(props, "res://assets/models/props/barrel.glb", Vector2(-4.8, -7.2), 0.92, 0.2, 0.02)
+	_place_model(props, "res://assets/models/props/barrel.glb", Vector2(-5.5, -8.1), 0.85, 1.4, 0.02)
+	_place_model(props, "res://assets/models/props/crate.glb", Vector2(-4.1, -8.0), 5.2, 0.5, 0.02)
+	_place_model(props, "res://assets/models/props/crate.glb", Vector2(5.2, -7.8), 5.5, -0.35, 0.02)
+	_place_model(props, "res://assets/models/props/barrel.glb", Vector2(6.3, -8.4), 0.90, 0.9, 0.02)
 
-	var banner_mat := StandardMaterial3D.new()
-	banner_mat.albedo_color = Color(0.18, 0.38, 0.72)
-	banner_mat.roughness = 0.8
+	# Trailhead banners flanking the camp exits
+	_place_model(props, "res://assets/models/props/banner.glb", Vector2(-2.6, -12.2), 2.8, 0.15, 0.02)
+	_place_model(props, "res://assets/models/props/banner.glb", Vector2(2.6, -12.2), 2.8, -0.15, 0.02)
+	_place_model(props, "res://assets/models/props/banner.glb", Vector2(12.2, -2.5), 2.6, -1.45, 0.02)
 
-	var rune_mat := StandardMaterial3D.new()
-	rune_mat.albedo_color = Color(0.42, 0.62, 0.85)
-	rune_mat.emission_enabled = true
-	rune_mat.emission = Color(0.22, 0.46, 0.80)
-	rune_mat.emission_energy_multiplier = 0.8
+	# Lakeside wooden dock extending from east shore into the pond
+	var dock_x: float = -15.2
+	var dock_z: float = 6.2
+	var dock_y: float = terrain.water_level + 0.25
+	_place_model_at_y(props, "res://assets/models/props/pond_dock.glb", Vector3(dock_x, dock_y, dock_z), 0.26, 1.35)
 
-	var ember_mat := StandardMaterial3D.new()
-	ember_mat.albedo_color = Color(1.0, 0.52, 0.14)
-	ember_mat.emission_enabled = true
-	ember_mat.emission = Color(1.0, 0.45, 0.10)
-	ember_mat.emission_energy_multiplier = 2.0
+	# --- Valley Forest, Bushes, Wildflowers & Boulders ---
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42031
 
-	# Central spawn plaza disc at (0, 0, 0)
-	var plaza := MeshInstance3D.new()
-	var plaza_mesh := CylinderMesh.new()
-	plaza_mesh.top_radius = 6.5
-	plaza_mesh.bottom_radius = 7.0
-	plaza_mesh.height = 0.08
-	plaza.mesh = plaza_mesh
-	plaza.material_override = stone_mat
-	plaza.position = Vector3(0.0, 0.02, 0.0)
-	props_root.add_child(plaza)
-
-	# Campfire at (-5.5, 0, -4.5) with warm glow
-	var fire_pos := Vector3(-5.5, 0.0, -4.5)
-	var fire_ring := MeshInstance3D.new()
-	var fr_mesh := TorusMesh.new()
-	fr_mesh.inner_radius = 0.55
-	fr_mesh.outer_radius = 0.82
-	fire_ring.mesh = fr_mesh
-	fire_ring.material_override = dark_stone_mat
-	fire_ring.position = fire_pos + Vector3(0.0, 0.12, 0.0)
-	props_root.add_child(fire_ring)
-
-	var embers := MeshInstance3D.new()
-	var emb_mesh := SphereMesh.new()
-	emb_mesh.radius = 0.36
-	emb_mesh.height = 0.45
-	embers.mesh = emb_mesh
-	embers.material_override = ember_mat
-	embers.position = fire_pos + Vector3(0.0, 0.20, 0.0)
-	props_root.add_child(embers)
-
-	var fire_light := OmniLight3D.new()
-	fire_light.light_color = Color(1.0, 0.62, 0.25)
-	fire_light.light_energy = 1.6
-	fire_light.omni_range = 10.0
-	fire_light.position = fire_pos + Vector3(0.0, 1.1, 0.0)
-	props_root.add_child(fire_light)
-
-	# Camp banners flanking the north path toward the obelisk
-	for bx in [-3.2, 3.2]:
-		var pole := MeshInstance3D.new()
-		var pole_mesh := CylinderMesh.new()
-		pole_mesh.top_radius = 0.07
-		pole_mesh.bottom_radius = 0.09
-		pole_mesh.height = 3.8
-		pole.mesh = pole_mesh
-		pole.material_override = wood_mat
-		pole.position = Vector3(bx, 1.9, -7.2)
-		props_root.add_child(pole)
-
-		var cloth := MeshInstance3D.new()
-		var cloth_mesh := BoxMesh.new()
-		cloth_mesh.size = Vector3(0.95, 1.5, 0.06)
-		cloth.mesh = cloth_mesh
-		cloth.material_override = banner_mat
-		cloth.position = Vector3(bx + (0.45 if bx < 0.0 else -0.45), 2.85, -7.2)
-		props_root.add_child(cloth)
-
-	# Stone stepping stones leading toward Training Dummy (8, 0, -8)
-	for step_p in [Vector3(4.2, 0.02, -4.2), Vector3(6.0, 0.02, -6.0)]:
-		var slab := MeshInstance3D.new()
-		var slab_mesh := CylinderMesh.new()
-		slab_mesh.top_radius = 0.9
-		slab_mesh.bottom_radius = 1.0
-		slab_mesh.height = 0.05
-		slab.mesh = slab_mesh
-		slab.material_override = stone_mat
-		slab.position = step_p
-		props_root.add_child(slab)
-
-	# North-pointing compass obelisk at (0, 0, -14) to orient -Z
-	var obelisk := MeshInstance3D.new()
-	var ob_mesh := BoxMesh.new()
-	ob_mesh.size = Vector3(1.2, 4.2, 1.2)
-	obelisk.mesh = ob_mesh
-	obelisk.material_override = stone_mat
-	obelisk.position = Vector3(0.0, 2.1, -14.0)
-	props_root.add_child(obelisk)
-
-	var north_crystal := MeshInstance3D.new()
-	var crys_mesh := SphereMesh.new()
-	crys_mesh.radius = 0.42
-	north_crystal.mesh = crys_mesh
-	north_crystal.material_override = rune_mat
-	north_crystal.position = Vector3(0.0, 4.8, -14.0)
-	props_root.add_child(north_crystal)
-
-	# Mossy boulder clusters around the meadow (clear of NPC spawns)
-	var rock_positions: Array[Vector3] = [
-		Vector3(-12.0, 0.55, -6.0),
-		Vector3(13.0, 0.65, -4.0),
-		Vector3(-16.0, 0.70, 20.0),
-		Vector3(24.0, 0.80, 12.0),
-		Vector3(-30.0, 0.90, -14.0),
-		Vector3(28.0, 0.75, -16.0),
+	var tree_models := [
+		"res://assets/models/nature/big_tree.glb",
+		"res://assets/models/nature/big_tree_2.glb",
+		"res://assets/models/nature/tree.glb",
+		"res://assets/models/nature/small_tree.glb",
 	]
-	for rpos in rock_positions:
-		var rock := MeshInstance3D.new()
-		var rmesh := SphereMesh.new()
-		rmesh.radius = 1.15
-		rmesh.height = 1.35
-		rmesh.radial_segments = 8
-		rmesh.rings = 4
-		rock.mesh = rmesh
-		rock.material_override = dark_stone_mat
-		rock.position = rpos
-		rock.scale = Vector3(1.2, 0.75, 1.0)
-		props_root.add_child(rock)
-
-	# Stylized pine trees scattered around the starter clearing
-	var tree_positions: Array[Vector3] = [
-		Vector3(-14.0, 0.0, -10.0),
-		Vector3(-25.0, 0.0, -26.0),
-		Vector3(16.0, 0.0, -12.0),
-		Vector3(26.0, 0.0, -28.0),
-		Vector3(-18.0, 0.0, 14.0),
-		Vector3(18.0, 0.0, 18.0),
-		Vector3(-35.0, 0.0, 6.0),
-		Vector3(34.0, 0.0, -4.0),
-		Vector3(-10.0, 0.0, -34.0),
-		Vector3(12.0, 0.0, 34.0),
-		Vector3(-48.0, 0.0, -42.0),
-		Vector3(46.0, 0.0, 44.0),
-		Vector3(-40.0, 0.0, 32.0),
-		Vector3(40.0, 0.0, -36.0),
+	var bush_models := [
+		"res://assets/models/nature/big_bush.glb",
+		"res://assets/models/nature/bush.glb",
 	]
-	for tpos in tree_positions:
-		var tree := Node3D.new()
-		tree.position = tpos
+	var flower_models := [
+		"res://assets/models/nature/flower.glb",
+		"res://assets/models/nature/flower_2.glb",
+	]
+	var rock_models := [
+		"res://assets/models/nature/rock_1.glb",
+		"res://assets/models/nature/rock_2.glb",
+		"res://assets/models/nature/rock_3.glb",
+	]
 
-		var trunk := MeshInstance3D.new()
-		var trunk_mesh := CylinderMesh.new()
-		trunk_mesh.top_radius = 0.25
-		trunk_mesh.bottom_radius = 0.38
-		trunk_mesh.height = 2.6
-		trunk.mesh = trunk_mesh
-		trunk.material_override = wood_mat
-		trunk.position = Vector3(0.0, 1.3, 0.0)
-		tree.add_child(trunk)
+	var placed_trees: Array[Vector2] = []
+	var tree_attempts: int = 0
+	while placed_trees.size() < 68 and tree_attempts < 600:
+		tree_attempts += 1
+		var px: float = rng.randf_range(-90.0, 90.0)
+		var pz: float = rng.randf_range(-90.0, 90.0)
+		var p2 := Vector2(px, pz)
+		if p2.length() < 15.0:
+			continue
+		if not _is_clear_for_prop(p2, 5.5):
+			continue
+		if terrain.height_at(px, pz) < terrain.water_level + 0.55:
+			continue
+		var too_close: bool = false
+		for existing in placed_trees:
+			if existing.distance_to(p2) < 6.8:
+				too_close = true
+				break
+		if too_close:
+			continue
+		placed_trees.append(p2)
+		var model_path: String = tree_models[rng.randi_range(0, tree_models.size() - 1)]
+		var scale_v: float = rng.randf_range(0.95, 1.55)
+		_place_model(props, model_path, p2, scale_v, rng.randf_range(0.0, TAU), 0.14)
 
-		var crown := MeshInstance3D.new()
-		var crown_mesh := CylinderMesh.new()
-		crown_mesh.top_radius = 0.05
-		crown_mesh.bottom_radius = 1.9
-		crown_mesh.height = 4.2
-		crown.mesh = crown_mesh
-		crown.material_override = foliage_mat
-		crown.position = Vector3(0.0, 4.1, 0.0)
-		tree.add_child(crown)
+	# Bushes nestled near trees and pond shore
+	var bush_count: int = 0
+	for _i in range(240):
+		if bush_count >= 46:
+			break
+		var px: float = rng.randf_range(-88.0, 88.0)
+		var pz: float = rng.randf_range(-88.0, 88.0)
+		var p2 := Vector2(px, pz)
+		if p2.length() < 13.0 or not _is_clear_for_prop(p2, 3.2):
+			continue
+		if terrain.height_at(px, pz) < terrain.water_level + 0.25:
+			continue
+		bush_count += 1
+		var b_path: String = bush_models[rng.randi_range(0, bush_models.size() - 1)]
+		_place_model(props, b_path, p2, rng.randf_range(0.55, 1.05), rng.randf_range(0.0, TAU), 0.10)
 
-		props_root.add_child(tree)
+	# Wildflower clusters in open meadows
+	var flower_count: int = 0
+	for _i in range(260):
+		if flower_count >= 64:
+			break
+		var px: float = rng.randf_range(-80.0, 80.0)
+		var pz: float = rng.randf_range(-80.0, 80.0)
+		var p2 := Vector2(px, pz)
+		if p2.length() < 11.5 or terrain.path_weight_at(px, pz) > 0.22:
+			continue
+		if terrain.height_at(px, pz) < terrain.water_level + 0.45:
+			continue
+		flower_count += 1
+		var f_path: String = flower_models[rng.randi_range(0, flower_models.size() - 1)]
+		_place_model(props, f_path, p2, rng.randf_range(0.45, 0.85), rng.randf_range(0.0, TAU), 0.04)
 
-	# Perimeter boundary pillars along x = +/-100, z = +/-100 (every 25m)
-	var pillar_mesh := BoxMesh.new()
-	pillar_mesh.size = Vector3(1.1, 3.2, 1.1)
-	for coord in range(-100, 101, 25):
-		var edge_points: Array[Vector3] = [
-			Vector3(float(coord), 1.6, -100.0),
-			Vector3(float(coord), 1.6, 100.0),
-		]
-		if coord > -100 and coord < 100:
-			edge_points.append(Vector3(-100.0, 1.6, float(coord)))
-			edge_points.append(Vector3(100.0, 1.6, float(coord)))
-		for pt in edge_points:
-			var pillar := MeshInstance3D.new()
-			pillar.mesh = pillar_mesh
-			pillar.material_override = stone_mat
-			pillar.position = pt
-			props_root.add_child(pillar)
+	# Valley boulders & rocky outcrops along hills and pond edge
+	var rock_count: int = 0
+	for _i in range(220):
+		if rock_count >= 34:
+			break
+		var px: float = rng.randf_range(-88.0, 88.0)
+		var pz: float = rng.randf_range(-88.0, 88.0)
+		var p2 := Vector2(px, pz)
+		if p2.length() < 14.5 or not _is_clear_for_prop(p2, 4.0):
+			continue
+		rock_count += 1
+		var r_path: String = rock_models[rng.randi_range(0, rock_models.size() - 1)]
+		var r_scale: float = rng.randf_range(5.5, 13.0)
+		_place_model(props, r_path, p2, r_scale, rng.randf_range(0.0, TAU), 0.16)
+
+
+func _is_clear_for_prop(p2: Vector2, npc_margin: float) -> bool:
+	if terrain.path_weight_at(p2.x, p2.y) > 0.22:
+		return false
+	for npc_pos in NPC_CLEAR_ZONES:
+		if p2.distance_to(npc_pos) < npc_margin:
+			return false
+	return true
+
+
+func _place_model(parent: Node3D, path: String, xz: Vector2, uniform_scale: float, yaw: float, sink: float = 0.05) -> void:
+	var wy: float = terrain.height_at(xz.x, xz.y) - sink
+	_place_model_at_y(parent, path, Vector3(xz.x, wy, xz.y), uniform_scale, yaw)
+
+
+func _place_model_at_y(parent: Node3D, path: String, world_pos: Vector3, uniform_scale: float, yaw: float) -> void:
+	var scene: PackedScene = _load_cached_scene(path)
+	if scene == null:
+		return
+	var inst: Node3D = scene.instantiate() as Node3D
+	if inst == null:
+		return
+	inst.position = world_pos
+	inst.rotation.y = yaw
+	inst.scale = Vector3(uniform_scale, uniform_scale, uniform_scale)
+	parent.add_child(inst)
+
+
+func _load_cached_scene(path: String) -> PackedScene:
+	if _model_cache.has(path):
+		return _model_cache[path] as PackedScene
+	if not ResourceLoader.exists(path):
+		return null
+	var scene: PackedScene = load(path) as PackedScene
+	_model_cache[path] = scene
+	return scene
 
 
 func _build_preview_camera() -> void:
 	_preview_camera = Camera3D.new()
-	_preview_camera.name = "LoginPreviewCamera"
-	_preview_camera.position = Vector3(0.0, 10.0, 16.0)
-	_preview_camera.look_at_from_position(Vector3(0.0, 10.0, 16.0), Vector3(0.0, 1.0, -4.0), Vector3.UP)
+	_preview_camera.name = "PreviewCamera"
+	_preview_camera.position = Vector3(-13.5, 8.8, 16.5)
 	_preview_camera.current = true
+	_preview_camera.fov = 60.0
 	add_child(_preview_camera)
+	_preview_camera.look_at(Vector3(0.0, 1.5, -5.0), Vector3.UP)

@@ -1,9 +1,31 @@
 class_name PlayerAvatar
 extends Node3D
 
-## Stylized low-poly placeholder character & NPC mesh with clear -Z facing,
-## billboarded nameplate + overhead HP bar, target selection ring, dead state,
-## and speed/combat feedback animations.
+## Animated CC0 stylized fantasy character & NPC avatar with -Z forward alignment,
+## AnimationPlayer state machine (Idle / Walk / Run / Attack / Spell / Hit / Death),
+## billboarded nameplate + overhead HP readout, target selection ring, and hit flash.
+
+const MODEL_PATHS := {
+	"player": "res://assets/models/characters/knight.glb",
+	"timber_wolf": "res://assets/models/creatures/wolf.glb",
+	"wild_boar": "res://assets/models/creatures/boar.glb",
+	"training_dummy": "res://assets/models/props/training_dummy.glb",
+}
+
+const MODEL_SCALES := {
+	"player": 0.75,
+	"timber_wolf": 0.36,
+	"wild_boar": 0.21,
+	"training_dummy": 1.65,
+}
+
+# Standard glTF characters face +Z; rotate PI around Y so they face Godot's -Z forward.
+const MODEL_YAW_OFFSET := {
+	"player": PI,
+	"timber_wolf": PI,
+	"wild_boar": PI,
+	"training_dummy": PI,
+}
 
 var entity_id: int = 0
 var display_name: String = "Adventurer"
@@ -18,13 +40,21 @@ var is_targeted: bool = false
 var current_speed: float = 0.0
 
 var _visual_root: Node3D
+var _model_instance: Node3D
+var _anim_player: AnimationPlayer
 var _nameplate: Label3D
 var _hp_label: Label3D
 var _target_ring: MeshInstance3D
+
 var _bob_phase: float = 0.0
 var _flash_timer: float = 0.0
 var _lunge_timer: float = 0.0
+var _action_lock_timer: float = 0.0
+var _current_anim: String = ""
+var _uses_glb: bool = false
+
 var _visual_meshes: Array[MeshInstance3D] = []
+var _flash_materials: Array[StandardMaterial3D] = []
 var _base_colors: Array[Color] = []
 var _flash_color: Color = Color(1.0, 0.35, 0.35)
 
@@ -74,13 +104,32 @@ func set_targeted(targeted: bool) -> void:
 
 func play_hit_flash(is_heal: bool = false) -> void:
 	_flash_color = Color(0.35, 1.0, 0.45) if is_heal else Color(1.0, 0.35, 0.30)
-	_flash_timer = 0.18
+	_flash_timer = 0.20
+	if not is_heal and not is_dead and _action_lock_timer <= 0.0:
+		var hit_clip: String = _pick_anim(["Hit_A", "AnimalArmature|Idle_HitReact_Left"])
+		if not hit_clip.is_empty():
+			_play_one_shot(hit_clip, 0.28)
 
 
-func play_attack_lunge() -> void:
+func play_attack_lunge(ability_id: String = "") -> void:
 	if is_dead:
 		return
 	_lunge_timer = 0.18
+	var candidates: Array[String] = []
+	if ability_id == Protocol.ABILITY_ARCANE_BOLT:
+		candidates = ["Spellcast_Shoot", "1H_Melee_Attack_Slice_Diagonal", "AnimalArmature|Attack", "Jump"]
+	elif ability_id == Protocol.ABILITY_MEND:
+		candidates = ["Spellcast_Raise", "Spellcasting", "Idle"]
+	else:
+		candidates = [
+			"1H_Melee_Attack_Slice_Diagonal",
+			"1H_Melee_Attack_Chop",
+			"AnimalArmature|Attack",
+			"Jump",
+		]
+	var clip: String = _pick_anim(candidates)
+	if not clip.is_empty():
+		_play_one_shot(clip, 0.50)
 
 
 func get_nameplate_height() -> float:
@@ -88,11 +137,11 @@ func get_nameplate_height() -> float:
 		"timber_wolf":
 			return 1.55
 		"wild_boar":
-			return 1.45
+			return 1.50
 		"training_dummy":
-			return 2.25
+			return 2.30
 		_:
-			return 2.20
+			return 2.35
 
 
 func _ready() -> void:
@@ -107,37 +156,87 @@ func _process(delta: float) -> void:
 
 	if _flash_timer > 0.0:
 		_flash_timer = maxf(0.0, _flash_timer - delta)
-		var weight: float = clampf(_flash_timer / 0.18, 0.0, 1.0)
-		for i in range(_visual_meshes.size()):
-			var mi: MeshInstance3D = _visual_meshes[i]
-			if mi.material_override is StandardMaterial3D:
-				var mat: StandardMaterial3D = mi.material_override as StandardMaterial3D
-				mat.albedo_color = _base_colors[i].lerp(_flash_color, weight * 0.65)
-				mat.emission_enabled = weight > 0.01
-				mat.emission = _flash_color
-				mat.emission_energy_multiplier = weight * 0.45
+		var weight: float = clampf(_flash_timer / 0.20, 0.0, 1.0)
+		for i in range(_flash_materials.size()):
+			var mat: StandardMaterial3D = _flash_materials[i]
+			mat.albedo_color = _base_colors[i].lerp(_flash_color, weight * 0.60)
+			mat.emission_enabled = weight > 0.01
+			mat.emission = _flash_color
+			mat.emission_energy_multiplier = weight * 0.55
+
+	if _action_lock_timer > 0.0:
+		_action_lock_timer = maxf(0.0, _action_lock_timer - delta)
 
 	if is_dead:
-		_visual_root.position.y = lerpf(_visual_root.position.y, 0.25, minf(1.0, delta * 8.0))
-		_visual_root.rotation.z = lerpf(_visual_root.rotation.z, PI * 0.48, minf(1.0, delta * 8.0))
-		_visual_root.position.z = lerpf(_visual_root.position.z, 0.0, minf(1.0, delta * 10.0))
+		if not _uses_glb or _anim_player == null:
+			_visual_root.rotation.z = lerpf(_visual_root.rotation.z, PI * 0.48, minf(1.0, delta * 10.0))
+			_visual_root.position.y = lerpf(_visual_root.position.y, 0.22, minf(1.0, delta * 10.0))
 		return
 
+	# Restore upright pose when alive
+	_visual_root.rotation.z = lerpf(_visual_root.rotation.z, 0.0, minf(1.0, delta * 12.0))
+
+	# Subtle physical lunge for un-animated dummies or extra punch on attacks
 	var lunge_z: float = 0.0
 	if _lunge_timer > 0.0:
 		_lunge_timer = maxf(0.0, _lunge_timer - delta)
-		lunge_z = -sin((_lunge_timer / 0.18) * PI) * 0.35
+		var factor: float = sin((_lunge_timer / 0.18) * PI)
+		lunge_z = -0.22 * factor if not _uses_glb else -0.10 * factor
 	_visual_root.position.z = lunge_z
 
-	if current_speed > 0.15:
-		var freq: float = clampf(current_speed * 1.45, 4.0, 12.0)
-		_bob_phase += delta * freq
-		_visual_root.position.y = absf(sin(_bob_phase)) * 0.08
-		_visual_root.rotation.z = sin(_bob_phase) * 0.035
+	if _uses_glb and _anim_player != null:
+		_visual_root.position.y = 0.0
+		if _action_lock_timer <= 0.0:
+			_update_locomotion_anim()
 	else:
-		_bob_phase = 0.0
-		_visual_root.position.y = lerpf(_visual_root.position.y, 0.0, minf(1.0, delta * 12.0))
-		_visual_root.rotation.z = lerpf(_visual_root.rotation.z, 0.0, minf(1.0, delta * 12.0))
+		if current_speed > 0.25:
+			_bob_phase += delta * (current_speed * 2.0)
+			_visual_root.position.y = absf(sin(_bob_phase)) * 0.08
+		else:
+			_bob_phase = 0.0
+			_visual_root.position.y = lerpf(_visual_root.position.y, 0.0, minf(1.0, delta * 12.0))
+
+
+func _update_locomotion_anim() -> void:
+	var clip: String = ""
+	if current_speed > 4.2:
+		clip = _pick_anim(["Running_A", "AnimalArmature|Gallop", "Run", "Walking_A", "AnimalArmature|Walk", "Walk"])
+	elif current_speed > 0.25:
+		clip = _pick_anim(["Walking_A", "AnimalArmature|Walk", "Walk", "Running_A", "Run"])
+	else:
+		clip = _pick_anim(["Idle", "AnimalArmature|Idle"])
+	if not clip.is_empty() and _current_anim != clip:
+		_play_loop(clip, 0.15)
+
+
+func _play_loop(clip: String, blend: float = 0.15) -> void:
+	if _anim_player == null or not _anim_player.has_animation(clip):
+		return
+	var anim: Animation = _anim_player.get_animation(clip)
+	if anim != null:
+		anim.loop_mode = Animation.LOOP_LINEAR
+	_anim_player.play(clip, blend)
+	_current_anim = clip
+
+
+func _play_one_shot(clip: String, lock_sec: float) -> void:
+	if _anim_player == null or not _anim_player.has_animation(clip):
+		return
+	var anim: Animation = _anim_player.get_animation(clip)
+	if anim != null:
+		anim.loop_mode = Animation.LOOP_NONE
+	_anim_player.play(clip, 0.08)
+	_current_anim = clip
+	_action_lock_timer = lock_sec
+
+
+func _pick_anim(candidates: Array[String]) -> String:
+	if _anim_player == null:
+		return ""
+	for name_str in candidates:
+		if _anim_player.has_animation(name_str):
+			return name_str
+	return ""
 
 
 func _build_visual() -> void:
@@ -146,296 +245,176 @@ func _build_visual() -> void:
 	add_child(_visual_root)
 
 	_visual_meshes.clear()
+	_flash_materials.clear()
 	_base_colors.clear()
+	_anim_player = null
+	_uses_glb = false
 
-	match archetype:
-		"training_dummy":
-			_build_training_dummy()
-		"timber_wolf":
-			_build_timber_wolf()
-		"wild_boar":
-			_build_wild_boar()
-		_:
-			_build_humanoid_player()
+	var model_path: String = str(MODEL_PATHS.get(archetype, MODEL_PATHS["player"]))
+	if ResourceLoader.exists(model_path):
+		var scene: PackedScene = load(model_path) as PackedScene
+		if scene != null:
+			_model_instance = scene.instantiate() as Node3D
+			if _model_instance != null:
+				var s: float = float(MODEL_SCALES.get(archetype, 0.75))
+				_model_instance.scale = Vector3(s, s, s)
+				_model_instance.rotation.y = float(MODEL_YAW_OFFSET.get(archetype, PI))
+				_visual_root.add_child(_model_instance)
+				_uses_glb = true
+				_setup_glb_internals(_model_instance)
 
-	# Ground target selection ring
+	if not _uses_glb:
+		_build_fallback_mesh()
+
+	# Ground target selection ring (raised slightly so it never z-fights hills)
 	_target_ring = MeshInstance3D.new()
 	_target_ring.name = "TargetRing"
 	var ring_mesh := TorusMesh.new()
 	ring_mesh.inner_radius = 0.72
-	ring_mesh.outer_radius = 0.88
+	ring_mesh.outer_radius = 0.90
 	ring_mesh.rings = 24
 	ring_mesh.ring_segments = 8
 	_target_ring.mesh = ring_mesh
-	_target_ring.position = Vector3(0.0, 0.06, 0.0)
-	_target_ring.scale = Vector3(1.0, 0.25, 1.0)
+	_target_ring.position = Vector3(0.0, 0.08, 0.0)
+	_target_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var ring_mat := StandardMaterial3D.new()
-	var ring_col: Color = _pick_ring_color()
-	ring_mat.albedo_color = ring_col
+	var is_hostile: bool = (kind == "npc" and archetype != "training_dummy")
+	ring_mat.albedo_color = Color(0.96, 0.25, 0.22) if is_hostile else Color(0.98, 0.84, 0.22)
 	ring_mat.emission_enabled = true
-	ring_mat.emission = ring_col
-	ring_mat.emission_energy_multiplier = 1.25
+	ring_mat.emission = ring_mat.albedo_color
+	ring_mat.emission_energy_multiplier = 1.2
 	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_target_ring.material_override = ring_mat
 	_target_ring.visible = is_targeted
 	add_child(_target_ring)
 
-	# Nameplate
-	var h: float = get_nameplate_height()
+	var label_y: float = get_nameplate_height()
 	_nameplate = Label3D.new()
 	_nameplate.name = "Nameplate"
-	_nameplate.position = Vector3(0.0, h, 0.0)
+	_nameplate.position = Vector3(0.0, label_y, 0.0)
 	_nameplate.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_nameplate.no_depth_test = false
-	_nameplate.font_size = 30
+	_nameplate.font_size = 34
 	_nameplate.outline_size = 8
+	_nameplate.pixel_size = 0.0046
 	add_child(_nameplate)
 
-	# Overhead compact HP readout for NPCs / damaged units
 	_hp_label = Label3D.new()
-	_hp_label.name = "HPLabel"
-	_hp_label.position = Vector3(0.0, h - 0.24, 0.0)
+	_hp_label.name = "HpLabel"
+	_hp_label.position = Vector3(0.0, label_y - 0.19, 0.0)
 	_hp_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_hp_label.no_depth_test = false
-	_hp_label.font_size = 22
+	_hp_label.font_size = 26
 	_hp_label.outline_size = 6
+	_hp_label.pixel_size = 0.0042
 	add_child(_hp_label)
 
 
-func _add_part(mesh: Mesh, color: Color, pos: Vector3, rot: Vector3 = Vector3.ZERO, roughness: float = 0.78) -> MeshInstance3D:
+func _setup_glb_internals(root_node: Node) -> void:
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for child in n.get_children():
+			stack.append(child)
+		if n is AnimationPlayer and _anim_player == null:
+			_anim_player = n as AnimationPlayer
+		elif n is MeshInstance3D:
+			var mi: MeshInstance3D = n as MeshInstance3D
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			_visual_meshes.append(mi)
+			if mi.mesh != null:
+				for surf_idx in range(mi.mesh.get_surface_count()):
+					var orig: Material = mi.get_active_material(surf_idx)
+					if orig is StandardMaterial3D:
+						var dup: StandardMaterial3D = orig.duplicate() as StandardMaterial3D
+						# Tint the farm pig model into a rugged dark-brown forest Wild Boar.
+						if archetype == "wild_boar":
+							dup.albedo_color = dup.albedo_color * Color(0.56, 0.40, 0.30)
+						elif archetype == "player" and not is_local:
+							# Subtle unique tunic tint for remote players so players stand apart.
+							var hue: float = fmod(float(absi(entity_id * 37)) / 360.0, 1.0)
+							dup.albedo_color = dup.albedo_color.lerp(Color.from_hsv(hue, 0.35, 0.92), 0.22)
+						mi.set_surface_override_material(surf_idx, dup)
+						_flash_materials.append(dup)
+						_base_colors.append(dup.albedo_color)
+
+	if _anim_player != null:
+		var idle_clip: String = _pick_anim(["Idle", "AnimalArmature|Idle"])
+		if not idle_clip.is_empty():
+			_play_loop(idle_clip, 0.0)
+
+
+func _build_fallback_mesh() -> void:
 	var mi := MeshInstance3D.new()
-	mi.mesh = mesh
+	var cap := CapsuleMesh.new()
+	cap.radius = 0.38
+	cap.height = 1.15
+	mi.mesh = cap
+	mi.position = Vector3(0.0, 0.95, 0.0)
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.roughness = roughness
+	mat.albedo_color = Color(0.28, 0.56, 0.88) if is_local else Color(0.75, 0.45, 0.28)
+	mat.roughness = 0.72
 	mi.material_override = mat
-	mi.position = pos
-	mi.rotation = rot
 	_visual_root.add_child(mi)
 	_visual_meshes.append(mi)
-	_base_colors.append(color)
-	return mi
-
-
-func _build_humanoid_player() -> void:
-	var tunic_color: Color = _pick_tunic_color()
-	var accent_color: Color = tunic_color.darkened(0.35)
-	var skin_color := Color(0.92, 0.77, 0.64)
-	var visor_color := Color(0.12, 0.15, 0.22)
-	var steel_color := Color(0.76, 0.80, 0.86)
-
-	var body_mesh := CapsuleMesh.new()
-	body_mesh.radius = 0.34
-	body_mesh.height = 1.25
-	_add_part(body_mesh, tunic_color, Vector3(0.0, 0.72, 0.0), Vector3.ZERO, 0.7)
-
-	for side in [-1.0, 1.0]:
-		var p_mesh := SphereMesh.new()
-		p_mesh.radius = 0.18
-		p_mesh.height = 0.28
-		_add_part(p_mesh, accent_color, Vector3(side * 0.38, 1.15, 0.0), Vector3.ZERO, 0.8)
-
-	var head_mesh := SphereMesh.new()
-	head_mesh.radius = 0.25
-	head_mesh.height = 0.5
-	_add_part(head_mesh, skin_color, Vector3(0.0, 1.58, 0.0), Vector3.ZERO, 0.6)
-
-	var visor_mesh := BoxMesh.new()
-	visor_mesh.size = Vector3(0.28, 0.08, 0.1)
-	_add_part(visor_mesh, visor_color, Vector3(0.0, 1.60, -0.21), Vector3.ZERO, 0.3)
-
-	var cloak_mesh := BoxMesh.new()
-	cloak_mesh.size = Vector3(0.46, 0.85, 0.08)
-	_add_part(cloak_mesh, accent_color, Vector3(0.0, 0.80, 0.32), Vector3(0.12, 0.0, 0.0), 0.85)
-
-	# Stylized short blade at right hip/hand facing forward (-Z)
-	var blade_mesh := BoxMesh.new()
-	blade_mesh.size = Vector3(0.06, 0.08, 0.85)
-	_add_part(blade_mesh, steel_color, Vector3(0.42, 0.90, -0.35), Vector3(-0.18, 0.0, 0.0), 0.35)
-
-
-func _build_training_dummy() -> void:
-	var wood := Color(0.45, 0.30, 0.16)
-	var straw := Color(0.80, 0.68, 0.36)
-	var ring_red := Color(0.82, 0.18, 0.18)
-	var white := Color(0.95, 0.94, 0.90)
-
-	# Center post + base
-	var base := CylinderMesh.new()
-	base.top_radius = 0.45
-	base.bottom_radius = 0.55
-	base.height = 0.16
-	_add_part(base, wood, Vector3(0.0, 0.08, 0.0))
-
-	var post := CylinderMesh.new()
-	post.top_radius = 0.10
-	post.bottom_radius = 0.12
-	post.height = 1.85
-	_add_part(post, wood, Vector3(0.0, 0.95, 0.0))
-
-	# Crossbeam arms
-	var arms := BoxMesh.new()
-	arms.size = Vector3(1.35, 0.14, 0.14)
-	_add_part(arms, wood, Vector3(0.0, 1.32, 0.0))
-
-	# Straw torso & head sack
-	var torso := CylinderMesh.new()
-	torso.top_radius = 0.34
-	torso.bottom_radius = 0.30
-	torso.height = 0.78
-	_add_part(torso, straw, Vector3(0.0, 1.15, 0.0))
-
-	var head := SphereMesh.new()
-	head.radius = 0.24
-	head.height = 0.48
-	_add_part(head, straw, Vector3(0.0, 1.78, 0.0))
-
-	# Bullseye target on front (-Z)
-	var outer := CylinderMesh.new()
-	outer.top_radius = 0.22
-	outer.bottom_radius = 0.22
-	outer.height = 0.04
-	_add_part(outer, white, Vector3(0.0, 1.18, -0.34), Vector3(PI * 0.5, 0.0, 0.0))
-
-	var bull := CylinderMesh.new()
-	bull.top_radius = 0.11
-	bull.bottom_radius = 0.11
-	bull.height = 0.05
-	_add_part(bull, ring_red, Vector3(0.0, 1.18, -0.35), Vector3(PI * 0.5, 0.0, 0.0))
-
-
-func _build_timber_wolf() -> void:
-	var fur := Color(0.46, 0.48, 0.52)
-	var dark_fur := Color(0.28, 0.30, 0.34)
-	var eye_col := Color(0.95, 0.78, 0.20)
-
-	# Torso (elongated along Z)
-	var torso := BoxMesh.new()
-	torso.size = Vector3(0.48, 0.46, 1.15)
-	_add_part(torso, fur, Vector3(0.0, 0.62, 0.0))
-
-	# Head & snout facing -Z
-	var head := BoxMesh.new()
-	head.size = Vector3(0.36, 0.34, 0.42)
-	_add_part(head, dark_fur, Vector3(0.0, 0.80, -0.66))
-
-	var snout := BoxMesh.new()
-	snout.size = Vector3(0.20, 0.18, 0.28)
-	_add_part(snout, fur, Vector3(0.0, 0.74, -0.94))
-
-	# Pointed ears & glowing eyes
-	for side in [-1.0, 1.0]:
-		var ear := BoxMesh.new()
-		ear.size = Vector3(0.09, 0.20, 0.09)
-		_add_part(ear, dark_fur, Vector3(side * 0.12, 1.04, -0.62))
-
-		var eye := BoxMesh.new()
-		eye.size = Vector3(0.06, 0.05, 0.05)
-		_add_part(eye, eye_col, Vector3(side * 0.10, 0.86, -0.87), Vector3.ZERO, 0.2)
-
-	# 4 Legs
-	var leg := BoxMesh.new()
-	leg.size = Vector3(0.13, 0.48, 0.13)
-	for lx in [-0.16, 0.16]:
-		for lz in [-0.40, 0.40]:
-			_add_part(leg, dark_fur, Vector3(lx, 0.24, lz))
-
-	# Tail on +Z
-	var tail := BoxMesh.new()
-	tail.size = Vector3(0.12, 0.12, 0.48)
-	_add_part(tail, dark_fur, Vector3(0.0, 0.68, 0.74), Vector3(0.35, 0.0, 0.0))
-
-
-func _build_wild_boar() -> void:
-	var hide := Color(0.36, 0.24, 0.16)
-	var bristle := Color(0.20, 0.14, 0.10)
-	var tusk_col := Color(0.94, 0.90, 0.78)
-
-	# Stocky barrel body
-	var torso := BoxMesh.new()
-	torso.size = Vector3(0.68, 0.56, 1.05)
-	_add_part(torso, hide, Vector3(0.0, 0.54, 0.0))
-
-	# Spine bristle crest
-	var crest := BoxMesh.new()
-	crest.size = Vector3(0.14, 0.18, 0.88)
-	_add_part(crest, bristle, Vector3(0.0, 0.86, 0.0))
-
-	# Head & snout facing -Z
-	var head := BoxMesh.new()
-	head.size = Vector3(0.46, 0.42, 0.42)
-	_add_part(head, hide, Vector3(0.0, 0.58, -0.64))
-
-	var snout := CylinderMesh.new()
-	snout.top_radius = 0.13
-	snout.bottom_radius = 0.16
-	snout.height = 0.20
-	_add_part(snout, Color(0.55, 0.38, 0.32), Vector3(0.0, 0.50, -0.90), Vector3(PI * 0.5, 0.0, 0.0))
-
-	# Ivory tusks
-	for side in [-1.0, 1.0]:
-		var tusk := BoxMesh.new()
-		tusk.size = Vector3(0.06, 0.18, 0.06)
-		_add_part(tusk, tusk_col, Vector3(side * 0.18, 0.52, -0.88), Vector3(0.35, 0.0, -side * 0.25))
-
-	# 4 short legs
-	var leg := BoxMesh.new()
-	leg.size = Vector3(0.15, 0.34, 0.15)
-	for lx in [-0.22, 0.22]:
-		for lz in [-0.34, 0.34]:
-			_add_part(leg, bristle, Vector3(lx, 0.17, lz))
+	_flash_materials.append(mat)
+	_base_colors.append(mat.albedo_color)
 
 
 func _refresh_labels() -> void:
-	if _nameplate != null:
-		var suffix: String = " [DEAD]" if is_dead else ""
-		_nameplate.text = "[Lv.%d] %s%s" % [level, display_name, suffix]
-		if is_dead:
-			_nameplate.modulate = Color(0.62, 0.62, 0.65)
-		elif is_local:
-			_nameplate.modulate = Color(0.75, 0.96, 1.0)
-		elif kind == "npc":
-			if archetype == "training_dummy":
-				_nameplate.modulate = Color(1.0, 0.90, 0.45)
-			else:
-				_nameplate.modulate = Color(1.0, 0.48, 0.42)
-		else:
-			_nameplate.modulate = Color(0.95, 0.95, 0.78)
+	if _nameplate == null or _hp_label == null:
+		return
 
-	if _hp_label != null:
-		var show_hp: bool = (kind == "npc" or is_targeted or hp < max_hp) and not is_local
-		_hp_label.visible = show_hp
-		if show_hp:
-			var pct: float = float(hp) / float(maxi(1, max_hp))
-			_hp_label.text = "%d / %d HP" % [hp, max_hp]
-			if is_dead:
-				_hp_label.modulate = Color(0.65, 0.40, 0.40)
-			elif pct > 0.5:
-				_hp_label.modulate = Color(0.45, 0.95, 0.45)
-			elif pct > 0.25:
-				_hp_label.modulate = Color(1.0, 0.82, 0.30)
-			else:
-				_hp_label.modulate = Color(1.0, 0.35, 0.35)
+	if archetype == "training_dummy":
+		_nameplate.text = display_name
+	else:
+		_nameplate.text = "[Lv.%d] %s" % [level, display_name]
+
+	if is_dead:
+		_nameplate.modulate = Color(0.65, 0.65, 0.68)
+	elif is_local:
+		_nameplate.modulate = Color(0.95, 0.98, 1.0)
+	elif kind == "npc":
+		if archetype == "training_dummy":
+			_nameplate.modulate = Color(1.0, 0.90, 0.48)
+		else:
+			_nameplate.modulate = Color(1.0, 0.46, 0.42)
+	else:
+		_nameplate.modulate = Color(0.78, 0.96, 0.82)
+
+	var show_hp: bool = (kind == "npc" and archetype != "training_dummy") or is_targeted or hp < max_hp or is_dead
+	_hp_label.visible = show_hp
+	if is_dead:
+		_hp_label.text = "DEAD"
+		_hp_label.modulate = Color(0.85, 0.35, 0.35)
+	else:
+		var pct: float = float(hp) / float(maxi(1, max_hp))
+		_hp_label.text = "%d / %d" % [hp, max_hp]
+		if pct > 0.6:
+			_hp_label.modulate = Color(0.45, 0.95, 0.50)
+		elif pct > 0.3:
+			_hp_label.modulate = Color(0.98, 0.85, 0.35)
+		else:
+			_hp_label.modulate = Color(1.0, 0.40, 0.35)
 
 
 func _refresh_dead_pose() -> void:
 	if _visual_root == null:
 		return
-	for i in range(_visual_meshes.size()):
-		var mi: MeshInstance3D = _visual_meshes[i]
-		if mi.material_override is StandardMaterial3D:
-			var mat: StandardMaterial3D = mi.material_override as StandardMaterial3D
-			mat.albedo_color = _base_colors[i].darkened(0.55) if is_dead else _base_colors[i]
-
-
-func _pick_tunic_color() -> Color:
-	if is_local:
-		return Color(0.20, 0.52, 0.86)
-	var hue: float = fmod(float(absi(entity_id) * 137 + 41), 360.0) / 360.0
-	return Color.from_hsv(hue, 0.58, 0.82)
-
-
-func _pick_ring_color() -> Color:
-	if kind == "npc":
-		return Color(1.0, 0.82, 0.25) if archetype == "training_dummy" else Color(0.95, 0.22, 0.22)
-	return Color(0.30, 0.92, 0.55)
+	if is_dead:
+		_action_lock_timer = 0.0
+		if _uses_glb and _anim_player != null:
+			var death_clip: String = _pick_anim(["Death_A", "AnimalArmature|Death", "Death"])
+			if not death_clip.is_empty():
+				var anim: Animation = _anim_player.get_animation(death_clip)
+				if anim != null:
+					anim.loop_mode = Animation.LOOP_NONE
+				_anim_player.play(death_clip, 0.12)
+				_current_anim = death_clip
+	else:
+		_visual_root.rotation.z = 0.0
+		_visual_root.position.y = 0.0
+		if _uses_glb and _anim_player != null:
+			var idle_clip: String = _pick_anim(["Idle", "AnimalArmature|Idle"])
+			if not idle_clip.is_empty():
+				_play_loop(idle_clip, 0.15)

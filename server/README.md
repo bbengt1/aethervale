@@ -35,7 +35,8 @@ cargo test
 
 ```bash
 cd server
-docker build -f deploy/Containerfile -t aethervale-server:0.1.0 .
+# Run from the repository root:
+docker build -f server/deploy/Containerfile -t aethervale-server:0.2.0 .
 docker run --rm -p 7777:7777 aethervale-server:0.1.0
 ```
 
