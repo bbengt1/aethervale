@@ -143,7 +143,9 @@ jobs:
             -Iclient-ue/Source/AethervaleCore/Public \
             client-ue/Source/AethervaleCore/Private/HeightmapSampler.cpp \
             client-ue/Source/AethervaleCore/Private/ItemCatalog.cpp \
+            client-ue/Source/AethervaleCore/Private/MovementSim.cpp \
             client-ue/Source/AethervaleCore/Private/ProtocolV5.cpp \
+            client-ue/Source/AethervaleCore/Private/RemoteInterpolator.cpp \
             client-ue/Source/AethervaleCore/tests/test_aethervale_core.cpp \
             -o /tmp/test_aethervale_core
           /tmp/test_aethervale_core protocol/terrain/zone_1_heightmap.r16
@@ -153,3 +155,4 @@ jobs:
           set -euo pipefail
           python3 -m py_compile client-ue/Scripts/*.py
           python3 client-ue/Scripts/validate_heightmap_for_ue.py
+          python3 client-ue/Scripts/setup_zone1_landscape.py --dry-run

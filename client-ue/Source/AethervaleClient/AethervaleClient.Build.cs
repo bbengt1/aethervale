@@ -16,6 +16,8 @@ public class AethervaleClient : ModuleRules
 			"EnhancedInput",
 			"Sockets",
 			"Networking",
+			"Json",
+			"JsonUtilities",
 			"UMG",
 			"Slate",
 			"SlateCore",

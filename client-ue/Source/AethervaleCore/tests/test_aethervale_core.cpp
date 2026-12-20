@@ -10,7 +10,9 @@
 #include "AethervaleCoords.h"
 #include "HeightmapSampler.h"
 #include "ItemCatalog.h"
+#include "MovementSim.h"
 #include "ProtocolV5.h"
+#include "RemoteInterpolator.h"
 
 namespace {
 
@@ -197,6 +199,54 @@ void TestItemCatalog() {
 	Expect(bonuses.bonus_armor == (0 + 3 + 2 + 2), "derived bonus_armor == 7");
 }
 
+
+void TestMovementAndInterpolation(const std::string& r16_path) {
+	using namespace aethervale;
+
+	FHeightmapSampler sampler;
+	Expect(sampler.LoadFromR16File(r16_path), "movement test loaded heightmap");
+
+	// Forward run at yaw=0 moves along -Z at 7.0 m/s * 0.05s = -0.35 m/tick
+	const FMoveStepResult s1 = FMovementSim::StepMovement({0.0, 0.0, 0.0}, 0.0, 1, 0, true, 0.05, &sampler);
+	ExpectNear(s1.position.x, 0.0, 1e-9, "forward step X == 0");
+	ExpectNear(s1.position.z, -0.35, 1e-9, "forward step Z == -0.35");
+	ExpectNear(s1.speed, 7.0, 1e-9, "forward run speed == 7.0");
+
+	// Backpedal speed == 4.5 m/s
+	const FMoveStepResult sb = FMovementSim::StepMovement({0.0, 0.0, 0.0}, 0.0, -1, 0, true, 0.05, &sampler);
+	ExpectNear(sb.position.z, 0.225, 1e-9, "backpedal Z == +0.225");
+
+	// Zone bounds clamping at +/-100 m
+	const WireVec3 clamped = FMovementSim::ClampToZone({150.0, 0.0, -150.0});
+	ExpectNear(clamped.x, 100.0, 1e-9, "clamp max X");
+	ExpectNear(clamped.z, -100.0, 1e-9, "clamp min Z");
+
+	// Predictor + reconciliation replay
+	FMovementPredictor pred;
+	pred.Reset({0.0, 0.0, 0.0}, 0.0);
+	for (uint32_t seq = 1; seq <= 4; ++seq) {
+		pred.ApplyLocalInput({seq, 1, 0, 0, 0.0, true, 0.05}, &sampler);
+	}
+	const FReconcileResult rec = pred.Reconcile(2, {0.0, 0.0, -0.70}, 0.0, &sampler);
+	Expect(rec.replayed_inputs == 2, "replayed 2 unacked inputs");
+	ExpectNear(rec.error_meters, 0.0, 1e-6, "exact ack gives 0 error");
+	ExpectNear(rec.position.z, -1.40, 1e-6, "predicted z == -1.40");
+
+	// Remote interpolator 100 ms buffer + yaw wraparound
+	FRemoteInterpolator interp(0.10);
+	interp.PushSnapshot(1.00, {0.0, 0.0, 0.0}, 3.0);
+	interp.PushSnapshot(1.10, {10.0, 2.0, -4.0}, -3.0);
+	const auto pose = interp.Sample(1.15);
+	Expect(pose.has_value(), "interp sample present");
+	if (pose) {
+		ExpectNear(pose->position.x, 5.0, 1e-6, "interp midpoint X");
+		ExpectNear(pose->position.y, 1.0, 1e-6, "interp midpoint Y");
+		ExpectNear(pose->position.z, -2.0, 1e-6, "interp midpoint Z");
+		// Shortest angle between +3.0 and -3.0 passes through +/-pi
+		Expect(std::fabs(pose->yaw_rad) > 3.1, "interp yaw takes shortest path across pi");
+	}
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -205,6 +255,7 @@ int main(int argc, char** argv) {
 	TestHeightmapGoldenSamples(r16_path);
 	TestProtocolV5();
 	TestItemCatalog();
+	TestMovementAndInterpolation(r16_path);
 
 	if (g_failures > 0) {
 		std::cerr << "FAILED: " << g_failures << " assertion(s) failed.\n";
