@@ -19,7 +19,14 @@ licensed (compatible with unrestricted open-source redistribution) and tracked i
 
 | Asset / Pack | Path in Repo | Author | License | Source URL |
 | --- | --- | --- | --- | --- |
-| KayKit Adventurers 1.0 — Knight | `client/assets/models/characters/knight.glb` | Kay Lousberg (KayKit) | CC0-1.0 | https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0 |
+| Terrain3D v1.1.0-stable (macOS, Linux x86_64, Windows x86_64) | `client/addons/terrain_3d/` | Tokisan Games (Cory Petkovsek et al.) | MIT | https://github.com/TokisanGames/Terrain3D/releases/tag/v1.1.0-stable |
+| RPG Character Pack — Warrior | `client/assets/models/characters/warrior.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| RPG Character Pack — Mage (Wizard) | `client/assets/models/characters/mage.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| RPG Character Pack — Cleric | `client/assets/models/characters/cleric.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
+| AmbientCG PBR — Grass001 (packed albedo+height, normal+roughness) | `client/assets/textures/terrain/grass_*.png` | Lennart Demes (ambientCG) | CC0-1.0 | https://ambientcg.com/view?id=Grass001 |
+| AmbientCG PBR — Rock030 (packed albedo+height, normal+roughness) | `client/assets/textures/terrain/cliff_rock_*.png` | Lennart Demes (ambientCG) | CC0-1.0 | https://ambientcg.com/view?id=Rock030 |
+| AmbientCG PBR — Ground037 (packed albedo+height, normal+roughness) | `client/assets/textures/terrain/dirt_path_*.png` | Lennart Demes (ambientCG) | CC0-1.0 | https://ambientcg.com/view?id=Ground037 |
+| AmbientCG PBR — Ground048 (packed albedo+height, normal+roughness) | `client/assets/textures/terrain/riverbed_*.png` | Lennart Demes (ambientCG) | CC0-1.0 | https://ambientcg.com/view?id=Ground048 |
 | Ultimate Animated Animal Pack — Wolf | `client/assets/models/creatures/wolf.glb` | Quaternius | CC0-1.0 | https://github.com/trebeljahr/quaternius-showcase (Quaternius CC0 Pack) |
 | Farm Animal Pack — Pig (tinted as Wild Boar) | `client/assets/models/creatures/boar.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |
 | Fantasy RPG Props — Training Dummy | `client/assets/models/props/training_dummy.glb` | Quaternius | CC0-1.0 | https://huggingface.co/datasets/codepawl/quaternius-glb |

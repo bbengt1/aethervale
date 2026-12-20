@@ -1,20 +1,33 @@
 class_name PlayerAvatar
 extends Node3D
 
-## Animated CC0 stylized fantasy character & NPC avatar with -Z forward alignment,
+## Animated CC0 heroic-proportioned fantasy character & NPC avatar with -Z forward
+## alignment, dedicated per-class Quaternius RPG rigs (Warrior / Mage / Cleric),
 ## AnimationPlayer state machine (Idle / Walk / Run / Attack / Spell / Hit / Death),
-## player appearance palette tinting (primary + accent), billboarded nameplate +
-## overhead HP readout, target selection ring, and hit flash.
+## appearance palette tinting (primary + accent while preserving natural skin),
+## billboarded nameplate + overhead HP readout, target selection ring, and hit flash.
+
+const CLASS_MODEL_PATHS := {
+	Protocol.CLASS_WARRIOR: "res://assets/models/characters/warrior.glb",
+	Protocol.CLASS_MAGE: "res://assets/models/characters/mage.glb",
+	Protocol.CLASS_CLERIC: "res://assets/models/characters/cleric.glb",
+}
+
+const CLASS_MODEL_SCALES := {
+	Protocol.CLASS_WARRIOR: 0.62,
+	Protocol.CLASS_MAGE: 0.60,
+	Protocol.CLASS_CLERIC: 0.61,
+}
 
 const MODEL_PATHS := {
-	"player": "res://assets/models/characters/knight.glb",
+	"player": "res://assets/models/characters/warrior.glb",
 	"timber_wolf": "res://assets/models/creatures/wolf.glb",
 	"wild_boar": "res://assets/models/creatures/boar.glb",
 	"training_dummy": "res://assets/models/props/training_dummy.glb",
 }
 
 const MODEL_SCALES := {
-	"player": 0.75,
+	"player": 0.62,
 	"timber_wolf": 0.36,
 	"wild_boar": 0.21,
 	"training_dummy": 1.65,
@@ -45,16 +58,11 @@ var show_nameplate: bool = true
 
 var _visual_root: Node3D
 var _model_instance: Node3D
+var _loaded_class_id: String = ""
 var _anim_player: AnimationPlayer
 var _nameplate: Label3D
 var _hp_label: Label3D
 var _target_ring: MeshInstance3D
-var _class_props_root: Node3D
-var _attached_props: Array[Node] = []
-var _glb_gear_meshes: Dictionary = {}
-var _bone_hand_r: Node3D
-var _bone_hand_l: Node3D
-var _bone_head: Node3D
 
 var _bob_phase: float = 0.0
 var _flash_timer: float = 0.0
@@ -66,7 +74,7 @@ var _uses_glb: bool = false
 var _visual_meshes: Array[MeshInstance3D] = []
 var _flash_materials: Array[StandardMaterial3D] = []
 var _orig_colors: Array[Color] = []
-var _material_roles: Array[String] = [] # "primary" | "accent" | "default"
+var _material_roles: Array[String] = [] # "primary" | "accent" | "skin" | "default"
 var _base_colors: Array[Color] = []
 var _flash_color: Color = Color(1.0, 0.35, 0.35)
 
@@ -95,8 +103,9 @@ func setup(
 	is_dead = (p_state == "dead")
 	class_id = Protocol.normalize_class_id(p_class_id)
 	appearance = Protocol.normalize_appearance(p_appearance)
+	if _visual_root != null and archetype == "player" and _loaded_class_id != class_id:
+		_load_model()
 	_apply_appearance_colors()
-	_rebuild_class_props()
 	_refresh_labels()
 	_refresh_dead_pose()
 
@@ -104,12 +113,16 @@ func setup(
 func set_appearance(p_appearance: Variant) -> void:
 	appearance = Protocol.normalize_appearance(p_appearance)
 	_apply_appearance_colors()
-	_rebuild_class_props()
 
 
 func set_class_id(p_class_id: String) -> void:
-	class_id = Protocol.normalize_class_id(p_class_id)
-	_rebuild_class_props()
+	var normalized: String = Protocol.normalize_class_id(p_class_id)
+	var changed: bool = (normalized != class_id)
+	class_id = normalized
+	if _visual_root != null and archetype == "player" and (changed or _loaded_class_id != class_id):
+		_load_model()
+		_apply_appearance_colors()
+		_refresh_dead_pose()
 	_refresh_labels()
 
 
@@ -141,7 +154,7 @@ func play_hit_flash(is_heal: bool = false) -> void:
 	_flash_color = Color(0.35, 1.0, 0.45) if is_heal else Color(1.0, 0.35, 0.30)
 	_flash_timer = 0.20
 	if not is_heal and not is_dead and _action_lock_timer <= 0.0:
-		var hit_clip: String = _pick_anim(["Hit_A", "AnimalArmature|Idle_HitReact_Left"])
+		var hit_clip: String = _pick_anim(["RecieveHit", "RecieveHit_2", "AnimalArmature|Idle_HitReact_Left", "Hit_A"])
 		if not hit_clip.is_empty():
 			_play_one_shot(hit_clip, 0.28)
 
@@ -153,15 +166,16 @@ func play_attack_lunge(ability_id: String = "") -> void:
 	var candidates: Array[String] = []
 	match ability_id:
 		Protocol.ABILITY_FIREBALL, Protocol.ABILITY_ARCANE_BARRAGE, Protocol.ABILITY_SMITE, Protocol.ABILITY_HOLY_BURN:
-			candidates = ["Spellcast_Shoot", "1H_Melee_Attack_Slice_Diagonal", "AnimalArmature|Attack", "Jump"]
+			candidates = ["Spell1", "Spell2", "Staff_Attack", "Sword_Attack", "AnimalArmature|Attack"]
 		Protocol.ABILITY_SHIELD_WALL, Protocol.ABILITY_SECOND_WIND, Protocol.ABILITY_FROST_NOVA, Protocol.ABILITY_ARCANE_BARRIER, Protocol.ABILITY_FLASH_HEAL, Protocol.ABILITY_BLESSING_OF_LIGHT:
-			candidates = ["Spellcast_Raise", "Spellcasting", "Idle"]
+			candidates = ["Spell2", "Spell1", "Idle_Weapon", "Idle"]
 		_:
 			candidates = [
-				"1H_Melee_Attack_Slice_Diagonal",
-				"1H_Melee_Attack_Chop",
+				"Sword_Attack",
+				"Sword_AttackFast",
+				"Staff_Attack",
+				"Punch",
 				"AnimalArmature|Attack",
-				"Jump",
 			]
 	var clip: String = _pick_anim(candidates)
 	if not clip.is_empty():
@@ -177,13 +191,12 @@ func get_nameplate_height() -> float:
 		"training_dummy":
 			return 2.30
 		_:
-			return 2.35
+			return 2.25
 
 
 func _ready() -> void:
 	_build_visual()
 	_apply_appearance_colors()
-	_rebuild_class_props()
 	_refresh_labels()
 	_refresh_dead_pose()
 
@@ -238,11 +251,11 @@ func _process(delta: float) -> void:
 func _update_locomotion_anim() -> void:
 	var clip: String = ""
 	if current_speed > 4.2:
-		clip = _pick_anim(["Running_A", "AnimalArmature|Gallop", "Run", "Walking_A", "AnimalArmature|Walk", "Walk"])
+		clip = _pick_anim(["Run_Weapon", "Run", "AnimalArmature|Gallop", "Walk", "AnimalArmature|Walk"])
 	elif current_speed > 0.25:
-		clip = _pick_anim(["Walking_A", "AnimalArmature|Walk", "Walk", "Running_A", "Run"])
+		clip = _pick_anim(["Walk", "AnimalArmature|Walk", "Run_Weapon", "Run"])
 	else:
-		clip = _pick_anim(["Idle", "AnimalArmature|Idle"])
+		clip = _pick_anim(["Idle_Weapon", "Idle", "AnimalArmature|Idle"])
 	if not clip.is_empty() and _current_anim != clip:
 		_play_loop(clip, 0.15)
 
@@ -277,38 +290,24 @@ func _pick_anim(candidates: Array[String]) -> String:
 	return ""
 
 
+func _resolve_model_path() -> String:
+	if archetype == "player":
+		return str(CLASS_MODEL_PATHS.get(class_id, MODEL_PATHS["player"]))
+	return str(MODEL_PATHS.get(archetype, MODEL_PATHS["player"]))
+
+
+func _resolve_model_scale() -> float:
+	if archetype == "player":
+		return float(CLASS_MODEL_SCALES.get(class_id, MODEL_SCALES["player"]))
+	return float(MODEL_SCALES.get(archetype, 0.62))
+
+
 func _build_visual() -> void:
 	_visual_root = Node3D.new()
 	_visual_root.name = "VisualRoot"
 	add_child(_visual_root)
 
-	_visual_meshes.clear()
-	_flash_materials.clear()
-	_orig_colors.clear()
-	_material_roles.clear()
-	_base_colors.clear()
-	_glb_gear_meshes.clear()
-	_bone_hand_r = null
-	_bone_hand_l = null
-	_bone_head = null
-	_anim_player = null
-	_uses_glb = false
-
-	var model_path: String = str(MODEL_PATHS.get(archetype, MODEL_PATHS["player"]))
-	if ResourceLoader.exists(model_path):
-		var scene: PackedScene = load(model_path) as PackedScene
-		if scene != null:
-			_model_instance = scene.instantiate() as Node3D
-			if _model_instance != null:
-				var s: float = float(MODEL_SCALES.get(archetype, 0.75))
-				_model_instance.scale = Vector3(s, s, s)
-				_model_instance.rotation.y = float(MODEL_YAW_OFFSET.get(archetype, PI))
-				_visual_root.add_child(_model_instance)
-				_uses_glb = true
-				_setup_glb_internals(_model_instance)
-
-	if not _uses_glb:
-		_build_fallback_mesh()
+	_load_model()
 
 	# Ground target selection ring (raised slightly so it never z-fights hills)
 	_target_ring = MeshInstance3D.new()
@@ -359,6 +358,40 @@ func _build_visual() -> void:
 	add_child(_hp_label)
 
 
+func _load_model() -> void:
+	if _model_instance != null and is_instance_valid(_model_instance):
+		_model_instance.queue_free()
+		_model_instance = null
+	for child in _visual_root.get_children():
+		child.queue_free()
+
+	_visual_meshes.clear()
+	_flash_materials.clear()
+	_orig_colors.clear()
+	_material_roles.clear()
+	_base_colors.clear()
+	_anim_player = null
+	_current_anim = ""
+	_uses_glb = false
+	_loaded_class_id = class_id
+
+	var model_path: String = _resolve_model_path()
+	if ResourceLoader.exists(model_path):
+		var scene: PackedScene = load(model_path) as PackedScene
+		if scene != null:
+			_model_instance = scene.instantiate() as Node3D
+			if _model_instance != null:
+				var s: float = _resolve_model_scale()
+				_model_instance.scale = Vector3(s, s, s)
+				_model_instance.rotation.y = float(MODEL_YAW_OFFSET.get(archetype, PI))
+				_visual_root.add_child(_model_instance)
+				_uses_glb = true
+				_setup_glb_internals(_model_instance)
+
+	if not _uses_glb:
+		_build_fallback_mesh()
+
+
 func _setup_glb_internals(root_node: Node) -> void:
 	var stack: Array[Node] = [root_node]
 	while not stack.is_empty():
@@ -367,36 +400,23 @@ func _setup_glb_internals(root_node: Node) -> void:
 			stack.append(child)
 		if n is AnimationPlayer and _anim_player == null:
 			_anim_player = n as AnimationPlayer
-		elif n is BoneAttachment3D:
-			var ba: Node3D = n as Node3D
-			match ba.name:
-				"handslot_r":
-					_bone_hand_r = ba
-				"handslot_l":
-					_bone_hand_l = ba
-				"head":
-					_bone_head = ba
 		elif n is MeshInstance3D:
 			var mi: MeshInstance3D = n as MeshInstance3D
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 			_visual_meshes.append(mi)
-			if archetype == "player":
-				_glb_gear_meshes[mi.name] = mi
 			var lower_name: String = mi.name.to_lower()
 			var role: String = "default"
 			if archetype == "player":
-				if lower_name == "knight_head":
+				if lower_name == "face" or lower_name == "head":
 					role = "skin"
 				elif (
-					lower_name.contains("cape")
-					or lower_name.contains("cloak")
-					or lower_name.contains("shield")
-					or lower_name.contains("helmet")
-					or lower_name.contains("visor")
-					or lower_name.contains("plume")
+					lower_name.contains("shoulder")
 					or lower_name.contains("sword")
-					or lower_name.contains("axe")
-					or lower_name.contains("shoulder")
+					or lower_name.contains("staff")
+					or lower_name.contains("pouch")
+					or lower_name.contains("shield")
+					or lower_name.contains("cape")
+					or lower_name.contains("cloak")
 				):
 					role = "accent"
 				else:
@@ -417,7 +437,7 @@ func _setup_glb_internals(root_node: Node) -> void:
 						_base_colors.append(dup.albedo_color)
 
 	if _anim_player != null:
-		var idle_clip: String = _pick_anim(["Idle", "AnimalArmature|Idle"])
+		var idle_clip: String = _pick_anim(["Idle_Weapon", "Idle", "AnimalArmature|Idle"])
 		if not idle_clip.is_empty():
 			_play_loop(idle_clip, 0.0)
 
@@ -433,9 +453,9 @@ func _apply_appearance_colors() -> void:
 		var role: String = _material_roles[i]
 		var tinted: Color = orig_col
 		if role == "accent":
-			tinted = orig_col.lerp(accent_col, 0.52)
+			tinted = orig_col.lerp(accent_col, 0.46)
 		elif role == "primary":
-			tinted = orig_col.lerp(primary_col, 0.42)
+			tinted = orig_col.lerp(primary_col, 0.38)
 		_base_colors[i] = tinted
 		if _flash_timer <= 0.0:
 			mat.albedo_color = tinted
@@ -511,7 +531,7 @@ func _refresh_dead_pose() -> void:
 	if is_dead:
 		_action_lock_timer = 0.0
 		if _uses_glb and _anim_player != null:
-			var death_clip: String = _pick_anim(["Death_A", "AnimalArmature|Death", "Death"])
+			var death_clip: String = _pick_anim(["Death", "AnimalArmature|Death", "Death_A"])
 			if not death_clip.is_empty():
 				var anim: Animation = _anim_player.get_animation(death_clip)
 				if anim != null:
@@ -522,264 +542,6 @@ func _refresh_dead_pose() -> void:
 		_visual_root.rotation.z = 0.0
 		_visual_root.position.y = 0.0
 		if _uses_glb and _anim_player != null:
-			var idle_clip: String = _pick_anim(["Idle", "AnimalArmature|Idle"])
+			var idle_clip: String = _pick_anim(["Idle_Weapon", "Idle", "AnimalArmature|Idle"])
 			if not idle_clip.is_empty():
 				_play_loop(idle_clip, 0.15)
-
-
-func _set_glb_gear_visible(mesh_name: String, is_visible: bool) -> void:
-	if _glb_gear_meshes.has(mesh_name):
-		var mi: MeshInstance3D = _glb_gear_meshes[mesh_name] as MeshInstance3D
-		if mi != null and is_instance_valid(mi):
-			mi.visible = is_visible
-
-
-func _attach_prop(parent_node: Node3D, prop: Node3D) -> void:
-	if parent_node == null:
-		return
-	parent_node.add_child(prop)
-	_attached_props.append(prop)
-
-
-func _rebuild_class_props() -> void:
-	if _visual_root == null:
-		return
-	for node in _attached_props:
-		if node != null and is_instance_valid(node):
-			node.queue_free()
-	_attached_props.clear()
-	if _class_props_root != null and is_instance_valid(_class_props_root):
-		_class_props_root.queue_free()
-		_class_props_root = null
-	if archetype != "player":
-		return
-
-	# Hide all built-in KayKit Knight weapon/shield variants first so none ever overlap
-	for weapon_name in [
-		"1H_Sword",
-		"2H_Sword",
-		"1H_Sword_Offhand",
-		"Badge_Shield",
-		"Rectangle_Shield",
-		"Round_Shield",
-		"Spike_Shield",
-	]:
-		_set_glb_gear_visible(weapon_name, false)
-
-	var primary_col: Color = Protocol.get_palette_color(int(appearance.get("primary_color", 0)))
-	var accent_col: Color = Protocol.get_palette_color(int(appearance.get("accent_color", 3)))
-
-	if _uses_glb:
-		match class_id:
-			Protocol.CLASS_WARRIOR:
-				_set_glb_gear_visible("1H_Sword", true)
-				_set_glb_gear_visible("Badge_Shield", true)
-				_set_glb_gear_visible("Knight_Helmet", true)
-				_set_glb_gear_visible("Knight_Cape", true)
-			Protocol.CLASS_MAGE:
-				_set_glb_gear_visible("Knight_Helmet", false)
-				_set_glb_gear_visible("Knight_Cape", true)
-				_build_mage_bone_props(primary_col, accent_col)
-			Protocol.CLASS_CLERIC:
-				_set_glb_gear_visible("Round_Shield", true)
-				_set_glb_gear_visible("Knight_Helmet", false)
-				_set_glb_gear_visible("Knight_Cape", true)
-				_build_cleric_bone_props()
-		return
-
-	# Fallback capsule-only props if GLB is unavailable
-	_class_props_root = Node3D.new()
-	_class_props_root.name = "ClassProps"
-	_visual_root.add_child(_class_props_root)
-	match class_id:
-		Protocol.CLASS_MAGE:
-			_build_mage_bone_props(primary_col, accent_col)
-		Protocol.CLASS_CLERIC:
-			_build_cleric_bone_props()
-
-
-func _make_prop_mat(
-	col: Color,
-	metallic: float = 0.25,
-	roughness: float = 0.45,
-	emit: Color = Color.BLACK,
-	emit_energy: float = 0.0
-) -> StandardMaterial3D:
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = col
-	mat.metallic = metallic
-	mat.roughness = roughness
-	if emit_energy > 0.0:
-		mat.emission_enabled = true
-		mat.emission = emit
-		mat.emission_energy_multiplier = emit_energy
-	return mat
-
-
-func _build_mage_bone_props(primary_col: Color, accent_col: Color) -> void:
-	# Arcane staff attached directly to right hand grip (handslot_r +Y = out of hand)
-	if _bone_hand_r != null:
-		var staff := Node3D.new()
-		staff.name = "MageStaff"
-		_attach_prop(_bone_hand_r, staff)
-
-		var shaft := MeshInstance3D.new()
-		var shaft_mesh := CylinderMesh.new()
-		shaft_mesh.top_radius = 0.045
-		shaft_mesh.bottom_radius = 0.052
-		shaft_mesh.height = 2.25
-		shaft.mesh = shaft_mesh
-		shaft.position = Vector3(0.0, 0.58, 0.0)
-		shaft.material_override = _make_prop_mat(Color(0.24, 0.16, 0.36), 0.20, 0.65)
-		staff.add_child(shaft)
-
-		var ferrule := MeshInstance3D.new()
-		var ferrule_mesh := CylinderMesh.new()
-		ferrule_mesh.top_radius = 0.09
-		ferrule_mesh.bottom_radius = 0.055
-		ferrule_mesh.height = 0.16
-		ferrule.mesh = ferrule_mesh
-		ferrule.position = Vector3(0.0, 1.66, 0.0)
-		ferrule.material_override = _make_prop_mat(Color(0.88, 0.74, 0.32), 0.78, 0.28)
-		staff.add_child(ferrule)
-
-		var orb := MeshInstance3D.new()
-		var orb_mesh := SphereMesh.new()
-		orb_mesh.radius = 0.18
-		orb_mesh.height = 0.36
-		orb.mesh = orb_mesh
-		orb.position = Vector3(0.0, 1.90, 0.0)
-		orb.material_override = _make_prop_mat(
-			Color(0.42, 0.86, 1.0),
-			0.10,
-			0.16,
-			Color(0.28, 0.74, 1.0),
-			2.2
-		)
-		staff.add_child(orb)
-
-		var ring := MeshInstance3D.new()
-		var ring_mesh := TorusMesh.new()
-		ring_mesh.inner_radius = 0.22
-		ring_mesh.outer_radius = 0.27
-		ring.mesh = ring_mesh
-		ring.position = Vector3(0.0, 1.90, 0.0)
-		ring.rotation_degrees = Vector3(68.0, 0.0, 18.0)
-		ring.material_override = _make_prop_mat(
-			Color(0.74, 0.90, 1.0),
-			0.50,
-			0.25,
-			Color(0.40, 0.78, 1.0),
-			1.4
-		)
-		staff.add_child(ring)
-
-	# Pointed wizard hat attached directly to head bone
-	if _bone_head != null:
-		var hat := Node3D.new()
-		hat.name = "MageHat"
-		hat.position = Vector3(0.0, 0.86, 0.0)
-		_attach_prop(_bone_head, hat)
-
-		var brim := MeshInstance3D.new()
-		var brim_mesh := CylinderMesh.new()
-		brim_mesh.top_radius = 0.82
-		brim_mesh.bottom_radius = 0.88
-		brim_mesh.height = 0.08
-		brim.mesh = brim_mesh
-		brim.material_override = _make_prop_mat(primary_col.darkened(0.22), 0.12, 0.72)
-		hat.add_child(brim)
-
-		var band := MeshInstance3D.new()
-		var band_mesh := CylinderMesh.new()
-		band_mesh.top_radius = 0.48
-		band_mesh.bottom_radius = 0.54
-		band_mesh.height = 0.16
-		band.mesh = band_mesh
-		band.position = Vector3(0.0, 0.10, 0.0)
-		band.material_override = _make_prop_mat(accent_col, 0.35, 0.45)
-		hat.add_child(band)
-
-		var cone := MeshInstance3D.new()
-		var cone_mesh := CylinderMesh.new()
-		cone_mesh.top_radius = 0.03
-		cone_mesh.bottom_radius = 0.48
-		cone_mesh.height = 0.96
-		cone.mesh = cone_mesh
-		cone.position = Vector3(0.0, 0.62, -0.06)
-		cone.rotation_degrees = Vector3(-10.0, 0.0, 0.0)
-		cone.material_override = _make_prop_mat(primary_col.darkened(0.16), 0.12, 0.72)
-		hat.add_child(cone)
-
-
-func _build_cleric_bone_props() -> void:
-	# Golden holy mace attached directly to right hand grip (handslot_r +Y = out of hand)
-	if _bone_hand_r != null:
-		var mace := Node3D.new()
-		mace.name = "ClericMace"
-		_attach_prop(_bone_hand_r, mace)
-
-		var shaft := MeshInstance3D.new()
-		var shaft_mesh := CylinderMesh.new()
-		shaft_mesh.top_radius = 0.045
-		shaft_mesh.bottom_radius = 0.050
-		shaft_mesh.height = 1.25
-		shaft.mesh = shaft_mesh
-		shaft.position = Vector3(0.0, 0.42, 0.0)
-		shaft.material_override = _make_prop_mat(Color(0.76, 0.62, 0.28), 0.72, 0.32)
-		mace.add_child(shaft)
-
-		var head_orb := MeshInstance3D.new()
-		var head_mesh := SphereMesh.new()
-		head_mesh.radius = 0.18
-		head_mesh.height = 0.36
-		head_orb.mesh = head_mesh
-		head_orb.position = Vector3(0.0, 1.12, 0.0)
-		head_orb.material_override = _make_prop_mat(
-			Color(1.0, 0.88, 0.44),
-			0.78,
-			0.22,
-			Color(1.0, 0.84, 0.34),
-			1.5
-		)
-		mace.add_child(head_orb)
-
-		var flange := MeshInstance3D.new()
-		var flange_mesh := TorusMesh.new()
-		flange_mesh.inner_radius = 0.14
-		flange_mesh.outer_radius = 0.22
-		flange.mesh = flange_mesh
-		flange.position = Vector3(0.0, 1.12, 0.0)
-		flange.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-		flange.material_override = _make_prop_mat(Color(0.95, 0.82, 0.36), 0.85, 0.24)
-		mace.add_child(flange)
-
-	# Golden circlet + floating holy halo attached directly to head bone
-	if _bone_head != null:
-		var head_ornament := Node3D.new()
-		head_ornament.name = "ClericHalo"
-		_attach_prop(_bone_head, head_ornament)
-
-		var circlet := MeshInstance3D.new()
-		var circlet_mesh := TorusMesh.new()
-		circlet_mesh.inner_radius = 0.49
-		circlet_mesh.outer_radius = 0.55
-		circlet.mesh = circlet_mesh
-		circlet.position = Vector3(0.0, 0.86, 0.0)
-		circlet.material_override = _make_prop_mat(Color(0.96, 0.82, 0.34), 0.85, 0.24)
-		head_ornament.add_child(circlet)
-
-		var halo := MeshInstance3D.new()
-		var halo_mesh := TorusMesh.new()
-		halo_mesh.inner_radius = 0.34
-		halo_mesh.outer_radius = 0.41
-		halo.mesh = halo_mesh
-		halo.position = Vector3(0.0, 1.32, 0.0)
-		halo.material_override = _make_prop_mat(
-			Color(1.0, 0.90, 0.50),
-			0.30,
-			0.20,
-			Color(1.0, 0.86, 0.36),
-			2.0
-		)
-		head_ornament.add_child(halo)

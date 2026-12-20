@@ -357,30 +357,45 @@ func _test_ui_full_rect_roots() -> void:
 func _test_terrain_sampler_golden_vectors() -> void:
 	# Verify client/data/zone_1.json stays byte-for-byte identical to protocol/terrain/zone_1.json.
 	var client_json_path: String = ProjectSettings.globalize_path("res://data/zone_1.json")
-	var repo_json_path: String = client_json_path.get_base_dir().get_base_dir().get_base_dir().path_join("protocol/terrain/zone_1.json")
-	_assert(FileAccess.file_exists(client_json_path), "client/data/zone_1.json exists")
-	if FileAccess.file_exists(repo_json_path):
-		var client_bytes: PackedByteArray = FileAccess.get_file_as_bytes(client_json_path)
-		var repo_bytes: PackedByteArray = FileAccess.get_file_as_bytes(repo_json_path)
-		_assert(client_bytes == repo_bytes, "client/data/zone_1.json matches protocol/terrain/zone_1.json byte-for-byte")
+	var repo_root_dir: String = client_json_path.get_base_dir().get_base_dir().get_base_dir()
+	for pair in [
+		["res://data/zone_1_heightmap.json", "protocol/terrain/zone_1_heightmap.json"],
+		["res://data/zone_1_heightmap.r16", "protocol/terrain/zone_1_heightmap.r16"],
+	]:
+		var c_path: String = ProjectSettings.globalize_path(str(pair[0]))
+		var r_path: String = repo_root_dir.path_join(str(pair[1]))
+		_assert(FileAccess.file_exists(c_path), "%s exists" % str(pair[0]))
+		if FileAccess.file_exists(r_path):
+			_assert(FileAccess.get_file_as_bytes(c_path) == FileAccess.get_file_as_bytes(r_path), "%s matches %s byte-for-byte" % [str(pair[0]), str(pair[1])])
 
 	var terrain: TerrainSampler = TerrainSampler.load_zone_1()
 	_assert(terrain != null, "TerrainSampler.load_zone_1() loads cleanly")
+	_assert(terrain.schema_version == 2, "Zone 1 terrain uses schema_version 2 heightmap")
+	_assert(terrain.has_heightmap(), "Zone 1 heightmap .r16 loaded into sampler")
 	_assert_near(terrain.water_level, -0.35, 0.0001, "water_level is -0.35 m")
 
 	var goldens: Array = terrain.get_golden_samples()
-	_assert(goldens.size() == 12, "zone_1.json has 12 golden terrain samples (got %d)" % goldens.size())
+	_assert(goldens.size() == 14, "zone_1_heightmap.json has 14 golden terrain samples (got %d)" % goldens.size())
 	for sample in goldens:
 		var sx: float = float(sample["x"])
 		var sz: float = float(sample["z"])
 		var expected_y: float = float(sample["y"])
 		var actual_y: float = terrain.height_at(sx, sz)
-		_assert_near(actual_y, expected_y, 0.002, "golden terrain sample (%s) at (%.1f, %.1f)" % [str(sample.get("label", "")), sx, sz])
+		_assert_near(actual_y, expected_y, 0.002, "golden terrain sample (%s) at (%.2f, %.2f)" % [str(sample.get("label", "")), sx, sz])
+
+	# Non-finite coordinate safety
+	_assert_near(terrain.height_at(NAN, 0.0), 0.0, 0.0001, "NaN x returns 0.0")
+	_assert_near(terrain.height_at(0.0, INF), 0.0, 0.0001, "INF z returns 0.0")
 
 	# Flat camp clearing check (r <= 12 m)
-	_assert_near(terrain.height_at(0.0, 0.0), 0.0, 0.0001, "origin height is 0.0")
-	_assert_near(terrain.height_at(6.5, -5.0), 0.0, 0.0001, "training dummy camp clearing height is 0.0")
-	_assert_near(terrain.height_at(11.9, 0.0), 0.0, 0.0001, "inner camp clearing edge height is 0.0")
+	_assert_near(terrain.height_at(0.0, 0.0), 0.0, 0.002, "origin height is 0.0")
+	_assert_near(terrain.height_at(6.5, -5.0), 0.0, 0.002, "training dummy camp clearing height is 0.0")
+	_assert_near(terrain.height_at(11.0, 0.0), 0.0, 0.002, "inner camp clearing edge height is 0.0")
+
+	# Heroic class character models present
+	for cid in Protocol.CLASS_ORDER:
+		var mp: String = str(PlayerAvatar.CLASS_MODEL_PATHS.get(cid, ""))
+		_assert(not mp.is_empty() and FileAccess.file_exists(mp), "class %s model exists (%s)" % [cid, mp])
 
 	# Pond basin underwater check
 	_assert(terrain.is_underwater(-22.0, 8.0), "pond center (-22, 8) is below water_level")

@@ -1,9 +1,10 @@
 class_name StarterZone
 extends Node3D
 
-## Starter Zone (zone_id = 1): 200m x 200m sculpted fantasy valley driven by the
-## shared ADR-0004 analytical heightfield (TerrainSampler), with vertex-splatted
-## terrain shader, golden-hour sky & fog, animated pond water, instanced wind-swaying
+## Starter Zone (zone_id = 1): 200m x 200m sculpted alpine valley rendered with
+## MIT Terrain3D v1.1.0-stable from the shared ADR-0007 zone_1_heightmap.r16,
+## 4 CC0 1K PBR terrain materials (Grass / Cliff Rock / Dirt Path / Riverbed),
+## Forward+ PhysicalSky & shadows, animated pond water, instanced wind-swaying
 ## grass, CC0 fantasy camp/nature props, NPCs, targeting, and combat FX.
 
 signal local_move_input(seq: int, forward: int, strafe: int, turn: int, yaw: float, run: bool)
@@ -43,6 +44,7 @@ var _campfire_time: float = 0.0
 var _active_bolts: Array[Dictionary] = []
 var _active_rings: Array[Dictionary] = []
 var _model_cache: Dictionary = {}
+var _terrain_3d: Node3D = null
 
 
 func _ready() -> void:
@@ -56,12 +58,12 @@ func _ready() -> void:
 	_fx_root.name = "CombatFX"
 	add_child(_fx_root)
 
+	_build_preview_camera()
 	_build_environment()
 	_build_ground()
 	_build_pond()
 	_build_grass()
 	_build_props()
-	_build_preview_camera()
 
 
 func _process(delta: float) -> void:
@@ -154,6 +156,10 @@ func spawn_local_player(
 	_entities_root.add_child(local_player)
 	if _preview_camera != null:
 		_preview_camera.current = false
+	if _terrain_3d != null and is_instance_valid(_terrain_3d):
+		var active_cam: Camera3D = get_viewport().get_camera_3d()
+		if active_cam != null:
+			_terrain_3d.call("set_camera", active_cam)
 	_emit_player_count()
 	_emit_local_stats()
 
@@ -571,46 +577,55 @@ func _spawn_aoe_ring(center: Vector3, radius: float, ring_col: Color) -> void:
 func _build_environment() -> void:
 	var env := Environment.new()
 	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.24, 0.50, 0.84)
-	sky_mat.sky_horizon_color = Color(0.95, 0.78, 0.56)
-	sky_mat.sky_curve = 0.14
-	sky_mat.ground_bottom_color = Color(0.20, 0.28, 0.18)
-	sky_mat.ground_horizon_color = Color(0.76, 0.66, 0.52)
-	sky_mat.sun_angle_max = 28.0
-	sky_mat.sun_curve = 0.08
+	var sky_mat := PhysicalSkyMaterial.new()
+	sky_mat.rayleigh_coefficient = 2.0
+	sky_mat.rayleigh_color = Color(0.28, 0.52, 0.88)
+	sky_mat.mie_coefficient = 0.006
+	sky_mat.mie_eccentricity = 0.82
+	sky_mat.mie_color = Color(0.95, 0.84, 0.68)
+	sky_mat.turbidity = 4.5
+	sky_mat.sun_disk_scale = 1.4
+	sky_mat.ground_color = Color(0.18, 0.24, 0.16)
+	sky_mat.energy_multiplier = 1.05
 	sky.sky_material = sky_mat
 
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.72
+	env.ambient_light_energy = 0.78
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.04
+	env.tonemap_exposure = 1.02
+	env.ssao_enabled = true
+	env.ssao_radius = 1.2
+	env.ssao_intensity = 1.15
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.86, 0.82, 0.74)
-	env.fog_light_energy = 0.95
-	env.fog_density = 0.0042
-	env.fog_sky_affect = 0.32
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_light_color = Color(0.76, 0.82, 0.88)
+	env.fog_light_energy = 0.90
+	env.fog_density = 0.0028
+	env.fog_aerial_perspective = 0.45
+	env.fog_sky_affect = 0.22
 	env.glow_enabled = true
-	env.glow_intensity = 0.35
-	env.glow_bloom = 0.08
-	env.glow_hdr_threshold = 1.1
+	env.glow_intensity = 0.28
+	env.glow_bloom = 0.06
+	env.glow_hdr_threshold = 1.15
 
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
 	world_env.environment = env
 	add_child(world_env)
 
-	# Warm golden-hour primary sun casting soft valley shadows
+	# Crisp late-afternoon sun casting 4-split directional valley shadows
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
-	sun.rotation_degrees = Vector3(-34.0, 38.0, 0.0)
-	sun.light_color = Color(1.0, 0.91, 0.76)
-	sun.light_energy = 1.38
+	sun.rotation_degrees = Vector3(-32.0, 36.0, 0.0)
+	sun.light_color = Color(1.0, 0.93, 0.82)
+	sun.light_energy = 1.55
 	sun.shadow_enabled = true
-	sun.shadow_blur = 1.6
-	sun.directional_shadow_max_distance = 140.0
+	sun.shadow_bias = 0.03
+	sun.shadow_blur = 1.35
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 180.0
 	add_child(sun)
 
 	# Soft cool sky-bounce fill from opposite direction so shadows stay vibrant
@@ -624,6 +639,90 @@ func _build_environment() -> void:
 
 
 func _build_ground() -> void:
+	var using_terrain_3d: bool = _build_terrain_3d()
+	_build_ground_collision_or_fallback(not using_terrain_3d)
+
+
+func _build_terrain_3d() -> bool:
+	if not ClassDB.class_exists(&"Terrain3D") or not terrain.has_heightmap():
+		return false
+
+	var t3d: Node3D = ClassDB.instantiate(&"Terrain3D") as Node3D
+	if t3d == null:
+		return false
+	t3d.name = "Terrain3D"
+	t3d.set("free_editor_textures", false)
+	t3d.set("region_size", 256)
+	t3d.set("vertex_spacing", terrain.hm_vertex_spacing)
+	add_child(t3d)
+	_terrain_3d = t3d
+	if _preview_camera != null:
+		t3d.call("set_camera", _preview_camera)
+
+	var data: Object = t3d.get("data")
+	if data == null:
+		return false
+
+	var hm_img: Image = terrain.build_heightmap_image()
+	if hm_img == null:
+		return false
+	var images: Array[Image] = [hm_img, null, null]
+	data.call("import_images", images, Vector3(terrain.hm_origin_x, 0.0, terrain.hm_origin_z), 0.0, 1.0)
+
+	# Configure 4 CC0 1K PBR terrain materials (Grass, Cliff Rock, Dirt Path, Riverbed)
+	var assets: Object = t3d.get("assets")
+	if assets != null:
+		var tex_list: Array = []
+		var defs := [
+			[0, "Grass", "res://assets/textures/terrain/grass_albedo_height.png", "res://assets/textures/terrain/grass_normal_roughness.png", 0.14],
+			[1, "CliffRock", "res://assets/textures/terrain/cliff_rock_albedo_height.png", "res://assets/textures/terrain/cliff_rock_normal_roughness.png", 0.10],
+			[2, "DirtPath", "res://assets/textures/terrain/dirt_path_albedo_height.png", "res://assets/textures/terrain/dirt_path_normal_roughness.png", 0.18],
+			[3, "Riverbed", "res://assets/textures/terrain/riverbed_albedo_height.png", "res://assets/textures/terrain/riverbed_normal_roughness.png", 0.16],
+		]
+		for d in defs:
+			var ta: Object = ClassDB.instantiate(&"Terrain3DTextureAsset")
+			ta.set("id", int(d[0]))
+			ta.set("name", str(d[1]))
+			if ResourceLoader.exists(str(d[2])):
+				ta.set("albedo_texture", load(str(d[2])))
+			if ResourceLoader.exists(str(d[3])):
+				ta.set("normal_texture", load(str(d[3])))
+			ta.set("uv_scale", float(d[4]))
+			tex_list.append(ta)
+		assets.call("set_texture_list", tex_list)
+
+	var mat: Object = t3d.get("material")
+	if mat != null:
+		mat.set("auto_shader", true)
+
+	# Paint dirt trails, camp plaza, and sandy pond bed into Terrain3D's control map;
+	# steep alpine slopes stay on auto_shader so CliffRock blends organically.
+	var water_y: float = terrain.water_level
+	for iz in range(-104, 105):
+		var wz: float = float(iz)
+		for ix in range(-104, 105):
+			var wx: float = float(ix)
+			var wy: float = terrain.height_at(wx, wz)
+			var pos := Vector3(wx, 0.0, wz)
+			if wy < water_y + 0.85:
+				var st: float = clampf((water_y + 0.85 - wy) / 1.05, 0.0, 1.0)
+				data.call("set_control_auto", pos, false)
+				data.call("set_control_base_id", pos, 0)
+				data.call("set_control_overlay_id", pos, 3)
+				data.call("set_control_blend", pos, st)
+			else:
+				var pw: float = terrain.path_weight_at(wx, wz)
+				if pw > 0.10:
+					data.call("set_control_auto", pos, false)
+					data.call("set_control_base_id", pos, 0)
+					data.call("set_control_overlay_id", pos, 2)
+					data.call("set_control_blend", pos, clampf(pw, 0.0, 1.0))
+
+	data.call("update_maps")
+	return true
+
+
+func _build_ground_collision_or_fallback(render_fallback_mesh: bool) -> void:
 	var res: int = TERRAIN_GRID_RES
 	var vert_count: int = (res + 1) * (res + 1)
 	var min_x: float = terrain.min_x
@@ -701,30 +800,30 @@ func _build_ground() -> void:
 	arrays[Mesh.ARRAY_TEX_UV] = uvs
 	arrays[Mesh.ARRAY_INDEX] = indices
 
-	var terrain_mesh := ArrayMesh.new()
-	terrain_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-
 	var ground_body := StaticBody3D.new()
 	ground_body.name = "Ground"
 	add_child(ground_body)
 
-	var ground_mesh_inst := MeshInstance3D.new()
-	ground_mesh_inst.name = "TerrainMesh"
-	ground_mesh_inst.mesh = terrain_mesh
-	ground_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	if render_fallback_mesh:
+		var terrain_mesh := ArrayMesh.new()
+		terrain_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		var ground_mesh_inst := MeshInstance3D.new()
+		ground_mesh_inst.name = "TerrainMesh"
+		ground_mesh_inst.mesh = terrain_mesh
+		ground_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 
-	var shader_path: String = "res://shaders/terrain_valley.gdshader"
-	if ResourceLoader.exists(shader_path):
-		var sh: Shader = load(shader_path) as Shader
-		var smat := ShaderMaterial.new()
-		smat.shader = sh
-		ground_mesh_inst.material_override = smat
-	else:
-		var fallback_mat := StandardMaterial3D.new()
-		fallback_mat.albedo_color = Color(0.28, 0.48, 0.22)
-		fallback_mat.roughness = 0.90
-		ground_mesh_inst.material_override = fallback_mat
-	ground_body.add_child(ground_mesh_inst)
+		var shader_path: String = "res://shaders/terrain_valley.gdshader"
+		if ResourceLoader.exists(shader_path):
+			var sh: Shader = load(shader_path) as Shader
+			var smat := ShaderMaterial.new()
+			smat.shader = sh
+			ground_mesh_inst.material_override = smat
+		else:
+			var fallback_mat := StandardMaterial3D.new()
+			fallback_mat.albedo_color = Color(0.28, 0.48, 0.22)
+			fallback_mat.roughness = 0.90
+			ground_mesh_inst.material_override = fallback_mat
+		ground_body.add_child(ground_mesh_inst)
 
 	# Build matching triangle collision shape for mouse picking & ground queries
 	var faces := PackedVector3Array()

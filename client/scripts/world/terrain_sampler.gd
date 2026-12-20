@@ -1,12 +1,18 @@
 class_name TerrainSampler
 extends RefCounted
 
-## Deterministic analytical terrain height sampler matching protocol/terrain/zone_1.json
-## (see docs/ADR-0004-shared-terrain-height.md). Shared between Rust server, QA, and Godot client.
+## Deterministic shared terrain height sampler for Zone 1.
+## Primary format (Milestone 6 / ADR-0007): 256x256 u16_le bilinear heightmap
+## loaded from zone_1_heightmap.json + zone_1_heightmap.r16 (1 mm vertical precision),
+## bit-for-bit identical in algorithm to the Rust server and QA crates.
+## Also retains schema_version = 1 analytical fallback when given zone_1.json.
 
+const CLIENT_HEIGHTMAP_SPEC_PATH := "res://data/zone_1_heightmap.json"
+const PROTOCOL_HEIGHTMAP_SPEC_REL := "res://../protocol/terrain/zone_1_heightmap.json"
 const CLIENT_SPEC_PATH := "res://data/zone_1.json"
 const PROTOCOL_SPEC_REL := "res://../protocol/terrain/zone_1.json"
 
+var schema_version: int = 2
 var zone_id: int = 1
 var zone_name: String = "Aethervale Starter Valley"
 var min_x: float = -100.0
@@ -15,35 +21,52 @@ var min_z: float = -100.0
 var max_z: float = 100.0
 var water_level: float = -0.35
 
+# Heightmap parameters (schema_version == 2)
+var hm_width: int = 256
+var hm_height: int = 256
+var hm_vertex_spacing: float = 1.0
+var hm_origin_x: float = -128.0
+var hm_origin_z: float = -128.0
+var hm_min_height: float = -10.0
+var hm_height_scale: float = 0.001
+var _heights: PackedFloat32Array = PackedFloat32Array()
+
+# Analytical fallback parameters (schema_version == 1)
 var _camp_cx: float = 0.0
 var _camp_cz: float = 0.0
 var _camp_flat_r: float = 12.0
 var _camp_blend_r: float = 22.0
-
 var _rim_start_r: float = 68.0
 var _rim_end_r: float = 100.0
 var _rim_height: float = 8.5
-
 var _waves: Array[Dictionary] = []
 var _gaussians: Array[Dictionary] = []
+
 var _paths: Array[Dictionary] = []
 var _golden_samples: Array[Dictionary] = []
 
 
-static func load_zone_1(path: String = CLIENT_SPEC_PATH) -> TerrainSampler:
+static func load_zone_1(path: String = CLIENT_HEIGHTMAP_SPEC_PATH) -> TerrainSampler:
 	var sampler := TerrainSampler.new()
-	var text := _read_spec_text(path)
+	var resolved_path: String = path
+	var text := _read_spec_text(resolved_path)
 	if text.is_empty():
-		var fallback := ProjectSettings.globalize_path(PROTOCOL_SPEC_REL)
-		text = _read_spec_text(fallback)
+		resolved_path = ProjectSettings.globalize_path(PROTOCOL_HEIGHTMAP_SPEC_REL)
+		text = _read_spec_text(resolved_path)
+	if text.is_empty():
+		resolved_path = CLIENT_SPEC_PATH
+		text = _read_spec_text(resolved_path)
+	if text.is_empty():
+		resolved_path = ProjectSettings.globalize_path(PROTOCOL_SPEC_REL)
+		text = _read_spec_text(resolved_path)
 	if text.is_empty():
 		push_error("TerrainSampler: failed to load terrain spec from %s" % path)
 		return sampler
 	var parsed: Variant = JSON.parse_string(text)
 	if typeof(parsed) != TYPE_DICTIONARY:
-		push_error("TerrainSampler: invalid JSON in %s" % path)
+		push_error("TerrainSampler: invalid JSON in %s" % resolved_path)
 		return sampler
-	sampler.load_from_dict(parsed)
+	sampler.load_from_dict(parsed, resolved_path.get_base_dir())
 	return sampler
 
 
@@ -56,7 +79,8 @@ static func _read_spec_text(path: String) -> String:
 	return f.get_as_text()
 
 
-func load_from_dict(data: Dictionary) -> void:
+func load_from_dict(data: Dictionary, base_dir: String = "res://data") -> void:
+	schema_version = int(data.get("schema_version", 1))
 	zone_id = int(data.get("zone_id", 1))
 	zone_name = str(data.get("name", "Aethervale Starter Valley"))
 	water_level = float(data.get("water_level", -0.35))
@@ -67,6 +91,42 @@ func load_from_dict(data: Dictionary) -> void:
 	min_z = float(b.get("min_z", -100.0))
 	max_z = float(b.get("max_z", 100.0))
 
+	_paths.clear()
+	for p in data.get("paths", []):
+		if typeof(p) == TYPE_DICTIONARY:
+			var pts: Array[Vector2] = []
+			for pt in p.get("points", []):
+				if typeof(pt) == TYPE_ARRAY and pt.size() >= 2:
+					pts.append(Vector2(float(pt[0]), float(pt[1])))
+			_paths.append({
+				"name": str(p.get("name", "")),
+				"width": float(p.get("width", 2.8)),
+				"points": pts,
+			})
+
+	_golden_samples.clear()
+	for s in data.get("golden_samples", []):
+		if typeof(s) == TYPE_DICTIONARY:
+			_golden_samples.append({
+				"label": str(s.get("label", "")),
+				"x": float(s.get("x", 0.0)),
+				"z": float(s.get("z", 0.0)),
+				"y": float(s.get("y", 0.0)),
+			})
+
+	if data.has("heightmap_file"):
+		hm_width = int(data.get("width", 256))
+		hm_height = int(data.get("height", 256))
+		hm_vertex_spacing = float(data.get("vertex_spacing", 1.0))
+		hm_origin_x = float(data.get("origin_x", -128.0))
+		hm_origin_z = float(data.get("origin_z", -128.0))
+		hm_min_height = float(data.get("min_height", -10.0))
+		hm_height_scale = float(data.get("height_scale", 0.001))
+		var file_name: String = str(data.get("heightmap_file", "zone_1_heightmap.r16"))
+		_load_r16(base_dir.path_join(file_name), file_name)
+		return
+
+	# Analytical v1 fallback
 	var camp: Dictionary = data.get("camp_clearing", {})
 	_camp_cx = float(camp.get("center_x", 0.0))
 	_camp_cz = float(camp.get("center_z", 0.0))
@@ -101,28 +161,42 @@ func load_from_dict(data: Dictionary) -> void:
 				"height": float(g.get("height", 0.0)),
 			})
 
-	_paths.clear()
-	for p in data.get("paths", []):
-		if typeof(p) == TYPE_DICTIONARY:
-			var pts: Array[Vector2] = []
-			for pt in p.get("points", []):
-				if typeof(pt) == TYPE_ARRAY and pt.size() >= 2:
-					pts.append(Vector2(float(pt[0]), float(pt[1])))
-			_paths.append({
-				"name": str(p.get("name", "")),
-				"width": float(p.get("width", 2.8)),
-				"points": pts,
-			})
 
-	_golden_samples.clear()
-	for s in data.get("golden_samples", []):
-		if typeof(s) == TYPE_DICTIONARY:
-			_golden_samples.append({
-				"label": str(s.get("label", "")),
-				"x": float(s.get("x", 0.0)),
-				"z": float(s.get("z", 0.0)),
-				"y": float(s.get("y", 0.0)),
-			})
+func _load_r16(primary_path: String, file_name: String) -> void:
+	var raw: PackedByteArray = PackedByteArray()
+	if FileAccess.file_exists(primary_path):
+		raw = FileAccess.get_file_as_bytes(primary_path)
+	if raw.is_empty():
+		var fallback: String = ProjectSettings.globalize_path("res://../protocol/terrain/" + file_name)
+		if FileAccess.file_exists(fallback):
+			raw = FileAccess.get_file_as_bytes(fallback)
+	var expected_count: int = hm_width * hm_height
+	if raw.size() != expected_count * 2:
+		push_error("TerrainSampler: expected %d bytes in %s, got %d" % [expected_count * 2, primary_path, raw.size()])
+		_heights.clear()
+		return
+	_heights.resize(expected_count)
+	for i in range(expected_count):
+		var lo: int = raw[i * 2]
+		var hi: int = raw[i * 2 + 1]
+		var u16_val: int = lo | (hi << 8)
+		_heights[i] = hm_min_height + float(u16_val) * hm_height_scale
+
+
+func has_heightmap() -> bool:
+	return _heights.size() == hm_width * hm_height and hm_width > 1 and hm_height > 1
+
+
+func build_heightmap_image() -> Image:
+	if not has_heightmap():
+		return null
+	var img := Image.create(hm_width, hm_height, false, Image.FORMAT_RF)
+	for iz in range(hm_height):
+		var row_off: int = iz * hm_width
+		for ix in range(hm_width):
+			var h: float = _heights[row_off + ix]
+			img.set_pixel(ix, iz, Color(h, 0.0, 0.0, 1.0))
+	return img
 
 
 func get_golden_samples() -> Array[Dictionary]:
@@ -134,9 +208,29 @@ func get_paths() -> Array[Dictionary]:
 
 
 func height_at(raw_x: float, raw_z: float) -> float:
+	if is_nan(raw_x) or is_inf(raw_x) or is_nan(raw_z) or is_inf(raw_z):
+		return 0.0
 	var x: float = clampf(raw_x, min_x, max_x)
 	var z: float = clampf(raw_z, min_z, max_z)
 
+	if has_heightmap():
+		var u: float = clampf((x - hm_origin_x) / hm_vertex_spacing, 0.0, float(hm_width - 1))
+		var v: float = clampf((z - hm_origin_z) / hm_vertex_spacing, 0.0, float(hm_height - 1))
+		var ix: int = mini(int(floor(u)), hm_width - 2)
+		var iz: int = mini(int(floor(v)), hm_height - 2)
+		var fx: float = u - float(ix)
+		var fz: float = v - float(iz)
+
+		var h00: float = _heights[iz * hm_width + ix]
+		var h10: float = _heights[iz * hm_width + (ix + 1)]
+		var h01: float = _heights[(iz + 1) * hm_width + ix]
+		var h11: float = _heights[(iz + 1) * hm_width + (ix + 1)]
+
+		var hx0: float = h00 + (h10 - h00) * fx
+		var hx1: float = h01 + (h11 - h01) * fx
+		return hx0 + (hx1 - hx0) * fz
+
+	# Analytical fallback (schema_version == 1)
 	var h_waves: float = 0.0
 	for w in _waves:
 		h_waves += float(w["amp"]) * sin(float(w["freq_x"]) * x + float(w["phase_x"])) * cos(float(w["freq_z"]) * z + float(w["phase_z"]))
