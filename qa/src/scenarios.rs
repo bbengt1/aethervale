@@ -12,7 +12,7 @@ use crate::protocol::{
     STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP, WHIRLWIND_COOLDOWN_MS, ZONE_MAX_X, ZONE_MAX_Z,
     ZONE_MIN_X, ZONE_MIN_Z,
 };
-use crate::terrain::AnalyticalTerrain;
+use crate::terrain::{HeightmapTerrain, TerrainSampler};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
@@ -1168,11 +1168,11 @@ pub async fn persistence_across_reconnect(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Tolerance (meters) for live authoritative `Position.y` vs `protocol/terrain/zone_1.json`.
+/// Tolerance (meters) for live authoritative `Position.y` vs `protocol/terrain/zone_1_heightmap.{r16,json}`.
 const TERRAIN_LIVE_TOLERANCE_M: f32 = 0.01;
 
 fn assert_y_matches_terrain(
-    terrain: &AnalyticalTerrain,
+    terrain: &dyn TerrainSampler,
     label: &str,
     pos: Vec3,
 ) -> Result<(), String> {
@@ -1189,7 +1189,7 @@ fn assert_y_matches_terrain(
 
 /// Scenario 11 (M3): Authoritative terrain elevation sync for NPC spawns, player hill/pond movement, and persisted reconnect.
 pub async fn terrain_elevation_sync(addr: &str) -> Result<(), String> {
-    let terrain = AnalyticalTerrain::zone_1();
+    let terrain = HeightmapTerrain::zone_1();
     let tag = unique_suffix();
     let name = format!("QaTerr_{tag}");
 

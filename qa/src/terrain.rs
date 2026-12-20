@@ -1,15 +1,24 @@
-//! Deterministic Zone 1 terrain height sampler loaded from `protocol/terrain/zone_1.json`.
+//! Deterministic Zone 1 terrain height samplers loaded from `protocol/terrain/`.
 //!
-//! Mirrors `docs/ADR-0004-shared-terrain-height.md` so the black-box QA harness can verify
-//! authoritative `Position.y` values reported by `aethervale-server` against the shared spec.
+//! - [`HeightmapTerrain`] mirrors `docs/ADR-0007-terrain3d-and-realistic-world-pipeline.md`
+//!   (`protocol/terrain/zone_1_heightmap.{r16,json}`) — active Zone 1 sampler since Milestone 6.
+//! - [`AnalyticalTerrain`] mirrors `docs/ADR-0004-shared-terrain-height.md`
+//!   (`protocol/terrain/zone_1.json`) — kept for legacy unit tests and fallback.
 
 use serde::Deserialize;
 
 const ZONE_1_SPEC_JSON: &str = include_str!("../../protocol/terrain/zone_1.json");
+const ZONE_1_HEIGHTMAP_JSON: &str = include_str!("../../protocol/terrain/zone_1_heightmap.json");
+const ZONE_1_HEIGHTMAP_R16: &[u8] = include_bytes!("../../protocol/terrain/zone_1_heightmap.r16");
 
 /// Maximum allowed discrepancy (meters) between evaluated heights and `golden_samples`.
 #[cfg(test)]
 pub const GOLDEN_TOLERANCE_M: f32 = 0.002;
+
+/// Common ground-elevation lookup interface shared by analytical and heightmap terrains.
+pub trait TerrainSampler: Send + Sync {
+    fn height_at(&self, x: f32, z: f32) -> f32;
+}
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
@@ -23,6 +32,28 @@ pub struct TerrainSpec {
     pub valley_rim: ValleyRim,
     pub waves: Vec<Wave>,
     pub gaussians: Vec<Gaussian>,
+    #[serde(default)]
+    pub golden_samples: Vec<GoldenSample>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct HeightmapSpec {
+    pub schema_version: u32,
+    pub zone_id: u32,
+    pub name: String,
+    pub heightmap_file: String,
+    pub heightmap_sha256: String,
+    pub format: String,
+    pub width: usize,
+    pub height: usize,
+    pub origin_x: f64,
+    pub origin_z: f64,
+    pub vertex_spacing: f64,
+    pub min_height: f64,
+    pub height_scale: f64,
+    pub bounds: Bounds,
+    pub water_level: f64,
     #[serde(default)]
     pub golden_samples: Vec<GoldenSample>,
 }
@@ -79,20 +110,108 @@ pub struct GoldenSample {
     pub y: f32,
 }
 
+/// Deterministic 16-bit little-endian heightmap terrain sampler (ADR-0007).
+#[derive(Debug, Clone)]
+pub struct HeightmapTerrain {
+    spec: HeightmapSpec,
+    samples: Vec<u16>,
+}
+
+impl HeightmapTerrain {
+    /// Load Zone 1's canonical heightmap embedded from `protocol/terrain/zone_1_heightmap.{r16,json}`.
+    pub fn zone_1() -> Self {
+        let spec: HeightmapSpec = serde_json::from_str(ZONE_1_HEIGHTMAP_JSON)
+            .expect("embedded protocol/terrain/zone_1_heightmap.json must be valid JSON");
+        assert_eq!(
+            spec.format, "u16_le",
+            "unsupported heightmap format '{}'",
+            spec.format
+        );
+        let expected_bytes = spec
+            .width
+            .checked_mul(spec.height)
+            .and_then(|n| n.checked_mul(2))
+            .expect("heightmap dimensions overflow");
+        assert_eq!(
+            ZONE_1_HEIGHTMAP_R16.len(),
+            expected_bytes,
+            "zone_1_heightmap.r16 byte length mismatch: expected {expected_bytes}, got {}",
+            ZONE_1_HEIGHTMAP_R16.len()
+        );
+        let mut samples = Vec::with_capacity(spec.width * spec.height);
+        for i in (0..ZONE_1_HEIGHTMAP_R16.len()).step_by(2) {
+            samples.push(u16::from_le_bytes([
+                ZONE_1_HEIGHTMAP_R16[i],
+                ZONE_1_HEIGHTMAP_R16[i + 1],
+            ]));
+        }
+        Self { spec, samples }
+    }
+
+    #[allow(dead_code)]
+    pub fn spec(&self) -> &HeightmapSpec {
+        &self.spec
+    }
+
+    #[inline]
+    fn decode_texel(&self, ix: usize, iz: usize) -> f64 {
+        let raw = self.samples[iz * self.spec.width + ix];
+        self.spec.min_height + (f64::from(raw) * self.spec.height_scale)
+    }
+
+    /// Evaluate ground elevation `y` (meters) at `(x, z)` using the exact ADR-0007 bilinear formula.
+    pub fn height_at(&self, x: f32, z: f32) -> f32 {
+        let x = if x.is_finite() { f64::from(x) } else { 0.0 };
+        let z = if z.is_finite() { f64::from(z) } else { 0.0 };
+
+        let b = &self.spec.bounds;
+        let x = x.clamp(b.min_x, b.max_x);
+        let z = z.clamp(b.min_z, b.max_z);
+
+        let max_gx = (self.spec.width - 1) as f64;
+        let max_gz = (self.spec.height - 1) as f64;
+        let gx = ((x - self.spec.origin_x) / self.spec.vertex_spacing).clamp(0.0, max_gx);
+        let gz = ((z - self.spec.origin_z) / self.spec.vertex_spacing).clamp(0.0, max_gz);
+
+        let x0 = gx.floor() as usize;
+        let z0 = gz.floor() as usize;
+        let x1 = (x0 + 1).min(self.spec.width - 1);
+        let z1 = (z0 + 1).min(self.spec.height - 1);
+        let tx = gx - (x0 as f64);
+        let tz = gz - (z0 as f64);
+
+        let h00 = self.decode_texel(x0, z0);
+        let h10 = self.decode_texel(x1, z0);
+        let h01 = self.decode_texel(x0, z1);
+        let h11 = self.decode_texel(x1, z1);
+
+        let hx0 = h00 + (h10 - h00) * tx;
+        let hx1 = h01 + (h11 - h01) * tx;
+        (hx0 + (hx1 - hx0) * tz) as f32
+    }
+}
+
+impl TerrainSampler for HeightmapTerrain {
+    fn height_at(&self, x: f32, z: f32) -> f32 {
+        HeightmapTerrain::height_at(self, x, z)
+    }
+}
+
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct AnalyticalTerrain {
     spec: TerrainSpec,
 }
 
+#[allow(dead_code)]
 impl AnalyticalTerrain {
-    /// Load Zone 1's canonical descriptor embedded from `protocol/terrain/zone_1.json`.
+    /// Load Zone 1's legacy analytical descriptor embedded from `protocol/terrain/zone_1.json`.
     pub fn zone_1() -> Self {
         let spec: TerrainSpec = serde_json::from_str(ZONE_1_SPEC_JSON)
             .expect("embedded protocol/terrain/zone_1.json must be valid JSON");
         Self { spec }
     }
 
-    #[allow(dead_code)]
     pub fn spec(&self) -> &TerrainSpec {
         &self.spec
     }
@@ -128,6 +247,13 @@ impl AnalyticalTerrain {
     }
 }
 
+impl TerrainSampler for AnalyticalTerrain {
+    fn height_at(&self, x: f32, z: f32) -> f32 {
+        AnalyticalTerrain::height_at(self, x, z)
+    }
+}
+
+#[allow(dead_code)]
 fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     if edge1 <= edge0 {
         return if x < edge0 { 0.0 } else { 1.0 };
@@ -139,6 +265,67 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heightmap_zone_1_golden_samples_match_within_2mm() {
+        let terrain = HeightmapTerrain::zone_1();
+        assert_eq!(terrain.spec().schema_version, 2);
+        assert_eq!(terrain.spec().zone_id, 1);
+        assert_eq!(terrain.spec().width, 256);
+        assert_eq!(terrain.spec().height, 256);
+        assert_eq!(
+            terrain.spec().golden_samples.len(),
+            14,
+            "expected 14 golden samples in zone_1_heightmap.json"
+        );
+
+        for sample in &terrain.spec().golden_samples {
+            let actual = terrain.height_at(sample.x, sample.z);
+            let diff = (actual - sample.y).abs();
+            assert!(
+                diff <= GOLDEN_TOLERANCE_M,
+                "heightmap golden sample '{}' at ({}, {}) mismatch: expected {}, got {} (diff={})",
+                sample.label,
+                sample.x,
+                sample.z,
+                sample.y,
+                actual,
+                diff
+            );
+        }
+    }
+
+    #[test]
+    fn heightmap_camp_clearing_is_flat_zero() {
+        let terrain = HeightmapTerrain::zone_1();
+        for (x, z) in [(0.0, 0.0), (8.0, -8.0), (-6.0, 6.0)] {
+            let y = terrain.height_at(x, z);
+            assert!(
+                y.abs() <= 1e-6,
+                "expected flat y=0.0 in camp clearing at ({x}, {z}), got {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn heightmap_pond_bounds_and_non_finite_safety() {
+        let terrain = HeightmapTerrain::zone_1();
+        let pond_y = terrain.height_at(-22.0, 8.0);
+        assert!(
+            f64::from(pond_y) < terrain.spec().water_level,
+            "pond center y={pond_y} should be below water_level={}",
+            terrain.spec().water_level
+        );
+
+        let clamped = terrain.height_at(500.0, -500.0);
+        let corner = terrain.height_at(100.0, -100.0);
+        assert!(clamped.is_finite());
+        assert!((clamped - corner).abs() <= 1e-6);
+
+        let nan_y = terrain.height_at(f32::NAN, f32::INFINITY);
+        assert!(nan_y.is_finite());
+        assert!((nan_y - terrain.height_at(0.0, 0.0)).abs() <= 1e-6);
+    }
 
     #[test]
     fn zone_1_golden_samples_match_within_2mm() {
