@@ -2,7 +2,7 @@ class_name Main
 extends Node
 
 ## Top-level orchestrator wiring NetworkClient, StarterZone, LoginScreen,
-## CharacterSelectScreen, and GameHUD across the v0.3 4-state session flow.
+## CharacterSelectScreen, and GameHUD across the v0.4 4-state session flow.
 
 var _net: NetworkClient
 var _zone: StarterZone
@@ -157,9 +157,9 @@ func _on_auth_logged_out() -> void:
 	_login_screen.focus_email_or_password()
 
 
-func _on_preview_character_changed(char_name: String, level: int, appearance: Dictionary) -> void:
+func _on_preview_character_changed(char_name: String, level: int, appearance: Dictionary, class_id: String) -> void:
 	if _char_select_screen.visible:
-		_zone.show_lobby_preview(char_name, level, appearance)
+		_zone.show_lobby_preview(char_name, level, appearance, class_id)
 
 
 func _on_enter_world_requested(character_id: int) -> void:
@@ -169,8 +169,8 @@ func _on_enter_world_requested(character_id: int) -> void:
 	_net.send_character_enter_world(character_id)
 
 
-func _on_create_character_requested(char_name: String, primary_color: int, accent_color: int) -> void:
-	_net.send_character_create(char_name, primary_color, accent_color)
+func _on_create_character_requested(char_name: String, class_id: String, primary_color: int, accent_color: int) -> void:
+	_net.send_character_create(char_name, class_id, primary_color, accent_color)
 
 
 func _on_delete_character_requested(character_id: int) -> void:
@@ -201,6 +201,8 @@ func _on_character_action_rejected(action: String, reason: String) -> void:
 			friendly = "Invalid name. Use 3–20 characters (A-Z, 0-9, _, -)."
 		"name_taken":
 			friendly = "That character name is already taken. Choose another."
+		"invalid_class":
+			friendly = "Please choose a valid class (Warrior, Mage, or Cleric)."
 		"max_characters_reached":
 			friendly = "Character limit reached (max %d per account)." % Protocol.MAX_CHARACTERS_PER_ACCOUNT
 		"character_not_found":
@@ -253,7 +255,7 @@ func _on_login_succeeded(
 	_zone.spawn_local_player(entity_id, char_name, pos, yaw, stats)
 	var lvl: int = int(stats.get("level", 1))
 	_hud.append_system_message(
-		"Welcome to Aethervale (Zone %d), %s (Lv. %d)! Press Tab or click an NPC to target, 1/2/3 to cast." % [zone_id, char_name, lvl]
+		"Welcome to Aethervale (Zone %d), %s (Lv. %d %s)! Press Tab or click to target, 1–4 to cast." % [zone_id, char_name, lvl, Protocol.get_class_display_name(str(stats.get("class_id", Protocol.DEFAULT_CLASS_ID)))]
 	)
 
 
@@ -289,12 +291,20 @@ func _on_world_snapshot_received(_server_tick: int, last_seq: int, entities: Arr
 func _on_ability_requested(ability_id: String) -> void:
 	if _net.state != NetworkClient.State.IN_WORLD:
 		return
-	var target_id: int = 0 if ability_id == Protocol.ABILITY_MEND else _zone.get_selected_target_id()
+	var meta: Dictionary = Protocol.get_ability_info(ability_id)
+	var mode: String = str(meta.get("target_mode", "enemy"))
+	var target_id: int = 0 if (mode == "self" or mode == "aoe") else _zone.get_selected_target_id()
 	_net.send_ability_use(ability_id, target_id)
 
 
-func _on_ability_cooldown_received(ability_id: String, cooldown_ms: int, _ready_at_tick: int) -> void:
-	_hud.start_ability_cooldown(ability_id, cooldown_ms)
+func _on_ability_cooldown_received(
+	ability_id: String,
+	cooldown_ms: int,
+	_ready_at_tick: int,
+	gcd_ms: int,
+	_gcd_ready_at_tick: int
+) -> void:
+	_hud.start_ability_cooldown(ability_id, cooldown_ms, gcd_ms)
 
 
 func _on_combat_event_received(ev: Dictionary) -> void:
@@ -345,8 +355,10 @@ func _on_server_error_received(code: String, message: String) -> void:
 				friendly = "Target is out of range."
 			"on_cooldown":
 				friendly = "That ability is still on cooldown."
+			"insufficient_resource":
+				friendly = "Not enough Rage/Mana to cast that ability."
 			"invalid_target":
-				friendly = "Invalid target (select a living NPC)."
+				friendly = "Invalid target for that ability."
 			"caster_dead":
 				friendly = "You cannot cast abilities while dead."
 			"unknown_ability":

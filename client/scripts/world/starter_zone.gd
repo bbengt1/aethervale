@@ -41,6 +41,7 @@ var _lobby_preview_yaw: float = 0.0
 var _campfire_light: OmniLight3D
 var _campfire_time: float = 0.0
 var _active_bolts: Array[Dictionary] = []
+var _active_rings: Array[Dictionary] = []
 var _model_cache: Dictionary = {}
 
 
@@ -83,6 +84,25 @@ func _process(delta: float) -> void:
 				else:
 					remaining.append(b)
 		_active_bolts = remaining
+
+	if not _active_rings.is_empty():
+		var kept_rings: Array[Dictionary] = []
+		for r in _active_rings:
+			r["elapsed"] = float(r["elapsed"]) + delta
+			var t: float = clampf(float(r["elapsed"]) / float(r["duration"]), 0.0, 1.0)
+			var node: MeshInstance3D = r["node"]
+			if is_instance_valid(node):
+				var max_r: float = float(r["radius"])
+				var cur_s: float = lerpf(0.25, max_r, t)
+				node.scale = Vector3(cur_s, 1.0, cur_s)
+				var mat: StandardMaterial3D = node.material_override as StandardMaterial3D
+				if mat != null:
+					mat.albedo_color.a = (1.0 - t) * 0.85
+				if t >= 1.0:
+					node.queue_free()
+				else:
+					kept_rings.append(r)
+		_active_rings = kept_rings
 
 	if _lobby_preview_avatar != null and is_instance_valid(_lobby_preview_avatar):
 		_lobby_preview_yaw = Protocol.normalize_yaw(_lobby_preview_yaw + delta * 0.55)
@@ -197,15 +217,20 @@ func apply_world_snapshot(last_processed_seq: int, entities: Array) -> void:
 		var st: String = str(ed.get("state", "alive"))
 		var tid_var: Variant = ed.get("target_id", null)
 		var tid: int = 0 if tid_var == null else int(tid_var)
+		var res_var: Variant = ed.get("resource", null)
+		var max_res_var: Variant = ed.get("max_resource", null)
+		var res_val: int = -1 if res_var == null else int(res_var)
+		var max_res_val: int = -1 if max_res_var == null else int(max_res_var)
+		var fx_var: Variant = ed.get("effects", [])
 
 		if local_player != null and eid == local_player.entity_id:
-			local_player.update_combat_state(hp, max_hp, st)
+			local_player.update_combat_state(hp, max_hp, st, res_val, max_res_val, fx_var)
 			local_player.reconcile_from_snapshot(pos, yaw, last_processed_seq)
 			_emit_local_stats()
 		elif _entities.has(eid):
 			var rp: RemotePlayer = _entities[eid]
 			rp.push_snapshot(pos, yaw, spd, now_ms)
-			rp.update_combat_state(hp, max_hp, st, tid)
+			rp.update_combat_state(hp, max_hp, st, tid, res_val, max_res_val, fx_var)
 
 	if selected_target_id > 0:
 		_emit_target_info()
@@ -238,12 +263,16 @@ func handle_combat_event(ev: Dictionary) -> void:
 
 	if kind == "damage":
 		_play_attack_lunge(source_id, ability_id)
-		if ability_id == Protocol.ABILITY_ARCANE_BOLT:
+		if ability_id in [Protocol.ABILITY_FIREBALL, Protocol.ABILITY_ARCANE_BARRAGE, Protocol.ABILITY_SMITE, Protocol.ABILITY_HOLY_BURN]:
 			var from_pos: Vector3 = _get_entity_center(source_id)
 			var to_pos: Vector3 = _get_entity_center(target_id)
 			if from_pos != Vector3.ZERO or to_pos != Vector3.ZERO:
-				_spawn_arcane_bolt(from_pos, to_pos)
-	elif kind == "heal":
+				_spawn_spell_bolt(from_pos, to_pos, ability_id)
+		elif ability_id == Protocol.ABILITY_WHIRLWIND:
+			_spawn_aoe_ring(_get_entity_ground(source_id), 5.0, Color(0.95, 0.48, 0.26))
+		elif ability_id == Protocol.ABILITY_FROST_NOVA:
+			_spawn_aoe_ring(_get_entity_ground(source_id), 6.0, Color(0.45, 0.88, 1.0))
+	elif kind == "heal" or kind == "effect_applied":
 		_play_attack_lunge(source_id, ability_id)
 
 	var overhead: Vector3 = _get_entity_overhead(target_id)
@@ -255,9 +284,22 @@ func handle_combat_event(ev: Dictionary) -> void:
 			_play_hit_flash(target_id, false)
 			var col: Color = Color(1.0, 0.30, 0.28) if is_local_target else (Color(1.0, 0.92, 0.36) if is_local_source else Color(1.0, 0.65, 0.35))
 			_spawn_floating_text("-%d" % amount, col, overhead, 42 if (is_local_source or is_local_target) else 34)
+		"dot_tick":
+			_play_hit_flash(target_id, false)
+			_spawn_floating_text("-%d" % amount, Color(1.0, 0.56, 0.20), overhead, 34)
 		"heal":
 			_play_hit_flash(target_id, true)
 			_spawn_floating_text("+%d" % amount, Color(0.32, 0.98, 0.45), overhead, 40)
+		"hot_tick":
+			_play_hit_flash(target_id, true)
+			_spawn_floating_text("+%d" % amount, Color(0.48, 0.98, 0.64), overhead, 34)
+		"effect_applied":
+			var einfo: Dictionary = Protocol.get_effect_info(ability_id)
+			var ecol: Color = einfo.get("color", Color(0.80, 0.90, 1.0)) as Color
+			_spawn_floating_text("+%s" % str(einfo.get("label", ability_id)), ecol, overhead + Vector3(0.0, 0.22, 0.0), 32, 1.2)
+		"effect_expired":
+			var einfo_exp: Dictionary = Protocol.get_effect_info(ability_id)
+			_spawn_floating_text("-%s" % str(einfo_exp.get("label", ability_id)), Color(0.76, 0.80, 0.88), overhead + Vector3(0.0, 0.18, 0.0), 26, 0.95)
 		"death":
 			if is_local_target:
 				local_player.update_combat_state(0, target_max_hp, "dead")
@@ -350,6 +392,11 @@ func clear_entities() -> void:
 		if is_instance_valid(node):
 			node.queue_free()
 	_active_bolts.clear()
+	for r in _active_rings:
+		var rnode: Node3D = r["node"]
+		if is_instance_valid(rnode):
+			rnode.queue_free()
+	_active_rings.clear()
 	if _preview_camera != null:
 		_preview_camera.current = true
 	_emit_player_count()
@@ -390,9 +437,14 @@ func _emit_local_stats() -> void:
 		return
 	local_stats_updated.emit({
 		"name": local_player.display_name,
+		"class_id": local_player.class_id,
 		"level": local_player.level,
 		"hp": local_player.hp,
 		"max_hp": local_player.max_hp,
+		"resource_type": local_player.resource_type,
+		"resource": local_player.resource,
+		"max_resource": local_player.max_resource,
+		"effects": local_player.effects,
 		"xp": local_player.xp,
 		"xp_to_next": local_player.xp_to_next,
 		"state": local_player.state,
@@ -445,19 +497,37 @@ func _spawn_floating_text(text: String, color: Color, world_pos: Vector3, font_s
 	_fx_root.add_child(ft)
 
 
-func _spawn_arcane_bolt(from_pos: Vector3, to_pos: Vector3) -> void:
+func _get_entity_ground(entity_id: int) -> Vector3:
+	if local_player != null and local_player.entity_id == entity_id:
+		return local_player.position + Vector3(0.0, 0.12, 0.0)
+	if _entities.has(entity_id):
+		return (_entities[entity_id] as RemotePlayer).position + Vector3(0.0, 0.12, 0.0)
+	return Vector3(0.0, 0.12, 0.0)
+
+
+func _spawn_spell_bolt(from_pos: Vector3, to_pos: Vector3, ability_id: String) -> void:
 	if _fx_root == null:
 		return
+	var bolt_col: Color = Color(0.55, 0.82, 1.0)
+	match ability_id:
+		Protocol.ABILITY_FIREBALL:
+			bolt_col = Color(1.0, 0.46, 0.18)
+		Protocol.ABILITY_ARCANE_BARRAGE:
+			bolt_col = Color(0.68, 0.46, 1.0)
+		Protocol.ABILITY_SMITE:
+			bolt_col = Color(1.0, 0.90, 0.48)
+		Protocol.ABILITY_HOLY_BURN:
+			bolt_col = Color(1.0, 0.68, 0.24)
 	var orb := MeshInstance3D.new()
 	var sphere := SphereMesh.new()
-	sphere.radius = 0.22
-	sphere.height = 0.44
+	sphere.radius = 0.24
+	sphere.height = 0.48
 	orb.mesh = sphere
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.55, 0.82, 1.0)
+	mat.albedo_color = bolt_col
 	mat.emission_enabled = true
-	mat.emission = Color(0.35, 0.68, 1.0)
-	mat.emission_energy_multiplier = 2.4
+	mat.emission = bolt_col
+	mat.emission_energy_multiplier = 2.6
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	orb.material_override = mat
 	orb.position = from_pos
@@ -468,6 +538,33 @@ func _spawn_arcane_bolt(from_pos: Vector3, to_pos: Vector3) -> void:
 		"to": to_pos,
 		"elapsed": 0.0,
 		"duration": 0.24,
+	})
+
+
+func _spawn_aoe_ring(center: Vector3, radius: float, ring_col: Color) -> void:
+	if _fx_root == null:
+		return
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.86
+	torus.outer_radius = 1.0
+	ring.mesh = torus
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(ring_col.r, ring_col.g, ring_col.b, 0.85)
+	mat.emission_enabled = true
+	mat.emission = ring_col
+	mat.emission_energy_multiplier = 2.2
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring.material_override = mat
+	ring.position = center
+	ring.scale = Vector3(0.25, 1.0, 0.25)
+	_fx_root.add_child(ring)
+	_active_rings.append({
+		"node": ring,
+		"radius": radius,
+		"elapsed": 0.0,
+		"duration": 0.36,
 	})
 
 
@@ -949,16 +1046,22 @@ func _build_preview_camera() -> void:
 	_preview_camera.look_at(Vector3(0.0, 1.5, -5.0), Vector3.UP)
 
 
-func show_lobby_preview(char_name: String, level: int, appearance: Variant) -> void:
+func show_lobby_preview(
+	char_name: String,
+	level: int,
+	appearance: Variant,
+	class_id: String = Protocol.DEFAULT_CLASS_ID
+) -> void:
 	if _preview_camera == null:
 		return
+	var clean_class: String = Protocol.normalize_class_id(class_id)
 	var stand_x: float = 0.0
 	var stand_z: float = 2.5
 	var ground_y: float = terrain.height_at(stand_x, stand_z) if terrain != null else 0.0
 	if _lobby_preview_avatar == null or not is_instance_valid(_lobby_preview_avatar):
 		_lobby_preview_avatar = PlayerAvatar.new()
 		_lobby_preview_avatar.name = "LobbyPreviewAvatar"
-		_lobby_preview_avatar.setup(0, char_name, true, "player", "player", maxi(1, level), 100, 100, "alive", appearance)
+		_lobby_preview_avatar.setup(0, char_name, true, "player", "player", maxi(1, level), 100, 100, "alive", appearance, clean_class)
 		_lobby_preview_avatar.set_nameplate_visible(false)
 		_lobby_preview_avatar.position = Vector3(stand_x, ground_y, stand_z)
 		_lobby_preview_yaw = PI * 0.85
@@ -967,6 +1070,7 @@ func show_lobby_preview(char_name: String, level: int, appearance: Variant) -> v
 	else:
 		_lobby_preview_avatar.display_name = char_name
 		_lobby_preview_avatar.level = maxi(1, level)
+		_lobby_preview_avatar.set_class_id(clean_class)
 		_lobby_preview_avatar.set_appearance(appearance)
 		_lobby_preview_avatar.visible = true
 

@@ -1,7 +1,7 @@
 class_name NetworkClient
 extends Node
 
-## Authoritative v0.3 TCP network client with length-prefixed JSON framing,
+## Authoritative v0.4 TCP network client with length-prefixed JSON framing,
 ## 4-state session flow (Hello -> AuthRegister/AuthLogin -> Character Select -> InWorld),
 ## combat/targeting messages, and 1.5s Ping/Pong keep-alive.
 
@@ -43,7 +43,7 @@ signal entity_spawned(
 )
 signal entity_despawned(entity_id: int, reason: String)
 signal world_snapshot_received(server_tick: int, last_processed_seq: int, entities: Array)
-signal ability_cooldown_received(ability_id: String, cooldown_ms: int, ready_at_tick: int)
+signal ability_cooldown_received(ability_id: String, cooldown_ms: int, ready_at_tick: int, gcd_ms: int, gcd_ready_at_tick: int)
 signal combat_event_received(event: Dictionary)
 signal progression_updated(
 	entity_id: int,
@@ -169,10 +169,10 @@ func send_character_list() -> void:
 	send_message(Protocol.make_character_list())
 
 
-func send_character_create(char_name: String, primary_color: int, accent_color: int) -> void:
+func send_character_create(char_name: String, class_id: String, primary_color: int, accent_color: int) -> void:
 	if state != State.AUTHENTICATED:
 		return
-	send_message(Protocol.make_character_create(char_name, primary_color, accent_color))
+	send_message(Protocol.make_character_create(char_name, class_id, primary_color, accent_color))
 
 
 func send_character_delete(character_id: int) -> void:
@@ -371,20 +371,30 @@ func _handle_message(msg: Dictionary) -> void:
 			var pos: Vector3 = Protocol.vec3_from_dict(msg.get("position", {}))
 			var yaw: float = float(msg.get("yaw", 0.0))
 			var level: int = int(msg.get("level", 1))
-			var max_hp: int = int(msg.get("max_hp", Protocol.max_hp_for_level(level)))
+			var class_id: String = Protocol.normalize_class_id(msg.get("class_id", Protocol.DEFAULT_CLASS_ID))
+			var cinfo: Dictionary = Protocol.get_class_info(class_id)
+			var max_hp: int = int(msg.get("max_hp", Protocol.max_hp_for_level(level, class_id)))
+			var res_type: String = str(msg.get("resource_type", cinfo["resource_type"]))
+			var max_res: int = int(msg.get("max_resource", cinfo["max_resource"]))
+			var res_val: int = int(msg.get("resource", cinfo["start_resource"]))
 			var char_name: String = str(msg.get("name", local_name))
 			if not char_name.is_empty():
 				local_name = char_name
 			var stats: Dictionary = {
 				"character_id": local_character_id,
 				"name": local_name,
+				"class_id": class_id,
 				"hp": int(msg.get("hp", max_hp)),
 				"max_hp": max_hp,
+				"resource_type": res_type,
+				"resource": res_val,
+				"max_resource": max_res,
 				"level": level,
 				"xp": int(msg.get("xp", 0)),
 				"xp_to_next": int(msg.get("xp_to_next", Protocol.xp_to_next(level))),
 				"appearance": Protocol.normalize_appearance(msg.get("appearance", null)),
 				"state": "alive",
+				"effects": [],
 			}
 			_set_state(State.IN_WORLD, "In world (zone %d)" % zone_id)
 			login_succeeded.emit(local_entity_id, zone_id, server_tick, pos, yaw, stats)
@@ -403,8 +413,15 @@ func _handle_message(msg: Dictionary) -> void:
 				"level": level,
 				"state": str(msg.get("state", "alive")),
 			}
+			stats["effects"] = []
 			if kind == "player":
+				var p_class: String = Protocol.normalize_class_id(msg.get("class_id", Protocol.DEFAULT_CLASS_ID))
+				var p_cinfo: Dictionary = Protocol.get_class_info(p_class)
+				stats["class_id"] = p_class
 				stats["appearance"] = Protocol.normalize_appearance(msg.get("appearance", null))
+				stats["resource_type"] = str(msg.get("resource_type", p_cinfo["resource_type"]))
+				stats["max_resource"] = int(msg.get("max_resource", p_cinfo["max_resource"]))
+				stats["resource"] = int(msg.get("resource", p_cinfo["start_resource"]))
 			entity_spawned.emit(eid, kind, archetype, dname, pos, yaw, stats)
 		"Despawn":
 			var eid: int = int(msg.get("entity_id", 0))
@@ -419,7 +436,9 @@ func _handle_message(msg: Dictionary) -> void:
 			var ability_id: String = str(msg.get("ability_id", ""))
 			var cooldown_ms: int = int(msg.get("cooldown_ms", 0))
 			var ready_at_tick: int = int(msg.get("ready_at_tick", 0))
-			ability_cooldown_received.emit(ability_id, cooldown_ms, ready_at_tick)
+			var gcd_ms: int = int(msg.get("gcd_ms", Protocol.GCD_MS))
+			var gcd_ready_at_tick: int = int(msg.get("gcd_ready_at_tick", 0))
+			ability_cooldown_received.emit(ability_id, cooldown_ms, ready_at_tick, gcd_ms, gcd_ready_at_tick)
 		"CombatEvent":
 			var ev: Dictionary = {
 				"server_tick": int(msg.get("server_tick", 0)),
