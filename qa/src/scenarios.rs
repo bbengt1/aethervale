@@ -2072,7 +2072,20 @@ pub async fn combat_effects_aoe_root_dot_and_coop_heal(addr: &str) -> Result<(),
         .await
         .map_err(|e| format!("expected burning dot_tick CombatEvent on dummy: {e}"))?;
 
-    // Move ally > 20 m away -> Cleric flash_heal targeting ally must return Error("out_of_range")
+    // Move ally > 20 m away in two hops, keeping Cleric alive with pings so it never hits the 5 s idle timeout.
+    cleric.ping(501, 1000).await?;
+    ally.walk_within_range(
+        ally_info.entity_id,
+        Vec3 {
+            x: 13.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        2.0,
+        80,
+    )
+    .await?;
+    cleric.ping(502, 2000).await?;
     ally.walk_within_range(
         ally_info.entity_id,
         Vec3 {
@@ -2081,7 +2094,7 @@ pub async fn combat_effects_aoe_root_dot_and_coop_heal(addr: &str) -> Result<(),
             z: 0.0,
         },
         2.0,
-        120,
+        80,
     )
     .await?;
     cleric
@@ -2096,6 +2109,19 @@ pub async fn combat_effects_aoe_root_dot_and_coop_heal(addr: &str) -> Result<(),
         .map_err(|e| format!("expected out_of_range for distant ally flash_heal: {e}"))?;
 
     // Move ally back within 10 m -> Cleric flash_heal + blessing_of_light heal & buff ally
+    cleric.ping(503, 3000).await?;
+    ally.walk_within_range(
+        ally_info.entity_id,
+        Vec3 {
+            x: 13.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        2.0,
+        80,
+    )
+    .await?;
+    cleric.ping(504, 4000).await?;
     ally.walk_within_range(
         ally_info.entity_id,
         Vec3 {
@@ -2104,7 +2130,7 @@ pub async fn combat_effects_aoe_root_dot_and_coop_heal(addr: &str) -> Result<(),
             z: 0.0,
         },
         2.0,
-        120,
+        80,
     )
     .await?;
     cleric
