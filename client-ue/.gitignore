@@ -13,3 +13,7 @@ Build/
 *.VC.db
 *.xcodeproj/
 *.xcworkspace/
+
+# Python bytecode
+__pycache__/
+*.pyc
