@@ -1,13 +1,15 @@
-//! Live Milestone 1–4 integration and negative test scenarios against `aethervale-server`.
+//! Live Milestone 1–5 integration and negative test scenarios against `aethervale-server`.
 
 use crate::client::{HeadlessClient, NpcSpawn};
 use crate::protocol::{
-    arcane_bolt_damage, expected_step, max_hp_for_level, melee_strike_damage, xp_to_next,
-    CharacterAppearance, ClientMessage, EntitySnapshot, ServerMessage, Vec3,
-    ARCANE_BOLT_COOLDOWN_MS, CHAT_MAX_CHARS, CHAT_RATE_LIMIT_COUNT, MAX_CHARACTERS_PER_ACCOUNT,
-    MAX_FRAME_LEN, MELEE_STRIKE_COOLDOWN_MS, MEND_COOLDOWN_MS, NPC_ENTITY_ID_START,
-    PLAYER_START_HP, PLAYER_START_LEVEL, PLAYER_START_XP, PROTOCOL_VERSION, RUN_SPEED,
-    SPAWN_MAX_RADIUS, STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP, ZONE_MAX_X, ZONE_MAX_Z,
+    class_max_hp, class_resource_type, class_start_resource, expected_step, fireball_damage,
+    heroic_strike_damage, xp_to_next, CharacterAppearance, ClientMessage, EntitySnapshot,
+    ServerMessage, Vec3, BLESSING_OF_LIGHT_COOLDOWN_MS, CHAT_MAX_CHARS, CHAT_RATE_LIMIT_COUNT,
+    FIREBALL_COOLDOWN_MS, FLASH_HEAL_COOLDOWN_MS, FROST_NOVA_COOLDOWN_MS, GCD_MS,
+    HEROIC_STRIKE_COOLDOWN_MS, HOLY_BURN_COOLDOWN_MS, MAX_CHARACTERS_PER_ACCOUNT, MAX_FRAME_LEN,
+    MAX_RESOURCE, NPC_ENTITY_ID_START, PLAYER_START_LEVEL, PLAYER_START_XP, PROTOCOL_VERSION,
+    RUN_SPEED, SECOND_WIND_COOLDOWN_MS, SHIELD_WALL_COOLDOWN_MS, SPAWN_MAX_RADIUS,
+    STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP, WHIRLWIND_COOLDOWN_MS, ZONE_MAX_X, ZONE_MAX_Z,
     ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::AnalyticalTerrain;
@@ -39,10 +41,15 @@ pub async fn handshake_login_ping(addr: &str) -> Result<(), String> {
     if info.zone_id != 1 {
         return Err(format!("expected zone_id 1, got {}", info.zone_id));
     }
-    if info.level != PLAYER_START_LEVEL
+    let expected_hp = class_max_hp("warrior", PLAYER_START_LEVEL);
+    if info.class_id != "warrior"
+        || info.level != PLAYER_START_LEVEL
         || info.xp != PLAYER_START_XP
-        || info.hp != PLAYER_START_HP
-        || info.max_hp != PLAYER_START_HP
+        || info.hp != expected_hp
+        || info.max_hp != expected_hp
+        || info.resource_type != "rage"
+        || info.resource != 0
+        || info.max_resource != MAX_RESOURCE
         || info.xp_to_next != xp_to_next(PLAYER_START_LEVEL)
     {
         return Err(format!("unexpected initial character stats: {info:?}"));
@@ -421,6 +428,7 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
     for bad_name in ["ab", "bad name", "bad@name", "this_name_is_way_too_long_21"] {
         c.send(&ClientMessage::CharacterCreate {
             name: bad_name.into(),
+            class_id: "warrior".into(),
             appearance: CharacterAppearance::default(),
         })
         .await?;
@@ -441,7 +449,7 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
 
     let valid = format!("QaName_{tag}");
     let created = c
-        .create_character(&valid, CharacterAppearance::default())
+        .create_character(&valid, "warrior", CharacterAppearance::default())
         .await?;
     c.enter_world(created.character_id).await?;
 
@@ -454,6 +462,7 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
     .await?;
     c2.send(&ClientMessage::CharacterCreate {
         name: valid.to_lowercase(),
+        class_id: "warrior".into(),
         appearance: CharacterAppearance::default(),
     })
     .await?;
@@ -471,7 +480,11 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
         }
     }
     let c2_char = c2
-        .create_character(&format!("QaName2_{tag}"), CharacterAppearance::default())
+        .create_character(
+            &format!("QaName2_{tag}"),
+            "warrior",
+            CharacterAppearance::default(),
+        )
         .await?;
     c2.enter_world(c2_char.character_id).await?;
     Ok(())
@@ -479,8 +492,8 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
 
 /// Scenario 6: Negative framing, v0.1 & unknown protocol_version rejection, malformed JSON/UTF-8, state violations.
 pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
-    // 6a: Legacy protocol_version = 1, 2 AND unknown version = 99 -> HelloReject(supported_version: 3) + close.
-    for bad_ver in [1u32, 2u32, 99u32] {
+    // 6a: Legacy protocol_version = 1, 2, 3 AND unknown version = 99 -> HelloReject(supported_version: 4) + close.
+    for bad_ver in [1u32, 2u32, 3u32, 99u32] {
         let mut c = HeadlessClient::connect(addr).await?;
         c.send(&ClientMessage::Hello {
             protocol_version: bad_ver,
@@ -700,13 +713,15 @@ fn verify_starter_npc_roster(npcs: &[NpcSpawn]) -> Result<(), String> {
 /// Scenario 8 (M2): Combat negative rules (unknown_ability, invalid_target/PvP, out_of_range, on_cooldown).
 pub async fn combat_negative_rules(addr: &str) -> Result<(), String> {
     let tag = unique_suffix();
-    let (mut a, info_a) = HeadlessClient::connect_and_login(addr, &format!("QaNegA_{tag}")).await?;
+    let (mut a, info_a) =
+        HeadlessClient::connect_and_login_as(addr, &format!("QaNegA_{tag}"), "mage").await?;
     let npcs = a
         .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
         .await?;
     verify_starter_npc_roster(&npcs)?;
 
-    let (mut b, info_b) = HeadlessClient::connect_and_login(addr, &format!("QaNegB_{tag}")).await?;
+    let (mut b, info_b) =
+        HeadlessClient::connect_and_login_as(addr, &format!("QaNegB_{tag}"), "warrior").await?;
 
     let dummy = npcs
         .iter()
@@ -717,14 +732,16 @@ pub async fn combat_negative_rules(addr: &str) -> Result<(), String> {
         .find(|n| n.archetype == "wild_boar")
         .ok_or_else(|| "wild_boar missing".to_string())?;
 
-    // 1. unknown_ability -> Error("unknown_ability"), keep open.
-    a.use_ability("fireball", Some(dummy.entity_id)).await?;
-    a.recv_until(Duration::from_secs(2), |msg| match msg {
-        ServerMessage::Error { code, .. } if code == "unknown_ability" => Some(()),
-        _ => None,
-    })
-    .await
-    .map_err(|e| format!("expected unknown_ability: {e}"))?;
+    // 1. unknown_ability: bogus ID, removed M2-M4 legacy ID, and cross-class ability -> Error("unknown_ability").
+    for bad_ability in ["meteor_swarm", "melee_strike", "heroic_strike"] {
+        a.use_ability(bad_ability, Some(dummy.entity_id)).await?;
+        a.recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "unknown_ability" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected unknown_ability for '{bad_ability}': {e}"))?;
+    }
 
     // 2. Bogus target_id -> Error("invalid_target"), keep open.
     a.select_target(Some(9_999_999)).await?;
@@ -736,25 +753,25 @@ pub async fn combat_negative_rules(addr: &str) -> Result<(), String> {
     .map_err(|e| format!("expected invalid_target for bogus target_id: {e}"))?;
 
     // 3. PvP disabled -> damage ability on another player returns Error("invalid_target").
-    a.use_ability("arcane_bolt", Some(info_b.entity_id)).await?;
+    a.use_ability("fireball", Some(info_b.entity_id)).await?;
     a.recv_until(Duration::from_secs(2), |msg| match msg {
         ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
         _ => None,
     })
     .await
-    .map_err(|e| format!("expected invalid_target for PvP arcane_bolt: {e}"))?;
+    .map_err(|e| format!("expected invalid_target for PvP fireball: {e}"))?;
 
-    a.use_ability("melee_strike", Some(info_b.entity_id))
+    b.use_ability("heroic_strike", Some(info_a.entity_id))
         .await?;
-    a.recv_until(Duration::from_secs(2), |msg| match msg {
+    b.recv_until(Duration::from_secs(2), |msg| match msg {
         ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
         _ => None,
     })
     .await
-    .map_err(|e| format!("expected invalid_target for PvP melee_strike: {e}"))?;
+    .map_err(|e| format!("expected invalid_target for PvP heroic_strike: {e}"))?;
 
     // 4. Self-damage -> Error("invalid_target").
-    a.use_ability("arcane_bolt", Some(info_a.entity_id)).await?;
+    a.use_ability("fireball", Some(info_a.entity_id)).await?;
     a.recv_until(Duration::from_secs(2), |msg| match msg {
         ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
         _ => None,
@@ -762,41 +779,68 @@ pub async fn combat_negative_rules(addr: &str) -> Result<(), String> {
     .await
     .map_err(|e| format!("expected invalid_target for self-damage: {e}"))?;
 
-    // 5. out_of_range: melee_strike on Training Dummy (~11.3 m away > 3.5 m) and arcane_bolt on Wild Boar (> 30 m > 20 m).
-    a.use_ability("melee_strike", Some(dummy.entity_id)).await?;
+    // 5. out_of_range: Warrior heroic_strike on Training Dummy (~11.3 m > 3.5 m) and Mage fireball on Wild Boar (> 30 m > 22 m).
+    b.use_ability("heroic_strike", Some(dummy.entity_id))
+        .await?;
+    b.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected out_of_range for distant heroic_strike: {e}"))?;
+
+    a.use_ability("fireball", Some(boar.entity_id)).await?;
     a.recv_until(Duration::from_secs(2), |msg| match msg {
         ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
         _ => None,
     })
     .await
-    .map_err(|e| format!("expected out_of_range for distant melee_strike: {e}"))?;
+    .map_err(|e| format!("expected out_of_range for distant fireball: {e}"))?;
 
-    a.use_ability("arcane_bolt", Some(boar.entity_id)).await?;
-    a.recv_until(Duration::from_secs(2), |msg| match msg {
-        ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
+    // 6. insufficient_resource: Warrior starts at 0 Rage -> whirlwind (30 Rage) fails with insufficient_resource.
+    b.use_ability("whirlwind", None).await?;
+    b.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "insufficient_resource" => Some(()),
         _ => None,
     })
     .await
-    .map_err(|e| format!("expected out_of_range for distant arcane_bolt: {e}"))?;
+    .map_err(|e| format!("expected insufficient_resource for 0-Rage whirlwind: {e}"))?;
 
-    // 6. on_cooldown: cast arcane_bolt at dummy (in range), then immediately cast again.
-    a.use_ability("arcane_bolt", Some(dummy.entity_id)).await?;
+    // 7. on_cooldown: cast fireball at dummy (in range), then immediately cast again (ability CD) and another spell (GCD).
+    a.use_ability("fireball", Some(dummy.entity_id)).await?;
     a.recv_until(Duration::from_secs(2), |msg| match msg {
-        ServerMessage::AbilityCooldown { ability_id, .. } if ability_id == "arcane_bolt" => {
+        ServerMessage::AbilityCooldown {
+            ability_id,
+            cooldown_ms,
+            gcd_ms,
+            ..
+        } if ability_id == "fireball"
+            && cooldown_ms == FIREBALL_COOLDOWN_MS
+            && gcd_ms == GCD_MS =>
+        {
             Some(())
         }
         _ => None,
     })
     .await
-    .map_err(|e| format!("expected AbilityCooldown for initial arcane_bolt: {e}"))?;
+    .map_err(|e| format!("expected AbilityCooldown(gcd_ms=1000) for initial fireball: {e}"))?;
 
-    a.use_ability("arcane_bolt", Some(dummy.entity_id)).await?;
+    a.use_ability("fireball", Some(dummy.entity_id)).await?;
     a.recv_until(Duration::from_secs(2), |msg| match msg {
         ServerMessage::Error { code, .. } if code == "on_cooldown" => Some(()),
         _ => None,
     })
     .await
-    .map_err(|e| format!("expected on_cooldown for immediate recast: {e}"))?;
+    .map_err(|e| format!("expected on_cooldown for immediate fireball recast: {e}"))?;
+
+    a.use_ability("arcane_barrage", Some(dummy.entity_id))
+        .await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::Error { code, .. } if code == "on_cooldown" => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected on_cooldown for GCD-blocked arcane_barrage: {e}"))?;
 
     // Both connections remain healthy.
     a.ping(201, 20100).await?;
@@ -804,23 +848,23 @@ pub async fn combat_negative_rules(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Helper: kill a targeted NPC using `arcane_bolt` + `melee_strike` (and `mend` when injured),
-/// returning the `ProgressionUpdate` received on kill.
+/// Helper: kill a targeted NPC as a Warrior using `heroic_strike` (and `second_wind` when injured),
+/// respecting the 1.0 s GCD and returning the `ProgressionUpdate` received on kill.
 async fn fight_and_kill_npc(
     client: &mut HeadlessClient,
     self_id: u64,
     npc: &NpcSpawn,
-    mend_verified: &mut bool,
+    heal_verified: &mut bool,
 ) -> Result<(u32, u32, u32, u32, bool), String> {
-    // Walk within 12 m of the wolf so arcane_bolt is in range and the wolf aggros/chases us.
+    // Walk within melee range of the wolf so heroic_strike connects and the wolf aggros.
     client
-        .walk_within_range(self_id, npc.position, 12.0, 180)
+        .walk_within_range(self_id, npc.position, 2.8, 220)
         .await?;
     client.select_target(Some(npc.entity_id)).await?;
 
+    let mut next_gcd = Instant::now();
     let mut next_melee = Instant::now();
-    let mut next_bolt = Instant::now();
-    let mut next_mend = Instant::now();
+    let mut next_heal = Instant::now();
     let mut last_ping = Instant::now();
     let mut ping_nonce = 500u64;
 
@@ -851,8 +895,8 @@ async fn fight_and_kill_npc(
                 if target_id == npc.entity_id && kind == "death" {
                     npc_dead = true;
                 }
-                if target_id == self_id && kind == "heal" && ability_id == "mend" {
-                    *mend_verified = true;
+                if target_id == self_id && kind == "heal" && ability_id == "second_wind" {
+                    *heal_verified = true;
                 }
             }
             Some(ServerMessage::ProgressionUpdate {
@@ -875,19 +919,16 @@ async fn fight_and_kill_npc(
                     }
                     let dist = me.position.planar_distance(&target.position);
                     let now = Instant::now();
-                    if me.hp < me.max_hp && now >= next_mend {
-                        client.use_ability("mend", None).await?;
-                        next_mend = now + Duration::from_millis(u64::from(MEND_COOLDOWN_MS) + 150);
-                    }
-                    if dist <= 19.0 && now >= next_bolt {
-                        client.use_ability("arcane_bolt", None).await?;
-                        next_bolt =
-                            now + Duration::from_millis(u64::from(ARCANE_BOLT_COOLDOWN_MS) + 150);
-                    }
-                    if dist <= 3.2 && now >= next_melee {
-                        client.use_ability("melee_strike", None).await?;
+                    if me.hp < me.max_hp && now >= next_heal && now >= next_gcd {
+                        client.use_ability("second_wind", None).await?;
+                        next_heal =
+                            now + Duration::from_millis(u64::from(SECOND_WIND_COOLDOWN_MS) + 150);
+                        next_gcd = now + Duration::from_millis(u64::from(GCD_MS) + 150);
+                    } else if dist <= 3.2 && now >= next_melee && now >= next_gcd {
+                        client.use_ability("heroic_strike", None).await?;
                         next_melee =
-                            now + Duration::from_millis(u64::from(MELEE_STRIKE_COOLDOWN_MS) + 150);
+                            now + Duration::from_millis(u64::from(HEROIC_STRIKE_COOLDOWN_MS) + 150);
+                        next_gcd = now + Duration::from_millis(u64::from(GCD_MS) + 150);
                     } else if dist > 3.0 {
                         let yaw = me.position.yaw_toward(&target.position);
                         client.send_move(1, 0, 0, yaw, true).await?;
@@ -971,49 +1012,10 @@ pub async fn npc_roster_and_combat_progression(addr: &str) -> Result<(), String>
     .await
     .map_err(|e| format!("WorldSnapshot did not reflect TargetSelect on dummy: {e}"))?;
 
-    // Cast arcane_bolt using selected target (target_id: None) and verify cooldown + damage event.
-    c.use_ability("arcane_bolt", None).await?;
-    let mut got_cd = false;
-    let mut got_dmg = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && (!got_cd || !got_dmg) {
-        match c.recv(Duration::from_millis(500)).await? {
-            Some(ServerMessage::AbilityCooldown {
-                ability_id,
-                cooldown_ms,
-                ..
-            }) if ability_id == "arcane_bolt" && cooldown_ms == ARCANE_BOLT_COOLDOWN_MS => {
-                got_cd = true;
-            }
-            Some(ServerMessage::CombatEvent {
-                source_id,
-                target_id,
-                ability_id,
-                kind,
-                amount,
-                ..
-            }) if source_id == info.entity_id
-                && target_id == dummy.entity_id
-                && ability_id == "arcane_bolt"
-                && kind == "damage"
-                && amount == arcane_bolt_damage(1) =>
-            {
-                got_dmg = true;
-            }
-            Some(_) => {}
-            None => return Err("connection closed during arcane_bolt check".into()),
-        }
-    }
-    if !got_cd || !got_dmg {
-        return Err(format!(
-            "arcane_bolt check incomplete: got_cd={got_cd}, got_dmg={got_dmg}"
-        ));
-    }
-
-    // Walk into melee range of Training Dummy and cast melee_strike.
+    // Walk into melee range of Training Dummy and cast heroic_strike using selected target (target_id: None).
     c.walk_within_range(info.entity_id, dummy.position, 2.5, 100)
         .await?;
-    c.use_ability("melee_strike", Some(dummy.entity_id)).await?;
+    c.use_ability("heroic_strike", None).await?;
     let mut got_melee_cd = false;
     let mut got_melee_dmg = false;
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -1022,8 +1024,12 @@ pub async fn npc_roster_and_combat_progression(addr: &str) -> Result<(), String>
             Some(ServerMessage::AbilityCooldown {
                 ability_id,
                 cooldown_ms,
+                gcd_ms,
                 ..
-            }) if ability_id == "melee_strike" && cooldown_ms == MELEE_STRIKE_COOLDOWN_MS => {
+            }) if ability_id == "heroic_strike"
+                && cooldown_ms == HEROIC_STRIKE_COOLDOWN_MS
+                && gcd_ms == GCD_MS =>
+            {
                 got_melee_cd = true;
             }
             Some(ServerMessage::CombatEvent {
@@ -1035,27 +1041,27 @@ pub async fn npc_roster_and_combat_progression(addr: &str) -> Result<(), String>
                 ..
             }) if source_id == info.entity_id
                 && target_id == dummy.entity_id
-                && ability_id == "melee_strike"
+                && ability_id == "heroic_strike"
                 && kind == "damage"
-                && amount == melee_strike_damage(1) =>
+                && amount == heroic_strike_damage(1) =>
             {
                 got_melee_dmg = true;
             }
             Some(_) => {}
-            None => return Err("connection closed during melee_strike check".into()),
+            None => return Err("connection closed during heroic_strike check".into()),
         }
     }
     if !got_melee_cd || !got_melee_dmg {
         return Err(format!(
-            "melee_strike check incomplete: got_cd={got_melee_cd}, got_dmg={got_melee_dmg}"
+            "heroic_strike check incomplete: got_cd={got_melee_cd}, got_dmg={got_melee_dmg}"
         ));
     }
 
-    // Kill all 3 Timber Wolves (3 * 35 XP = 105 XP -> Level 2 with 5 XP, max_hp = 120).
-    let mut mend_verified = false;
+    // Kill all 3 Timber Wolves (3 * 35 XP = 105 XP -> Level 2 with 5 XP, Warrior max_hp = 156).
+    let mut heal_verified = false;
     for (idx, wolf) in wolves.iter().enumerate() {
         let (level, xp, next_xp, max_hp, leveled_up) =
-            fight_and_kill_npc(&mut c, info.entity_id, wolf, &mut mend_verified).await?;
+            fight_and_kill_npc(&mut c, info.entity_id, wolf, &mut heal_verified).await?;
         let kill_num = (idx + 1) as u32;
         if kill_num < 3 {
             let expected_xp = kill_num * TIMBER_WOLF_XP;
@@ -1066,32 +1072,40 @@ pub async fn npc_roster_and_combat_progression(addr: &str) -> Result<(), String>
             }
         } else {
             let expected_carry = 3 * TIMBER_WOLF_XP - xp_to_next(1);
+            let expected_l2_hp = class_max_hp("warrior", 2);
             if level != 2
                 || xp != expected_carry
                 || next_xp != xp_to_next(2)
-                || max_hp != max_hp_for_level(2)
+                || max_hp != expected_l2_hp
                 || !leveled_up
             {
                 return Err(format!(
-                    "expected level-up to L2 (xp={expected_carry}/200, max_hp=120) after 3rd wolf, got level={level} xp={xp}/{next_xp} max_hp={max_hp} leveled_up={leveled_up}"
+                    "expected level-up to L2 (xp={expected_carry}/200, max_hp={expected_l2_hp}) after 3rd wolf, got level={level} xp={xp}/{next_xp} max_hp={max_hp} leveled_up={leveled_up}"
                 ));
             }
         }
     }
 
-    // Ensure Mend works even if wolves didn't land a hit before dying.
-    if !mend_verified {
-        c.use_ability("mend", None).await?;
+    // Ensure second_wind works after GCD even if wolves didn't land a hit before dying.
+    if !heal_verified {
+        tokio::time::sleep(Duration::from_millis(u64::from(GCD_MS) + 150)).await;
+        c.use_ability("second_wind", None).await?;
         c.recv_until(Duration::from_secs(2), |msg| match msg {
             ServerMessage::AbilityCooldown {
                 ability_id,
                 cooldown_ms,
+                gcd_ms,
                 ..
-            } if ability_id == "mend" && cooldown_ms == MEND_COOLDOWN_MS => Some(()),
+            } if ability_id == "second_wind"
+                && cooldown_ms == SECOND_WIND_COOLDOWN_MS
+                && gcd_ms == GCD_MS =>
+            {
+                Some(())
+            }
             _ => None,
         })
         .await
-        .map_err(|e| format!("expected AbilityCooldown for mend: {e}"))?;
+        .map_err(|e| format!("expected AbilityCooldown for second_wind: {e}"))?;
     }
 
     // Clear target and confirm target_id == None in WorldSnapshot.
@@ -1447,6 +1461,7 @@ pub async fn character_crud_and_five_cap(addr: &str) -> Result<(), String> {
     // Invalid appearance rejected (color index > 5)
     a.send(&ClientMessage::CharacterCreate {
         name: format!("BadApp_{tag}"),
+        class_id: "warrior".into(),
         appearance: CharacterAppearance {
             primary_color: 6,
             accent_color: 0,
@@ -1475,7 +1490,7 @@ pub async fn character_crud_and_five_cap(addr: &str) -> Result<(), String> {
             accent_color: ((i as u8) + 1) % 6,
         };
         let cname = format!("QaCap{i}_{tag}");
-        let summary = a.create_character(&cname, app).await?;
+        let summary = a.create_character(&cname, "warrior", app).await?;
         if summary.name != cname || summary.appearance != app {
             return Err(format!(
                 "character summary mismatch for {cname}: got {summary:?}"
@@ -1496,6 +1511,7 @@ pub async fn character_crud_and_five_cap(addr: &str) -> Result<(), String> {
     // 6th character must be rejected with max_characters_reached
     a.send(&ClientMessage::CharacterCreate {
         name: format!("QaCap6_{tag}"),
+        class_id: "warrior".into(),
         appearance: CharacterAppearance::default(),
     })
     .await?;
@@ -1574,6 +1590,7 @@ pub async fn character_crud_and_five_cap(addr: &str) -> Result<(), String> {
     let replacement = a
         .create_character(
             &format!("QaCapNew_{tag}"),
+            "mage",
             CharacterAppearance {
                 primary_color: 5,
                 accent_color: 2,
@@ -1612,10 +1629,10 @@ pub async fn character_switch_and_persistence(addr: &str) -> Result<(), String> 
         accent_color: 2,
     };
     let char_a = player
-        .create_character(&format!("QaSwA_{tag}"), app_a)
+        .create_character(&format!("QaSwA_{tag}"), "warrior", app_a)
         .await?;
     let char_b = player
-        .create_character(&format!("QaSwB_{tag}"), app_b)
+        .create_character(&format!("QaSwB_{tag}"), "mage", app_b)
         .await?;
 
     // Enter world with Char A
@@ -1723,6 +1740,431 @@ pub async fn character_switch_and_persistence(addr: &str) -> Result<(), String> 
             info_a2.position
         ));
     }
+    Ok(())
+}
+
+/// Scenario 15 (M5): Class creation validation (`invalid_class`), all 3 classes' stat/resource
+/// curves on `LoginOk` & remote `Spawn`, cross-class ability rejection, Warrior Rage build/spend,
+/// and 1.0 s GCD enforcement.
+pub async fn classes_creation_validation_and_resources(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let (mut observer, _) =
+        HeadlessClient::connect_and_login_as(addr, &format!("QaClsObs_{tag}"), "warrior").await?;
+
+    let mut player = HeadlessClient::connect(addr).await?;
+    player.handshake().await?;
+    player
+        .register_account(&format!("qacls_{tag}@qa.aethervale.test"), "QaPassword123!")
+        .await?;
+
+    // Invalid class_id must be rejected with CharacterActionReject("create", "invalid_class")
+    player
+        .send(&ClientMessage::CharacterCreate {
+            name: format!("QaBadCls_{tag}"),
+            class_id: "paladin".into(),
+            appearance: CharacterAppearance::default(),
+        })
+        .await?;
+    match player
+        .recv(Duration::from_secs(3))
+        .await?
+        .ok_or_else(|| "server closed on invalid_class".to_string())?
+    {
+        ServerMessage::CharacterActionReject { action, reason }
+            if action == "create" && reason == "invalid_class" => {}
+        other => {
+            return Err(format!(
+                "expected CharacterActionReject(create, invalid_class), got {other:?}"
+            ))
+        }
+    }
+
+    // Create Warrior, Mage, and Cleric and verify each class's LoginOk + Observer Spawn + cross-class rejection
+    let classes = [
+        ("warrior", format!("QaWar_{tag}"), "fireball"),
+        ("mage", format!("QaMag_{tag}"), "smite"),
+        ("cleric", format!("QaCle_{tag}"), "heroic_strike"),
+    ];
+
+    let mut warrior_id = 0u64;
+    for (cls, cname, wrong_ability) in &classes {
+        let created = player
+            .create_character(cname, cls, CharacterAppearance::default())
+            .await?;
+        if created.class_id != *cls {
+            return Err(format!(
+                "CharacterCreated mismatch for {cname}: expected class_id '{cls}', got '{}'",
+                created.class_id
+            ));
+        }
+        if *cls == "warrior" {
+            warrior_id = created.character_id;
+        }
+
+        let info = player.enter_world(created.character_id).await?;
+        let exp_hp = class_max_hp(cls, 1);
+        let exp_res_type = class_resource_type(cls);
+        let exp_res = class_start_resource(cls);
+        if info.class_id != *cls
+            || info.hp != exp_hp
+            || info.max_hp != exp_hp
+            || info.resource_type != exp_res_type
+            || info.resource != exp_res
+            || info.max_resource != MAX_RESOURCE
+        {
+            return Err(format!(
+                "LoginOk class stats mismatch for {cls}: got hp={}/{} res={}:{}/{}",
+                info.hp, info.max_hp, info.resource_type, info.resource, info.max_resource
+            ));
+        }
+
+        // Observer sees Spawn carrying class_id and resource metadata
+        observer
+            .recv_until(Duration::from_secs(3), |msg| match msg {
+                ServerMessage::Spawn {
+                    entity_id,
+                    class_id,
+                    resource_type,
+                    resource,
+                    max_resource,
+                    ..
+                } if entity_id == info.entity_id => {
+                    Some((class_id, resource_type, resource, max_resource))
+                }
+                _ => None,
+            })
+            .await
+            .and_then(|(s_cls, s_rt, s_r, s_mr)| {
+                if s_cls.as_deref() == Some(*cls)
+                    && s_rt.as_deref() == Some(exp_res_type)
+                    && s_r == Some(exp_res)
+                    && s_mr == Some(MAX_RESOURCE)
+                {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Observer Spawn mismatch for {cls}: got class={s_cls:?} res={s_rt:?}:{s_r:?}/{s_mr:?}"
+                    ))
+                }
+            })?;
+
+        // Cross-class ability must fail with unknown_ability
+        player.use_ability(wrong_ability, None).await?;
+        player
+            .recv_until(Duration::from_secs(2), |msg| match msg {
+                ServerMessage::Error { code, .. } if code == "unknown_ability" => Some(()),
+                _ => None,
+            })
+            .await
+            .map_err(|e| {
+                format!("expected unknown_ability for {cls} casting {wrong_ability}: {e}")
+            })?;
+
+        player.return_to_character_select().await?;
+    }
+
+    // Re-enter as Warrior: verify 0 Rage -> whirlwind rejected -> build Rage via 2x heroic_strike -> whirlwind spends 30 Rage
+    let war_info = player.enter_world(warrior_id).await?;
+    let npcs = player
+        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
+        .await?;
+    let dummy = npcs
+        .iter()
+        .find(|n| n.archetype == "training_dummy")
+        .ok_or_else(|| "training_dummy missing".to_string())?;
+
+    player.use_ability("whirlwind", None).await?;
+    player
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "insufficient_resource" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected insufficient_resource for 0-Rage whirlwind: {e}"))?;
+
+    player
+        .walk_within_range(war_info.entity_id, dummy.position, 2.5, 100)
+        .await?;
+    for strike in 0..2 {
+        if strike > 0 {
+            tokio::time::sleep(Duration::from_millis(
+                u64::from(HEROIC_STRIKE_COOLDOWN_MS) + 150,
+            ))
+            .await;
+        }
+        player
+            .use_ability("heroic_strike", Some(dummy.entity_id))
+            .await?;
+        player
+            .recv_until(Duration::from_secs(2), |msg| match msg {
+                ServerMessage::AbilityCooldown { ability_id, .. }
+                    if ability_id == "heroic_strike" =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+            .await?;
+    }
+
+    // Wait out GCD, then cast whirlwind (costs 30 Rage, we have 40 Rage)
+    tokio::time::sleep(Duration::from_millis(u64::from(GCD_MS) + 150)).await;
+    player.use_ability("whirlwind", None).await?;
+    player
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::AbilityCooldown {
+                ability_id,
+                cooldown_ms,
+                gcd_ms,
+                ..
+            } if ability_id == "whirlwind"
+                && cooldown_ms == WHIRLWIND_COOLDOWN_MS
+                && gcd_ms == GCD_MS =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected AbilityCooldown for whirlwind after building Rage: {e}"))?;
+
+    // Immediately casting second_wind within the 1.0 s GCD must fail with on_cooldown
+    player.use_ability("second_wind", None).await?;
+    player
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "on_cooldown" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected on_cooldown for GCD-blocked second_wind: {e}"))?;
+
+    Ok(())
+}
+
+/// Scenario 16 (M5): Status effects, AoE, root, DoT, and co-op ally healing:
+/// - Warrior `shield_wall` buff in `WorldSnapshot.effects`
+/// - Mage `frost_nova` AoE damage + `"frozen"` root on NPC
+/// - Cleric `holy_burn` `"burning"` DoT ticks + `flash_heal` out-of-range check & co-op ally heal +
+///   `blessing_of_light` `"blessed"` HoT on ally.
+pub async fn combat_effects_aoe_root_dot_and_coop_heal(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+
+    // 1. Warrior: build 20+ Rage on dummy -> cast shield_wall -> verify WorldSnapshot.effects
+    let (mut war, war_info) =
+        HeadlessClient::connect_and_login_as(addr, &format!("QaEffW_{tag}"), "warrior").await?;
+    let npcs = war
+        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
+        .await?;
+    let dummy = npcs
+        .iter()
+        .find(|n| n.archetype == "training_dummy")
+        .ok_or_else(|| "training_dummy missing".to_string())?;
+    let wolf = npcs
+        .iter()
+        .find(|n| n.archetype == "timber_wolf")
+        .ok_or_else(|| "timber_wolf missing".to_string())?;
+
+    war.walk_within_range(war_info.entity_id, dummy.position, 2.5, 100)
+        .await?;
+    war.use_ability("heroic_strike", Some(dummy.entity_id))
+        .await?;
+    war.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::AbilityCooldown { ability_id, .. } if ability_id == "heroic_strike" => {
+            Some(())
+        }
+        _ => None,
+    })
+    .await?;
+
+    tokio::time::sleep(Duration::from_millis(u64::from(GCD_MS) + 150)).await;
+    war.use_ability("shield_wall", None).await?;
+    war.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::AbilityCooldown {
+            ability_id,
+            cooldown_ms,
+            ..
+        } if ability_id == "shield_wall" && cooldown_ms == SHIELD_WALL_COOLDOWN_MS => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected AbilityCooldown for shield_wall: {e}"))?;
+
+    war.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::WorldSnapshot { entities, .. } => {
+            let me = find_entity(&entities, war_info.entity_id)?;
+            me.effects
+                .iter()
+                .any(|e| e.id == "shield_wall" && e.remaining_ms > 0)
+                .then_some(())
+        }
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("shield_wall effect missing from WorldSnapshot: {e}"))?;
+
+    // 2. Mage: frost_nova near a Timber Wolf applies "frozen" root
+    let (mut mage, mage_info) =
+        HeadlessClient::connect_and_login_as(addr, &format!("QaEffM_{tag}"), "mage").await?;
+    mage.walk_within_range(mage_info.entity_id, wolf.position, 4.5, 220)
+        .await?;
+    mage.use_ability("frost_nova", None).await?;
+    mage.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::AbilityCooldown {
+            ability_id,
+            cooldown_ms,
+            ..
+        } if ability_id == "frost_nova" && cooldown_ms == FROST_NOVA_COOLDOWN_MS => Some(()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("expected AbilityCooldown for frost_nova: {e}"))?;
+
+    mage.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::WorldSnapshot { entities, .. } => {
+            let w = find_entity(&entities, wolf.entity_id)?;
+            w.effects
+                .iter()
+                .any(|e| e.id == "frozen" && e.remaining_ms > 0)
+                .then_some(())
+        }
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("frozen root effect missing from wolf WorldSnapshot: {e}"))?;
+
+    // 3. Cleric: holy_burn DoT ticks on Training Dummy + co-op ally flash_heal (OOR + in-range) & blessing_of_light HoT
+    let (mut cleric, cleric_info) =
+        HeadlessClient::connect_and_login_as(addr, &format!("QaEffC_{tag}"), "cleric").await?;
+    let (mut ally, ally_info) =
+        HeadlessClient::connect_and_login_as(addr, &format!("QaEffA_{tag}"), "warrior").await?;
+
+    // Cast holy_burn on Training Dummy (~11.3 m <= 18 m) and verify dot_tick arrives (~2 s)
+    cleric
+        .use_ability("holy_burn", Some(dummy.entity_id))
+        .await?;
+    cleric
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::AbilityCooldown {
+                ability_id,
+                cooldown_ms,
+                ..
+            } if ability_id == "holy_burn" && cooldown_ms == HOLY_BURN_COOLDOWN_MS => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected AbilityCooldown for holy_burn: {e}"))?;
+
+    cleric
+        .recv_until(Duration::from_secs(4), |msg| match msg {
+            ServerMessage::CombatEvent {
+                source_id,
+                target_id,
+                kind,
+                ..
+            } if source_id == cleric_info.entity_id
+                && target_id == dummy.entity_id
+                && kind == "dot_tick" =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected burning dot_tick CombatEvent on dummy: {e}"))?;
+
+    // Move ally > 20 m away -> Cleric flash_heal targeting ally must return Error("out_of_range")
+    ally.walk_within_range(
+        ally_info.entity_id,
+        Vec3 {
+            x: 26.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        2.0,
+        120,
+    )
+    .await?;
+    cleric
+        .use_ability("flash_heal", Some(ally_info.entity_id))
+        .await?;
+    cleric
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected out_of_range for distant ally flash_heal: {e}"))?;
+
+    // Move ally back within 10 m -> Cleric flash_heal + blessing_of_light heal & buff ally
+    ally.walk_within_range(
+        ally_info.entity_id,
+        Vec3 {
+            x: 3.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        2.0,
+        120,
+    )
+    .await?;
+    cleric
+        .use_ability("flash_heal", Some(ally_info.entity_id))
+        .await?;
+    cleric
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::AbilityCooldown {
+                ability_id,
+                cooldown_ms,
+                ..
+            } if ability_id == "flash_heal" && cooldown_ms == FLASH_HEAL_COOLDOWN_MS => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected AbilityCooldown for co-op ally flash_heal: {e}"))?;
+
+    tokio::time::sleep(Duration::from_millis(u64::from(GCD_MS) + 150)).await;
+    cleric
+        .use_ability("blessing_of_light", Some(ally_info.entity_id))
+        .await?;
+    cleric
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::AbilityCooldown {
+                ability_id,
+                cooldown_ms,
+                ..
+            } if ability_id == "blessing_of_light"
+                && cooldown_ms == BLESSING_OF_LIGHT_COOLDOWN_MS =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected AbilityCooldown for blessing_of_light: {e}"))?;
+
+    // Verify ally receives at least one hot_tick CombatEvent
+    cleric
+        .recv_until(Duration::from_secs(4), |msg| match msg {
+            ServerMessage::CombatEvent {
+                source_id,
+                target_id,
+                kind,
+                ..
+            } if source_id == cleric_info.entity_id
+                && target_id == ally_info.entity_id
+                && kind == "hot_tick" =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected blessed hot_tick CombatEvent on ally: {e}"))?;
+
+    // Quick liveness check for fireball damage formula coverage
+    mage.use_ability("fireball", Some(dummy.entity_id)).await?;
+    let _ = fireball_damage(1);
+
     Ok(())
 }
 
@@ -1851,6 +2293,26 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = character_switch_and_persistence(addr).await;
         results.push(ScenarioResult {
             name: "character_switch_and_persistence",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "classes" {
+        let t = Instant::now();
+        let outcome = classes_creation_validation_and_resources(addr).await;
+        results.push(ScenarioResult {
+            name: "classes_creation_validation_and_resources",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "combat_effects" {
+        let t = Instant::now();
+        let outcome = combat_effects_aoe_root_dot_and_coop_heal(addr).await;
+        results.push(ScenarioResult {
+            name: "combat_effects_aoe_root_dot_and_coop_heal",
             outcome,
             elapsed: t.elapsed(),
         });

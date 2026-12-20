@@ -1,6 +1,6 @@
 # Aethervale QA Harness (`aethervale-qa`)
 
-Black-box headless multi-client test harness for Milestones 1–4 (`protocol/messages.md` v0.3, `protocol_version = 3`, accounts & character ownership, plus shared Zone 1 terrain elevation parity via `protocol/terrain/zone_1.json`).
+Black-box headless multi-client test harness for Milestones 1–4 (`protocol/messages.md` v0.3, `protocol_version = 4`, accounts & character ownership, plus shared Zone 1 terrain elevation parity via `protocol/terrain/zone_1.json`).
 
 ## Running unit tests (no live server required)
 
@@ -19,7 +19,7 @@ cargo run -- --addr 127.0.0.1:7777 --suite all
 ```
 
 Available `--suite` values:
-- `all` (default) — runs all 14 scenarios below
+- `all` (default) — runs all 16 scenarios below
 - `smoke` — v0.3 handshake/auth/character/ping + two-client spawn, movement, chat (<250 ms), clean despawn (<5 s)
 - `movement` — anti-speed-hack flood, no ghost-running, zone bounds, stale `seq`, invalid `MoveInput`
 - `chat` — bad channel, whitespace-only, >256 char rejection, 5/5 s rate limit, character name validation & case-insensitive uniqueness
@@ -45,3 +45,8 @@ docker run --rm --network host aethervale-qa:latest --suite smoke --addr 127.0.0
 ```
 
 The default command is `--suite smoke --addr 127.0.0.1:7777`. The container exits non-zero if any scenario fails.
+
+### Milestone 5 Suites (`protocol_version = 4`)
+
+- `--suite classes`: `classes_creation_validation_and_resources` — `invalid_class` rejection, Warrior/Mage/Cleric `LoginOk` & `Spawn` stat/resource curves, cross-class `unknown_ability`, Warrior Rage build/spend, and 1.0 s GCD enforcement.
+- `--suite combat_effects`: `combat_effects_aoe_root_dot_and_coop_heal` — Warrior `shield_wall` buff in `WorldSnapshot.effects`, Mage `frost_nova` AoE + `"frozen"` root, Cleric `holy_burn` `dot_tick`s, `flash_heal` >20 m `out_of_range` + in-range ally heal, and `blessing_of_light` `hot_tick`s.
