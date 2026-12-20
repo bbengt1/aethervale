@@ -456,8 +456,10 @@ Broadcast every server tick (20 Hz) to every `InWorld` client in the zone.
 { "type": "AbilityUse", "ability_id": "heroic_strike", "target_id": 1000001 }
 ```
 - `ability_id`: Must be one of the 4 abilities belonging to the caster's `class_id` (see Class Abilities table above).
-- `target_id`: `u64` or `null` (if `null`, server uses the player's selected target; self/AoE abilities ignore `target_id`; friendly heals target the selected alive player within `20.0 m` or fall back to self).
-- Server validates caster is alive, ability belongs to caster's class, GCD and ability cooldown elapsed, sufficient `resource`, target is valid & alive, and target is within planar range. Failures return the matching `Error` code and keep the connection open.
+- `target_id`: `u64` or `null` (if `null`, server uses the player's selected target; self/AoE abilities ignore `target_id`).
+- **Friendly heal targeting (`flash_heal`, `blessing_of_light`):** If the resolved target is `null` or an NPC, heals the caster (`self`). If the resolved target is another player who is dead, returns `Error("invalid_target")`; if alive and `> 20.0 m` away, returns `Error("out_of_range")` (no silent fallback to self).
+- **Empty-radius AoE (`whirlwind`, `frost_nova`):** Succeeds even with 0 alive NPCs in radius (spends Rage/Mana, triggers ability CD + 1.0 s GCD, emits `AbilityCooldown` with 0 `CombatEvent`s).
+- **Validation & error precedence:** Checked strictly in order: `caster_dead` → `unknown_ability` → `on_cooldown` (GCD or ability CD) → `insufficient_resource` → `invalid_target` → `out_of_range`. Failures return the matching `Error` code and keep the connection open.
 
 ### `AbilityCooldown` — S -> C
 Sent to the caster immediately when an ability succeeds.
