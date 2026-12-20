@@ -19,13 +19,8 @@ void AAethervaleGameMode::StartPlay()
 
 	if (UWorld* World = GetWorld())
 	{
-		bool bHasTerrain = false;
-		for (TActorIterator<AAethervaleTerrainActor> It(World); It; ++It)
-		{
-			bHasTerrain = true;
-			break;
-		}
-		if (!bHasTerrain)
+		const TActorIterator<AAethervaleTerrainActor> TerrainIt(World);
+		if (!static_cast<bool>(TerrainIt))
 		{
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
