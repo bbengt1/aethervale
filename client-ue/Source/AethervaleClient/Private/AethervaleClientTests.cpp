@@ -1,3 +1,4 @@
+#include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
 
 #include "AethervaleCoords.h"
@@ -101,7 +102,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 {
-	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>();
+	UGameInstance* DummyGI = NewObject<UGameInstance>();
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(DummyGI);
 	TestNotNull(TEXT("NetSubsystem instantiated"), Net);
 	if (!Net)
 	{
