@@ -180,13 +180,13 @@ def build_level_in_unreal(ue_samples: list[int], xf: dict[str, float]) -> None:
             water.static_mesh_component.set_static_mesh(plane_mesh)
         water.set_actor_scale3d(unreal.Vector(32.0, 32.0, 1.0))
 
-    # Spawn Landscape actor configured for the re-oriented 256x256 heightfield
-    landscape_loc = unreal.Vector(xf["location_x_cm"], xf["location_y_cm"], xf["location_z_cm"])
-    landscape_scale = unreal.Vector(xf["scale_x_cm"], xf["scale_y_cm"], xf["scale_z"])
-    landscape = actor_sub.spawn_actor_from_class(unreal.Landscape, landscape_loc)
-    if landscape:
-        landscape.set_actor_label("Zone1_Landscape")
-        landscape.set_actor_scale3d(landscape_scale)
+    # Spawn AAethervaleTerrainActor so the full 256x256 heightfield mesh renders immediately
+    # with 0.0 mm server parity (no manual Landscape .r16 import step required).
+    terrain_class = unreal.load_class(None, "/Script/AethervaleClient.AethervaleTerrainActor")
+    if terrain_class:
+        terrain = actor_sub.spawn_actor_from_class(terrain_class, unreal.Vector(0.0, 0.0, 0.0))
+        if terrain:
+            terrain.set_actor_label("Zone1_Terrain")
 
     # Set World Settings GameMode override to AAethervaleGameMode
     world = unreal.UnrealEditorSubsystem().get_editor_world()
