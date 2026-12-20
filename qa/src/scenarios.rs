@@ -2230,6 +2230,16 @@ pub async fn loot_inventory_and_equipment(addr: &str) -> Result<(), String> {
         return Err(format!("unexpected initial InventorySync: {initial_inv:?}"));
     }
 
+    // Collect starter NPCs (sent immediately after LoginOk + InventorySync) and pick a Timber Wolf.
+    let npcs = killer
+        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
+        .await?;
+    let wolf = npcs
+        .iter()
+        .find(|n| n.archetype == "timber_wolf")
+        .ok_or("no timber_wolf in starter NPC roster")?
+        .clone();
+
     // 2. Negative inventory checks on empty bag/equipment.
     killer.loot_pickup(LOOT_ID_START + 999_999).await?;
     killer
@@ -2284,16 +2294,6 @@ pub async fn loot_inventory_and_equipment(addr: &str) -> Result<(), String> {
         })
         .await
         .map_err(|e| format!("expected bad_message on out-of-range bag_slot: {e}"))?;
-
-    // Collect starter NPCs and pick a Timber Wolf.
-    let npcs = killer
-        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
-        .await?;
-    let wolf = npcs
-        .iter()
-        .find(|n| n.archetype == "timber_wolf")
-        .ok_or("no timber_wolf in starter NPC roster")?
-        .clone();
 
     // Connect a second player (bystander) to verify 30 s loot exclusivity.
     let (mut bystander, bystander_info) =
