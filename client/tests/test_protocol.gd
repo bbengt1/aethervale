@@ -1,6 +1,6 @@
 extends SceneTree
 
-## Headless unit tests for Aethervale Godot 4 client protocol v0.3, framing,
+## Headless unit tests for Aethervale Godot 4 client protocol v0.4, framing,
 ## account/email/password/appearance validation, movement math, combat/progression formulas,
 ## Tab targeting, remote interpolation, login preference persistence (never saving passwords),
 ## terrain golden vectors, and full-rect UI roots.
@@ -17,6 +17,7 @@ func _init() -> void:
 	_test_frame_error_cases()
 	_test_message_builders()
 	_test_combat_and_progression_helpers()
+	_test_classes_and_abilities()
 	_test_movement_math()
 	_test_tab_target_cycling()
 	_test_remote_interpolation()
@@ -45,10 +46,10 @@ func _assert_near(actual: float, expected: float, eps: float, msg: String) -> vo
 
 
 func _test_protocol_version() -> void:
-	_assert(Protocol.PROTOCOL_VERSION == 3, "protocol_version is 3 for v0.3")
+	_assert(Protocol.PROTOCOL_VERSION == 4, "protocol_version is 4 for v0.4")
 	var hello: Dictionary = Protocol.make_hello()
-	_assert(int(hello["protocol_version"]) == 3, "Hello carries protocol_version 3")
-	_assert(str(hello["client_version"]) == "0.4.0", "Hello carries client_version 0.4.0")
+	_assert(int(hello["protocol_version"]) == 4, "Hello carries protocol_version 4")
+	_assert(str(hello["client_version"]) == "0.5.0", "Hello carries client_version 0.5.0")
 
 
 func _test_name_validation() -> void:
@@ -88,7 +89,7 @@ func _test_frame_roundtrip_and_splitting() -> void:
 	var m1: Dictionary = Protocol.make_hello()
 	var m2: Dictionary = Protocol.make_auth_login("hero@example.com", "supersecret99")
 	var m3: Dictionary = Protocol.make_character_enter_world(42)
-	var m4: Dictionary = Protocol.make_ability_use(Protocol.ABILITY_ARCANE_BOLT, 1000001)
+	var m4: Dictionary = Protocol.make_ability_use(Protocol.ABILITY_FIREBALL, 1000001)
 	var f1: PackedByteArray = Protocol.encode_frame(m1)
 	var f2: PackedByteArray = Protocol.encode_frame(m2)
 	var f3: PackedByteArray = Protocol.encode_frame(m3)
@@ -119,7 +120,7 @@ func _test_frame_roundtrip_and_splitting() -> void:
 	_assert(msgs2.size() == 3, "part2 yields remaining 3 messages")
 	_assert(str(msgs2[0]["type"]) == "AuthLogin" and str(msgs2[0]["email"]) == "hero@example.com", "msg 2 is AuthLogin")
 	_assert(str(msgs2[1]["type"]) == "CharacterEnterWorld" and int(msgs2[1]["character_id"]) == 42, "msg 3 is CharacterEnterWorld")
-	_assert(str(msgs2[2]["type"]) == "AbilityUse" and str(msgs2[2]["ability_id"]) == "arcane_bolt", "msg 4 is AbilityUse")
+	_assert(str(msgs2[2]["type"]) == "AbilityUse" and str(msgs2[2]["ability_id"]) == "fireball", "msg 4 is AbilityUse")
 	_assert((r2["remaining"] as PackedByteArray).is_empty(), "no trailing bytes")
 
 
@@ -146,8 +147,8 @@ func _test_message_builders() -> void:
 	var clist: Dictionary = Protocol.make_character_list()
 	_assert(str(clist["type"]) == "CharacterList", "CharacterList shape")
 
-	var ccr: Dictionary = Protocol.make_character_create("Aldric", 1, 3)
-	_assert(str(ccr["type"]) == "CharacterCreate" and str(ccr["name"]) == "Aldric", "CharacterCreate shape")
+	var ccr: Dictionary = Protocol.make_character_create("Aldric", Protocol.CLASS_MAGE, 1, 3)
+	_assert(str(ccr["type"]) == "CharacterCreate" and str(ccr["name"]) == "Aldric" and str(ccr["class_id"]) == "mage", "CharacterCreate shape with class_id")
 	var app: Dictionary = ccr["appearance"]
 	_assert(int(app["primary_color"]) == 1 and int(app["accent_color"]) == 3, "CharacterCreate appearance indices")
 
@@ -175,17 +176,17 @@ func _test_message_builders() -> void:
 	var ts_clear: Dictionary = Protocol.make_target_select(0)
 	_assert(str(ts_clear["type"]) == "TargetSelect" and ts_clear["target_id"] == null, "TargetSelect clear uses null")
 
-	var ab_mend: Dictionary = Protocol.make_ability_use(Protocol.ABILITY_MEND, 0)
-	_assert(str(ab_mend["type"]) == "AbilityUse" and str(ab_mend["ability_id"]) == "mend" and ab_mend["target_id"] == null, "AbilityUse Mend uses null target")
+	var ab_heal: Dictionary = Protocol.make_ability_use(Protocol.ABILITY_FLASH_HEAL, 0)
+	_assert(str(ab_heal["type"]) == "AbilityUse" and str(ab_heal["ability_id"]) == "flash_heal" and ab_heal["target_id"] == null, "AbilityUse Flash Heal self-fallback uses null target")
 
 
 func _test_combat_and_progression_helpers() -> void:
 	_assert(Protocol.xp_to_next(1) == 100, "L1 xp_to_next = 100")
 	_assert(Protocol.xp_to_next(2) == 200, "L2 xp_to_next = 200")
-	_assert(Protocol.max_hp_for_level(1) == 100, "L1 max_hp = 100")
-	_assert(Protocol.max_hp_for_level(3) == 140, "L3 max_hp = 140")
+	_assert(Protocol.max_hp_for_level(1, Protocol.CLASS_WARRIOR) == 130, "Warrior L1 max_hp = 130")
+	_assert(Protocol.max_hp_for_level(3, Protocol.CLASS_WARRIOR) == 182, "Warrior L3 max_hp = 182")
 	_assert_near(Protocol.planar_distance(Vector3(0.0, 5.0, 0.0), Vector3(3.0, 0.0, 4.0)), 5.0, 0.0001, "planar distance ignores Y")
-	_assert(Protocol.ABILITIES.has("melee_strike") and Protocol.ABILITIES.has("arcane_bolt") and Protocol.ABILITIES.has("mend"), "3 starter abilities defined")
+	_assert(Protocol.ABILITIES.size() == 12, "12 class abilities defined")
 
 
 func _test_movement_math() -> void:
@@ -398,3 +399,46 @@ func _test_terrain_sampler_golden_vectors() -> void:
 	_assert(n_hill.y > 0.5, "terrain normal on hill points upward")
 	_assert(terrain.path_weight_at(15.0, -15.0) > 0.8, "NE wolf trail center has high dirt path weight")
 	_assert(terrain.path_weight_at(60.0, 60.0) < 0.05, "far meadow has near-zero dirt path weight")
+
+
+func _test_classes_and_abilities() -> void:
+	_assert(Protocol.CLASS_ORDER.size() == 3, "Three playable classes")
+	_assert(Protocol.is_valid_class_id("warrior"), "warrior is valid class")
+	_assert(Protocol.is_valid_class_id("mage"), "mage is valid class")
+	_assert(Protocol.is_valid_class_id("cleric"), "cleric is valid class")
+	_assert(not Protocol.is_valid_class_id("rogue"), "rogue is invalid class")
+	_assert(Protocol.normalize_class_id("invalid") == "warrior", "Unknown class normalizes to warrior")
+
+	# Class HP scaling per ADR-0006
+	_assert(Protocol.max_hp_for_level(1, "warrior") == 130, "Warrior Lv1 HP")
+	_assert(Protocol.max_hp_for_level(2, "warrior") == 156, "Warrior Lv2 HP")
+	_assert(Protocol.max_hp_for_level(1, "mage") == 85, "Mage Lv1 HP")
+	_assert(Protocol.max_hp_for_level(2, "mage") == 101, "Mage Lv2 HP")
+	_assert(Protocol.max_hp_for_level(1, "cleric") == 105, "Cleric Lv1 HP")
+	_assert(Protocol.max_hp_for_level(2, "cleric") == 125, "Cleric Lv2 HP")
+
+	# 12 abilities, 4 per class
+	for cid in Protocol.CLASS_ORDER:
+		var list: Array[String] = Protocol.get_class_abilities(cid)
+		_assert(list.size() == 4, "%s has 4 abilities" % cid)
+		for slot in range(4):
+			var aid: String = Protocol.get_ability_for_slot(cid, slot)
+			_assert(aid == list[slot], "%s slot %d matches" % [cid, slot])
+			var meta: Dictionary = Protocol.get_ability_info(aid)
+			_assert(str(meta.get("class_id", "")) == cid, "%s ability class_id" % aid)
+
+	_assert(Protocol.get_ability_for_slot("warrior", 0) == "heroic_strike", "Warrior slot 1")
+	_assert(Protocol.get_ability_for_slot("mage", 1) == "frost_nova", "Mage slot 2")
+	_assert(Protocol.get_ability_for_slot("cleric", 2) == "flash_heal", "Cleric slot 3")
+
+	# Status effects normalization
+	var raw_fx: Array = [
+		{"id": "shield_wall", "remaining_ms": 4200},
+		{"id": "burning", "remaining_ms": -100},
+		{"id": "", "remaining_ms": 500},
+	]
+	var norm_fx: Array[Dictionary] = Protocol.normalize_effects(raw_fx)
+	_assert(norm_fx.size() == 2, "Empty effect ids filtered out")
+	_assert(str(norm_fx[0]["id"]) == "shield_wall", "First effect id")
+	_assert(int(norm_fx[0]["remaining_ms"]) == 4200, "First effect remaining_ms")
+	_assert(int(norm_fx[1]["remaining_ms"]) == 0, "Negative remaining_ms clamped to 0")

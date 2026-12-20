@@ -1,8 +1,10 @@
 class_name GameHUD
 extends Control
 
-## In-world HUD: status bar, Player & Target unit frames, 3-slot Action Bar with
-## live cooldowns, XP bar, controls legend, and Zone Chat.
+## In-world HUD: status bar, Player & Target unit frames (with class badge,
+## Rage/Mana resource bar, and status-effect timer pills), dynamic 4-slot
+## class Action Bar with individual CD + 1.0s GCD, XP bar, controls legend,
+## and Zone Chat.
 
 signal chat_submitted(text: String)
 signal chat_focus_changed(is_focused: bool)
@@ -19,6 +21,9 @@ var _chat_input: LineEdit
 var _player_name_lbl: Label
 var _player_hp_bar: ProgressBar
 var _player_hp_lbl: Label
+var _player_res_bar: ProgressBar
+var _player_res_lbl: Label
+var _player_effects_row: HBoxContainer
 var _death_banner: PanelContainer
 
 # Target unit frame
@@ -27,10 +32,16 @@ var _target_name_lbl: Label
 var _target_meta_lbl: Label
 var _target_hp_bar: ProgressBar
 var _target_hp_lbl: Label
+var _target_res_bar: ProgressBar
+var _target_res_lbl: Label
+var _target_effects_row: HBoxContainer
 
 # Action bar & XP bar
+var _action_btn_row: HBoxContainer
+var _action_class_id: String = ""
 var _ability_buttons: Dictionary = {} # ability_id -> Button
 var _ability_cd_ends_ms: Dictionary = {} # ability_id -> int (Time.get_ticks_msec)
+var _gcd_end_ms: int = 0
 var _xp_bar: ProgressBar
 var _xp_lbl: Label
 
@@ -40,11 +51,14 @@ var _player_count: int = 1
 var _run_enabled: bool = true
 var _pos: Vector3 = Vector3.ZERO
 var _local_dead: bool = false
+var _local_class_id: String = Protocol.DEFAULT_CLASS_ID
+var _local_resource_type: String = "rage"
+var _local_resource: int = 0
+var _local_max_resource: int = Protocol.MAX_RESOURCE
 var _current_target: Dictionary = {}
 
 
 func _ready() -> void:
-	# Anchors AND offsets so the HUD root fills the viewport under CanvasLayer.
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_ui()
@@ -82,20 +96,44 @@ func set_player_position(pos: Vector3) -> void:
 
 func update_local_stats(stats: Dictionary) -> void:
 	var dname: String = str(stats.get("name", "Player"))
+	var class_id: String = Protocol.normalize_class_id(stats.get("class_id", _local_class_id))
+	var cinfo: Dictionary = Protocol.get_class_info(class_id)
 	var lvl: int = maxi(1, int(stats.get("level", 1)))
 	var hp: int = maxi(0, int(stats.get("hp", 100)))
 	var max_hp: int = maxi(1, int(stats.get("max_hp", 100)))
+	var res_type: String = str(stats.get("resource_type", cinfo["resource_type"]))
+	var max_res: int = maxi(1, int(stats.get("max_resource", cinfo["max_resource"])))
+	var res_val: int = clampi(int(stats.get("resource", 0)), 0, max_res)
 	var xp: int = maxi(0, int(stats.get("xp", 0)))
 	var xp_next: int = maxi(1, int(stats.get("xp_to_next", Protocol.xp_to_next(lvl))))
+	var fx_list: Array[Dictionary] = Protocol.normalize_effects(stats.get("effects", []))
 	_local_dead = str(stats.get("state", "alive")) == "dead"
+	_local_class_id = class_id
+	_local_resource_type = res_type
+	_local_resource = res_val
+	_local_max_resource = max_res
+
+	if _action_class_id != class_id:
+		_rebuild_action_bar_for_class(class_id)
 
 	if _player_name_lbl != null:
-		_player_name_lbl.text = "%s  (Lv. %d)" % [dname, lvl]
+		_player_name_lbl.text = "%s  (Lv. %d %s)" % [dname, lvl, str(cinfo["name"])]
+		_player_name_lbl.add_theme_color_override("font_color", Protocol.get_class_color(class_id).lightened(0.25))
 	if _player_hp_bar != null:
 		_player_hp_bar.max_value = float(max_hp)
 		_player_hp_bar.value = float(hp)
 	if _player_hp_lbl != null:
 		_player_hp_lbl.text = "%d / %d HP" % [hp, max_hp]
+	if _player_res_bar != null:
+		_player_res_bar.max_value = float(max_res)
+		_player_res_bar.value = float(res_val)
+		var res_col: Color = Color(0.84, 0.24, 0.20) if res_type == "rage" else Color(0.22, 0.50, 0.94)
+		_player_res_bar.add_theme_stylebox_override("fill", _make_bar_fill(res_col))
+	if _player_res_lbl != null:
+		var res_name: String = "Rage" if res_type == "rage" else "Mana"
+		_player_res_lbl.text = "%d / %d %s" % [res_val, max_res, res_name]
+	_render_effect_pills(_player_effects_row, fx_list)
+
 	if _death_banner != null:
 		_death_banner.visible = _local_dead
 	if _xp_bar != null:
@@ -118,29 +156,60 @@ func update_target_info(info: Dictionary) -> void:
 	var lvl: int = maxi(1, int(info.get("level", 1)))
 	var kind: String = str(info.get("kind", "npc"))
 	var arch: String = str(info.get("archetype", ""))
+	var class_id: String = str(info.get("class_id", ""))
 	var hp: int = maxi(0, int(info.get("hp", 0)))
 	var max_hp: int = maxi(1, int(info.get("max_hp", 1)))
 	var dist: float = float(info.get("distance", 0.0))
 	var dead: bool = str(info.get("state", "alive")) == "dead"
+	var fx_list: Array[Dictionary] = Protocol.normalize_effects(info.get("effects", []))
 
-	var tag: String = "Player" if kind == "player" else ("Dummy" if arch == "training_dummy" else "Hostile NPC")
+	var tag: String = "Hostile NPC"
+	if kind == "player":
+		tag = "Ally %s" % Protocol.get_class_display_name(class_id)
+		_target_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.30, 0.86, 0.56, 0.85)))
+	elif arch == "training_dummy":
+		tag = "Dummy"
+		_target_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.92, 0.78, 0.28, 0.85)))
+	else:
+		_target_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.88, 0.32, 0.28, 0.85)))
+
 	_target_name_lbl.text = "%s  (Lv. %d)" % [tname, lvl]
 	_target_meta_lbl.text = "%s  •  %.1f m%s" % [tag, dist, "  •  DEAD" if dead else ""]
 	_target_hp_bar.max_value = float(max_hp)
 	_target_hp_bar.value = float(hp)
 	_target_hp_lbl.text = "%d / %d HP" % [hp, max_hp]
 
+	var show_res: bool = (kind == "player") and int(info.get("max_resource", 0)) > 0
+	if _target_res_bar != null and _target_res_lbl != null:
+		_target_res_bar.visible = show_res
+		_target_res_lbl.visible = show_res
+		if show_res:
+			var tr_type: String = str(info.get("resource_type", "mana"))
+			var tr_val: int = int(info.get("resource", 0))
+			var tr_max: int = maxi(1, int(info.get("max_resource", 100)))
+			var tr_col: Color = Color(0.84, 0.24, 0.20) if tr_type == "rage" else Color(0.22, 0.50, 0.94)
+			_target_res_bar.max_value = float(tr_max)
+			_target_res_bar.value = float(tr_val)
+			_target_res_bar.add_theme_stylebox_override("fill", _make_bar_fill(tr_col))
+			_target_res_lbl.text = "%d / %d %s" % [tr_val, tr_max, "Rage" if tr_type == "rage" else "Mana"]
 
-func start_ability_cooldown(ability_id: String, cooldown_ms: int) -> void:
-	if cooldown_ms <= 0:
+	_render_effect_pills(_target_effects_row, fx_list)
+
+
+func start_ability_cooldown(ability_id: String, cooldown_ms: int, gcd_ms: int = Protocol.GCD_MS) -> void:
+	var now_ms: int = Time.get_ticks_msec()
+	if cooldown_ms > 0:
+		_ability_cd_ends_ms[ability_id] = now_ms + cooldown_ms
+	else:
 		_ability_cd_ends_ms.erase(ability_id)
-		return
-	_ability_cd_ends_ms[ability_id] = Time.get_ticks_msec() + cooldown_ms
+	if gcd_ms > 0:
+		_gcd_end_ms = maxi(_gcd_end_ms, now_ms + gcd_ms)
 	_refresh_action_bar()
 
 
 func clear_cooldowns() -> void:
 	_ability_cd_ends_ms.clear()
+	_gcd_end_ms = 0
 	_refresh_action_bar()
 
 
@@ -211,6 +280,38 @@ func _make_bar_bg() -> StyleBoxFlat:
 	return s
 
 
+func _render_effect_pills(container: HBoxContainer, effects: Array[Dictionary]) -> void:
+	if container == null:
+		return
+	for child in container.get_children():
+		child.queue_free()
+	container.visible = not effects.is_empty()
+	for eff in effects:
+		var eid: String = str(eff.get("id", ""))
+		var rem_ms: int = int(eff.get("remaining_ms", 0))
+		if eid.is_empty() or rem_ms <= 0:
+			continue
+		var einfo: Dictionary = Protocol.get_effect_info(eid)
+		var col: Color = einfo.get("color", Color(0.80, 0.85, 0.95)) as Color
+		var pill := PanelContainer.new()
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = col.darkened(0.72)
+		sb.border_color = col
+		sb.set_border_width_all(1)
+		sb.set_corner_radius_all(4)
+		sb.content_margin_left = 6
+		sb.content_margin_right = 6
+		sb.content_margin_top = 2
+		sb.content_margin_bottom = 2
+		pill.add_theme_stylebox_override("panel", sb)
+		var lbl := Label.new()
+		lbl.text = "%s %.1fs" % [str(einfo.get("short", eid.to_upper())), float(rem_ms) / 1000.0]
+		lbl.add_theme_font_size_override("font_size", 10)
+		lbl.add_theme_color_override("font_color", col.lightened(0.35))
+		pill.add_child(lbl)
+		container.add_child(pill)
+
+
 func _build_ui() -> void:
 	var panel_style := _make_panel_style()
 
@@ -236,39 +337,59 @@ func _build_ui() -> void:
 
 	# Player Unit Frame
 	var player_panel := PanelContainer.new()
-	player_panel.custom_minimum_size = Vector2(230.0, 0.0)
+	player_panel.custom_minimum_size = Vector2(246.0, 0.0)
 	player_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.30, 0.65, 0.95, 0.80)))
 	player_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	frames_row.add_child(player_panel)
 
 	var pvbox := VBoxContainer.new()
-	pvbox.add_theme_constant_override("separation", 4)
+	pvbox.add_theme_constant_override("separation", 3)
 	player_panel.add_child(pvbox)
 
 	_player_name_lbl = Label.new()
-	_player_name_lbl.text = "Player (Lv. 1)"
+	_player_name_lbl.text = "Player (Lv. 1 Warrior)"
 	_player_name_lbl.add_theme_font_size_override("font_size", 14)
 	_player_name_lbl.add_theme_color_override("font_color", Color(0.80, 0.95, 1.0))
 	pvbox.add_child(_player_name_lbl)
 
 	_player_hp_bar = ProgressBar.new()
-	_player_hp_bar.custom_minimum_size = Vector2(205.0, 18.0)
+	_player_hp_bar.custom_minimum_size = Vector2(220.0, 16.0)
 	_player_hp_bar.show_percentage = false
-	_player_hp_bar.max_value = 100.0
-	_player_hp_bar.value = 100.0
+	_player_hp_bar.max_value = 130.0
+	_player_hp_bar.value = 130.0
 	_player_hp_bar.add_theme_stylebox_override("background", _make_bar_bg())
 	_player_hp_bar.add_theme_stylebox_override("fill", _make_bar_fill(Color(0.20, 0.72, 0.34)))
 	pvbox.add_child(_player_hp_bar)
 
 	_player_hp_lbl = Label.new()
-	_player_hp_lbl.text = "100 / 100 HP"
-	_player_hp_lbl.add_theme_font_size_override("font_size", 12)
+	_player_hp_lbl.text = "130 / 130 HP"
+	_player_hp_lbl.add_theme_font_size_override("font_size", 11)
 	_player_hp_lbl.add_theme_color_override("font_color", Color(0.90, 0.95, 0.92))
 	pvbox.add_child(_player_hp_lbl)
 
+	_player_res_bar = ProgressBar.new()
+	_player_res_bar.custom_minimum_size = Vector2(220.0, 12.0)
+	_player_res_bar.show_percentage = false
+	_player_res_bar.max_value = 100.0
+	_player_res_bar.value = 0.0
+	_player_res_bar.add_theme_stylebox_override("background", _make_bar_bg())
+	_player_res_bar.add_theme_stylebox_override("fill", _make_bar_fill(Color(0.84, 0.24, 0.20)))
+	pvbox.add_child(_player_res_bar)
+
+	_player_res_lbl = Label.new()
+	_player_res_lbl.text = "0 / 100 Rage"
+	_player_res_lbl.add_theme_font_size_override("font_size", 11)
+	_player_res_lbl.add_theme_color_override("font_color", Color(0.88, 0.88, 0.96))
+	pvbox.add_child(_player_res_lbl)
+
+	_player_effects_row = HBoxContainer.new()
+	_player_effects_row.add_theme_constant_override("separation", 4)
+	_player_effects_row.visible = false
+	pvbox.add_child(_player_effects_row)
+
 	# Target Unit Frame
 	_target_panel = PanelContainer.new()
-	_target_panel.custom_minimum_size = Vector2(240.0, 0.0)
+	_target_panel.custom_minimum_size = Vector2(246.0, 0.0)
 	_target_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.88, 0.32, 0.28, 0.85)))
 	_target_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_target_panel.visible = false
@@ -289,16 +410,35 @@ func _build_ui() -> void:
 	tvbox.add_child(_target_meta_lbl)
 
 	_target_hp_bar = ProgressBar.new()
-	_target_hp_bar.custom_minimum_size = Vector2(215.0, 16.0)
+	_target_hp_bar.custom_minimum_size = Vector2(220.0, 15.0)
 	_target_hp_bar.show_percentage = false
 	_target_hp_bar.add_theme_stylebox_override("background", _make_bar_bg())
 	_target_hp_bar.add_theme_stylebox_override("fill", _make_bar_fill(Color(0.84, 0.24, 0.22)))
 	tvbox.add_child(_target_hp_bar)
 
 	_target_hp_lbl = Label.new()
-	_target_hp_lbl.add_theme_font_size_override("font_size", 12)
+	_target_hp_lbl.add_theme_font_size_override("font_size", 11)
 	_target_hp_lbl.add_theme_color_override("font_color", Color(0.96, 0.88, 0.88))
 	tvbox.add_child(_target_hp_lbl)
+
+	_target_res_bar = ProgressBar.new()
+	_target_res_bar.custom_minimum_size = Vector2(220.0, 10.0)
+	_target_res_bar.show_percentage = false
+	_target_res_bar.add_theme_stylebox_override("background", _make_bar_bg())
+	_target_res_bar.add_theme_stylebox_override("fill", _make_bar_fill(Color(0.22, 0.50, 0.94)))
+	_target_res_bar.visible = false
+	tvbox.add_child(_target_res_bar)
+
+	_target_res_lbl = Label.new()
+	_target_res_lbl.add_theme_font_size_override("font_size", 10)
+	_target_res_lbl.add_theme_color_override("font_color", Color(0.82, 0.88, 0.98))
+	_target_res_lbl.visible = false
+	tvbox.add_child(_target_res_lbl)
+
+	_target_effects_row = HBoxContainer.new()
+	_target_effects_row.add_theme_constant_override("separation", 4)
+	_target_effects_row.visible = false
+	tvbox.add_child(_target_effects_row)
 
 	# Center Death Banner
 	_death_banner = PanelContainer.new()
@@ -359,8 +499,9 @@ func _build_ui() -> void:
 		+ "Q/E: Strafe Left / Right\n"
 		+ "RMB Drag: Steer & Orbit\n"
 		+ "LMB Drag: Free Orbit\n"
-		+ "Click / Tab: Target NPC\n"
-		+ "1 / 2 / 3: Combat Abilities\n"
+		+ "Click: Target NPC or Ally\n"
+		+ "Tab: Cycle Hostile NPCs\n"
+		+ "1 / 2 / 3 / 4: Class Abilities\n"
 		+ "Esc: Clear Target | /: Walk\n"
 		+ "Enter: Zone Chat"
 	)
@@ -372,7 +513,7 @@ func _build_ui() -> void:
 	chat_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	chat_panel.offset_left = 14.0
 	chat_panel.offset_top = -236.0
-	chat_panel.offset_right = 414.0
+	chat_panel.offset_right = 390.0
 	chat_panel.offset_bottom = -14.0
 	add_child(chat_panel)
 
@@ -396,15 +537,15 @@ func _build_ui() -> void:
 	_chat_input.text_submitted.connect(_on_chat_submitted)
 	chat_vbox.add_child(_chat_input)
 
-	# Bottom-center Action Bar + XP Bar
+	# Bottom-center 4-slot Action Bar + XP Bar
 	var action_panel := PanelContainer.new()
 	action_panel.add_theme_stylebox_override("panel", panel_style)
 	action_panel.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	action_panel.anchor_left = 0.5
 	action_panel.anchor_right = 0.5
-	action_panel.offset_left = -210.0
-	action_panel.offset_top = -114.0
-	action_panel.offset_right = 210.0
+	action_panel.offset_left = -280.0
+	action_panel.offset_top = -118.0
+	action_panel.offset_right = 280.0
 	action_panel.offset_bottom = -14.0
 	add_child(action_panel)
 
@@ -412,29 +553,19 @@ func _build_ui() -> void:
 	action_vbox.add_theme_constant_override("separation", 6)
 	action_panel.add_child(action_vbox)
 
-	var btn_row := HBoxContainer.new()
-	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn_row.add_theme_constant_override("separation", 8)
-	action_vbox.add_child(btn_row)
+	_action_btn_row = HBoxContainer.new()
+	_action_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_action_btn_row.add_theme_constant_override("separation", 8)
+	action_vbox.add_child(_action_btn_row)
 
-	_ability_buttons.clear()
-	for aid in Protocol.ABILITY_ORDER:
-		var meta: Dictionary = Protocol.ABILITIES[aid]
-		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(124.0, 50.0)
-		btn.focus_mode = Control.FOCUS_NONE
-		btn.text = "[%s] %s" % [meta["hotkey"], meta["label"]]
-		var captured_id: String = aid
-		btn.pressed.connect(func() -> void: ability_clicked.emit(captured_id))
-		btn_row.add_child(btn)
-		_ability_buttons[aid] = btn
+	_rebuild_action_bar_for_class(_local_class_id)
 
 	var xp_box := VBoxContainer.new()
 	xp_box.add_theme_constant_override("separation", 2)
 	action_vbox.add_child(xp_box)
 
 	_xp_bar = ProgressBar.new()
-	_xp_bar.custom_minimum_size = Vector2(390.0, 12.0)
+	_xp_bar.custom_minimum_size = Vector2(520.0, 12.0)
 	_xp_bar.show_percentage = false
 	_xp_bar.max_value = 100.0
 	_xp_bar.value = 0.0
@@ -450,37 +581,83 @@ func _build_ui() -> void:
 	xp_box.add_child(_xp_lbl)
 
 
+func _rebuild_action_bar_for_class(class_id: String) -> void:
+	_action_class_id = Protocol.normalize_class_id(class_id)
+	if _action_btn_row == null:
+		return
+	for child in _action_btn_row.get_children():
+		child.queue_free()
+	_ability_buttons.clear()
+
+	for aid in Protocol.get_class_abilities(_action_class_id):
+		var meta: Dictionary = Protocol.get_ability_info(aid)
+		var btn := Button.new()
+		btn.custom_minimum_size = Vector2(126.0, 54.0)
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.tooltip_text = str(meta.get("desc", ""))
+		btn.text = "[%s] %s" % [str(meta.get("hotkey", "")), str(meta.get("label", aid))]
+		var captured_id: String = aid
+		btn.pressed.connect(func() -> void: ability_clicked.emit(captured_id))
+		_action_btn_row.add_child(btn)
+		_ability_buttons[aid] = btn
+	_refresh_action_bar()
+
+
 func _refresh_action_bar() -> void:
 	var now_ms: int = Time.get_ticks_msec()
+	var gcd_rem_ms: int = maxi(0, _gcd_end_ms - now_ms)
 	var has_target: bool = not _current_target.is_empty()
 	var target_dist: float = float(_current_target.get("distance", 999.0)) if has_target else 999.0
-	var target_is_alive_npc: bool = (
-		has_target
-		and str(_current_target.get("kind", "")) == "npc"
-		and str(_current_target.get("state", "alive")) == "alive"
-	)
+	var target_kind: String = str(_current_target.get("kind", "")) if has_target else ""
+	var target_alive: bool = has_target and str(_current_target.get("state", "alive")) == "alive"
+	var target_is_alive_npc: bool = target_alive and target_kind == "npc"
 
-	for aid in Protocol.ABILITY_ORDER:
+	for aid in Protocol.get_class_abilities(_local_class_id):
 		if not _ability_buttons.has(aid):
 			continue
 		var btn: Button = _ability_buttons[aid]
-		var meta: Dictionary = Protocol.ABILITIES[aid]
+		var meta: Dictionary = Protocol.get_ability_info(aid)
 		var cd_end: int = int(_ability_cd_ends_ms.get(aid, 0))
-		var rem_ms: int = cd_end - now_ms
-		var is_heal: bool = str(meta["kind"]) == "heal"
-		var rng: float = float(meta["range"])
+		var cd_rem_ms: int = maxi(0, cd_end - now_ms)
+		if cd_rem_ms == 0 and _ability_cd_ends_ms.has(aid):
+			_ability_cd_ends_ms.erase(aid)
 
-		if rem_ms > 0:
-			btn.text = "[%s] %s\n(%.1fs)" % [meta["hotkey"], meta["label"], float(rem_ms) / 1000.0]
-			btn.modulate = Color(0.65, 0.65, 0.72)
+		var effective_rem_ms: int = maxi(cd_rem_ms, gcd_rem_ms)
+		var mode: String = str(meta.get("target_mode", "enemy"))
+		var rng: float = float(meta.get("range", 0.0))
+		var cost: int = int(meta.get("resource_cost", 0))
+		var gain: int = int(meta.get("resource_gain", 0))
+		var res_abbr: String = "R" if str(meta.get("resource_type", "mana")) == "rage" else "M"
+		var cost_str: String = ("+%d%s" % [gain, res_abbr]) if gain > 0 else ("%d%s" % [cost, res_abbr] if cost > 0 else "Free")
+
+		if effective_rem_ms > 0:
+			var tag: String = "GCD" if (gcd_rem_ms > cd_rem_ms) else "CD"
+			btn.text = "[%s] %s\n%s %.1fs" % [
+				str(meta.get("hotkey", "")),
+				str(meta.get("label", aid)),
+				tag,
+				float(effective_rem_ms) / 1000.0,
+			]
+			btn.modulate = Color(0.62, 0.64, 0.72)
 		else:
-			if _ability_cd_ends_ms.has(aid):
-				_ability_cd_ends_ms.erase(aid)
-			var range_hint: String = "Self" if is_heal else "%.0fm" % rng
-			btn.text = "[%s] %s\n(%s)" % [meta["hotkey"], meta["label"], range_hint]
+			var hint: String = cost_str
+			if mode == "enemy":
+				hint = "%.0fm • %s" % [rng, cost_str]
+			elif mode == "aoe":
+				hint = "%.0fm AoE • %s" % [rng, cost_str]
+			elif mode == "friendly":
+				hint = "Ally/Self • %s" % cost_str
+			else:
+				hint = "Self • %s" % cost_str
+			btn.text = "[%s] %s\n%s" % [str(meta.get("hotkey", "")), str(meta.get("label", aid)), hint]
+
 			if _local_dead:
 				btn.modulate = Color(0.55, 0.45, 0.45)
-			elif not is_heal and (not target_is_alive_npc or target_dist > rng):
+			elif cost > 0 and _local_resource < cost:
+				btn.modulate = Color(0.52, 0.62, 0.88)
+			elif mode == "enemy" and (not target_is_alive_npc or target_dist > rng):
+				btn.modulate = Color(0.95, 0.65, 0.65)
+			elif mode == "friendly" and has_target and target_kind == "player" and (not target_alive or target_dist > rng):
 				btn.modulate = Color(0.95, 0.65, 0.65)
 			else:
 				btn.modulate = Color.WHITE

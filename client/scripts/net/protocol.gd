@@ -1,10 +1,10 @@
 class_name Protocol
 extends RefCounted
 
-## Protocol v0.3 constants and helpers matching /protocol/messages.md.
+## Protocol v0.4 constants and helpers matching /protocol/messages.md.
 
-const PROTOCOL_VERSION: int = 3
-const CLIENT_VERSION: String = "0.4.0"
+const PROTOCOL_VERSION: int = 4
+const CLIENT_VERSION: String = "0.5.0"
 const DEFAULT_HOST: String = "127.0.0.1"
 const DEFAULT_PORT: int = 7777
 
@@ -15,7 +15,7 @@ const MAX_FRAME_BYTES: int = 65536
 const PING_INTERVAL_SEC: float = 1.5
 const CHAT_MAX_LEN: int = 256
 
-# Account & character constants (v0.3)
+# Account & character constants (v0.3+)
 const MAX_CHARACTERS_PER_ACCOUNT: int = 5
 const PASSWORD_MIN_LEN: int = 8
 const PASSWORD_MAX_LEN: int = 128
@@ -46,44 +46,307 @@ const ZONE_MAX_Z: float = 100.0
 
 const INV_SQRT2: float = 0.7071067811865475
 
-# Combat & progression constants (v0.2+)
-const PLAYER_BASE_MAX_HP: int = 100
-const PLAYER_HP_PER_LEVEL: int = 20
+# Classes, resources, GCD & combat constants (v0.4)
+const CLASS_WARRIOR: String = "warrior"
+const CLASS_MAGE: String = "mage"
+const CLASS_CLERIC: String = "cleric"
+const DEFAULT_CLASS_ID: String = CLASS_WARRIOR
 
-const ABILITY_MELEE_STRIKE: String = "melee_strike"
-const ABILITY_ARCANE_BOLT: String = "arcane_bolt"
-const ABILITY_MEND: String = "mend"
-
-const ABILITY_ORDER: Array[String] = [
-	ABILITY_MELEE_STRIKE,
-	ABILITY_ARCANE_BOLT,
-	ABILITY_MEND,
+const CLASS_ORDER: Array[String] = [
+	CLASS_WARRIOR,
+	CLASS_MAGE,
+	CLASS_CLERIC,
 ]
 
+const GCD_MS: int = 1000
+const MAX_RESOURCE: int = 100
+const PLAYER_BASE_MAX_HP: int = 130
+const PLAYER_HP_PER_LEVEL: int = 26
+
+# Warrior abilities
+const ABILITY_HEROIC_STRIKE: String = "heroic_strike"
+const ABILITY_WHIRLWIND: String = "whirlwind"
+const ABILITY_SHIELD_WALL: String = "shield_wall"
+const ABILITY_SECOND_WIND: String = "second_wind"
+
+# Mage abilities
+const ABILITY_FIREBALL: String = "fireball"
+const ABILITY_FROST_NOVA: String = "frost_nova"
+const ABILITY_ARCANE_BARRAGE: String = "arcane_barrage"
+const ABILITY_ARCANE_BARRIER: String = "arcane_barrier"
+
+# Cleric abilities
+const ABILITY_SMITE: String = "smite"
+const ABILITY_HOLY_BURN: String = "holy_burn"
+const ABILITY_FLASH_HEAL: String = "flash_heal"
+const ABILITY_BLESSING_OF_LIGHT: String = "blessing_of_light"
+
+const CLASSES: Dictionary = {
+	CLASS_WARRIOR: {
+		"id": CLASS_WARRIOR,
+		"name": "Warrior",
+		"role": "Melee Bruiser / Tank",
+		"resource_type": "rage",
+		"resource_label": "Rage",
+		"start_resource": 0,
+		"max_resource": 100,
+		"base_hp": 130,
+		"hp_per_level": 26,
+		"color": Color(0.88, 0.38, 0.30),
+		"abilities": [
+			ABILITY_HEROIC_STRIKE,
+			ABILITY_WHIRLWIND,
+			ABILITY_SHIELD_WALL,
+			ABILITY_SECOND_WIND,
+		],
+	},
+	CLASS_MAGE: {
+		"id": CLASS_MAGE,
+		"name": "Mage",
+		"role": "Ranged Arcane DPS",
+		"resource_type": "mana",
+		"resource_label": "Mana",
+		"start_resource": 100,
+		"max_resource": 100,
+		"base_hp": 85,
+		"hp_per_level": 16,
+		"color": Color(0.36, 0.72, 1.0),
+		"abilities": [
+			ABILITY_FIREBALL,
+			ABILITY_FROST_NOVA,
+			ABILITY_ARCANE_BARRAGE,
+			ABILITY_ARCANE_BARRIER,
+		],
+	},
+	CLASS_CLERIC: {
+		"id": CLASS_CLERIC,
+		"name": "Cleric",
+		"role": "Holy Healer / Support",
+		"resource_type": "mana",
+		"resource_label": "Mana",
+		"start_resource": 100,
+		"max_resource": 100,
+		"base_hp": 105,
+		"hp_per_level": 20,
+		"color": Color(0.96, 0.84, 0.38),
+		"abilities": [
+			ABILITY_SMITE,
+			ABILITY_HOLY_BURN,
+			ABILITY_FLASH_HEAL,
+			ABILITY_BLESSING_OF_LIGHT,
+		],
+	},
+}
+
 const ABILITIES: Dictionary = {
-	ABILITY_MELEE_STRIKE: {
-		"id": ABILITY_MELEE_STRIKE,
-		"label": "Melee Strike",
+	# Warrior
+	ABILITY_HEROIC_STRIKE: {
+		"id": ABILITY_HEROIC_STRIKE,
+		"class_id": CLASS_WARRIOR,
+		"label": "Heroic Strike",
 		"hotkey": "1",
 		"kind": "damage",
+		"target_mode": "enemy",
 		"range": 3.5,
 		"cooldown_ms": 1500,
+		"resource_type": "rage",
+		"resource_cost": 0,
+		"resource_gain": 20,
+		"desc": "Melee strike (+20 Rage)",
 	},
-	ABILITY_ARCANE_BOLT: {
-		"id": ABILITY_ARCANE_BOLT,
-		"label": "Arcane Bolt",
+	ABILITY_WHIRLWIND: {
+		"id": ABILITY_WHIRLWIND,
+		"class_id": CLASS_WARRIOR,
+		"label": "Whirlwind",
+		"hotkey": "2",
+		"kind": "aoe",
+		"target_mode": "aoe",
+		"range": 5.0,
+		"cooldown_ms": 5000,
+		"resource_type": "rage",
+		"resource_cost": 30,
+		"resource_gain": 0,
+		"desc": "5m melee AoE (30 Rage)",
+	},
+	ABILITY_SHIELD_WALL: {
+		"id": ABILITY_SHIELD_WALL,
+		"class_id": CLASS_WARRIOR,
+		"label": "Shield Wall",
+		"hotkey": "3",
+		"kind": "buff",
+		"target_mode": "self",
+		"range": 0.0,
+		"cooldown_ms": 15000,
+		"resource_type": "rage",
+		"resource_cost": 20,
+		"resource_gain": 0,
+		"desc": "50% DR for 6s (20 Rage)",
+	},
+	ABILITY_SECOND_WIND: {
+		"id": ABILITY_SECOND_WIND,
+		"class_id": CLASS_WARRIOR,
+		"label": "Second Wind",
+		"hotkey": "4",
+		"kind": "heal",
+		"target_mode": "self",
+		"range": 0.0,
+		"cooldown_ms": 12000,
+		"resource_type": "rage",
+		"resource_cost": 0,
+		"resource_gain": 15,
+		"desc": "Self heal (+15 Rage)",
+	},
+	# Mage
+	ABILITY_FIREBALL: {
+		"id": ABILITY_FIREBALL,
+		"class_id": CLASS_MAGE,
+		"label": "Fireball",
+		"hotkey": "1",
+		"kind": "damage",
+		"target_mode": "enemy",
+		"range": 22.0,
+		"cooldown_ms": 2000,
+		"resource_type": "mana",
+		"resource_cost": 15,
+		"resource_gain": 0,
+		"desc": "Ranged fire bolt (15 Mana)",
+	},
+	ABILITY_FROST_NOVA: {
+		"id": ABILITY_FROST_NOVA,
+		"class_id": CLASS_MAGE,
+		"label": "Frost Nova",
+		"hotkey": "2",
+		"kind": "aoe",
+		"target_mode": "aoe",
+		"range": 6.0,
+		"cooldown_ms": 10000,
+		"resource_type": "mana",
+		"resource_cost": 25,
+		"resource_gain": 0,
+		"desc": "6m AoE + 4s Root (25 Mana)",
+	},
+	ABILITY_ARCANE_BARRAGE: {
+		"id": ABILITY_ARCANE_BARRAGE,
+		"class_id": CLASS_MAGE,
+		"label": "Arcane Barrage",
+		"hotkey": "3",
+		"kind": "damage",
+		"target_mode": "enemy",
+		"range": 20.0,
+		"cooldown_ms": 4000,
+		"resource_type": "mana",
+		"resource_cost": 20,
+		"resource_gain": 0,
+		"desc": "Ranged arcane burst (20 Mana)",
+	},
+	ABILITY_ARCANE_BARRIER: {
+		"id": ABILITY_ARCANE_BARRIER,
+		"class_id": CLASS_MAGE,
+		"label": "Arcane Barrier",
+		"hotkey": "4",
+		"kind": "buff",
+		"target_mode": "self",
+		"range": 0.0,
+		"cooldown_ms": 12000,
+		"resource_type": "mana",
+		"resource_cost": 20,
+		"resource_gain": 0,
+		"desc": "35% DR 6s + heal (20 Mana)",
+	},
+	# Cleric
+	ABILITY_SMITE: {
+		"id": ABILITY_SMITE,
+		"class_id": CLASS_CLERIC,
+		"label": "Smite",
+		"hotkey": "1",
+		"kind": "damage",
+		"target_mode": "enemy",
+		"range": 18.0,
+		"cooldown_ms": 1800,
+		"resource_type": "mana",
+		"resource_cost": 12,
+		"resource_gain": 0,
+		"desc": "Ranged holy damage (12 Mana)",
+	},
+	ABILITY_HOLY_BURN: {
+		"id": ABILITY_HOLY_BURN,
+		"class_id": CLASS_CLERIC,
+		"label": "Holy Burn",
 		"hotkey": "2",
 		"kind": "damage",
-		"range": 20.0,
-		"cooldown_ms": 2500,
+		"target_mode": "enemy",
+		"range": 18.0,
+		"cooldown_ms": 6000,
+		"resource_type": "mana",
+		"resource_cost": 20,
+		"resource_gain": 0,
+		"desc": "Damage + 6s Burn DoT (20 Mana)",
 	},
-	ABILITY_MEND: {
-		"id": ABILITY_MEND,
-		"label": "Mend",
+	ABILITY_FLASH_HEAL: {
+		"id": ABILITY_FLASH_HEAL,
+		"class_id": CLASS_CLERIC,
+		"label": "Flash Heal",
 		"hotkey": "3",
 		"kind": "heal",
-		"range": 0.0,
-		"cooldown_ms": 6000,
+		"target_mode": "friendly",
+		"range": 20.0,
+		"cooldown_ms": 3000,
+		"resource_type": "mana",
+		"resource_cost": 20,
+		"resource_gain": 0,
+		"desc": "Heal ally or self (20 Mana)",
+	},
+	ABILITY_BLESSING_OF_LIGHT: {
+		"id": ABILITY_BLESSING_OF_LIGHT,
+		"class_id": CLASS_CLERIC,
+		"label": "Blessing",
+		"hotkey": "4",
+		"kind": "heal",
+		"target_mode": "friendly",
+		"range": 20.0,
+		"cooldown_ms": 10000,
+		"resource_type": "mana",
+		"resource_cost": 25,
+		"resource_gain": 0,
+		"desc": "8s HoT on ally/self (25 Mana)",
+	},
+}
+
+const STATUS_EFFECTS: Dictionary = {
+	"shield_wall": {
+		"id": "shield_wall",
+		"label": "Shield Wall",
+		"short": "SHIELD",
+		"kind": "buff",
+		"color": Color(0.92, 0.72, 0.28),
+	},
+	"arcane_barrier": {
+		"id": "arcane_barrier",
+		"label": "Arcane Barrier",
+		"short": "BARRIER",
+		"kind": "buff",
+		"color": Color(0.42, 0.78, 1.0),
+	},
+	"frozen": {
+		"id": "frozen",
+		"label": "Frozen",
+		"short": "FROZEN",
+		"kind": "debuff",
+		"color": Color(0.55, 0.90, 1.0),
+	},
+	"burning": {
+		"id": "burning",
+		"label": "Burning",
+		"short": "BURN",
+		"kind": "debuff",
+		"color": Color(1.0, 0.52, 0.22),
+	},
+	"blessed": {
+		"id": "blessed",
+		"label": "Blessed",
+		"short": "BLESSED",
+		"kind": "buff",
+		"color": Color(0.46, 0.96, 0.56),
 	},
 }
 
@@ -92,8 +355,82 @@ static func xp_to_next(level: int) -> int:
 	return maxi(1, level) * 100
 
 
-static func max_hp_for_level(level: int) -> int:
-	return PLAYER_BASE_MAX_HP + (maxi(1, level) - 1) * PLAYER_HP_PER_LEVEL
+static func is_valid_class_id(class_id: String) -> bool:
+	return CLASSES.has(class_id)
+
+
+static func normalize_class_id(class_id: Variant) -> String:
+	if class_id is String and CLASSES.has(class_id):
+		return class_id
+	return DEFAULT_CLASS_ID
+
+
+static func get_class_info(class_id: String) -> Dictionary:
+	return CLASSES[normalize_class_id(class_id)]
+
+
+static func get_class_display_name(class_id: String) -> String:
+	return str(get_class_info(class_id)["name"])
+
+
+static func get_class_color(class_id: String) -> Color:
+	return get_class_info(class_id)["color"] as Color
+
+
+static func get_class_abilities(class_id: String) -> Array[String]:
+	var raw: Array = get_class_info(class_id)["abilities"]
+	var out: Array[String] = []
+	for aid in raw:
+		out.append(str(aid))
+	return out
+
+
+static func get_ability_for_slot(class_id: String, slot_index: int) -> String:
+	var list: Array[String] = get_class_abilities(class_id)
+	if slot_index >= 0 and slot_index < list.size():
+		return list[slot_index]
+	return ""
+
+
+static func get_ability_info(ability_id: String) -> Dictionary:
+	if ABILITIES.has(ability_id):
+		return ABILITIES[ability_id]
+	return {}
+
+
+static func get_effect_info(effect_id: String) -> Dictionary:
+	if STATUS_EFFECTS.has(effect_id):
+		return STATUS_EFFECTS[effect_id]
+	return {
+		"id": effect_id,
+		"label": effect_id.capitalize(),
+		"short": effect_id.to_upper(),
+		"kind": "buff",
+		"color": Color(0.80, 0.85, 0.95),
+	}
+
+
+static func normalize_effects(raw_effects: Variant) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if not (raw_effects is Array):
+		return out
+	for entry in raw_effects:
+		if entry is Dictionary:
+			var eid: String = str(entry.get("id", ""))
+			var rem: int = maxi(0, int(entry.get("remaining_ms", 0)))
+			if not eid.is_empty():
+				out.append({
+					"id": eid,
+					"remaining_ms": rem,
+				})
+	return out
+
+
+static func max_hp_for_level(level: int, class_id: String = DEFAULT_CLASS_ID) -> int:
+	var info: Dictionary = get_class_info(class_id)
+	var base_hp: int = int(info["base_hp"])
+	var per_lvl: int = int(info["hp_per_level"])
+	return base_hp + (maxi(1, level) - 1) * per_lvl
 
 
 static func planar_distance(a: Vector3, b: Vector3) -> float:
@@ -361,10 +698,16 @@ static func make_character_list() -> Dictionary:
 	}
 
 
-static func make_character_create(char_name: String, primary_color: int = 0, accent_color: int = 3) -> Dictionary:
+static func make_character_create(
+	char_name: String,
+	class_id: String = DEFAULT_CLASS_ID,
+	primary_color: int = 0,
+	accent_color: int = 3
+) -> Dictionary:
 	return {
 		"type": "CharacterCreate",
 		"name": char_name.strip_edges(),
+		"class_id": normalize_class_id(class_id),
 		"appearance": normalize_appearance({
 			"primary_color": primary_color,
 			"accent_color": accent_color,

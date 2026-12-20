@@ -5,10 +5,10 @@ extends Control
 ## leaving the left/center viewport open for the live 3D rotating Knight preview.
 
 signal enter_world_requested(character_id: int)
-signal create_character_requested(char_name: String, primary_color: int, accent_color: int)
+signal create_character_requested(char_name: String, class_id: String, primary_color: int, accent_color: int)
 signal delete_character_requested(character_id: int)
 signal logout_requested()
-signal preview_character_changed(char_name: String, level: int, appearance: Dictionary)
+signal preview_character_changed(char_name: String, level: int, appearance: Dictionary, class_id: String)
 
 var _account_email: String = ""
 var _max_characters: int = Protocol.MAX_CHARACTERS_PER_ACCOUNT
@@ -16,6 +16,7 @@ var _characters: Array[Dictionary] = []
 var _selected_character_id: int = 0
 var _pending_delete_id: int = 0
 var _in_create_mode: bool = false
+var _create_class_id: String = Protocol.DEFAULT_CLASS_ID
 var _create_primary: int = 0
 var _create_accent: int = 3
 var _busy: bool = false
@@ -40,6 +41,8 @@ var _logout_btn: Button
 # Create mode widgets
 var _create_box: VBoxContainer
 var _name_edit: LineEdit
+var _class_btns: Dictionary = {}
+var _class_details_label: Label
 var _primary_btns: Array[Button] = []
 var _accent_btns: Array[Button] = []
 var _create_submit_btn: Button
@@ -322,7 +325,7 @@ func _build_ui() -> void:
 	root_v.add_child(_create_box)
 
 	var create_hdr := Label.new()
-	create_hdr.text = "Create New Knight"
+	create_hdr.text = "Create New Hero"
 	create_hdr.add_theme_font_size_override("font_size", 16)
 	create_hdr.add_theme_color_override("font_color", Color(0.95, 0.88, 0.65))
 	_create_box.add_child(create_hdr)
@@ -338,6 +341,46 @@ func _build_ui() -> void:
 	_name_edit.text_changed.connect(func(_t: String) -> void: _emit_preview())
 	_name_edit.text_submitted.connect(func(_t: String) -> void: _on_create_submit_pressed())
 	_create_box.add_child(_name_edit)
+
+	var class_lbl := Label.new()
+	class_lbl.text = "Character Class"
+	class_lbl.add_theme_color_override("font_color", Color(0.80, 0.86, 0.94))
+	_create_box.add_child(class_lbl)
+
+	var class_row := HBoxContainer.new()
+	class_row.add_theme_constant_override("separation", 6)
+	_create_box.add_child(class_row)
+
+	_class_btns.clear()
+	for cid in Protocol.CLASS_ORDER:
+		var cinfo: Dictionary = Protocol.get_class_info(cid)
+		var cbtn := Button.new()
+		cbtn.text = str(cinfo["name"])
+		cbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cbtn.custom_minimum_size = Vector2(0, 34)
+		var captured_cid: String = cid
+		cbtn.pressed.connect(func() -> void: _select_class(captured_cid))
+		class_row.add_child(cbtn)
+		_class_btns[cid] = cbtn
+
+	var details_panel := PanelContainer.new()
+	var dsb := StyleBoxFlat.new()
+	dsb.bg_color = Color(0.11, 0.15, 0.22, 0.90)
+	dsb.border_color = Color(0.32, 0.44, 0.62, 0.70)
+	dsb.set_border_width_all(1)
+	dsb.set_corner_radius_all(6)
+	dsb.content_margin_left = 10
+	dsb.content_margin_right = 10
+	dsb.content_margin_top = 8
+	dsb.content_margin_bottom = 8
+	details_panel.add_theme_stylebox_override("panel", dsb)
+	_create_box.add_child(details_panel)
+
+	_class_details_label = Label.new()
+	_class_details_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_class_details_label.add_theme_font_size_override("font_size", 12)
+	_class_details_label.add_theme_color_override("font_color", Color(0.84, 0.90, 0.98))
+	details_panel.add_child(_class_details_label)
 
 	var prim_lbl := Label.new()
 	prim_lbl.text = "Primary Armor Color"
@@ -446,6 +489,8 @@ func _rebuild_roster_list() -> void:
 		var cid: int = int(ch.get("character_id", 0))
 		var cname: String = str(ch.get("name", "Hero"))
 		var lvl: int = maxi(1, int(ch.get("level", 1)))
+		var class_id: String = Protocol.normalize_class_id(ch.get("class_id", Protocol.DEFAULT_CLASS_ID))
+		var class_name_str: String = Protocol.get_class_display_name(class_id)
 		var app: Dictionary = Protocol.normalize_appearance(ch.get("appearance", null))
 		var is_sel: bool = (cid == _selected_character_id)
 
@@ -453,9 +498,11 @@ func _rebuild_roster_list() -> void:
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.custom_minimum_size = Vector2(0, 56)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.text = "  %s\n  Lv. %d Knight — Starter Valley  (%s / %s)" % [
+		btn.text = "  %s  [%s]\n  Lv. %d %s — Starter Valley  (%s / %s)" % [
 			cname,
+			class_name_str.to_upper(),
 			lvl,
+			class_name_str,
 			Protocol.get_palette_name(int(app["primary_color"])),
 			Protocol.get_palette_name(int(app["accent_color"])),
 		]
@@ -475,6 +522,7 @@ func _rebuild_roster_list() -> void:
 
 
 func _refresh_swatch_styles() -> void:
+	_refresh_class_styles()
 	for i in range(_primary_btns.size()):
 		_style_swatch(_primary_btns[i], i, i == _create_primary)
 	for i in range(_accent_btns.size()):
@@ -520,9 +568,10 @@ func _refresh_buttons() -> void:
 
 func _emit_preview() -> void:
 	if _in_create_mode:
+		var class_name_str: String = Protocol.get_class_display_name(_create_class_id)
 		var preview_name: String = _name_edit.text.strip_edges() if _name_edit != null else ""
 		if preview_name.is_empty():
-			preview_name = "New Knight"
+			preview_name = "New %s" % class_name_str
 		var app: Dictionary = {
 			"primary_color": _create_primary,
 			"accent_color": _create_accent,
@@ -530,11 +579,12 @@ func _emit_preview() -> void:
 		if _hero_banner_name != null:
 			_hero_banner_name.text = preview_name
 		if _hero_banner_sub != null:
-			_hero_banner_sub.text = "Level 1 Knight — %s / %s" % [
+			_hero_banner_sub.text = "Level 1 %s — %s / %s" % [
+				class_name_str,
 				Protocol.get_palette_name(_create_primary),
 				Protocol.get_palette_name(_create_accent),
 			]
-		preview_character_changed.emit(preview_name, 1, app)
+		preview_character_changed.emit(preview_name, 1, app, _create_class_id)
 		return
 
 	var ch: Dictionary = _find_character(_selected_character_id)
@@ -543,18 +593,20 @@ func _emit_preview() -> void:
 		if _hero_banner_name != null:
 			_hero_banner_name.text = "No Character Selected"
 		if _hero_banner_sub != null:
-			_hero_banner_sub.text = "Create a Knight to begin your journey"
-		preview_character_changed.emit("Knight", 1, fallback_app)
+			_hero_banner_sub.text = "Create a Hero to begin your journey"
+		preview_character_changed.emit("Hero", 1, fallback_app, Protocol.DEFAULT_CLASS_ID)
 		return
 
 	var cname: String = str(ch.get("name", "Hero"))
 	var lvl: int = maxi(1, int(ch.get("level", 1)))
+	var class_id: String = Protocol.normalize_class_id(ch.get("class_id", Protocol.DEFAULT_CLASS_ID))
+	var class_name_str: String = Protocol.get_class_display_name(class_id)
 	var app: Dictionary = Protocol.normalize_appearance(ch.get("appearance", null))
 	if _hero_banner_name != null:
 		_hero_banner_name.text = cname
 	if _hero_banner_sub != null:
-		_hero_banner_sub.text = "Level %d Knight — Starter Valley" % lvl
-	preview_character_changed.emit(cname, lvl, app)
+		_hero_banner_sub.text = "Level %d %s — Starter Valley" % [lvl, class_name_str]
+	preview_character_changed.emit(cname, lvl, app, class_id)
 
 
 func _on_select_character(character_id: int) -> void:
@@ -614,7 +666,7 @@ func _on_create_submit_pressed() -> void:
 		set_status("Name must be 3–20 chars (letters, digits, _ or -).", true)
 		return
 	set_busy(true, "Creating %s..." % char_name)
-	create_character_requested.emit(char_name, _create_primary, _create_accent)
+	create_character_requested.emit(char_name, _create_class_id, _create_primary, _create_accent)
 
 
 func _on_delete_pressed() -> void:
@@ -649,3 +701,42 @@ func _on_logout_pressed() -> void:
 	_pending_delete_id = 0
 	set_busy(true, "Logging out...")
 	logout_requested.emit()
+
+
+func _select_class(class_id: String) -> void:
+	_create_class_id = Protocol.normalize_class_id(class_id)
+	_refresh_class_styles()
+	_emit_preview()
+
+
+func _refresh_class_styles() -> void:
+	for cid in _class_btns.keys():
+		var btn: Button = _class_btns[cid]
+		var is_sel: bool = (cid == _create_class_id)
+		var col: Color = Protocol.get_class_color(cid)
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = col.darkened(0.40 if is_sel else 0.72)
+		sb.border_color = Color(1.0, 0.95, 0.75) if is_sel else col.darkened(0.25)
+		sb.set_border_width_all(3 if is_sel else 1)
+		sb.set_corner_radius_all(6)
+		btn.add_theme_stylebox_override("normal", sb)
+		btn.add_theme_stylebox_override("hover", sb)
+		btn.add_theme_stylebox_override("pressed", sb)
+
+	if _class_details_label != null:
+		var info: Dictionary = Protocol.get_class_info(_create_class_id)
+		var ab_lines: PackedStringArray = []
+		for aid in Protocol.get_class_abilities(_create_class_id):
+			var ainfo: Dictionary = Protocol.get_ability_info(aid)
+			ab_lines.append("[%s] %s — %s" % [
+				str(ainfo.get("hotkey", "")),
+				str(ainfo.get("label", aid)),
+				str(ainfo.get("desc", "")),
+			])
+		_class_details_label.text = "%s (%s) • %s • Base HP: %d\n%s" % [
+			str(info["name"]),
+			str(info["role"]),
+			str(info["resource_label"]),
+			int(info["base_hp"]),
+			"\n".join(ab_lines),
+		]

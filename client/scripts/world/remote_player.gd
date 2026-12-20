@@ -11,11 +11,16 @@ var entity_id: int = 0
 var display_name: String = "Entity"
 var kind: String = "player"
 var archetype: String = "player"
+var class_id: String = Protocol.DEFAULT_CLASS_ID
 var level: int = 1
 var hp: int = 100
 var max_hp: int = 100
+var resource_type: String = ""
+var resource: int = 0
+var max_resource: int = 0
 var state: String = "alive"
 var target_id: int = 0
+var effects: Array[Dictionary] = []
 
 var _avatar: PlayerAvatar
 var _terrain: TerrainSampler
@@ -38,16 +43,27 @@ func setup(
 	display_name = p_name
 	kind = p_kind
 	archetype = p_archetype if not p_archetype.is_empty() else p_kind
+	class_id = Protocol.normalize_class_id(p_stats.get("class_id", Protocol.DEFAULT_CLASS_ID))
 	level = maxi(1, int(p_stats.get("level", 1)))
 	max_hp = maxi(1, int(p_stats.get("max_hp", Protocol.PLAYER_BASE_MAX_HP)))
 	hp = clampi(int(p_stats.get("hp", max_hp)), 0, max_hp)
+	if kind == "player":
+		var cinfo: Dictionary = Protocol.get_class_info(class_id)
+		resource_type = str(p_stats.get("resource_type", cinfo["resource_type"]))
+		max_resource = maxi(1, int(p_stats.get("max_resource", cinfo["max_resource"])))
+		resource = clampi(int(p_stats.get("resource", cinfo["start_resource"])), 0, max_resource)
+	else:
+		resource_type = ""
+		resource = 0
+		max_resource = 0
 	state = str(p_stats.get("state", "alive"))
+	effects = Protocol.normalize_effects(p_stats.get("effects", []))
 
 	position = initial_pos
 	rotation.y = Protocol.normalize_yaw(initial_yaw)
 
 	_avatar = PlayerAvatar.new()
-	_avatar.setup(entity_id, display_name, false, kind, archetype, level, hp, max_hp, state, p_stats.get("appearance", null))
+	_avatar.setup(entity_id, display_name, false, kind, archetype, level, hp, max_hp, state, p_stats.get("appearance", null), class_id)
 	add_child(_avatar)
 
 	# Click-target collision hitbox
@@ -84,10 +100,27 @@ func push_snapshot(pos: Vector3, yaw: float, speed: float, recv_time_ms: float =
 		_snapshots.pop_front()
 
 
-func update_combat_state(p_hp: int, p_max_hp: int, p_state: String, p_target_id: int) -> void:
+func update_combat_state(
+	p_hp: int,
+	p_max_hp: int,
+	p_state: String,
+	p_target_id: int,
+	p_resource: int = -1,
+	p_max_resource: int = -1,
+	p_effects: Variant = null
+) -> void:
 	max_hp = maxi(1, p_max_hp)
 	hp = clampi(p_hp, 0, max_hp)
+	if kind == "player":
+		if p_max_resource > 0:
+			max_resource = p_max_resource
+		if p_resource >= 0:
+			resource = clampi(p_resource, 0, maxi(1, max_resource))
+	if p_effects != null:
+		effects = Protocol.normalize_effects(p_effects)
 	state = p_state if not p_state.is_empty() else "alive"
+	if state == "dead":
+		effects.clear()
 	target_id = p_target_id
 	if _avatar != null:
 		_avatar.update_stats(hp, max_hp, state)
@@ -119,9 +152,14 @@ func to_target_info(local_pos: Vector3) -> Dictionary:
 		"name": display_name,
 		"kind": kind,
 		"archetype": archetype,
+		"class_id": class_id if kind == "player" else "",
 		"level": level,
 		"hp": hp,
 		"max_hp": max_hp,
+		"resource_type": resource_type,
+		"resource": resource,
+		"max_resource": max_resource,
+		"effects": effects,
 		"state": state,
 		"distance": Protocol.planar_distance(local_pos, position),
 	}

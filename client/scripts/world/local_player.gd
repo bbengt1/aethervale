@@ -32,12 +32,17 @@ var display_name: String = "Player"
 var input_blocked: bool = false
 var run_enabled: bool = true
 
+var class_id: String = Protocol.DEFAULT_CLASS_ID
 var level: int = 1
-var hp: int = 100
-var max_hp: int = 100
+var hp: int = 130
+var max_hp: int = 130
+var resource_type: String = "rage"
+var resource: int = 0
+var max_resource: int = Protocol.MAX_RESOURCE
 var xp: int = 0
 var xp_to_next: int = 100
 var state: String = "alive"
+var effects: Array[Dictionary] = []
 
 var _avatar: PlayerAvatar
 var _terrain: TerrainSampler
@@ -74,12 +79,18 @@ func setup(
 	_terrain = p_terrain
 	entity_id = p_entity_id
 	display_name = p_name
+	class_id = Protocol.normalize_class_id(p_stats.get("class_id", Protocol.DEFAULT_CLASS_ID))
+	var cinfo: Dictionary = Protocol.get_class_info(class_id)
 	level = maxi(1, int(p_stats.get("level", 1)))
-	max_hp = maxi(1, int(p_stats.get("max_hp", Protocol.max_hp_for_level(level))))
+	max_hp = maxi(1, int(p_stats.get("max_hp", Protocol.max_hp_for_level(level, class_id))))
 	hp = clampi(int(p_stats.get("hp", max_hp)), 0, max_hp)
+	resource_type = str(p_stats.get("resource_type", cinfo["resource_type"]))
+	max_resource = maxi(1, int(p_stats.get("max_resource", cinfo["max_resource"])))
+	resource = clampi(int(p_stats.get("resource", cinfo["start_resource"])), 0, max_resource)
 	xp = maxi(0, int(p_stats.get("xp", 0)))
 	xp_to_next = maxi(1, int(p_stats.get("xp_to_next", Protocol.xp_to_next(level))))
 	state = str(p_stats.get("state", "alive"))
+	effects = Protocol.normalize_effects(p_stats.get("effects", []))
 
 	_sim_pos = _snap_to_terrain(Protocol.clamp_to_zone(spawn_pos))
 	_prev_sim_pos = _sim_pos
@@ -93,7 +104,7 @@ func setup(
 	position = _sim_pos
 
 	_avatar = PlayerAvatar.new()
-	_avatar.setup(entity_id, display_name, true, "player", "player", level, hp, max_hp, state, p_stats.get("appearance", null))
+	_avatar.setup(entity_id, display_name, true, "player", "player", level, hp, max_hp, state, p_stats.get("appearance", null), class_id)
 	_avatar.rotation.y = _char_yaw
 	add_child(_avatar)
 
@@ -130,14 +141,28 @@ func get_overhead_pos() -> Vector3:
 	return position + Vector3(0.0, h + 0.15, 0.0)
 
 
-func update_combat_state(p_hp: int, p_max_hp: int, p_state: String) -> void:
+func update_combat_state(
+	p_hp: int,
+	p_max_hp: int,
+	p_state: String,
+	p_resource: int = -1,
+	p_max_resource: int = -1,
+	p_effects: Variant = null
+) -> void:
 	max_hp = maxi(1, p_max_hp)
 	hp = clampi(p_hp, 0, max_hp)
+	if p_max_resource > 0:
+		max_resource = p_max_resource
+	if p_resource >= 0:
+		resource = clampi(p_resource, 0, max_resource)
+	if p_effects != null:
+		effects = Protocol.normalize_effects(p_effects)
 	var prev_state: String = state
 	state = p_state if not p_state.is_empty() else "alive"
 	if state == "dead" and prev_state != "dead":
 		_pending_inputs.clear()
 		_last_sent_moving = false
+		effects.clear()
 	if _avatar != null:
 		_avatar.update_stats(hp, max_hp, state, level)
 
@@ -149,6 +174,8 @@ func update_progression(p_level: int, p_xp: int, p_xp_to_next: int, p_max_hp: in
 	max_hp = maxi(1, p_max_hp)
 	if leveled_up:
 		hp = max_hp
+		if resource_type == "mana":
+			resource = max_resource
 	if _avatar != null:
 		_avatar.update_stats(hp, max_hp, state, level)
 
@@ -249,14 +276,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif ke.keycode == KEY_ESCAPE:
 			clear_target_requested.emit()
 			get_viewport().set_input_as_handled()
-		elif ke.keycode == KEY_1:
-			ability_requested.emit(Protocol.ABILITY_MELEE_STRIKE)
+		elif ke.keycode == KEY_1 or ke.is_action_pressed("ability_1"):
+			_emit_slot_ability(0)
 			get_viewport().set_input_as_handled()
-		elif ke.keycode == KEY_2:
-			ability_requested.emit(Protocol.ABILITY_ARCANE_BOLT)
+		elif ke.keycode == KEY_2 or ke.is_action_pressed("ability_2"):
+			_emit_slot_ability(1)
 			get_viewport().set_input_as_handled()
-		elif ke.keycode == KEY_3:
-			ability_requested.emit(Protocol.ABILITY_MEND)
+		elif ke.keycode == KEY_3 or ke.is_action_pressed("ability_3"):
+			_emit_slot_ability(2)
+			get_viewport().set_input_as_handled()
+		elif ke.keycode == KEY_4 or ke.is_action_pressed("ability_4"):
+			_emit_slot_ability(3)
 			get_viewport().set_input_as_handled()
 
 
@@ -396,3 +426,9 @@ func _snap_to_terrain(pos: Vector3) -> Vector3:
 	if _terrain != null:
 		return Vector3(pos.x, _terrain.height_at(pos.x, pos.z), pos.z)
 	return pos
+
+
+func _emit_slot_ability(slot_index: int) -> void:
+	var aid: String = Protocol.get_ability_for_slot(class_id, slot_index)
+	if not aid.is_empty():
+		ability_requested.emit(aid)

@@ -39,6 +39,7 @@ var max_hp: int = 100
 var is_dead: bool = false
 var is_targeted: bool = false
 var current_speed: float = 0.0
+var class_id: String = Protocol.DEFAULT_CLASS_ID
 var appearance: Dictionary = {"primary_color": 0, "accent_color": 3}
 var show_nameplate: bool = true
 
@@ -48,6 +49,7 @@ var _anim_player: AnimationPlayer
 var _nameplate: Label3D
 var _hp_label: Label3D
 var _target_ring: MeshInstance3D
+var _class_props_root: Node3D
 
 var _bob_phase: float = 0.0
 var _flash_timer: float = 0.0
@@ -74,7 +76,8 @@ func setup(
 	p_hp: int = 100,
 	p_max_hp: int = 100,
 	p_state: String = "alive",
-	p_appearance: Variant = null
+	p_appearance: Variant = null,
+	p_class_id: String = Protocol.DEFAULT_CLASS_ID
 ) -> void:
 	entity_id = p_entity_id
 	display_name = p_name
@@ -85,8 +88,10 @@ func setup(
 	max_hp = maxi(1, p_max_hp)
 	hp = clampi(p_hp, 0, max_hp)
 	is_dead = (p_state == "dead")
+	class_id = Protocol.normalize_class_id(p_class_id)
 	appearance = Protocol.normalize_appearance(p_appearance)
 	_apply_appearance_colors()
+	_rebuild_class_props()
 	_refresh_labels()
 	_refresh_dead_pose()
 
@@ -94,6 +99,13 @@ func setup(
 func set_appearance(p_appearance: Variant) -> void:
 	appearance = Protocol.normalize_appearance(p_appearance)
 	_apply_appearance_colors()
+	_rebuild_class_props()
+
+
+func set_class_id(p_class_id: String) -> void:
+	class_id = Protocol.normalize_class_id(p_class_id)
+	_rebuild_class_props()
+	_refresh_labels()
 
 
 func set_nameplate_visible(visible_flag: bool) -> void:
@@ -134,17 +146,18 @@ func play_attack_lunge(ability_id: String = "") -> void:
 		return
 	_lunge_timer = 0.18
 	var candidates: Array[String] = []
-	if ability_id == Protocol.ABILITY_ARCANE_BOLT:
-		candidates = ["Spellcast_Shoot", "1H_Melee_Attack_Slice_Diagonal", "AnimalArmature|Attack", "Jump"]
-	elif ability_id == Protocol.ABILITY_MEND:
-		candidates = ["Spellcast_Raise", "Spellcasting", "Idle"]
-	else:
-		candidates = [
-			"1H_Melee_Attack_Slice_Diagonal",
-			"1H_Melee_Attack_Chop",
-			"AnimalArmature|Attack",
-			"Jump",
-		]
+	match ability_id:
+		Protocol.ABILITY_FIREBALL, Protocol.ABILITY_ARCANE_BARRAGE, Protocol.ABILITY_SMITE, Protocol.ABILITY_HOLY_BURN:
+			candidates = ["Spellcast_Shoot", "1H_Melee_Attack_Slice_Diagonal", "AnimalArmature|Attack", "Jump"]
+		Protocol.ABILITY_SHIELD_WALL, Protocol.ABILITY_SECOND_WIND, Protocol.ABILITY_FROST_NOVA, Protocol.ABILITY_ARCANE_BARRIER, Protocol.ABILITY_FLASH_HEAL, Protocol.ABILITY_BLESSING_OF_LIGHT:
+			candidates = ["Spellcast_Raise", "Spellcasting", "Idle"]
+		_:
+			candidates = [
+				"1H_Melee_Attack_Slice_Diagonal",
+				"1H_Melee_Attack_Chop",
+				"AnimalArmature|Attack",
+				"Jump",
+			]
 	var clip: String = _pick_anim(candidates)
 	if not clip.is_empty():
 		_play_one_shot(clip, 0.50)
@@ -165,6 +178,7 @@ func get_nameplate_height() -> float:
 func _ready() -> void:
 	_build_visual()
 	_apply_appearance_colors()
+	_rebuild_class_props()
 	_refresh_labels()
 	_refresh_dead_pose()
 
@@ -300,7 +314,12 @@ func _build_visual() -> void:
 	_target_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var ring_mat := StandardMaterial3D.new()
 	var is_hostile: bool = (kind == "npc" and archetype != "training_dummy")
-	ring_mat.albedo_color = Color(0.96, 0.25, 0.22) if is_hostile else Color(0.98, 0.84, 0.22)
+	if is_hostile:
+		ring_mat.albedo_color = Color(0.96, 0.25, 0.22)
+	elif kind == "player":
+		ring_mat.albedo_color = Color(0.30, 0.90, 0.56)
+	else:
+		ring_mat.albedo_color = Color(0.98, 0.84, 0.22)
 	ring_mat.emission_enabled = true
 	ring_mat.emission = ring_mat.albedo_color
 	ring_mat.emission_energy_multiplier = 1.2
@@ -431,6 +450,8 @@ func _refresh_labels() -> void:
 	_nameplate.visible = true
 	if archetype == "training_dummy":
 		_nameplate.text = display_name
+	elif kind == "player":
+		_nameplate.text = "[Lv.%d %s] %s" % [level, Protocol.get_class_display_name(class_id), display_name]
 	else:
 		_nameplate.text = "[Lv.%d] %s" % [level, display_name]
 
@@ -482,3 +503,199 @@ func _refresh_dead_pose() -> void:
 			var idle_clip: String = _pick_anim(["Idle", "AnimalArmature|Idle"])
 			if not idle_clip.is_empty():
 				_play_loop(idle_clip, 0.15)
+
+
+func _rebuild_class_props() -> void:
+	if _visual_root == null:
+		return
+	if _class_props_root != null and is_instance_valid(_class_props_root):
+		_class_props_root.queue_free()
+		_class_props_root = null
+	if archetype != "player":
+		return
+
+	_class_props_root = Node3D.new()
+	_class_props_root.name = "ClassProps"
+	_visual_root.add_child(_class_props_root)
+
+	var accent_col: Color = Protocol.get_palette_color(int(appearance.get("accent_color", 3)))
+
+	match class_id:
+		Protocol.CLASS_WARRIOR:
+			_build_warrior_props(accent_col)
+		Protocol.CLASS_MAGE:
+			_build_mage_props()
+		Protocol.CLASS_CLERIC:
+			_build_cleric_props()
+
+
+func _make_prop_mat(
+	col: Color,
+	metallic: float = 0.25,
+	roughness: float = 0.45,
+	emit: Color = Color.BLACK,
+	emit_energy: float = 0.0
+) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.metallic = metallic
+	mat.roughness = roughness
+	if emit_energy > 0.0:
+		mat.emission_enabled = true
+		mat.emission = emit
+		mat.emission_energy_multiplier = emit_energy
+	return mat
+
+
+func _build_warrior_props(accent_col: Color) -> void:
+	# Right-side steel broadsword
+	var sword := Node3D.new()
+	sword.position = Vector3(0.46, 0.92, -0.18)
+	sword.rotation_degrees = Vector3(-32.0, 0.0, -8.0)
+	_class_props_root.add_child(sword)
+
+	var blade := MeshInstance3D.new()
+	var blade_mesh := BoxMesh.new()
+	blade_mesh.size = Vector3(0.07, 0.92, 0.025)
+	blade.mesh = blade_mesh
+	blade.position = Vector3(0.0, 0.50, 0.0)
+	blade.material_override = _make_prop_mat(Color(0.78, 0.82, 0.88), 0.82, 0.26)
+	sword.add_child(blade)
+
+	var guard := MeshInstance3D.new()
+	var guard_mesh := BoxMesh.new()
+	guard_mesh.size = Vector3(0.26, 0.05, 0.06)
+	guard.mesh = guard_mesh
+	guard.position = Vector3(0.0, 0.04, 0.0)
+	guard.material_override = _make_prop_mat(Color(0.86, 0.72, 0.28), 0.75, 0.30)
+	sword.add_child(guard)
+
+	var hilt := MeshInstance3D.new()
+	var hilt_mesh := CylinderMesh.new()
+	hilt_mesh.top_radius = 0.026
+	hilt_mesh.bottom_radius = 0.026
+	hilt_mesh.height = 0.22
+	hilt.mesh = hilt_mesh
+	hilt.position = Vector3(0.0, -0.09, 0.0)
+	hilt.material_override = _make_prop_mat(Color(0.32, 0.20, 0.12), 0.10, 0.78)
+	sword.add_child(hilt)
+
+	# Left-side kite shield
+	var shield := Node3D.new()
+	shield.position = Vector3(-0.48, 0.94, -0.14)
+	shield.rotation_degrees = Vector3(0.0, 22.0, 4.0)
+	_class_props_root.add_child(shield)
+
+	var face := MeshInstance3D.new()
+	var face_mesh := BoxMesh.new()
+	face_mesh.size = Vector3(0.46, 0.62, 0.06)
+	face.mesh = face_mesh
+	face.material_override = _make_prop_mat(accent_col.darkened(0.18), 0.45, 0.40)
+	shield.add_child(face)
+
+	var boss := MeshInstance3D.new()
+	var boss_mesh := SphereMesh.new()
+	boss_mesh.radius = 0.09
+	boss_mesh.height = 0.12
+	boss.mesh = boss_mesh
+	boss.position = Vector3(0.0, 0.02, -0.04)
+	boss.material_override = _make_prop_mat(Color(0.90, 0.76, 0.30), 0.85, 0.25)
+	shield.add_child(boss)
+
+
+func _build_mage_props() -> void:
+	# Right-side tall arcane staff with glowing crystal orb
+	var staff := Node3D.new()
+	staff.position = Vector3(0.48, 0.98, -0.14)
+	staff.rotation_degrees = Vector3(-10.0, 0.0, -6.0)
+	_class_props_root.add_child(staff)
+
+	var shaft := MeshInstance3D.new()
+	var shaft_mesh := CylinderMesh.new()
+	shaft_mesh.top_radius = 0.030
+	shaft_mesh.bottom_radius = 0.036
+	shaft_mesh.height = 1.85
+	shaft.mesh = shaft_mesh
+	shaft.position = Vector3(0.0, 0.0, 0.0)
+	shaft.material_override = _make_prop_mat(Color(0.24, 0.16, 0.34), 0.20, 0.65)
+	staff.add_child(shaft)
+
+	var orb := MeshInstance3D.new()
+	var orb_mesh := SphereMesh.new()
+	orb_mesh.radius = 0.14
+	orb_mesh.height = 0.28
+	orb.mesh = orb_mesh
+	orb.position = Vector3(0.0, 1.04, 0.0)
+	orb.material_override = _make_prop_mat(
+		Color(0.42, 0.84, 1.0),
+		0.10,
+		0.18,
+		Color(0.28, 0.72, 1.0),
+		2.2
+	)
+	staff.add_child(orb)
+
+	var ring := MeshInstance3D.new()
+	var ring_mesh := TorusMesh.new()
+	ring_mesh.inner_radius = 0.17
+	ring_mesh.outer_radius = 0.21
+	ring.mesh = ring_mesh
+	ring.position = Vector3(0.0, 1.04, 0.0)
+	ring.rotation_degrees = Vector3(68.0, 0.0, 18.0)
+	ring.material_override = _make_prop_mat(
+		Color(0.70, 0.88, 1.0),
+		0.50,
+		0.25,
+		Color(0.40, 0.76, 1.0),
+		1.4
+	)
+	staff.add_child(ring)
+
+
+func _build_cleric_props() -> void:
+	# Right-side golden holy mace
+	var mace := Node3D.new()
+	mace.position = Vector3(0.46, 0.94, -0.16)
+	mace.rotation_degrees = Vector3(-24.0, 0.0, -8.0)
+	_class_props_root.add_child(mace)
+
+	var shaft := MeshInstance3D.new()
+	var shaft_mesh := CylinderMesh.new()
+	shaft_mesh.top_radius = 0.028
+	shaft_mesh.bottom_radius = 0.032
+	shaft_mesh.height = 0.85
+	shaft.mesh = shaft_mesh
+	shaft.position = Vector3(0.0, 0.22, 0.0)
+	shaft.material_override = _make_prop_mat(Color(0.76, 0.62, 0.28), 0.70, 0.32)
+	mace.add_child(shaft)
+
+	var head := MeshInstance3D.new()
+	var head_mesh := SphereMesh.new()
+	head_mesh.radius = 0.13
+	head_mesh.height = 0.26
+	head.mesh = head_mesh
+	head.position = Vector3(0.0, 0.70, 0.0)
+	head.material_override = _make_prop_mat(
+		Color(1.0, 0.88, 0.42),
+		0.75,
+		0.22,
+		Color(1.0, 0.84, 0.32),
+		1.5
+	)
+	mace.add_child(head)
+
+	# Floating golden holy halo above helmet
+	var halo := MeshInstance3D.new()
+	var halo_mesh := TorusMesh.new()
+	halo_mesh.inner_radius = 0.24
+	halo_mesh.outer_radius = 0.29
+	halo.mesh = halo_mesh
+	halo.position = Vector3(0.0, 2.04, 0.0)
+	halo.material_override = _make_prop_mat(
+		Color(1.0, 0.90, 0.48),
+		0.30,
+		0.20,
+		Color(1.0, 0.86, 0.36),
+		2.0
+	)
+	_class_props_root.add_child(halo)
