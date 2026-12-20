@@ -50,6 +50,11 @@ var _nameplate: Label3D
 var _hp_label: Label3D
 var _target_ring: MeshInstance3D
 var _class_props_root: Node3D
+var _attached_props: Array[Node] = []
+var _glb_gear_meshes: Dictionary = {}
+var _bone_hand_r: Node3D
+var _bone_hand_l: Node3D
+var _bone_head: Node3D
 
 var _bob_phase: float = 0.0
 var _flash_timer: float = 0.0
@@ -282,6 +287,10 @@ func _build_visual() -> void:
 	_orig_colors.clear()
 	_material_roles.clear()
 	_base_colors.clear()
+	_glb_gear_meshes.clear()
+	_bone_hand_r = null
+	_bone_hand_l = null
+	_bone_head = null
 	_anim_player = null
 	_uses_glb = false
 
@@ -358,14 +367,27 @@ func _setup_glb_internals(root_node: Node) -> void:
 			stack.append(child)
 		if n is AnimationPlayer and _anim_player == null:
 			_anim_player = n as AnimationPlayer
+		elif n is BoneAttachment3D:
+			var ba: Node3D = n as Node3D
+			match ba.name:
+				"handslot_r":
+					_bone_hand_r = ba
+				"handslot_l":
+					_bone_hand_l = ba
+				"head":
+					_bone_head = ba
 		elif n is MeshInstance3D:
 			var mi: MeshInstance3D = n as MeshInstance3D
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 			_visual_meshes.append(mi)
+			if archetype == "player":
+				_glb_gear_meshes[mi.name] = mi
 			var lower_name: String = mi.name.to_lower()
 			var role: String = "default"
 			if archetype == "player":
-				if (
+				if lower_name == "knight_head":
+					role = "skin"
+				elif (
 					lower_name.contains("cape")
 					or lower_name.contains("cloak")
 					or lower_name.contains("shield")
@@ -505,28 +527,75 @@ func _refresh_dead_pose() -> void:
 				_play_loop(idle_clip, 0.15)
 
 
+func _set_glb_gear_visible(mesh_name: String, is_visible: bool) -> void:
+	if _glb_gear_meshes.has(mesh_name):
+		var mi: MeshInstance3D = _glb_gear_meshes[mesh_name] as MeshInstance3D
+		if mi != null and is_instance_valid(mi):
+			mi.visible = is_visible
+
+
+func _attach_prop(parent_node: Node3D, prop: Node3D) -> void:
+	if parent_node == null:
+		return
+	parent_node.add_child(prop)
+	_attached_props.append(prop)
+
+
 func _rebuild_class_props() -> void:
 	if _visual_root == null:
 		return
+	for node in _attached_props:
+		if node != null and is_instance_valid(node):
+			node.queue_free()
+	_attached_props.clear()
 	if _class_props_root != null and is_instance_valid(_class_props_root):
 		_class_props_root.queue_free()
 		_class_props_root = null
 	if archetype != "player":
 		return
 
+	# Hide all built-in KayKit Knight weapon/shield variants first so none ever overlap
+	for weapon_name in [
+		"1H_Sword",
+		"2H_Sword",
+		"1H_Sword_Offhand",
+		"Badge_Shield",
+		"Rectangle_Shield",
+		"Round_Shield",
+		"Spike_Shield",
+	]:
+		_set_glb_gear_visible(weapon_name, false)
+
+	var primary_col: Color = Protocol.get_palette_color(int(appearance.get("primary_color", 0)))
+	var accent_col: Color = Protocol.get_palette_color(int(appearance.get("accent_color", 3)))
+
+	if _uses_glb:
+		match class_id:
+			Protocol.CLASS_WARRIOR:
+				_set_glb_gear_visible("1H_Sword", true)
+				_set_glb_gear_visible("Badge_Shield", true)
+				_set_glb_gear_visible("Knight_Helmet", true)
+				_set_glb_gear_visible("Knight_Cape", true)
+			Protocol.CLASS_MAGE:
+				_set_glb_gear_visible("Knight_Helmet", false)
+				_set_glb_gear_visible("Knight_Cape", true)
+				_build_mage_bone_props(primary_col, accent_col)
+			Protocol.CLASS_CLERIC:
+				_set_glb_gear_visible("Round_Shield", true)
+				_set_glb_gear_visible("Knight_Helmet", false)
+				_set_glb_gear_visible("Knight_Cape", true)
+				_build_cleric_bone_props()
+		return
+
+	# Fallback capsule-only props if GLB is unavailable
 	_class_props_root = Node3D.new()
 	_class_props_root.name = "ClassProps"
 	_visual_root.add_child(_class_props_root)
-
-	var accent_col: Color = Protocol.get_palette_color(int(appearance.get("accent_color", 3)))
-
 	match class_id:
-		Protocol.CLASS_WARRIOR:
-			_build_warrior_props(accent_col)
 		Protocol.CLASS_MAGE:
-			_build_mage_props()
+			_build_mage_bone_props(primary_col, accent_col)
 		Protocol.CLASS_CLERIC:
-			_build_cleric_props()
+			_build_cleric_bone_props()
 
 
 func _make_prop_mat(
@@ -547,155 +616,170 @@ func _make_prop_mat(
 	return mat
 
 
-func _build_warrior_props(accent_col: Color) -> void:
-	# Right-side steel broadsword
-	var sword := Node3D.new()
-	sword.position = Vector3(0.46, 0.92, -0.18)
-	sword.rotation_degrees = Vector3(-32.0, 0.0, -8.0)
-	_class_props_root.add_child(sword)
+func _build_mage_bone_props(primary_col: Color, accent_col: Color) -> void:
+	# Arcane staff attached directly to right hand grip (handslot_r +Y = out of hand)
+	if _bone_hand_r != null:
+		var staff := Node3D.new()
+		staff.name = "MageStaff"
+		_attach_prop(_bone_hand_r, staff)
 
-	var blade := MeshInstance3D.new()
-	var blade_mesh := BoxMesh.new()
-	blade_mesh.size = Vector3(0.07, 0.92, 0.025)
-	blade.mesh = blade_mesh
-	blade.position = Vector3(0.0, 0.50, 0.0)
-	blade.material_override = _make_prop_mat(Color(0.78, 0.82, 0.88), 0.82, 0.26)
-	sword.add_child(blade)
+		var shaft := MeshInstance3D.new()
+		var shaft_mesh := CylinderMesh.new()
+		shaft_mesh.top_radius = 0.045
+		shaft_mesh.bottom_radius = 0.052
+		shaft_mesh.height = 2.25
+		shaft.mesh = shaft_mesh
+		shaft.position = Vector3(0.0, 0.58, 0.0)
+		shaft.material_override = _make_prop_mat(Color(0.24, 0.16, 0.36), 0.20, 0.65)
+		staff.add_child(shaft)
 
-	var guard := MeshInstance3D.new()
-	var guard_mesh := BoxMesh.new()
-	guard_mesh.size = Vector3(0.26, 0.05, 0.06)
-	guard.mesh = guard_mesh
-	guard.position = Vector3(0.0, 0.04, 0.0)
-	guard.material_override = _make_prop_mat(Color(0.86, 0.72, 0.28), 0.75, 0.30)
-	sword.add_child(guard)
+		var ferrule := MeshInstance3D.new()
+		var ferrule_mesh := CylinderMesh.new()
+		ferrule_mesh.top_radius = 0.09
+		ferrule_mesh.bottom_radius = 0.055
+		ferrule_mesh.height = 0.16
+		ferrule.mesh = ferrule_mesh
+		ferrule.position = Vector3(0.0, 1.66, 0.0)
+		ferrule.material_override = _make_prop_mat(Color(0.88, 0.74, 0.32), 0.78, 0.28)
+		staff.add_child(ferrule)
 
-	var hilt := MeshInstance3D.new()
-	var hilt_mesh := CylinderMesh.new()
-	hilt_mesh.top_radius = 0.026
-	hilt_mesh.bottom_radius = 0.026
-	hilt_mesh.height = 0.22
-	hilt.mesh = hilt_mesh
-	hilt.position = Vector3(0.0, -0.09, 0.0)
-	hilt.material_override = _make_prop_mat(Color(0.32, 0.20, 0.12), 0.10, 0.78)
-	sword.add_child(hilt)
+		var orb := MeshInstance3D.new()
+		var orb_mesh := SphereMesh.new()
+		orb_mesh.radius = 0.18
+		orb_mesh.height = 0.36
+		orb.mesh = orb_mesh
+		orb.position = Vector3(0.0, 1.90, 0.0)
+		orb.material_override = _make_prop_mat(
+			Color(0.42, 0.86, 1.0),
+			0.10,
+			0.16,
+			Color(0.28, 0.74, 1.0),
+			2.2
+		)
+		staff.add_child(orb)
 
-	# Left-side kite shield
-	var shield := Node3D.new()
-	shield.position = Vector3(-0.48, 0.94, -0.14)
-	shield.rotation_degrees = Vector3(0.0, 22.0, 4.0)
-	_class_props_root.add_child(shield)
+		var ring := MeshInstance3D.new()
+		var ring_mesh := TorusMesh.new()
+		ring_mesh.inner_radius = 0.22
+		ring_mesh.outer_radius = 0.27
+		ring.mesh = ring_mesh
+		ring.position = Vector3(0.0, 1.90, 0.0)
+		ring.rotation_degrees = Vector3(68.0, 0.0, 18.0)
+		ring.material_override = _make_prop_mat(
+			Color(0.74, 0.90, 1.0),
+			0.50,
+			0.25,
+			Color(0.40, 0.78, 1.0),
+			1.4
+		)
+		staff.add_child(ring)
 
-	var face := MeshInstance3D.new()
-	var face_mesh := BoxMesh.new()
-	face_mesh.size = Vector3(0.46, 0.62, 0.06)
-	face.mesh = face_mesh
-	face.material_override = _make_prop_mat(accent_col.darkened(0.18), 0.45, 0.40)
-	shield.add_child(face)
+	# Pointed wizard hat attached directly to head bone
+	if _bone_head != null:
+		var hat := Node3D.new()
+		hat.name = "MageHat"
+		hat.position = Vector3(0.0, 0.86, 0.0)
+		_attach_prop(_bone_head, hat)
 
-	var boss := MeshInstance3D.new()
-	var boss_mesh := SphereMesh.new()
-	boss_mesh.radius = 0.09
-	boss_mesh.height = 0.12
-	boss.mesh = boss_mesh
-	boss.position = Vector3(0.0, 0.02, -0.04)
-	boss.material_override = _make_prop_mat(Color(0.90, 0.76, 0.30), 0.85, 0.25)
-	shield.add_child(boss)
+		var brim := MeshInstance3D.new()
+		var brim_mesh := CylinderMesh.new()
+		brim_mesh.top_radius = 0.82
+		brim_mesh.bottom_radius = 0.88
+		brim_mesh.height = 0.08
+		brim.mesh = brim_mesh
+		brim.material_override = _make_prop_mat(primary_col.darkened(0.22), 0.12, 0.72)
+		hat.add_child(brim)
 
+		var band := MeshInstance3D.new()
+		var band_mesh := CylinderMesh.new()
+		band_mesh.top_radius = 0.48
+		band_mesh.bottom_radius = 0.54
+		band_mesh.height = 0.16
+		band.mesh = band_mesh
+		band.position = Vector3(0.0, 0.10, 0.0)
+		band.material_override = _make_prop_mat(accent_col, 0.35, 0.45)
+		hat.add_child(band)
 
-func _build_mage_props() -> void:
-	# Right-side tall arcane staff with glowing crystal orb
-	var staff := Node3D.new()
-	staff.position = Vector3(0.48, 0.98, -0.14)
-	staff.rotation_degrees = Vector3(-10.0, 0.0, -6.0)
-	_class_props_root.add_child(staff)
-
-	var shaft := MeshInstance3D.new()
-	var shaft_mesh := CylinderMesh.new()
-	shaft_mesh.top_radius = 0.030
-	shaft_mesh.bottom_radius = 0.036
-	shaft_mesh.height = 1.85
-	shaft.mesh = shaft_mesh
-	shaft.position = Vector3(0.0, 0.0, 0.0)
-	shaft.material_override = _make_prop_mat(Color(0.24, 0.16, 0.34), 0.20, 0.65)
-	staff.add_child(shaft)
-
-	var orb := MeshInstance3D.new()
-	var orb_mesh := SphereMesh.new()
-	orb_mesh.radius = 0.14
-	orb_mesh.height = 0.28
-	orb.mesh = orb_mesh
-	orb.position = Vector3(0.0, 1.04, 0.0)
-	orb.material_override = _make_prop_mat(
-		Color(0.42, 0.84, 1.0),
-		0.10,
-		0.18,
-		Color(0.28, 0.72, 1.0),
-		2.2
-	)
-	staff.add_child(orb)
-
-	var ring := MeshInstance3D.new()
-	var ring_mesh := TorusMesh.new()
-	ring_mesh.inner_radius = 0.17
-	ring_mesh.outer_radius = 0.21
-	ring.mesh = ring_mesh
-	ring.position = Vector3(0.0, 1.04, 0.0)
-	ring.rotation_degrees = Vector3(68.0, 0.0, 18.0)
-	ring.material_override = _make_prop_mat(
-		Color(0.70, 0.88, 1.0),
-		0.50,
-		0.25,
-		Color(0.40, 0.76, 1.0),
-		1.4
-	)
-	staff.add_child(ring)
+		var cone := MeshInstance3D.new()
+		var cone_mesh := CylinderMesh.new()
+		cone_mesh.top_radius = 0.03
+		cone_mesh.bottom_radius = 0.48
+		cone_mesh.height = 0.96
+		cone.mesh = cone_mesh
+		cone.position = Vector3(0.0, 0.62, -0.06)
+		cone.rotation_degrees = Vector3(-10.0, 0.0, 0.0)
+		cone.material_override = _make_prop_mat(primary_col.darkened(0.16), 0.12, 0.72)
+		hat.add_child(cone)
 
 
-func _build_cleric_props() -> void:
-	# Right-side golden holy mace
-	var mace := Node3D.new()
-	mace.position = Vector3(0.46, 0.94, -0.16)
-	mace.rotation_degrees = Vector3(-24.0, 0.0, -8.0)
-	_class_props_root.add_child(mace)
+func _build_cleric_bone_props() -> void:
+	# Golden holy mace attached directly to right hand grip (handslot_r +Y = out of hand)
+	if _bone_hand_r != null:
+		var mace := Node3D.new()
+		mace.name = "ClericMace"
+		_attach_prop(_bone_hand_r, mace)
 
-	var shaft := MeshInstance3D.new()
-	var shaft_mesh := CylinderMesh.new()
-	shaft_mesh.top_radius = 0.028
-	shaft_mesh.bottom_radius = 0.032
-	shaft_mesh.height = 0.85
-	shaft.mesh = shaft_mesh
-	shaft.position = Vector3(0.0, 0.22, 0.0)
-	shaft.material_override = _make_prop_mat(Color(0.76, 0.62, 0.28), 0.70, 0.32)
-	mace.add_child(shaft)
+		var shaft := MeshInstance3D.new()
+		var shaft_mesh := CylinderMesh.new()
+		shaft_mesh.top_radius = 0.045
+		shaft_mesh.bottom_radius = 0.050
+		shaft_mesh.height = 1.25
+		shaft.mesh = shaft_mesh
+		shaft.position = Vector3(0.0, 0.42, 0.0)
+		shaft.material_override = _make_prop_mat(Color(0.76, 0.62, 0.28), 0.72, 0.32)
+		mace.add_child(shaft)
 
-	var head := MeshInstance3D.new()
-	var head_mesh := SphereMesh.new()
-	head_mesh.radius = 0.13
-	head_mesh.height = 0.26
-	head.mesh = head_mesh
-	head.position = Vector3(0.0, 0.70, 0.0)
-	head.material_override = _make_prop_mat(
-		Color(1.0, 0.88, 0.42),
-		0.75,
-		0.22,
-		Color(1.0, 0.84, 0.32),
-		1.5
-	)
-	mace.add_child(head)
+		var head_orb := MeshInstance3D.new()
+		var head_mesh := SphereMesh.new()
+		head_mesh.radius = 0.18
+		head_mesh.height = 0.36
+		head_orb.mesh = head_mesh
+		head_orb.position = Vector3(0.0, 1.12, 0.0)
+		head_orb.material_override = _make_prop_mat(
+			Color(1.0, 0.88, 0.44),
+			0.78,
+			0.22,
+			Color(1.0, 0.84, 0.34),
+			1.5
+		)
+		mace.add_child(head_orb)
 
-	# Floating golden holy halo above helmet
-	var halo := MeshInstance3D.new()
-	var halo_mesh := TorusMesh.new()
-	halo_mesh.inner_radius = 0.24
-	halo_mesh.outer_radius = 0.29
-	halo.mesh = halo_mesh
-	halo.position = Vector3(0.0, 2.04, 0.0)
-	halo.material_override = _make_prop_mat(
-		Color(1.0, 0.90, 0.48),
-		0.30,
-		0.20,
-		Color(1.0, 0.86, 0.36),
-		2.0
-	)
-	_class_props_root.add_child(halo)
+		var flange := MeshInstance3D.new()
+		var flange_mesh := TorusMesh.new()
+		flange_mesh.inner_radius = 0.14
+		flange_mesh.outer_radius = 0.22
+		flange.mesh = flange_mesh
+		flange.position = Vector3(0.0, 1.12, 0.0)
+		flange.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+		flange.material_override = _make_prop_mat(Color(0.95, 0.82, 0.36), 0.85, 0.24)
+		mace.add_child(flange)
+
+	# Golden circlet + floating holy halo attached directly to head bone
+	if _bone_head != null:
+		var head_ornament := Node3D.new()
+		head_ornament.name = "ClericHalo"
+		_attach_prop(_bone_head, head_ornament)
+
+		var circlet := MeshInstance3D.new()
+		var circlet_mesh := TorusMesh.new()
+		circlet_mesh.inner_radius = 0.49
+		circlet_mesh.outer_radius = 0.55
+		circlet.mesh = circlet_mesh
+		circlet.position = Vector3(0.0, 0.86, 0.0)
+		circlet.material_override = _make_prop_mat(Color(0.96, 0.82, 0.34), 0.85, 0.24)
+		head_ornament.add_child(circlet)
+
+		var halo := MeshInstance3D.new()
+		var halo_mesh := TorusMesh.new()
+		halo_mesh.inner_radius = 0.34
+		halo_mesh.outer_radius = 0.41
+		halo.mesh = halo_mesh
+		halo.position = Vector3(0.0, 1.32, 0.0)
+		halo.material_override = _make_prop_mat(
+			Color(1.0, 0.90, 0.50),
+			0.30,
+			0.20,
+			Color(1.0, 0.86, 0.36),
+			2.0
+		)
+		head_ornament.add_child(halo)
