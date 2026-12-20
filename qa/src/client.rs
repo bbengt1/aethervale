@@ -27,11 +27,15 @@ pub struct SessionInfo {
     pub zone_id: u32,
     pub server_tick: u64,
     pub name: String,
+    pub class_id: String,
     pub appearance: CharacterAppearance,
     pub position: Vec3,
     pub yaw: f32,
     pub hp: u32,
     pub max_hp: u32,
+    pub resource_type: String,
+    pub resource: u32,
+    pub max_resource: u32,
     pub level: u32,
     pub xp: u32,
     pub xp_to_next: u32,
@@ -314,11 +318,11 @@ impl HeadlessClient {
         }
     }
 
-    /// Perform the standard v0.3 `Hello` -> `HelloAck` handshake.
+    /// Perform the standard v0.4 `Hello` -> `HelloAck` handshake.
     pub async fn handshake(&mut self) -> Result<(), String> {
         self.send(&ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            client_version: "0.4.0-qa".into(),
+            client_version: "0.5.0-qa".into(),
         })
         .await?;
         let msg = self
@@ -441,10 +445,12 @@ impl HeadlessClient {
     pub async fn create_character(
         &mut self,
         name: &str,
+        class_id: &str,
         appearance: CharacterAppearance,
     ) -> Result<CharacterSummary, String> {
         self.send(&ClientMessage::CharacterCreate {
             name: name.to_string(),
+            class_id: class_id.to_string(),
             appearance,
         })
         .await?;
@@ -493,11 +499,15 @@ impl HeadlessClient {
                 zone_id,
                 server_tick,
                 name,
+                class_id,
                 appearance,
                 position,
                 yaw,
                 hp,
                 max_hp,
+                resource_type,
+                resource,
+                max_resource,
                 level,
                 xp,
                 xp_to_next,
@@ -507,11 +517,15 @@ impl HeadlessClient {
                 zone_id,
                 server_tick,
                 name,
+                class_id,
                 appearance,
                 position,
                 yaw,
                 hp,
                 max_hp,
+                resource_type,
+                resource,
+                max_resource,
                 level,
                 xp,
                 xp_to_next,
@@ -537,9 +551,19 @@ impl HeadlessClient {
         .await
     }
 
-    /// Convenience for M1-M3 scenarios: connect, handshake, register-or-login a deterministic
-    /// QA account derived from `name`, create-or-reuse character `name`, and enter world.
+    /// Convenience for M1-M5 scenarios: connect, handshake, register-or-login a deterministic
+    /// QA account derived from `name`, create-or-reuse character `name` as `"warrior"`, and enter world.
     pub async fn connect_and_login(addr: &str, name: &str) -> Result<(Self, SessionInfo), String> {
+        Self::connect_and_login_as(addr, name, "warrior").await
+    }
+
+    /// Connect, handshake, register-or-login a deterministic QA account derived from `name`,
+    /// create-or-reuse character `name` with `class_id`, and enter world.
+    pub async fn connect_and_login_as(
+        addr: &str,
+        name: &str,
+        class_id: &str,
+    ) -> Result<(Self, SessionInfo), String> {
         let mut client = Self::connect(addr).await?;
         client.handshake().await?;
         let email = format!("{}@qa.aethervale.test", name.to_ascii_lowercase());
@@ -584,7 +608,7 @@ impl HeadlessClient {
             existing.character_id
         } else {
             client
-                .create_character(name, CharacterAppearance::default())
+                .create_character(name, class_id, CharacterAppearance::default())
                 .await?
                 .character_id
         };
