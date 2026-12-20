@@ -121,6 +121,7 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 
 	if (Socket->GetConnectionState() == SCS_ConnectionError)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("AethervaleNet: socket reported SCS_ConnectionError"));
 		Disconnect();
 		return;
 	}
@@ -133,6 +134,7 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 		int32 BytesRead = 0;
 		if (!Socket->Recv(Chunk.GetData(), Chunk.Num(), BytesRead, ESocketReceiveFlags::None))
 		{
+			UE_LOG(LogTemp, Warning, TEXT("AethervaleNet: Socket->Recv failed"));
 			Disconnect();
 			return;
 		}
@@ -158,8 +160,9 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 		}
 	}
 
+	// Server enforces AETHERVALE_IDLE_TIMEOUT_MS (5000 ms); ping every 1.5 s to match the Godot client.
 	PingAccumulatorSec += DeltaSeconds;
-	if (PingAccumulatorSec >= 5.0f)
+	if (PingAccumulatorSec >= 1.5f)
 	{
 		PingAccumulatorSec = 0.0f;
 		SendPing();
