@@ -1,6 +1,6 @@
 extends SceneTree
 
-## Headless unit tests for Aethervale Godot 4 client protocol v0.4, framing,
+## Headless unit tests for Aethervale Godot 4 client protocol v0.5, framing,
 ## account/email/password/appearance validation, movement math, combat/progression formulas,
 ## Tab targeting, remote interpolation, login preference persistence (never saving passwords),
 ## terrain golden vectors, and full-rect UI roots.
@@ -18,6 +18,7 @@ func _init() -> void:
 	_test_message_builders()
 	_test_combat_and_progression_helpers()
 	_test_classes_and_abilities()
+	_test_m7_loot_inventory_and_catalog()
 	_test_movement_math()
 	_test_tab_target_cycling()
 	_test_remote_interpolation()
@@ -46,10 +47,10 @@ func _assert_near(actual: float, expected: float, eps: float, msg: String) -> vo
 
 
 func _test_protocol_version() -> void:
-	_assert(Protocol.PROTOCOL_VERSION == 4, "protocol_version is 4 for v0.4")
+	_assert(Protocol.PROTOCOL_VERSION == 5, "protocol_version is 5 for v0.5")
 	var hello: Dictionary = Protocol.make_hello()
-	_assert(int(hello["protocol_version"]) == 4, "Hello carries protocol_version 4")
-	_assert(str(hello["client_version"]) == "0.5.0", "Hello carries client_version 0.5.0")
+	_assert(int(hello["protocol_version"]) == 5, "Hello carries protocol_version 5")
+	_assert(str(hello["client_version"]) == "0.7.0", "Hello carries client_version 0.7.0")
 
 
 func _test_name_validation() -> void:
@@ -457,3 +458,34 @@ func _test_classes_and_abilities() -> void:
 	_assert(str(norm_fx[0]["id"]) == "shield_wall", "First effect id")
 	_assert(int(norm_fx[0]["remaining_ms"]) == 4200, "First effect remaining_ms")
 	_assert(int(norm_fx[1]["remaining_ms"]) == 0, "Negative remaining_ms clamped to 0")
+
+func _test_m7_loot_inventory_and_catalog() -> void:
+	# 5 new v0.5 C->S message builders
+	var lp: Dictionary = Protocol.make_loot_pickup(2000001)
+	_assert(str(lp["type"]) == "LootPickup" and int(lp["loot_id"]) == 2000001, "LootPickup builder")
+	var eq: Dictionary = Protocol.make_item_equip(3)
+	_assert(str(eq["type"]) == "ItemEquip" and int(eq["bag_slot"]) == 3, "ItemEquip builder")
+	var ueq: Dictionary = Protocol.make_item_unequip("weapon")
+	_assert(str(ueq["type"]) == "ItemUnequip" and str(ueq["equip_slot"]) == "weapon", "ItemUnequip builder")
+	var iu: Dictionary = Protocol.make_item_use(0)
+	_assert(str(iu["type"]) == "ItemUse" and int(iu["bag_slot"]) == 0, "ItemUse builder")
+	var idrop: Dictionary = Protocol.make_item_drop(15)
+	_assert(str(idrop["type"]) == "ItemDrop" and int(idrop["bag_slot"]) == 15, "ItemDrop builder")
+
+	# 13-item ADR-0008 catalog parity
+	_assert(ItemCatalog.ITEMS.size() == 13, "ADR-0008 catalog contains exactly 13 items")
+	_assert(ItemCatalog.BAG_CAPACITY == 16, "bag capacity is 16")
+	_assert(ItemCatalog.EQUIP_SLOTS.size() == 4, "4 equipment slots")
+	_assert(ItemCatalog.can_class_equip("iron_broadsword", "warrior"), "warrior can equip iron_broadsword")
+	_assert(not ItemCatalog.can_class_equip("iron_broadsword", "mage"), "mage cannot equip iron_broadsword")
+	_assert(ItemCatalog.can_class_equip("runed_frost_staff", "mage"), "mage can equip runed_frost_staff")
+	_assert(ItemCatalog.can_class_equip("sunsteel_warhammer", "cleric"), "cleric can equip sunsteel_warhammer")
+	_assert(ItemCatalog.can_class_equip("wolfhide_jerkin", "mage"), "universal armor equippable by any class")
+	_assert(ItemCatalog.can_class_equip("aether_charm", "warrior"), "rare trinket equippable by any class")
+	_assert(ItemCatalog.can_class_use("minor_healing_potion", "warrior"), "minor_healing_potion is usable")
+	_assert(ItemCatalog.can_class_use("minor_mana_draught", "mage") and not ItemCatalog.can_class_use("minor_mana_draught", "warrior"), "minor_mana_draught is usable")
+	_assert(not ItemCatalog.can_class_use("wolf_pelt", "warrior"), "trophy wolf_pelt is not usable")
+	_assert(str(ItemCatalog.get_item("aether_charm").get("rarity", "")) == "rare", "aether_charm is rare")
+	var tt: String = ItemCatalog.format_tooltip("direwolf_fang_blade", 1, "warrior")
+	_assert(tt.contains("Direwolf Fang Blade") and tt.contains("+8 Power") and tt.contains("+15 HP"), "tooltip includes name and stats")
+	_assert(str(Protocol.get_ability_info("minor_healing_potion").get("label", "")) == "Minor Healing Potion", "potion heal combat event label")
