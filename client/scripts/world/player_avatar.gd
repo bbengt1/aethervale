@@ -7,6 +7,27 @@ extends Node3D
 ## appearance palette tinting (primary + accent while preserving natural skin),
 ## billboarded nameplate + overhead HP readout, target selection ring, and hit flash.
 
+const PBR_METAL_ALBEDO := "res://assets/textures/characters/metal_albedo.png"
+const PBR_METAL_NORMAL := "res://assets/textures/characters/metal_normal.png"
+const PBR_METAL_ROUGH := "res://assets/textures/characters/metal_roughness.png"
+
+const PBR_LEATHER_ALBEDO := "res://assets/textures/characters/leather_albedo.png"
+const PBR_LEATHER_NORMAL := "res://assets/textures/characters/leather_normal.png"
+const PBR_LEATHER_ROUGH := "res://assets/textures/characters/leather_roughness.png"
+
+const PBR_FABRIC_ALBEDO := "res://assets/textures/characters/fabric_albedo.png"
+const PBR_FABRIC_NORMAL := "res://assets/textures/characters/fabric_normal.png"
+const PBR_FABRIC_ROUGH := "res://assets/textures/characters/fabric_roughness.png"
+
+const PBR_FUR_ALBEDO := "res://assets/textures/characters/fur_albedo.png"
+const PBR_FUR_NORMAL := "res://assets/textures/characters/fur_normal.png"
+const PBR_FUR_ROUGH := "res://assets/textures/characters/fur_roughness.png"
+
+const PBR_WOOD_NORMAL := "res://assets/textures/world/wood_normal.png"
+const PBR_WOOD_ROUGH := "res://assets/textures/world/wood_roughness.png"
+
+static var _pbr_tex_cache: Dictionary = {}
+
 const CLASS_MODEL_PATHS := {
 	Protocol.CLASS_WARRIOR: "res://assets/models/characters/warrior.glb",
 	Protocol.CLASS_MAGE: "res://assets/models/characters/mage.glb",
@@ -430,6 +451,7 @@ func _setup_glb_internals(root_node: Node) -> void:
 						if archetype == "wild_boar":
 							orig_col = orig_col * Color(0.56, 0.40, 0.30)
 							dup.albedo_color = orig_col
+						_enhance_pbr_material(dup, role, lower_name)
 						mi.set_surface_override_material(surf_idx, dup)
 						_flash_materials.append(dup)
 						_orig_colors.append(orig_col)
@@ -440,6 +462,129 @@ func _setup_glb_internals(root_node: Node) -> void:
 		var idle_clip: String = _pick_anim(["Idle_Weapon", "Idle", "AnimalArmature|Idle"])
 		if not idle_clip.is_empty():
 			_play_loop(idle_clip, 0.0)
+
+
+
+static func _load_pbr_tex(path: String) -> Texture2D:
+	if _pbr_tex_cache.has(path):
+		return _pbr_tex_cache[path] as Texture2D
+	if ResourceLoader.exists(path):
+		var tex: Texture2D = load(path) as Texture2D
+		_pbr_tex_cache[path] = tex
+		return tex
+	return null
+
+
+func _enhance_pbr_material(mat: StandardMaterial3D, role: String, lower_mesh_name: String) -> void:
+	# Preserve eyes/nose dark glossy accents on creatures
+	var mat_name: String = mat.resource_name.to_lower()
+	if mat_name.contains("eye") or mat_name.contains("nose"):
+		mat.roughness = 0.18
+		mat.metallic = 0.10
+		return
+
+	if archetype == "timber_wolf" or archetype == "wild_boar":
+		var fur_norm: Texture2D = _load_pbr_tex(PBR_FUR_NORMAL)
+		var fur_rough: Texture2D = _load_pbr_tex(PBR_FUR_ROUGH)
+		var fur_alb: Texture2D = _load_pbr_tex(PBR_FUR_ALBEDO)
+		mat.uv1_triplanar = true
+		mat.uv1_scale = Vector3(1.8, 1.8, 1.8)
+		if fur_norm != null:
+			mat.normal_enabled = true
+			mat.normal_texture = fur_norm
+			mat.normal_scale = 1.25
+		if fur_rough != null:
+			mat.roughness_texture = fur_rough
+		mat.roughness = 0.88
+		mat.metallic = 0.04
+		if fur_alb != null:
+			mat.detail_enabled = true
+			mat.detail_blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+			mat.detail_albedo = fur_alb
+		mat.rim_enabled = true
+		mat.rim = 0.42
+		mat.rim_tint = 0.50
+		return
+
+	if archetype == "training_dummy":
+		var wood_norm: Texture2D = _load_pbr_tex(PBR_WOOD_NORMAL)
+		var wood_rough: Texture2D = _load_pbr_tex(PBR_WOOD_ROUGH)
+		mat.uv1_triplanar = true
+		mat.uv1_scale = Vector3(1.4, 1.4, 1.4)
+		if wood_norm != null:
+			mat.normal_enabled = true
+			mat.normal_texture = wood_norm
+			mat.normal_scale = 1.1
+		if wood_rough != null:
+			mat.roughness_texture = wood_rough
+		mat.roughness = 0.86
+		return
+
+	# Player class rigs (Warrior: brushed steel + leather; Mage: woven robes; Cleric: gilded steel + woven cloth)
+	if role == "skin":
+		mat.roughness = 0.68
+		mat.metallic = 0.0
+		mat.rim_enabled = true
+		mat.rim = 0.16
+		mat.rim_tint = 0.35
+		return
+
+	var norm_path: String = PBR_LEATHER_NORMAL
+	var rough_path: String = PBR_LEATHER_ROUGH
+	var detail_path: String = PBR_LEATHER_ALBEDO
+	var metal_val: float = 0.15
+	var rough_val: float = 0.68
+	var rim_val: float = 0.28
+
+	if class_id == Protocol.CLASS_WARRIOR:
+		if role == "accent" or lower_mesh_name.contains("cyl") or lower_mesh_name.contains("ncl"):
+			norm_path = PBR_METAL_NORMAL
+			rough_path = PBR_METAL_ROUGH
+			detail_path = PBR_METAL_ALBEDO
+			metal_val = 0.58 if role == "accent" else 0.42
+			rough_val = 0.42 if role == "accent" else 0.52
+			rim_val = 0.32
+	elif class_id == Protocol.CLASS_MAGE:
+		norm_path = PBR_FABRIC_NORMAL
+		rough_path = PBR_FABRIC_ROUGH
+		detail_path = PBR_FABRIC_ALBEDO
+		metal_val = 0.22 if role == "accent" else 0.06
+		rough_val = 0.58 if role == "accent" else 0.82
+		rim_val = 0.36
+	elif class_id == Protocol.CLASS_CLERIC:
+		if role == "accent":
+			norm_path = PBR_METAL_NORMAL
+			rough_path = PBR_METAL_ROUGH
+			detail_path = PBR_METAL_ALBEDO
+			metal_val = 0.54
+			rough_val = 0.38
+			rim_val = 0.34
+		else:
+			norm_path = PBR_FABRIC_NORMAL
+			rough_path = PBR_FABRIC_ROUGH
+			detail_path = PBR_FABRIC_ALBEDO
+			metal_val = 0.18
+			rough_val = 0.72
+			rim_val = 0.30
+
+	var n_tex: Texture2D = _load_pbr_tex(norm_path)
+	var r_tex: Texture2D = _load_pbr_tex(rough_path)
+	var d_tex: Texture2D = _load_pbr_tex(detail_path)
+	if n_tex != null:
+		mat.normal_enabled = true
+		mat.normal_texture = n_tex
+		mat.normal_scale = 0.85
+	if r_tex != null:
+		mat.roughness_texture = r_tex
+	if d_tex != null:
+		mat.detail_enabled = true
+		mat.detail_blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+		mat.detail_albedo = d_tex
+	mat.metallic = metal_val
+	mat.roughness = rough_val
+	mat.rim_enabled = true
+	mat.rim = rim_val
+	mat.rim_tint = 0.50
 
 
 func _apply_appearance_colors() -> void:

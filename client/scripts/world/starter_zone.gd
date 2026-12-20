@@ -577,63 +577,61 @@ func _spawn_aoe_ring(center: Vector3, radius: float, ring_col: Color) -> void:
 func _build_environment() -> void:
 	var env := Environment.new()
 	var sky := Sky.new()
-	var sky_mat := PhysicalSkyMaterial.new()
-	sky_mat.rayleigh_coefficient = 2.0
-	sky_mat.rayleigh_color = Color(0.28, 0.52, 0.88)
-	sky_mat.mie_coefficient = 0.006
-	sky_mat.mie_eccentricity = 0.82
-	sky_mat.mie_color = Color(0.95, 0.84, 0.68)
-	sky_mat.turbidity = 4.5
-	sky_mat.sun_disk_scale = 1.4
-	sky_mat.ground_color = Color(0.18, 0.24, 0.16)
-	sky_mat.energy_multiplier = 1.05
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.28, 0.25, 0.38)
+	sky_mat.sky_horizon_color = Color(0.58, 0.50, 0.56)
+	sky_mat.sky_curve = 0.24
+	sky_mat.ground_bottom_color = Color(0.11, 0.12, 0.16)
+	sky_mat.ground_horizon_color = Color(0.42, 0.38, 0.44)
+	sky_mat.sun_angle_max = 18.0
+	sky_mat.sun_curve = 0.14
 	sky.sky_material = sky_mat
 
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.78
+	env.ambient_light_energy = 0.58
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.02
+	env.tonemap_exposure = 0.96
 	env.ssao_enabled = true
-	env.ssao_radius = 1.2
-	env.ssao_intensity = 1.15
+	env.ssao_radius = 1.6
+	env.ssao_intensity = 1.45
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_light_color = Color(0.76, 0.82, 0.88)
-	env.fog_light_energy = 0.90
-	env.fog_density = 0.0028
-	env.fog_aerial_perspective = 0.45
-	env.fog_sky_affect = 0.22
+	env.fog_light_color = Color(0.54, 0.49, 0.58)
+	env.fog_light_energy = 0.82
+	env.fog_density = 0.0048
+	env.fog_aerial_perspective = 0.65
+	env.fog_sky_affect = 0.45
 	env.glow_enabled = true
-	env.glow_intensity = 0.28
-	env.glow_bloom = 0.06
-	env.glow_hdr_threshold = 1.15
+	env.glow_intensity = 0.42
+	env.glow_bloom = 0.10
+	env.glow_hdr_threshold = 1.05
 
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
 	world_env.environment = env
 	add_child(world_env)
 
-	# Crisp late-afternoon sun casting 4-split directional valley shadows
+	# Low moody dusk sun casting long dramatic conifer & lodge shadows
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
-	sun.rotation_degrees = Vector3(-32.0, 36.0, 0.0)
-	sun.light_color = Color(1.0, 0.93, 0.82)
-	sun.light_energy = 1.55
+	sun.rotation_degrees = Vector3(-24.0, 42.0, 0.0)
+	sun.light_color = Color(1.0, 0.82, 0.62)
+	sun.light_energy = 1.28
 	sun.shadow_enabled = true
 	sun.shadow_bias = 0.03
-	sun.shadow_blur = 1.35
+	sun.shadow_blur = 1.45
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 180.0
+	sun.directional_shadow_max_distance = 200.0
 	add_child(sun)
 
-	# Soft cool sky-bounce fill from opposite direction so shadows stay vibrant
+	# Cool twilight slate-violet bounce fill so shadows feel deep and atmospheric
 	var fill := DirectionalLight3D.new()
 	fill.name = "SkyFill"
-	fill.rotation_degrees = Vector3(-22.0, -142.0, 0.0)
-	fill.light_color = Color(0.65, 0.80, 1.0)
-	fill.light_energy = 0.28
+	fill.rotation_degrees = Vector3(-20.0, -138.0, 0.0)
+	fill.light_color = Color(0.54, 0.58, 0.82)
+	fill.light_energy = 0.34
 	fill.shadow_enabled = false
 	add_child(fill)
 
@@ -678,6 +676,7 @@ func _build_terrain_3d() -> bool:
 			[1, "CliffRock", "res://assets/textures/terrain/cliff_rock_albedo_height.png", "res://assets/textures/terrain/cliff_rock_normal_roughness.png", 0.10],
 			[2, "DirtPath", "res://assets/textures/terrain/dirt_path_albedo_height.png", "res://assets/textures/terrain/dirt_path_normal_roughness.png", 0.18],
 			[3, "Riverbed", "res://assets/textures/terrain/riverbed_albedo_height.png", "res://assets/textures/terrain/riverbed_normal_roughness.png", 0.16],
+			[4, "Cobblestone", "res://assets/textures/terrain/cobblestone_albedo_height.png", "res://assets/textures/terrain/cobblestone_normal_roughness.png", 0.24],
 		]
 		for d in defs:
 			var ta: Object = ClassDB.instantiate(&"Terrain3DTextureAsset")
@@ -711,12 +710,20 @@ func _build_terrain_3d() -> bool:
 				data.call("set_control_overlay_id", pos, 3)
 				data.call("set_control_blend", pos, st)
 			else:
-				var pw: float = terrain.path_weight_at(wx, wz)
-				if pw > 0.10:
+				var camp_r: float = Vector2(wx, wz + 2.0).length()
+				if camp_r < 11.5:
+					var cob_w: float = clampf((11.5 - camp_r) / 4.2, 0.0, 1.0)
 					data.call("set_control_auto", pos, false)
-					data.call("set_control_base_id", pos, 0)
-					data.call("set_control_overlay_id", pos, 2)
-					data.call("set_control_blend", pos, clampf(pw, 0.0, 1.0))
+					data.call("set_control_base_id", pos, 2)
+					data.call("set_control_overlay_id", pos, 4)
+					data.call("set_control_blend", pos, cob_w)
+				else:
+					var pw: float = terrain.path_weight_at(wx, wz)
+					if pw > 0.10:
+						data.call("set_control_auto", pos, false)
+						data.call("set_control_base_id", pos, 0)
+						data.call("set_control_overlay_id", pos, 2)
+						data.call("set_control_blend", pos, clampf(pw, 0.0, 1.0))
 
 	data.call("update_maps")
 	return true
@@ -900,7 +907,7 @@ func _build_grass() -> void:
 		transforms.append(Transform3D(basis, Vector3(wx, wy - 0.03, wz)))
 
 		var warm: float = rng.randf_range(-0.08, 0.08)
-		tints.append(Color(0.95 + warm, 1.0 + warm * 0.5, 0.90 - warm * 0.5, 1.0))
+		tints.append(Color(0.72 + warm, 0.78 + warm * 0.4, 0.68 - warm * 0.4, 1.0))
 
 	mm.instance_count = transforms.size()
 	for i in range(transforms.size()):
@@ -964,138 +971,147 @@ func _build_props() -> void:
 	props.name = "Props"
 	add_child(props)
 
-	# --- Starter Camp Clearing ---
-	_place_model(props, "res://assets/models/props/campfire.glb", Vector2(0.0, -4.2), 0.65, 0.4, 0.02)
+	# --- Distant Towering Alpine Mountain Spire Backdrop ---
+	AzureSpanProps.build_mountain_backdrop(props)
+
+	var lantern_scene: PackedScene = _load_cached_scene("res://assets/models/polyhaven/lantern_01/Lantern_01_1k.gltf")
+	var crate_path := "res://assets/models/polyhaven/wooden_crate_01/wooden_crate_01_1k.gltf"
+	var boulder_path := "res://assets/models/polyhaven/boulder_01/boulder_01_1k.gltf"
+	var fern_path := "res://assets/models/polyhaven/fern_02/fern_02_1k.gltf"
+
+	# --- Starter Outpost: Hunter's Timber-and-Stone Lodge, Campfire, Runestones & Lanterns ---
+	AzureSpanProps.build_outpost_lodge(props, terrain, lantern_scene)
+
+	_place_model(props, "res://assets/models/props/campfire.glb", Vector2(0.0, -4.2), 0.72, 0.4, 0.02)
 	_campfire_light = OmniLight3D.new()
 	_campfire_light.name = "CampfireLight"
-	_campfire_light.position = Vector3(0.0, terrain.height_at(0.0, -4.2) + 1.15, -4.2)
-	_campfire_light.light_color = Color(1.0, 0.62, 0.28)
-	_campfire_light.light_energy = 2.6
-	_campfire_light.omni_range = 16.0
+	_campfire_light.position = Vector3(0.0, terrain.height_at(0.0, -4.2) + 1.25, -4.2)
+	_campfire_light.light_color = Color(1.0, 0.60, 0.24)
+	_campfire_light.light_energy = 3.2
+	_campfire_light.omni_range = 18.0
 	_campfire_light.shadow_enabled = false
 	props.add_child(_campfire_light)
 
-	# Camp log benches around the fire
-	_place_model(props, "res://assets/models/props/wood_log.glb", Vector2(-2.7, -3.5), 0.44, 1.25, 0.03)
-	_place_model(props, "res://assets/models/props/wood_log.glb", Vector2(2.6, -4.8), 0.44, -1.15, 0.03)
+	# Weathered Poly Haven supply crates & timber benches around the lodge and plaza
+	_place_model(props, crate_path, Vector2(-6.8, -8.5), 1.35, 0.42, 0.02)
+	_place_model(props, crate_path, Vector2(-5.7, -9.2), 1.15, -0.35, 0.02)
+	_place_model(props, crate_path, Vector2(4.9, -9.0), 1.30, 0.85, 0.02)
+	_place_model(props, "res://assets/models/props/wood_log.glb", Vector2(-2.9, -3.6), 0.46, 1.25, 0.03)
+	_place_model(props, "res://assets/models/props/wood_log.glb", Vector2(2.8, -4.8), 0.46, -1.15, 0.03)
 
-	# Adventurer tents
-	_place_model(props, "res://assets/models/props/tent.glb", Vector2(-7.5, -6.2), 0.24, 0.65, 0.05)
-	_place_model(props, "res://assets/models/props/tent.glb", Vector2(7.8, -5.8), 0.24, -0.75, 0.05)
+	# Carved runestone obelisks framing the outpost plaza & trailheads
+	AzureSpanProps.build_runestone_obelisk(props, Vector3(6.4, terrain.height_at(6.4, -10.5), -10.5), -0.45, 1.15)
+	AzureSpanProps.build_runestone_obelisk(props, Vector3(-9.2, terrain.height_at(-9.2, -9.8), -9.8), 0.55, 0.95)
+	AzureSpanProps.build_runestone_obelisk(props, Vector3(13.5, terrain.height_at(13.5, -13.5), -13.5), -0.80, 1.0)
 
-	# Supply barrels & crates near tents
-	_place_model(props, "res://assets/models/props/barrel.glb", Vector2(-4.8, -7.2), 0.92, 0.2, 0.02)
-	_place_model(props, "res://assets/models/props/barrel.glb", Vector2(-5.5, -8.1), 0.85, 1.4, 0.02)
-	_place_model(props, "res://assets/models/props/crate.glb", Vector2(-4.1, -8.0), 5.2, 0.5, 0.02)
-	_place_model(props, "res://assets/models/props/crate.glb", Vector2(5.2, -7.8), 5.5, -0.35, 0.02)
-	_place_model(props, "res://assets/models/props/barrel.glb", Vector2(6.3, -8.4), 0.90, 0.9, 0.02)
+	# Warm flickering trail lantern posts lighting the cobblestone plaza and main trails
+	var lantern_spots := [
+		[Vector2(-5.2, 4.5), 0.6],
+		[Vector2(5.8, 3.8), -0.7],
+		[Vector2(10.5, -8.2), -2.2],
+		[Vector2(-10.8, 2.5), 1.4],
+		[Vector2(19.5, -17.5), -2.3],
+		[Vector2(-18.5, -14.0), 2.1],
+	]
+	for ls in lantern_spots:
+		var lxz: Vector2 = ls[0]
+		var lyaw: float = float(ls[1])
+		AzureSpanProps.build_lantern_post(props, Vector3(lxz.x, terrain.height_at(lxz.x, lxz.y), lxz.y), lyaw, lantern_scene)
 
-	# Trailhead banners flanking the camp exits
-	_place_model(props, "res://assets/models/props/banner.glb", Vector2(-2.6, -12.2), 2.8, 0.15, 0.02)
-	_place_model(props, "res://assets/models/props/banner.glb", Vector2(2.6, -12.2), 2.8, -0.15, 0.02)
-	_place_model(props, "res://assets/models/props/banner.glb", Vector2(12.2, -2.5), 2.6, -1.45, 0.02)
+	# Curved wooden rope suspension bridge spanning the eastern pond cove
+	AzureSpanProps.build_rope_bridge(props, terrain)
 
-	# Lakeside wooden dock extending from east shore into the pond
-	var dock_x: float = -15.2
-	var dock_z: float = 6.2
-	var dock_y: float = terrain.water_level + 0.25
-	_place_model_at_y(props, "res://assets/models/props/pond_dock.glb", Vector3(dock_x, dock_y, dock_z), 0.26, 1.35)
-
-	# --- Valley Forest, Bushes, Wildflowers & Boulders ---
+	# --- Towering Layered PBR Conifers (Evergreen + Autumn Rust-Orange) via MultiMesh ---
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 42031
 
-	var tree_models := [
-		"res://assets/models/nature/big_tree.glb",
-		"res://assets/models/nature/big_tree_2.glb",
-		"res://assets/models/nature/tree.glb",
-		"res://assets/models/nature/small_tree.glb",
-	]
-	var bush_models := [
-		"res://assets/models/nature/big_bush.glb",
-		"res://assets/models/nature/bush.glb",
-	]
-	var flower_models := [
-		"res://assets/models/nature/flower.glb",
-		"res://assets/models/nature/flower_2.glb",
-	]
-	var rock_models := [
-		"res://assets/models/nature/rock_1.glb",
-		"res://assets/models/nature/rock_2.glb",
-		"res://assets/models/nature/rock_3.glb",
-	]
-
+	var evergreen_xforms: Array[Transform3D] = []
+	var autumn_xforms: Array[Transform3D] = []
 	var placed_trees: Array[Vector2] = []
 	var tree_attempts: int = 0
-	while placed_trees.size() < 68 and tree_attempts < 600:
+	while placed_trees.size() < 210 and tree_attempts < 2400:
 		tree_attempts += 1
-		var px: float = rng.randf_range(-90.0, 90.0)
-		var pz: float = rng.randf_range(-90.0, 90.0)
+		var px: float = rng.randf_range(-96.0, 96.0)
+		var pz: float = rng.randf_range(-96.0, 96.0)
 		var p2 := Vector2(px, pz)
-		if p2.length() < 15.0:
+		if p2.length() < 16.5:
 			continue
-		if not _is_clear_for_prop(p2, 5.5):
+		if p2.distance_to(Vector2(-2.0, -13.8)) < 11.5:
 			continue
-		if terrain.height_at(px, pz) < terrain.water_level + 0.55:
+		if not _is_clear_for_prop(p2, 5.2):
+			continue
+		var wy: float = terrain.height_at(px, pz)
+		if wy < terrain.water_level + 0.45:
 			continue
 		var too_close: bool = false
 		for existing in placed_trees:
-			if existing.distance_to(p2) < 6.8:
+			if existing.distance_to(p2) < 5.2:
 				too_close = true
 				break
 		if too_close:
 			continue
 		placed_trees.append(p2)
-		var model_path: String = tree_models[rng.randi_range(0, tree_models.size() - 1)]
-		var scale_v: float = rng.randf_range(0.95, 1.55)
-		_place_model(props, model_path, p2, scale_v, rng.randf_range(0.0, TAU), 0.14)
+		var s_xz: float = rng.randf_range(0.82, 1.48)
+		var s_y: float = rng.randf_range(0.92, 1.65)
+		var rot_y: float = rng.randf_range(0.0, TAU)
+		var tilt_x: float = rng.randf_range(-0.04, 0.04)
+		var tilt_z: float = rng.randf_range(-0.04, 0.04)
+		var basis := Basis.from_euler(Vector3(tilt_x, rot_y, tilt_z)).scaled(Vector3(s_xz, s_y, s_xz))
+		var xform := Transform3D(basis, Vector3(px, wy - 0.35, pz))
+		if rng.randf() < 0.36:
+			autumn_xforms.append(xform)
+		else:
+			evergreen_xforms.append(xform)
 
-	# Bushes nestled near trees and pond shore
-	var bush_count: int = 0
-	for _i in range(240):
-		if bush_count >= 46:
+	_spawn_conifer_multimesh(props, "EvergreenConifers", false, evergreen_xforms)
+	_spawn_conifer_multimesh(props, "AutumnConifers", true, autumn_xforms)
+
+	# --- Real Poly Haven CC0 Mossy Boulders (Rocky Ledges & Outcrops) ---
+	var rock_count: int = 0
+	for _i in range(360):
+		if rock_count >= 64:
 			break
-		var px: float = rng.randf_range(-88.0, 88.0)
-		var pz: float = rng.randf_range(-88.0, 88.0)
+		var px: float = rng.randf_range(-92.0, 92.0)
+		var pz: float = rng.randf_range(-92.0, 92.0)
 		var p2 := Vector2(px, pz)
-		if p2.length() < 13.0 or not _is_clear_for_prop(p2, 3.2):
+		if p2.length() < 13.5 or p2.distance_to(Vector2(-2.0, -13.8)) < 9.5 or not _is_clear_for_prop(p2, 3.8):
+			continue
+		rock_count += 1
+		var r_scale: float = rng.randf_range(1.35, 3.90)
+		_place_model(props, boulder_path, p2, r_scale, rng.randf_range(0.0, TAU), 0.25 * r_scale)
+
+	# --- Real Poly Haven CC0 Forest Ferns (Lush Undergrowth) ---
+	var fern_count: int = 0
+	for _i in range(480):
+		if fern_count >= 135:
+			break
+		var px: float = rng.randf_range(-86.0, 86.0)
+		var pz: float = rng.randf_range(-86.0, 86.0)
+		var p2 := Vector2(px, pz)
+		if p2.length() < 11.8 or p2.distance_to(Vector2(-2.0, -13.8)) < 8.5 or terrain.path_weight_at(px, pz) > 0.24:
 			continue
 		if terrain.height_at(px, pz) < terrain.water_level + 0.25:
 			continue
-		bush_count += 1
-		var b_path: String = bush_models[rng.randi_range(0, bush_models.size() - 1)]
-		_place_model(props, b_path, p2, rng.randf_range(0.55, 1.05), rng.randf_range(0.0, TAU), 0.10)
+		fern_count += 1
+		_place_model(props, fern_path, p2, rng.randf_range(1.15, 2.25), rng.randf_range(0.0, TAU), 0.04)
 
-	# Wildflower clusters in open meadows
-	var flower_count: int = 0
-	for _i in range(260):
-		if flower_count >= 64:
-			break
-		var px: float = rng.randf_range(-80.0, 80.0)
-		var pz: float = rng.randf_range(-80.0, 80.0)
-		var p2 := Vector2(px, pz)
-		if p2.length() < 11.5 or terrain.path_weight_at(px, pz) > 0.22:
-			continue
-		if terrain.height_at(px, pz) < terrain.water_level + 0.45:
-			continue
-		flower_count += 1
-		var f_path: String = flower_models[rng.randi_range(0, flower_models.size() - 1)]
-		_place_model(props, f_path, p2, rng.randf_range(0.45, 0.85), rng.randf_range(0.0, TAU), 0.04)
 
-	# Valley boulders & rocky outcrops along hills and pond edge
-	var rock_count: int = 0
-	for _i in range(220):
-		if rock_count >= 34:
-			break
-		var px: float = rng.randf_range(-88.0, 88.0)
-		var pz: float = rng.randf_range(-88.0, 88.0)
-		var p2 := Vector2(px, pz)
-		if p2.length() < 14.5 or not _is_clear_for_prop(p2, 4.0):
-			continue
-		rock_count += 1
-		var r_path: String = rock_models[rng.randi_range(0, rock_models.size() - 1)]
-		var r_scale: float = rng.randf_range(5.5, 13.0)
-		_place_model(props, r_path, p2, r_scale, rng.randf_range(0.0, TAU), 0.16)
+func _spawn_conifer_multimesh(parent: Node3D, group_name: String, is_autumn: bool, xforms: Array[Transform3D]) -> void:
+	if xforms.is_empty():
+		return
+	var meshes: Dictionary = AzureSpanProps.build_conifer_meshes(is_autumn)
+	for part in [["Trunks", meshes["trunk_mesh"]], ["Canopies", meshes["foliage_mesh"]]]:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = part[1] as Mesh
+		mm.instance_count = xforms.size()
+		for i in range(xforms.size()):
+			mm.set_instance_transform(i, xforms[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "%s_%s" % [group_name, str(part[0])]
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		parent.add_child(mmi)
 
 
 func _is_clear_for_prop(p2: Vector2, npc_margin: float) -> bool:
