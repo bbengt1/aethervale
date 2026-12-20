@@ -1,0 +1,482 @@
+//! Canonical static item catalog, derived equipment stats, and deterministic
+//! mob loot tables (ADR-0008, `protocol/messages.md` v0.5).
+
+use crate::protocol::{
+    CharacterClass, CharacterStats, EquipSlot, EquipmentLoadout, LootItem, ResourceType,
+    ARCHETYPE_TIMBER_WOLF, ARCHETYPE_WILD_BOAR,
+};
+
+/// Item category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    Equipment,
+    Consumable,
+    Junk,
+}
+
+/// Item rarity tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemRarity {
+    Common,
+    Uncommon,
+    Rare,
+}
+
+/// Static definition of one item in the canonical catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemDef {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub kind: ItemKind,
+    pub rarity: ItemRarity,
+    pub max_stack: u32,
+    pub sell_value: u32,
+    pub slot: Option<EquipSlot>,
+    pub class_restriction: Option<CharacterClass>,
+    pub requires_mana: bool,
+    pub bonus_hp: u32,
+    pub bonus_power: u32,
+    pub bonus_armor: u32,
+    pub heal_hp: u32,
+    pub restore_mana: u32,
+}
+
+impl ItemDef {
+    /// Returns `true` if `class_id` is allowed to equip this item.
+    pub fn can_equip_by(&self, class_id: CharacterClass) -> bool {
+        if self.kind != ItemKind::Equipment || self.slot.is_none() {
+            return false;
+        }
+        match self.class_restriction {
+            Some(required) => required == class_id,
+            None => true,
+        }
+    }
+
+    /// Returns `true` if `class_id` is allowed to consume this item.
+    pub fn can_use_by(&self, class_id: CharacterClass) -> bool {
+        if self.kind != ItemKind::Consumable {
+            return false;
+        }
+        if self.requires_mana && class_id.resource_type() != ResourceType::Mana {
+            return false;
+        }
+        true
+    }
+}
+
+/// Canonical 13-item starter catalog (ADR-0008).
+pub const ITEM_CATALOG: &[ItemDef] = &[
+    ItemDef {
+        id: "minor_healing_potion",
+        name: "Minor Healing Potion",
+        kind: ItemKind::Consumable,
+        rarity: ItemRarity::Common,
+        max_stack: 20,
+        sell_value: 3,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 40,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "minor_mana_draught",
+        name: "Minor Mana Draught",
+        kind: ItemKind::Consumable,
+        rarity: ItemRarity::Common,
+        max_stack: 20,
+        sell_value: 3,
+        slot: None,
+        class_restriction: None,
+        requires_mana: true,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 35,
+    },
+    ItemDef {
+        id: "wolf_pelt",
+        name: "Timber Wolf Pelt",
+        kind: ItemKind::Junk,
+        rarity: ItemRarity::Common,
+        max_stack: 20,
+        sell_value: 4,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "boar_tusk",
+        name: "Cracked Boar Tusk",
+        kind: ItemKind::Junk,
+        rarity: ItemRarity::Common,
+        max_stack: 20,
+        sell_value: 6,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "iron_broadsword",
+        name: "Iron Broadsword",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Common,
+        max_stack: 1,
+        sell_value: 12,
+        slot: Some(EquipSlot::Weapon),
+        class_restriction: Some(CharacterClass::Warrior),
+        requires_mana: false,
+        bonus_hp: 10,
+        bonus_power: 4,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "apprentice_ash_staff",
+        name: "Apprentice Ash Staff",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Common,
+        max_stack: 1,
+        sell_value: 12,
+        slot: Some(EquipSlot::Weapon),
+        class_restriction: Some(CharacterClass::Mage),
+        requires_mana: false,
+        bonus_hp: 5,
+        bonus_power: 5,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "sanctified_mace",
+        name: "Sanctified Mace",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Common,
+        max_stack: 1,
+        sell_value: 12,
+        slot: Some(EquipSlot::Weapon),
+        class_restriction: Some(CharacterClass::Cleric),
+        requires_mana: false,
+        bonus_hp: 10,
+        bonus_power: 4,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "direwolf_fang_blade",
+        name: "Direwolf Fang Blade",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 1,
+        sell_value: 28,
+        slot: Some(EquipSlot::Weapon),
+        class_restriction: Some(CharacterClass::Warrior),
+        requires_mana: false,
+        bonus_hp: 15,
+        bonus_power: 8,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "runed_frost_staff",
+        name: "Runed Frost Staff",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 1,
+        sell_value: 28,
+        slot: Some(EquipSlot::Weapon),
+        class_restriction: Some(CharacterClass::Mage),
+        requires_mana: false,
+        bonus_hp: 10,
+        bonus_power: 9,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "sunsteel_warhammer",
+        name: "Sunsteel Warhammer",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 1,
+        sell_value: 28,
+        slot: Some(EquipSlot::Weapon),
+        class_restriction: Some(CharacterClass::Cleric),
+        requires_mana: false,
+        bonus_hp: 15,
+        bonus_power: 7,
+        bonus_armor: 2,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "wolfhide_jerkin",
+        name: "Wolfhide Jerkin",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Common,
+        max_stack: 1,
+        sell_value: 15,
+        slot: Some(EquipSlot::Chest),
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 20,
+        bonus_power: 0,
+        bonus_armor: 2,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "boarhide_helm",
+        name: "Boarhide Helm",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 1,
+        sell_value: 22,
+        slot: Some(EquipSlot::Head),
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 18,
+        bonus_power: 0,
+        bonus_armor: 3,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "aether_charm",
+        name: "Aethervale Charm",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Rare,
+        max_stack: 1,
+        sell_value: 45,
+        slot: Some(EquipSlot::Trinket),
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 15,
+        bonus_power: 5,
+        bonus_armor: 2,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+];
+
+/// Looks up an item definition by its canonical `item_id`.
+pub fn lookup_item(item_id: &str) -> Option<&'static ItemDef> {
+    ITEM_CATALOG.iter().find(|item| item.id == item_id)
+}
+
+/// Computes derived `(bonus_hp, bonus_power, bonus_armor)` and `max_hp` for a
+/// character of `(class_id, level)` wearing `equipment`.
+pub fn compute_character_stats(
+    class_id: CharacterClass,
+    level: u32,
+    equipment: &EquipmentLoadout,
+) -> CharacterStats {
+    let mut bonus_hp = 0u32;
+    let mut bonus_power = 0u32;
+    let mut bonus_armor = 0u32;
+
+    for item_id in [
+        equipment.weapon.as_deref(),
+        equipment.head.as_deref(),
+        equipment.chest.as_deref(),
+        equipment.trinket.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(def) = lookup_item(item_id) {
+            bonus_hp = bonus_hp.saturating_add(def.bonus_hp);
+            bonus_power = bonus_power.saturating_add(def.bonus_power);
+            bonus_armor = bonus_armor.saturating_add(def.bonus_armor);
+        }
+    }
+
+    let base_hp = class_id.max_hp_for_level(level);
+    CharacterStats {
+        max_hp: base_hp.saturating_add(bonus_hp),
+        bonus_hp,
+        bonus_power,
+        bonus_armor,
+    }
+}
+
+fn class_common_weapon(class_id: CharacterClass) -> &'static str {
+    match class_id {
+        CharacterClass::Warrior => "iron_broadsword",
+        CharacterClass::Mage => "apprentice_ash_staff",
+        CharacterClass::Cleric => "sanctified_mace",
+    }
+}
+
+fn class_uncommon_weapon(class_id: CharacterClass) -> &'static str {
+    match class_id {
+        CharacterClass::Warrior => "direwolf_fang_blade",
+        CharacterClass::Mage => "runed_frost_staff",
+        CharacterClass::Cleric => "sunsteel_warhammer",
+    }
+}
+
+/// Deterministic mob loot roll (ADR-0008).
+///
+/// Returns `Some((gold, items))` for hostile NPCs (`timber_wolf`, `wild_boar`)
+/// and `None` for non-lootable archetypes such as `training_dummy`.
+pub fn roll_mob_loot(
+    archetype: &str,
+    killer_class: CharacterClass,
+    tick: u64,
+    npc_entity_id: u64,
+) -> Option<(u32, Vec<LootItem>)> {
+    let roll = (tick ^ npc_entity_id) % 100;
+    match archetype {
+        ARCHETYPE_TIMBER_WOLF => {
+            let gold = 3 + (tick.wrapping_add(npc_entity_id) % 4) as u32;
+            let bonus_item = if roll < 40 {
+                "minor_healing_potion"
+            } else if roll < 65 {
+                "wolfhide_jerkin"
+            } else if roll < 90 {
+                class_common_weapon(killer_class)
+            } else {
+                class_uncommon_weapon(killer_class)
+            };
+            Some((
+                gold,
+                vec![
+                    LootItem {
+                        item_id: "wolf_pelt".to_string(),
+                        quantity: 1,
+                    },
+                    LootItem {
+                        item_id: bonus_item.to_string(),
+                        quantity: 1,
+                    },
+                ],
+            ))
+        }
+        ARCHETYPE_WILD_BOAR => {
+            let gold = 6 + (tick.wrapping_add(npc_entity_id) % 7) as u32;
+            let bonus_item = if roll < 15 {
+                "minor_healing_potion"
+            } else if roll < 30 {
+                "minor_mana_draught"
+            } else if roll < 60 {
+                "boarhide_helm"
+            } else if roll < 90 {
+                class_uncommon_weapon(killer_class)
+            } else {
+                "aether_charm"
+            };
+            Some((
+                gold,
+                vec![
+                    LootItem {
+                        item_id: "boar_tusk".to_string(),
+                        quantity: 1,
+                    },
+                    LootItem {
+                        item_id: bonus_item.to_string(),
+                        quantity: 1,
+                    },
+                ],
+            ))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_has_13_unique_valid_items() {
+        assert_eq!(ITEM_CATALOG.len(), 13);
+        let mut ids = std::collections::HashSet::new();
+        for item in ITEM_CATALOG {
+            assert!(ids.insert(item.id), "duplicate item_id: {}", item.id);
+            assert!(item.max_stack >= 1);
+            if item.kind == ItemKind::Equipment {
+                assert_eq!(item.max_stack, 1);
+                assert!(item.slot.is_some());
+            } else {
+                assert_eq!(item.max_stack, 20);
+                assert!(item.slot.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn class_restrictions_and_consumable_rules() {
+        let sword = lookup_item("iron_broadsword").unwrap();
+        assert!(sword.can_equip_by(CharacterClass::Warrior));
+        assert!(!sword.can_equip_by(CharacterClass::Mage));
+        assert!(!sword.can_equip_by(CharacterClass::Cleric));
+
+        let jerkin = lookup_item("wolfhide_jerkin").unwrap();
+        assert!(jerkin.can_equip_by(CharacterClass::Warrior));
+        assert!(jerkin.can_equip_by(CharacterClass::Mage));
+        assert!(jerkin.can_equip_by(CharacterClass::Cleric));
+
+        let mana = lookup_item("minor_mana_draught").unwrap();
+        assert!(!mana.can_use_by(CharacterClass::Warrior));
+        assert!(mana.can_use_by(CharacterClass::Mage));
+        assert!(mana.can_use_by(CharacterClass::Cleric));
+
+        let heal = lookup_item("minor_healing_potion").unwrap();
+        assert!(heal.can_use_by(CharacterClass::Warrior));
+        assert!(heal.can_use_by(CharacterClass::Mage));
+        assert!(heal.can_use_by(CharacterClass::Cleric));
+    }
+
+    #[test]
+    fn derived_stats_sum_all_equipped_slots() {
+        let loadout = EquipmentLoadout {
+            weapon: Some("iron_broadsword".to_string()),
+            head: Some("boarhide_helm".to_string()),
+            chest: Some("wolfhide_jerkin".to_string()),
+            trinket: Some("aether_charm".to_string()),
+        };
+        let stats = compute_character_stats(CharacterClass::Warrior, 1, &loadout);
+        assert_eq!(stats.bonus_hp, 10 + 18 + 20 + 15);
+        assert_eq!(stats.bonus_power, 4 + 5);
+        assert_eq!(stats.bonus_armor, 3 + 2 + 2);
+        assert_eq!(stats.max_hp, 130 + stats.bonus_hp);
+    }
+
+    #[test]
+    fn deterministic_loot_tables_cover_all_brackets() {
+        assert!(roll_mob_loot("training_dummy", CharacterClass::Warrior, 10, 1_000_000).is_none());
+
+        let (gold, items) =
+            roll_mob_loot(ARCHETYPE_TIMBER_WOLF, CharacterClass::Mage, 70, 1_000_000).unwrap();
+        assert!((3..=6).contains(&gold));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].item_id, "wolf_pelt");
+        assert!(lookup_item(&items[1].item_id).is_some());
+
+        let (gold, items) =
+            roll_mob_loot(ARCHETYPE_WILD_BOAR, CharacterClass::Cleric, 95, 1_000_000).unwrap();
+        assert!((6..=12).contains(&gold));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].item_id, "boar_tusk");
+        assert!(lookup_item(&items[1].item_id).is_some());
+    }
+}

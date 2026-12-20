@@ -1,9 +1,9 @@
 //! Async headless TCP client for black-box testing against `aethervale-server`.
 
 use crate::protocol::{
-    encode_client_message, encode_frame, CharacterAppearance, CharacterSummary, ClientMessage,
-    EntitySnapshot, ServerMessage, Vec3, MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION,
-    SERVER_TICK_RATE,
+    encode_client_message, encode_frame, BagSlot, CharacterAppearance, CharacterSummary,
+    ClientMessage, DerivedStats, EntitySnapshot, EquipmentSlots, ServerMessage, Vec3,
+    MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION, SERVER_TICK_RATE,
 };
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -51,6 +51,15 @@ pub struct NpcSpawn {
     pub max_hp: u32,
     pub level: u32,
     pub state: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct InventoryState {
+    pub gold: u64,
+    pub bag_capacity: u8,
+    pub bag: Vec<BagSlot>,
+    pub equipment: EquipmentSlots,
+    pub stats: DerivedStats,
 }
 
 pub struct HeadlessClient {
@@ -130,6 +139,58 @@ impl HeadlessClient {
         self.send(&ClientMessage::AbilityUse {
             ability_id: ability_id.to_string(),
             target_id,
+        })
+        .await
+    }
+
+    /// Send `LootPickup`.
+    pub async fn loot_pickup(&mut self, loot_id: u64) -> Result<(), String> {
+        self.send(&ClientMessage::LootPickup { loot_id }).await
+    }
+
+    /// Send `ItemEquip`.
+    pub async fn item_equip(&mut self, bag_slot: u8) -> Result<(), String> {
+        self.send(&ClientMessage::ItemEquip { bag_slot }).await
+    }
+
+    /// Send `ItemUnequip`.
+    pub async fn item_unequip(&mut self, equip_slot: &str) -> Result<(), String> {
+        self.send(&ClientMessage::ItemUnequip {
+            equip_slot: equip_slot.to_string(),
+        })
+        .await
+    }
+
+    /// Send `ItemUse`.
+    pub async fn item_use(&mut self, bag_slot: u8) -> Result<(), String> {
+        self.send(&ClientMessage::ItemUse { bag_slot }).await
+    }
+
+    /// Send `ItemDrop`.
+    pub async fn item_drop(&mut self, bag_slot: u8) -> Result<(), String> {
+        self.send(&ClientMessage::ItemDrop { bag_slot }).await
+    }
+
+    /// Wait for the next `InventorySync` frame.
+    pub async fn expect_inventory_sync(
+        &mut self,
+        wait: Duration,
+    ) -> Result<InventoryState, String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::InventorySync {
+                gold,
+                bag_capacity,
+                bag,
+                equipment,
+                stats,
+            } => Some(InventoryState {
+                gold,
+                bag_capacity,
+                bag,
+                equipment,
+                stats,
+            }),
+            _ => None,
         })
         .await
     }
@@ -322,7 +383,7 @@ impl HeadlessClient {
     pub async fn handshake(&mut self) -> Result<(), String> {
         self.send(&ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            client_version: "0.5.0-qa".into(),
+            client_version: "0.7.0-qa".into(),
         })
         .await?;
         let msg = self

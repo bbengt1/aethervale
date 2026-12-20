@@ -823,6 +823,11 @@ async fn handle_connection<S: SessionStore>(
                     ClientMessage::MoveInput { .. }
                     | ClientMessage::TargetSelect { .. }
                     | ClientMessage::AbilityUse { .. }
+                    | ClientMessage::LootPickup { .. }
+                    | ClientMessage::ItemEquip { .. }
+                    | ClientMessage::ItemUnequip { .. }
+                    | ClientMessage::ItemUse { .. }
+                    | ClientMessage::ItemDrop { .. }
                     | ClientMessage::ChatSend { .. }
                     | ClientMessage::ReturnToCharacterSelect => {
                         let _ = outbound_tx
@@ -889,6 +894,21 @@ async fn handle_connection<S: SessionStore>(
                     } => {
                         zone.send_ability_use(entity_id, ability_id, target_id)
                             .await;
+                    }
+                    ClientMessage::LootPickup { loot_id } => {
+                        zone.send_loot_pickup(entity_id, loot_id).await;
+                    }
+                    ClientMessage::ItemEquip { bag_slot } => {
+                        zone.send_item_equip(entity_id, bag_slot).await;
+                    }
+                    ClientMessage::ItemUnequip { equip_slot } => {
+                        zone.send_item_unequip(entity_id, equip_slot).await;
+                    }
+                    ClientMessage::ItemUse { bag_slot } => {
+                        zone.send_item_use(entity_id, bag_slot).await;
+                    }
+                    ClientMessage::ItemDrop { bag_slot } => {
+                        zone.send_item_drop(entity_id, bag_slot).await;
                     }
                     ClientMessage::ChatSend { channel, text } => {
                         match validate_chat(&channel, &text) {

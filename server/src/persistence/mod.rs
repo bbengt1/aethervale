@@ -5,10 +5,11 @@
 //! `PRAGMA foreign_keys = ON`, `PRAGMA user_version = 1` migration, all disk
 //! I/O executed via `tokio::task::spawn_blocking` off the 20 Hz tick loop).
 
+use crate::items::{compute_character_stats, lookup_item};
 use crate::protocol::{
-    normalize_yaw, CharacterAppearance, CharacterClass, CharacterSummary,
-    MAX_CHARACTERS_PER_ACCOUNT, PLAYER_START_LEVEL, STARTER_ZONE_ID, ZONE_MAX_X, ZONE_MAX_Z,
-    ZONE_MIN_X, ZONE_MIN_Z,
+    normalize_yaw, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterSummary, EquipSlot,
+    EquipmentLoadout, BAG_CAPACITY, MAX_CHARACTERS_PER_ACCOUNT, PLAYER_START_LEVEL,
+    STARTER_ZONE_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::{HeightmapTerrain, TerrainSampler};
 use rusqlite::{params, Connection, ErrorCode as SqliteErrorCode, OptionalExtension};
@@ -46,6 +47,9 @@ pub struct CharacterRecord {
     pub level: u32,
     pub xp: u32,
     pub appearance: CharacterAppearance,
+    pub gold: u32,
+    pub bag: Vec<BagSlotEntry>,
+    pub equipment: EquipmentLoadout,
 }
 
 impl CharacterRecord {
@@ -73,6 +77,9 @@ impl CharacterRecord {
             level: PLAYER_START_LEVEL,
             xp: 0,
             appearance,
+            gold: 0,
+            bag: Vec::new(),
+            equipment: EquipmentLoadout::default(),
         }
     }
 
@@ -97,7 +104,59 @@ impl CharacterRecord {
     /// Sanitizes loaded coordinates, yaw, level, HP, and appearance invariants using `terrain`.
     pub fn sanitized_with_terrain(mut self, terrain: &dyn TerrainSampler) -> Self {
         self.level = self.level.max(PLAYER_START_LEVEL);
-        self.max_hp = self.class_id.max_hp_for_level(self.level);
+
+        // Defensively validate bag slots against the canonical item catalog.
+        let mut seen_slots = [false; BAG_CAPACITY];
+        let mut clean_bag = Vec::with_capacity(self.bag.len());
+        for entry in self.bag.drain(..) {
+            let slot_idx = entry.slot as usize;
+            if slot_idx >= BAG_CAPACITY || seen_slots[slot_idx] || entry.quantity == 0 {
+                continue;
+            }
+            let Some(def) = lookup_item(&entry.item_id) else {
+                tracing::warn!(
+                    character_id = self.id,
+                    item_id = %entry.item_id,
+                    "skipping unknown item_id in persisted bag"
+                );
+                continue;
+            };
+            seen_slots[slot_idx] = true;
+            clean_bag.push(BagSlotEntry {
+                slot: entry.slot,
+                item_id: def.id.to_string(),
+                quantity: entry.quantity.min(def.max_stack),
+            });
+        }
+        clean_bag.sort_by_key(|e| e.slot);
+        self.bag = clean_bag;
+
+        // Defensively validate equipped slots against catalog, slot, and class.
+        for slot in [
+            EquipSlot::Weapon,
+            EquipSlot::Head,
+            EquipSlot::Chest,
+            EquipSlot::Trinket,
+        ] {
+            let valid = self
+                .equipment
+                .get(slot)
+                .and_then(lookup_item)
+                .is_some_and(|def| def.slot == Some(slot) && def.can_equip_by(self.class_id));
+            if !valid {
+                if let Some(bad) = self.equipment.set(slot, None) {
+                    tracing::warn!(
+                        character_id = self.id,
+                        equip_slot = slot.as_str(),
+                        item_id = %bad,
+                        "clearing invalid persisted equipment item"
+                    );
+                }
+            }
+        }
+
+        let stats = compute_character_stats(self.class_id, self.level, &self.equipment);
+        self.max_hp = stats.max_hp;
         if self.hp == 0 || self.hp > self.max_hp {
             self.hp = self.max_hp;
         }
@@ -352,6 +411,42 @@ impl SqliteStore {
             }
             tx.execute_batch("PRAGMA user_version = 2;")?;
             tx.commit()?;
+            user_version = 2;
+        }
+
+        if user_version < 3 {
+            let tx = conn.unchecked_transaction()?;
+            let mut stmt = tx.prepare("PRAGMA table_info(characters)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            if !cols.iter().any(|c| c == "gold") {
+                tx.execute_batch(
+                    "ALTER TABLE characters ADD COLUMN gold INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS character_inventory (
+                    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    slot         INTEGER NOT NULL CHECK (slot >= 0 AND slot < 16),
+                    item_id      TEXT    NOT NULL,
+                    quantity     INTEGER NOT NULL CHECK (quantity >= 1),
+                    PRIMARY KEY (character_id, slot)
+                );
+
+                CREATE TABLE IF NOT EXISTS character_equipment (
+                    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    equip_slot   TEXT    NOT NULL CHECK (equip_slot IN ('weapon','head','chest','trinket')),
+                    item_id      TEXT    NOT NULL,
+                    PRIMARY KEY (character_id, equip_slot)
+                );
+
+                PRAGMA user_version = 3;",
+            )?;
+            tx.commit()?;
         }
 
         Ok(())
@@ -570,10 +665,10 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
-                let existing = guard
+                let mut existing = guard
                     .query_row(
                         "SELECT id, account_id, name, class_id, zone_id, pos_x, pos_y, pos_z, yaw,
-                                hp, max_hp, level, xp, primary_color, accent_color
+                                hp, max_hp, level, xp, primary_color, accent_color, gold
                          FROM characters
                          WHERE id = ?1 AND account_id = ?2",
                         params![character_id, account_id],
@@ -598,10 +693,49 @@ impl CharacterStore for SqliteStore {
                                     primary_color: row.get::<_, u32>(13)? as u8,
                                     accent_color: row.get::<_, u32>(14)? as u8,
                                 },
+                                gold: row.get::<_, i64>(15)?.max(0) as u32,
+                                bag: Vec::new(),
+                                equipment: EquipmentLoadout::default(),
                             })
                         },
                     )
                     .optional()?;
+
+                if let Some(ref mut rec) = existing {
+                    let mut inv_stmt = guard.prepare(
+                        "SELECT slot, item_id, quantity
+                         FROM character_inventory
+                         WHERE character_id = ?1
+                         ORDER BY slot ASC",
+                    )?;
+                    let inv_rows = inv_stmt.query_map(params![rec.id], |row| {
+                        Ok(BagSlotEntry {
+                            slot: row.get::<_, u32>(0)? as u8,
+                            item_id: row.get(1)?,
+                            quantity: row.get::<_, i64>(2)?.max(0) as u32,
+                        })
+                    })?;
+                    for row in inv_rows {
+                        rec.bag.push(row?);
+                    }
+                    drop(inv_stmt);
+
+                    let mut eq_stmt = guard.prepare(
+                        "SELECT equip_slot, item_id
+                         FROM character_equipment
+                         WHERE character_id = ?1",
+                    )?;
+                    let eq_rows = eq_stmt.query_map(params![rec.id], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?;
+                    for row in eq_rows {
+                        let (slot_str, item_id) = row?;
+                        if let Some(slot) = EquipSlot::parse(&slot_str) {
+                            rec.equipment.set(slot, Some(item_id));
+                        }
+                    }
+                }
+
                 Ok(existing.map(CharacterRecord::sanitized))
             })
             .await
@@ -613,8 +747,11 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
-                guard.execute(
+                let mut guard = conn.lock().expect("sqlite mutex poisoned");
+                let tx = guard
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+                let affected = tx.execute(
                     "UPDATE characters
                      SET zone_id = ?2,
                          pos_x = ?3,
@@ -625,8 +762,9 @@ impl CharacterStore for SqliteStore {
                          max_hp = ?8,
                          level = ?9,
                          xp = ?10,
+                         gold = ?11,
                          updated_at = unixepoch()
-                     WHERE id = ?1 AND account_id = ?11",
+                     WHERE id = ?1 AND account_id = ?12",
                     params![
                         record.id,
                         record.zone_id,
@@ -638,9 +776,52 @@ impl CharacterStore for SqliteStore {
                         record.max_hp,
                         record.level,
                         record.xp,
+                        record.gold as i64,
                         record.account_id,
                     ],
                 )?;
+
+                if affected > 0 {
+                    tx.execute(
+                        "DELETE FROM character_inventory WHERE character_id = ?1",
+                        params![record.id],
+                    )?;
+                    for entry in &record.bag {
+                        if (entry.slot as usize) < BAG_CAPACITY && entry.quantity > 0 {
+                            tx.execute(
+                                "INSERT INTO character_inventory (character_id, slot, item_id, quantity)
+                                 VALUES (?1, ?2, ?3, ?4)",
+                                params![
+                                    record.id,
+                                    entry.slot as i64,
+                                    entry.item_id,
+                                    entry.quantity as i64,
+                                ],
+                            )?;
+                        }
+                    }
+
+                    tx.execute(
+                        "DELETE FROM character_equipment WHERE character_id = ?1",
+                        params![record.id],
+                    )?;
+                    for slot in [
+                        EquipSlot::Weapon,
+                        EquipSlot::Head,
+                        EquipSlot::Chest,
+                        EquipSlot::Trinket,
+                    ] {
+                        if let Some(item_id) = record.equipment.get(slot) {
+                            tx.execute(
+                                "INSERT INTO character_equipment (character_id, equip_slot, item_id)
+                                 VALUES (?1, ?2, ?3)",
+                                params![record.id, slot.as_str(), item_id],
+                            )?;
+                        }
+                    }
+                }
+
+                tx.commit()?;
                 Ok(())
             })
             .await
@@ -834,7 +1015,7 @@ mod tests {
             let ver: i32 = conn
                 .query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 2);
+            assert_eq!(ver, 3);
             let legacy_level: u32 = conn
                 .query_row(
                     "SELECT level FROM legacy_characters WHERE name_lower = 'brent'",
@@ -948,7 +1129,126 @@ mod tests {
             conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!(ver, 2);
+        assert_eq!(ver, 3);
+        assert_eq!(loaded.gold, 0);
+        assert!(loaded.bag.is_empty());
+        assert_eq!(loaded.equipment, EquipmentLoadout::default());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn migrates_v2_database_to_v3_and_persists_inventory_and_cascade_deletes() {
+        let dir = std::env::temp_dir().join(format!(
+            "aethervale_m7_mig_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("world.db");
+
+        // Seed an M5/M6 (user_version = 2) database without gold or inventory/equipment tables.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT NOT NULL,
+                    email_lower TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+                );
+                CREATE TABLE characters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                    name_lower TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    class_id TEXT NOT NULL DEFAULT 'warrior',
+                    zone_id INTEGER NOT NULL DEFAULT 1,
+                    pos_x REAL NOT NULL DEFAULT 0.0,
+                    pos_y REAL NOT NULL DEFAULT 0.0,
+                    pos_z REAL NOT NULL DEFAULT 0.0,
+                    yaw REAL NOT NULL DEFAULT 0.0,
+                    hp INTEGER NOT NULL DEFAULT 130,
+                    max_hp INTEGER NOT NULL DEFAULT 130,
+                    level INTEGER NOT NULL DEFAULT 1,
+                    xp INTEGER NOT NULL DEFAULT 0,
+                    primary_color INTEGER NOT NULL DEFAULT 0,
+                    accent_color INTEGER NOT NULL DEFAULT 3,
+                    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+                );
+                INSERT INTO accounts (email, email_lower, password_hash)
+                    VALUES ('m6@example.com', 'm6@example.com', 'hash');
+                INSERT INTO characters (account_id, name_lower, name, class_id, hp, max_hp, level, xp)
+                    VALUES (1, 'vanguard', 'Vanguard', 'warrior', 130, 130, 1, 15);
+                PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+
+        let store = SqliteStore::open(db_path.to_str().unwrap()).unwrap();
+        let mut loaded = store
+            .load_owned_character(1, 1)
+            .await
+            .unwrap()
+            .expect("v2 character migrated cleanly");
+        assert_eq!(loaded.gold, 0);
+        assert!(loaded.bag.is_empty());
+        assert_eq!(loaded.equipment, EquipmentLoadout::default());
+
+        // Persist gold, bag, and equipment and verify round-trip + derived max_hp.
+        loaded.gold = 77;
+        loaded.bag = vec![
+            BagSlotEntry {
+                slot: 0,
+                item_id: "wolf_pelt".to_string(),
+                quantity: 4,
+            },
+            BagSlotEntry {
+                slot: 3,
+                item_id: "minor_healing_potion".to_string(),
+                quantity: 2,
+            },
+        ];
+        loaded.equipment = EquipmentLoadout {
+            weapon: Some("iron_broadsword".to_string()),
+            head: None,
+            chest: Some("wolfhide_jerkin".to_string()),
+            trinket: Some("aether_charm".to_string()),
+        };
+        loaded.hp = 175;
+        loaded.max_hp = 175;
+        store.save(loaded.clone()).await.unwrap();
+
+        let reloaded = store
+            .load_owned_character(1, 1)
+            .await
+            .unwrap()
+            .expect("reloaded character");
+        assert_eq!(reloaded.gold, 77);
+        assert_eq!(reloaded.bag, loaded.bag);
+        assert_eq!(reloaded.equipment, loaded.equipment);
+        // Warrior L1 (130) + wolfhide_jerkin (+30) + aether_charm (+15) = 175
+        assert_eq!(reloaded.max_hp, 175);
+        assert_eq!(reloaded.hp, 175);
+
+        // Deleting the character cascades to character_inventory and character_equipment.
+        assert!(store.delete_character(1, 1).await.unwrap());
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let inv_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM character_inventory", [], |r| r.get(0))
+                .unwrap();
+            let eq_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM character_equipment", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(inv_count, 0);
+            assert_eq!(eq_count, 0);
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -7,8 +7,8 @@
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Locked v0.3 protocol version.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// Locked v0.5 protocol version (Milestone 7: Loot, Inventory & Equipment).
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Maximum number of characters allowed per account (ADR-0005).
 pub const MAX_CHARACTERS_PER_ACCOUNT: usize = 5;
@@ -109,6 +109,15 @@ pub const AUTOSAVE_INTERVAL_TICKS: u64 = 600; // 30.0 s at 20 Hz
 
 /// Starting entity ID for deterministic zone-spawned NPCs.
 pub const NPC_ENTITY_ID_BASE: u64 = 1_000_000;
+
+/// Loot, inventory, and equipment constants (`ADR-0008`, `protocol/messages.md` v0.5).
+pub const BAG_CAPACITY: usize = 16;
+pub const LOOT_ID_BASE: u64 = 2_000_000;
+pub const LOOT_PICKUP_RANGE: f32 = 5.0;
+pub const LOOT_OWNER_EXCLUSIVITY_TICKS: u64 = 600; // 30.0 s at 20 Hz
+pub const LOOT_DESPAWN_TICKS: u64 = 1_200; // 60.0 s at 20 Hz
+pub const CONSUMABLE_COOLDOWN_MS: u64 = 5_000;
+pub const CONSUMABLE_COOLDOWN_TICKS: u64 = 100; // 5.0 s at 20 Hz
 
 /// NPC AI radii & speeds (v0.2).
 pub const NPC_AGGRO_RADIUS: f32 = 10.0;
@@ -387,6 +396,104 @@ pub enum ErrorCode {
     CasterDead,
     UnknownAbility,
     InsufficientResource,
+    LootNotFound,
+    NotLootOwner,
+    InventoryFull,
+    EmptySlot,
+    CannotEquip,
+    CannotUseItem,
+}
+
+/// Canonical equipment slot (`ADR-0008`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EquipSlot {
+    Weapon,
+    Head,
+    Chest,
+    Trinket,
+}
+
+impl EquipSlot {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Weapon => "weapon",
+            Self::Head => "head",
+            Self::Chest => "chest",
+            Self::Trinket => "trinket",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "weapon" => Some(Self::Weapon),
+            "head" => Some(Self::Head),
+            "chest" => Some(Self::Chest),
+            "trinket" => Some(Self::Trinket),
+            _ => None,
+        }
+    }
+}
+
+/// Occupied bag slot in `InventorySync` and `CharacterRecord`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BagSlotEntry {
+    pub slot: u8,
+    pub item_id: String,
+    pub quantity: u32,
+}
+
+/// Equipped item IDs across the 4 canonical equipment slots (`ADR-0008`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EquipmentLoadout {
+    pub weapon: Option<String>,
+    pub head: Option<String>,
+    pub chest: Option<String>,
+    pub trinket: Option<String>,
+}
+
+impl EquipmentLoadout {
+    pub fn get(&self, slot: EquipSlot) -> Option<&str> {
+        match slot {
+            EquipSlot::Weapon => self.weapon.as_deref(),
+            EquipSlot::Head => self.head.as_deref(),
+            EquipSlot::Chest => self.chest.as_deref(),
+            EquipSlot::Trinket => self.trinket.as_deref(),
+        }
+    }
+
+    pub fn set(&mut self, slot: EquipSlot, value: Option<String>) -> Option<String> {
+        match slot {
+            EquipSlot::Weapon => std::mem::replace(&mut self.weapon, value),
+            EquipSlot::Head => std::mem::replace(&mut self.head, value),
+            EquipSlot::Chest => std::mem::replace(&mut self.chest, value),
+            EquipSlot::Trinket => std::mem::replace(&mut self.trinket, value),
+        }
+    }
+}
+
+/// Derived character combat stats sent in `InventorySync`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterStats {
+    pub max_hp: u32,
+    pub bonus_hp: u32,
+    pub bonus_power: u32,
+    pub bonus_armor: u32,
+}
+
+/// Single item entry in a `LootSpawn` drop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LootItem {
+    pub item_id: String,
+    pub quantity: u32,
+}
+
+/// Reason a world loot drop despawned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LootDespawnReason {
+    Looted,
+    Expired,
 }
 
 /// Entity transform & combat snapshot inside `WorldSnapshot`.
@@ -460,6 +567,21 @@ pub enum ClientMessage {
     AbilityUse {
         ability_id: String,
         target_id: Option<u64>,
+    },
+    LootPickup {
+        loot_id: u64,
+    },
+    ItemEquip {
+        bag_slot: u8,
+    },
+    ItemUnequip {
+        equip_slot: String,
+    },
+    ItemUse {
+        bag_slot: u8,
+    },
+    ItemDrop {
+        bag_slot: u8,
     },
     ChatSend {
         channel: String,
@@ -585,6 +707,24 @@ pub enum ServerMessage {
         xp_to_next: u32,
         max_hp: u32,
         leveled_up: bool,
+    },
+    InventorySync {
+        gold: u32,
+        bag_capacity: u8,
+        bag: Vec<BagSlotEntry>,
+        equipment: EquipmentLoadout,
+        stats: CharacterStats,
+    },
+    LootSpawn {
+        loot_id: u64,
+        owner_entity_id: u64,
+        position: Vec3,
+        gold: u32,
+        items: Vec<LootItem>,
+    },
+    LootDespawn {
+        loot_id: u64,
+        reason: LootDespawnReason,
     },
     ChatBroadcast {
         channel: String,
@@ -984,5 +1124,61 @@ mod tests {
             accent_color: 6
         }
         .is_valid());
+    }
+
+    #[test]
+    fn v05_loot_and_inventory_round_trip() {
+        let sync = ServerMessage::InventorySync {
+            gold: 12,
+            bag_capacity: BAG_CAPACITY as u8,
+            bag: vec![
+                BagSlotEntry {
+                    slot: 0,
+                    item_id: "wolf_pelt".to_string(),
+                    quantity: 2,
+                },
+                BagSlotEntry {
+                    slot: 1,
+                    item_id: "minor_healing_potion".to_string(),
+                    quantity: 1,
+                },
+            ],
+            equipment: EquipmentLoadout {
+                weapon: Some("iron_broadsword".to_string()),
+                head: None,
+                chest: Some("wolfhide_jerkin".to_string()),
+                trinket: None,
+            },
+            stats: CharacterStats {
+                max_hp: 160,
+                bonus_hp: 30,
+                bonus_power: 4,
+                bonus_armor: 2,
+            },
+        };
+        let encoded = encode_frame(&sync).unwrap();
+        let decoded = decode_server_payload(&encoded[4..]).unwrap();
+        assert_eq!(decoded, sync);
+
+        let loot = ServerMessage::LootSpawn {
+            loot_id: LOOT_ID_BASE + 1,
+            owner_entity_id: 42,
+            position: Vec3::new(19.5, 1.2, -19.8),
+            gold: 5,
+            items: vec![LootItem {
+                item_id: "wolf_pelt".to_string(),
+                quantity: 1,
+            }],
+        };
+        let encoded = encode_frame(&loot).unwrap();
+        let decoded = decode_server_payload(&encoded[4..]).unwrap();
+        assert_eq!(decoded, loot);
+
+        let pickup = ClientMessage::LootPickup {
+            loot_id: LOOT_ID_BASE + 1,
+        };
+        let encoded = encode_frame(&pickup).unwrap();
+        let decoded = decode_client_payload(&encoded[4..]).unwrap();
+        assert_eq!(decoded, pickup);
     }
 }

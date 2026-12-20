@@ -6,20 +6,24 @@
 //! character state asynchronously through `CharacterStore` off the tick loop,
 //! and never touches sockets directly.
 
+use crate::items::{compute_character_stats, lookup_item, roll_mob_loot, ItemKind};
 use crate::persistence::{CharacterRecord, CharacterStore};
 use crate::protocol::{
-    normalize_yaw, xp_to_next, CharacterAppearance, CharacterClass, CombatEventKind, DespawnReason,
-    EntityKind, EntitySnapshot, EntityState, ErrorCode, MoveInputData, ResourceType, ServerMessage,
-    StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE, ABILITY_ARCANE_BARRIER,
+    normalize_yaw, xp_to_next, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterStats,
+    CombatEventKind, DespawnReason, EntityKind, EntitySnapshot, EntityState, EquipSlot,
+    EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem, MoveInputData, ResourceType,
+    ServerMessage, StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE, ABILITY_ARCANE_BARRIER,
     ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL, ABILITY_FLASH_HEAL, ABILITY_FROST_NOVA,
     ABILITY_HEROIC_STRIKE, ABILITY_HOLY_BURN, ABILITY_NPC_ATTACK, ABILITY_SECOND_WIND,
     ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND, ARCHETYPE_PLAYER, ARCHETYPE_TIMBER_WOLF,
     ARCHETYPE_TRAINING_DUMMY, ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED,
-    EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING, EFFECT_FROZEN, EFFECT_SHIELD_WALL,
-    GCD_MS, GCD_TICKS, MAX_RESOURCE, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS,
-    NPC_LEASH_SPEED, NPC_MELEE_RANGE, OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS,
-    REGEN_INTERVAL_TICKS, RUN_SPEED, SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS,
-    TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    BAG_CAPACITY, CONSUMABLE_COOLDOWN_TICKS, EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING,
+    EFFECT_FROZEN, EFFECT_SHIELD_WALL, GCD_MS, GCD_TICKS, LOOT_DESPAWN_TICKS, LOOT_ID_BASE,
+    LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_RESOURCE, NPC_AGGRO_RADIUS,
+    NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED, NPC_MELEE_RANGE,
+    OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, REGEN_INTERVAL_TICKS, RUN_SPEED,
+    SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS, TRAINING_DUMMY_REGEN_DELAY_TICKS,
+    WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::{FlatTerrain, TerrainSampler};
 use std::collections::{BTreeMap, HashMap};
@@ -36,7 +40,7 @@ pub enum ZoneCommand {
     Join {
         entity_id: u64,
         name: String,
-        record: CharacterRecord,
+        record: Box<CharacterRecord>,
         is_new_character: bool,
         outbound: mpsc::Sender<ServerMessage>,
         reply: oneshot::Sender<()>,
@@ -53,6 +57,26 @@ pub enum ZoneCommand {
         entity_id: u64,
         ability_id: String,
         target_id: Option<u64>,
+    },
+    LootPickup {
+        entity_id: u64,
+        loot_id: u64,
+    },
+    ItemEquip {
+        entity_id: u64,
+        bag_slot: u8,
+    },
+    ItemUnequip {
+        entity_id: u64,
+        equip_slot: String,
+    },
+    ItemUse {
+        entity_id: u64,
+        bag_slot: u8,
+    },
+    ItemDrop {
+        entity_id: u64,
+        bag_slot: u8,
     },
     Chat {
         entity_id: u64,
@@ -95,7 +119,7 @@ impl ZoneHandle {
             .send(ZoneCommand::Join {
                 entity_id,
                 name,
-                record,
+                record: Box::new(record),
                 is_new_character,
                 outbound,
                 reply: reply_tx,
@@ -147,6 +171,73 @@ impl ZoneHandle {
             .is_err()
         {
             warn!(entity_id, "failed to forward AbilityUse: zone closed");
+        }
+    }
+
+    pub async fn send_loot_pickup(&self, entity_id: u64, loot_id: u64) {
+        if self
+            .tx
+            .send(ZoneCommand::LootPickup { entity_id, loot_id })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward LootPickup: zone closed");
+        }
+    }
+
+    pub async fn send_item_equip(&self, entity_id: u64, bag_slot: u8) {
+        if self
+            .tx
+            .send(ZoneCommand::ItemEquip {
+                entity_id,
+                bag_slot,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward ItemEquip: zone closed");
+        }
+    }
+
+    pub async fn send_item_unequip(&self, entity_id: u64, equip_slot: String) {
+        if self
+            .tx
+            .send(ZoneCommand::ItemUnequip {
+                entity_id,
+                equip_slot,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward ItemUnequip: zone closed");
+        }
+    }
+
+    pub async fn send_item_use(&self, entity_id: u64, bag_slot: u8) {
+        if self
+            .tx
+            .send(ZoneCommand::ItemUse {
+                entity_id,
+                bag_slot,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward ItemUse: zone closed");
+        }
+    }
+
+    pub async fn send_item_drop(&self, entity_id: u64, bag_slot: u8) {
+        if self
+            .tx
+            .send(ZoneCommand::ItemDrop {
+                entity_id,
+                bag_slot,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward ItemDrop: zone closed");
         }
     }
 
@@ -225,6 +316,37 @@ fn apply_or_refresh_effect(effects: &mut Vec<ActiveEffect>, next: ActiveEffect) 
     }
 }
 
+/// Single occupied slot in a player's 16-slot bag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BagSlot {
+    item_id: String,
+    quantity: u32,
+}
+
+/// Authoritative world loot drop spawned on hostile NPC death (`ADR-0008`).
+#[derive(Debug, Clone)]
+struct WorldLoot {
+    loot_id: u64,
+    owner_entity_id: u64,
+    position: Vec3,
+    gold: u32,
+    items: Vec<LootItem>,
+    exclusive_until_tick: u64,
+    expires_at_tick: u64,
+}
+
+impl WorldLoot {
+    fn to_spawn_message(&self) -> ServerMessage {
+        ServerMessage::LootSpawn {
+            loot_id: self.loot_id,
+            owner_entity_id: self.owner_entity_id,
+            position: self.position,
+            gold: self.gold,
+            items: self.items.clone(),
+        }
+    }
+}
+
 /// Authoritative per-player state inside a zone.
 #[derive(Debug)]
 struct ZonePlayer {
@@ -250,6 +372,13 @@ struct ZonePlayer {
     cooldowns: HashMap<&'static str, u64>,
     gcd_ready_at_tick: u64,
     effects: Vec<ActiveEffect>,
+    gold: u32,
+    bag: [Option<BagSlot>; BAG_CAPACITY],
+    equipment: EquipmentLoadout,
+    bonus_hp: u32,
+    bonus_power: u32,
+    bonus_armor: u32,
+    consumable_ready_at_tick: u64,
     last_combat_tick: u64,
     respawn_at_tick: u64,
     dirty: bool,
@@ -257,6 +386,94 @@ struct ZonePlayer {
 }
 
 impl ZonePlayer {
+    fn bag_entries(&self) -> Vec<BagSlotEntry> {
+        self.bag
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| {
+                slot.as_ref().map(|s| BagSlotEntry {
+                    slot: idx as u8,
+                    item_id: s.item_id.clone(),
+                    quantity: s.quantity,
+                })
+            })
+            .collect()
+    }
+
+    fn stats(&self) -> CharacterStats {
+        CharacterStats {
+            max_hp: self.max_hp,
+            bonus_hp: self.bonus_hp,
+            bonus_power: self.bonus_power,
+            bonus_armor: self.bonus_armor,
+        }
+    }
+
+    fn recompute_stats(&mut self) {
+        let stats = compute_character_stats(self.class_id, self.level, &self.equipment);
+        self.bonus_hp = stats.bonus_hp;
+        self.bonus_power = stats.bonus_power;
+        self.bonus_armor = stats.bonus_armor;
+        self.max_hp = stats.max_hp;
+        if self.hp > self.max_hp {
+            self.hp = self.max_hp;
+        }
+    }
+
+    fn send_inventory_sync(&self) {
+        let _ = self.outbound.try_send(ServerMessage::InventorySync {
+            gold: self.gold,
+            bag_capacity: BAG_CAPACITY as u8,
+            bag: self.bag_entries(),
+            equipment: self.equipment.clone(),
+            stats: self.stats(),
+        });
+    }
+
+    /// Adds `quantity` of `item_id` into the player's bag (stacking onto existing
+    /// matching stacks first, then placing into the lowest empty slots).
+    /// Returns the remaining quantity that could not fit.
+    fn try_add_item(&mut self, item_id: &str, mut quantity: u32) -> u32 {
+        let Some(def) = lookup_item(item_id) else {
+            return quantity;
+        };
+        let max_stack = def.max_stack.max(1);
+
+        // 1. Top up existing partial stacks of the same item.
+        if max_stack > 1 {
+            for slot in &mut self.bag {
+                if quantity == 0 {
+                    break;
+                }
+                if let Some(existing) = slot.as_mut() {
+                    if existing.item_id == def.id && existing.quantity < max_stack {
+                        let space = max_stack - existing.quantity;
+                        let add = quantity.min(space);
+                        existing.quantity += add;
+                        quantity -= add;
+                    }
+                }
+            }
+        }
+
+        // 2. Fill lowest empty slots.
+        for slot in &mut self.bag {
+            if quantity == 0 {
+                break;
+            }
+            if slot.is_none() {
+                let add = quantity.min(max_stack);
+                *slot = Some(BagSlot {
+                    item_id: def.id.to_string(),
+                    quantity: add,
+                });
+                quantity -= add;
+            }
+        }
+
+        quantity
+    }
+
     fn to_character_record(&self, zone_id: u32) -> CharacterRecord {
         CharacterRecord {
             id: self.character_id,
@@ -273,6 +490,9 @@ impl ZonePlayer {
             level: self.level,
             xp: self.xp,
             appearance: self.appearance,
+            gold: self.gold,
+            bag: self.bag_entries(),
+            equipment: self.equipment.clone(),
         }
     }
 
@@ -296,18 +516,19 @@ impl ZonePlayer {
         self.effects.iter().any(|e| e.id == id)
     }
 
-    /// Applies active damage-reduction buffs (`shield_wall` 50%, `arcane_barrier` 35%),
-    /// using integer floor and minimum 1 damage on non-zero hits.
+    /// Applies flat `bonus_armor` first (`max(1)`), then active damage-reduction buffs
+    /// (`shield_wall` 50%, `arcane_barrier` 35%), using integer floor and minimum 1 damage (`ADR-0008`).
     fn mitigate_damage(&self, raw_damage: u32) -> u32 {
         if raw_damage == 0 {
             return 0;
         }
+        let after_armor = raw_damage.saturating_sub(self.bonus_armor).max(1);
         let mitigated = if self.has_effect(EFFECT_SHIELD_WALL) {
-            (raw_damage * 50) / 100
+            (after_armor * 50) / 100
         } else if self.has_effect(EFFECT_ARCANE_BARRIER) {
-            (raw_damage * 65) / 100
+            (after_armor * 65) / 100
         } else {
-            raw_damage
+            after_armor
         };
         mitigated.max(1)
     }
@@ -849,6 +1070,8 @@ struct WorldState {
     player_respawn_ticks: u64,
     players: BTreeMap<u64, ZonePlayer>,
     npcs: BTreeMap<u64, ZoneNpc>,
+    loot_drops: BTreeMap<u64, WorldLoot>,
+    next_loot_id: u64,
     store: Arc<dyn CharacterStore>,
     terrain: Arc<dyn TerrainSampler>,
 }
@@ -867,6 +1090,8 @@ impl WorldState {
             player_respawn_ticks: scale_ticks(PLAYER_RESPAWN_TICKS, respawn_scale),
             players: BTreeMap::new(),
             npcs,
+            loot_drops: BTreeMap::new(),
+            next_loot_id: LOOT_ID_BASE + 1,
             store,
             terrain,
         }
@@ -907,13 +1132,26 @@ impl WorldState {
         let resource = class_id.starting_resource();
         let max_resource = MAX_RESOURCE;
         let level = record.level.max(1);
-        let max_hp = class_id.max_hp_for_level(level);
+        let equipment = record.equipment.clone();
+        let stats = compute_character_stats(class_id, level, &equipment);
+        let max_hp = stats.max_hp;
         let hp = if record.hp == 0 || record.hp > max_hp {
             max_hp
         } else {
             record.hp
         };
         let xp = record.xp;
+        let gold = record.gold;
+        let mut bag: [Option<BagSlot>; BAG_CAPACITY] = std::array::from_fn(|_| None);
+        for entry in &record.bag {
+            let idx = entry.slot as usize;
+            if idx < BAG_CAPACITY && entry.quantity > 0 {
+                bag[idx] = Some(BagSlot {
+                    item_id: entry.item_id.clone(),
+                    quantity: entry.quantity,
+                });
+            }
+        }
 
         let character_id = record.id;
         let account_id = record.account_id;
@@ -940,6 +1178,15 @@ impl WorldState {
             xp_to_next: xp_to_next(level),
         });
 
+        // 1b. Immediately send InventorySync to the joining player (protocol v0.5).
+        let _ = outbound.try_send(ServerMessage::InventorySync {
+            gold,
+            bag_capacity: BAG_CAPACITY as u8,
+            bag: record.bag.clone(),
+            equipment: equipment.clone(),
+            stats,
+        });
+
         // 2. Send Spawn for every existing player to the newcomer.
         for existing in self.players.values() {
             let _ = outbound.try_send(ServerMessage::Spawn {
@@ -964,6 +1211,11 @@ impl WorldState {
         // 3. Send Spawn for every zone NPC to the newcomer.
         for npc in self.npcs.values() {
             let _ = outbound.try_send(npc.to_spawn_message());
+        }
+
+        // 3b. Send LootSpawn for every active world loot drop to the newcomer.
+        for drop in self.loot_drops.values() {
+            let _ = outbound.try_send(drop.to_spawn_message());
         }
 
         // 4. Broadcast newcomer's Spawn to all existing players.
@@ -1013,6 +1265,13 @@ impl WorldState {
                 cooldowns: HashMap::new(),
                 gcd_ready_at_tick: 0,
                 effects: Vec::new(),
+                gold,
+                bag,
+                equipment,
+                bonus_hp: stats.bonus_hp,
+                bonus_power: stats.bonus_power,
+                bonus_armor: stats.bonus_armor,
+                consumable_ready_at_tick: 0,
                 last_combat_tick: 0,
                 respawn_at_tick: 0,
                 dirty: is_new_character,
@@ -1090,6 +1349,7 @@ impl WorldState {
         amount: u32,
     ) -> bool {
         let mut killed_xp = 0u32;
+        let mut killed_loot_info: Option<(&'static str, Vec3)> = None;
         let mut npc_died = false;
         let (target_hp, target_max_hp) = {
             let Some(npc) = self.npcs.get_mut(&npc_id) else {
@@ -1112,6 +1372,7 @@ impl WorldState {
                     npc.effects.clear();
                     npc.respawn_at_tick = self.tick + npc.respawn_ticks;
                     killed_xp = npc.xp_reward;
+                    killed_loot_info = Some((npc.archetype, npc.position));
                     npc_died = true;
                 } else if !npc.passive && npc.ai == NpcAiState::Idle {
                     npc.ai = NpcAiState::Chasing;
@@ -1146,6 +1407,9 @@ impl WorldState {
 
             if killed_xp > 0 {
                 self.award_xp(source_id, killed_xp);
+            }
+            if let Some((archetype, position)) = killed_loot_info {
+                self.spawn_loot_for_npc(archetype, position, source_id, npc_id);
             }
         }
 
@@ -1259,9 +1523,10 @@ impl WorldState {
         }
 
         let caster_level = player.level;
+        let caster_bonus_power = player.bonus_power;
         let caster_pos = player.position;
         let caster_target = player.target_id;
-        let amount = ability_amount(spec.id, caster_level);
+        let amount = ability_amount(spec.id, caster_level) + caster_bonus_power;
 
         match spec.mode {
             AbilityTargetMode::SelfOnly => {
@@ -1408,7 +1673,8 @@ impl WorldState {
                                 tick_interval: 40,    // 2000 ms
                                 next_tick_in: 40,
                                 source_entity_id: entity_id,
-                                tick_amount: periodic_tick_amount(EFFECT_BLESSED, caster_level),
+                                tick_amount: periodic_tick_amount(EFFECT_BLESSED, caster_level)
+                                    + caster_bonus_power / 2,
                             },
                         );
                     }
@@ -1511,7 +1777,8 @@ impl WorldState {
                             tick_interval: 40,    // 2000 ms
                             next_tick_in: 40,
                             source_entity_id: entity_id,
-                            tick_amount: periodic_tick_amount(EFFECT_BURNING, caster_level),
+                            tick_amount: periodic_tick_amount(EFFECT_BURNING, caster_level)
+                                + caster_bonus_power / 2,
                         },
                     );
                 }
@@ -1527,7 +1794,7 @@ impl WorldState {
             while player.xp >= xp_to_next(player.level) {
                 player.xp -= xp_to_next(player.level);
                 player.level += 1;
-                player.max_hp = player.class_id.max_hp_for_level(player.level);
+                player.recompute_stats();
                 player.hp = player.max_hp;
                 if player.class_id.resource_type() == ResourceType::Mana {
                     player.resource = player.max_resource;
@@ -1544,6 +1811,7 @@ impl WorldState {
                 leveled_up,
             });
             if leveled_up {
+                player.send_inventory_sync();
                 save_record = Some(player.to_character_record(self.zone_id));
                 player.dirty = false;
             }
@@ -1685,6 +1953,408 @@ impl WorldState {
         for ev in events {
             self.broadcast(&ev);
         }
+    }
+
+    /// Spawns a world loot drop for a killed hostile NPC (`ADR-0008`).
+    fn spawn_loot_for_npc(
+        &mut self,
+        archetype: &str,
+        position: Vec3,
+        killer_entity_id: u64,
+        npc_entity_id: u64,
+    ) {
+        let killer_class = self
+            .players
+            .get(&killer_entity_id)
+            .map(|p| p.class_id)
+            .unwrap_or_default();
+        let Some((gold, items)) = roll_mob_loot(archetype, killer_class, self.tick, npc_entity_id)
+        else {
+            return;
+        };
+        let loot_id = self.next_loot_id;
+        self.next_loot_id = self.next_loot_id.saturating_add(1);
+        let drop = WorldLoot {
+            loot_id,
+            owner_entity_id: killer_entity_id,
+            position,
+            gold,
+            items,
+            exclusive_until_tick: self.tick + LOOT_OWNER_EXCLUSIVITY_TICKS,
+            expires_at_tick: self.tick + LOOT_DESPAWN_TICKS,
+        };
+        let msg = drop.to_spawn_message();
+        self.loot_drops.insert(loot_id, drop);
+        self.broadcast(&msg);
+    }
+
+    /// Expires unlooted drops whose 60 s lifetime has elapsed.
+    fn step_loot_drops(&mut self) {
+        let tick = self.tick;
+        let expired: Vec<u64> = self
+            .loot_drops
+            .values()
+            .filter(|d| tick >= d.expires_at_tick)
+            .map(|d| d.loot_id)
+            .collect();
+        for loot_id in expired {
+            self.loot_drops.remove(&loot_id);
+            self.broadcast(&ServerMessage::LootDespawn {
+                loot_id,
+                reason: LootDespawnReason::Expired,
+            });
+        }
+    }
+
+    /// Handles `LootPickup` (`protocol/messages.md` v0.5):
+    /// `caster_dead` -> `loot_not_found` -> `not_loot_owner` -> `out_of_range`.
+    fn handle_loot_pickup(&mut self, entity_id: u64, loot_id: u64) {
+        let (player_state, player_pos, outbound) = {
+            let Some(player) = self.players.get(&entity_id) else {
+                return;
+            };
+            (player.state, player.position, player.outbound.clone())
+        };
+
+        if player_state != EntityState::Alive {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::CasterDead,
+                "cannot loot while dead",
+            ));
+            return;
+        }
+
+        let Some(drop) = self.loot_drops.get(&loot_id) else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::LootNotFound,
+                format!("loot drop {loot_id} does not exist"),
+            ));
+            return;
+        };
+
+        if self.tick < drop.exclusive_until_tick && drop.owner_entity_id != entity_id {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::NotLootOwner,
+                "loot drop is reserved for the killer",
+            ));
+            return;
+        }
+
+        let dist = player_pos.planar_distance(drop.position);
+        if dist > LOOT_PICKUP_RANGE {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::OutOfRange,
+                format!(
+                    "loot drop is out of range ({dist:.2} m > {:.2} m)",
+                    LOOT_PICKUP_RANGE
+                ),
+            ));
+            return;
+        }
+
+        // Transfer gold and as many items as fit into the 16-slot bag.
+        let mut remaining_items: Vec<LootItem> = Vec::new();
+        let mut any_transferred = false;
+        let mut drop = self.loot_drops.remove(&loot_id).unwrap();
+
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            if drop.gold > 0 {
+                player.gold = player.gold.saturating_add(drop.gold);
+                drop.gold = 0;
+                any_transferred = true;
+            }
+
+            for item in drop.items.drain(..) {
+                let leftover = player.try_add_item(&item.item_id, item.quantity);
+                if leftover < item.quantity {
+                    any_transferred = true;
+                }
+                if leftover > 0 {
+                    remaining_items.push(LootItem {
+                        item_id: item.item_id,
+                        quantity: leftover,
+                    });
+                }
+            }
+
+            if any_transferred {
+                player.dirty = true;
+                player.send_inventory_sync();
+            }
+        }
+
+        if remaining_items.is_empty() && drop.gold == 0 {
+            self.broadcast(&ServerMessage::LootDespawn {
+                loot_id,
+                reason: LootDespawnReason::Looted,
+            });
+        } else {
+            drop.items = remaining_items;
+            self.loot_drops.insert(loot_id, drop);
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::InventoryFull,
+                "bag is full; remaining loot stays on the ground",
+            ));
+        }
+    }
+
+    /// Handles `ItemEquip` (`protocol/messages.md` v0.5):
+    /// `caster_dead` -> `bad_message` -> `empty_slot` -> `cannot_equip`.
+    fn handle_item_equip(&mut self, entity_id: u64, bag_slot: u8) {
+        let Some(player) = self.players.get_mut(&entity_id) else {
+            return;
+        };
+
+        if player.state != EntityState::Alive {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::CasterDead,
+                "cannot equip items while dead",
+            ));
+            return;
+        }
+
+        let idx = bag_slot as usize;
+        if idx >= BAG_CAPACITY {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::BadMessage,
+                format!("bag_slot {bag_slot} out of range (0..{BAG_CAPACITY})"),
+            ));
+            return;
+        }
+
+        let Some(slot_entry) = player.bag[idx].as_ref() else {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::EmptySlot,
+                format!("bag slot {bag_slot} is empty"),
+            ));
+            return;
+        };
+
+        let Some(def) = lookup_item(&slot_entry.item_id) else {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::CannotEquip,
+                "unknown item cannot be equipped",
+            ));
+            return;
+        };
+
+        let Some(equip_slot) = def.slot else {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::CannotEquip,
+                format!("'{}' is not equippable", def.name),
+            ));
+            return;
+        };
+
+        if !def.can_equip_by(player.class_id) {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::CannotEquip,
+                format!("your class cannot equip '{}'", def.name),
+            ));
+            return;
+        }
+
+        // Atomically swap any currently equipped item back into `bag_slot`.
+        let new_item_id = def.id.to_string();
+        let previous = player.equipment.set(equip_slot, Some(new_item_id));
+        player.bag[idx] = previous.map(|prev_id| BagSlot {
+            item_id: prev_id,
+            quantity: 1,
+        });
+        player.recompute_stats();
+        player.dirty = true;
+        player.send_inventory_sync();
+    }
+
+    /// Handles `ItemUnequip` (`protocol/messages.md` v0.5):
+    /// `caster_dead` -> `bad_message` -> `empty_slot` -> `inventory_full`.
+    fn handle_item_unequip(&mut self, entity_id: u64, equip_slot_raw: String) {
+        let Some(player) = self.players.get_mut(&entity_id) else {
+            return;
+        };
+
+        if player.state != EntityState::Alive {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::CasterDead,
+                "cannot unequip items while dead",
+            ));
+            return;
+        }
+
+        let Some(equip_slot) = EquipSlot::parse(&equip_slot_raw) else {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::BadMessage,
+                format!("invalid equip_slot: {equip_slot_raw}"),
+            ));
+            return;
+        };
+
+        if player.equipment.get(equip_slot).is_none() {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::EmptySlot,
+                format!("equipment slot '{}' is empty", equip_slot.as_str()),
+            ));
+            return;
+        }
+
+        let Some(empty_idx) = player.bag.iter().position(Option::is_none) else {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::InventoryFull,
+                "bag is full; cannot unequip item",
+            ));
+            return;
+        };
+
+        let removed_id = player.equipment.set(equip_slot, None).unwrap();
+        player.bag[empty_idx] = Some(BagSlot {
+            item_id: removed_id,
+            quantity: 1,
+        });
+        player.recompute_stats();
+        player.dirty = true;
+        player.send_inventory_sync();
+    }
+
+    /// Handles `ItemUse` (`protocol/messages.md` v0.5):
+    /// `caster_dead` -> `bad_message` -> `empty_slot` -> `cannot_use_item` -> `on_cooldown`.
+    fn handle_item_use(&mut self, entity_id: u64, bag_slot: u8) {
+        let mut heal_event: Option<ServerMessage> = None;
+
+        {
+            let Some(player) = self.players.get_mut(&entity_id) else {
+                return;
+            };
+
+            if player.state != EntityState::Alive {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::CasterDead,
+                    "cannot use items while dead",
+                ));
+                return;
+            }
+
+            let idx = bag_slot as usize;
+            if idx >= BAG_CAPACITY {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    format!("bag_slot {bag_slot} out of range (0..{BAG_CAPACITY})"),
+                ));
+                return;
+            }
+
+            let Some(slot_entry) = player.bag[idx].as_ref() else {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::EmptySlot,
+                    format!("bag slot {bag_slot} is empty"),
+                ));
+                return;
+            };
+
+            let Some(def) = lookup_item(&slot_entry.item_id) else {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::CannotUseItem,
+                    "unknown item cannot be used",
+                ));
+                return;
+            };
+
+            if def.kind != ItemKind::Consumable {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::CannotUseItem,
+                    format!("'{}' is not a consumable item", def.name),
+                ));
+                return;
+            }
+
+            if def.requires_mana && player.class_id.resource_type() != ResourceType::Mana {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::CannotUseItem,
+                    format!("'{}' requires a Mana-using class", def.name),
+                ));
+                return;
+            }
+
+            if self.tick < player.consumable_ready_at_tick {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OnCooldown,
+                    "consumable is on cooldown",
+                ));
+                return;
+            }
+
+            // Consume 1 unit and set 5 s consumable cooldown.
+            let should_clear = if let Some(entry) = player.bag[idx].as_mut() {
+                entry.quantity = entry.quantity.saturating_sub(1);
+                entry.quantity == 0
+            } else {
+                false
+            };
+            if should_clear {
+                player.bag[idx] = None;
+            }
+            player.consumable_ready_at_tick = self.tick + CONSUMABLE_COOLDOWN_TICKS;
+
+            if def.heal_hp > 0 {
+                player.hp = (player.hp + def.heal_hp).min(player.max_hp);
+                heal_event = Some(ServerMessage::CombatEvent {
+                    server_tick: self.tick,
+                    source_id: entity_id,
+                    target_id: entity_id,
+                    ability_id: def.id.to_string(),
+                    kind: CombatEventKind::Heal,
+                    amount: def.heal_hp,
+                    target_hp: player.hp,
+                    target_max_hp: player.max_hp,
+                });
+            }
+            if def.restore_mana > 0 {
+                player.resource = (player.resource + def.restore_mana).min(player.max_resource);
+            }
+
+            player.dirty = true;
+            player.send_inventory_sync();
+        }
+
+        if let Some(ev) = heal_event {
+            self.broadcast(&ev);
+        }
+    }
+
+    /// Handles `ItemDrop` (`protocol/messages.md` v0.5):
+    /// `caster_dead` -> `bad_message` -> `empty_slot`.
+    fn handle_item_drop(&mut self, entity_id: u64, bag_slot: u8) {
+        let Some(player) = self.players.get_mut(&entity_id) else {
+            return;
+        };
+
+        if player.state != EntityState::Alive {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::CasterDead,
+                "cannot drop items while dead",
+            ));
+            return;
+        }
+
+        let idx = bag_slot as usize;
+        if idx >= BAG_CAPACITY {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::BadMessage,
+                format!("bag_slot {bag_slot} out of range (0..{BAG_CAPACITY})"),
+            ));
+            return;
+        }
+
+        if player.bag[idx].is_none() {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::EmptySlot,
+                format!("bag slot {bag_slot} is empty"),
+            ));
+            return;
+        }
+
+        player.bag[idx] = None;
+        player.dirty = true;
+        player.send_inventory_sync();
     }
 
     fn handle_chat(&self, entity_id: u64, text: String) {
@@ -2029,6 +2699,9 @@ impl WorldState {
         // 3. Step NPC AI, combat, leashing, and respawns.
         self.step_npcs();
 
+        // 3b. Expire unlooted world loot drops.
+        self.step_loot_drops();
+
         // 3. Periodic 30-second autosave for dirty characters (non-blocking).
         #[allow(clippy::manual_is_multiple_of)]
         if tick % AUTOSAVE_INTERVAL_TICKS == 0 {
@@ -2127,7 +2800,7 @@ pub fn spawn_zone(
                     match cmd {
                         ZoneCommand::Join { entity_id, name, record, is_new_character, outbound, reply } => {
                             debug!(zone_id, entity_id, %name, "player joined zone");
-                            world.handle_join(entity_id, name, record, is_new_character, outbound);
+                            world.handle_join(entity_id, name, *record, is_new_character, outbound);
                             let _ = reply.send(());
                         }
                         ZoneCommand::MoveInput { entity_id, input } => {
@@ -2138,6 +2811,21 @@ pub fn spawn_zone(
                         }
                         ZoneCommand::AbilityUse { entity_id, ability_id, target_id } => {
                             world.handle_ability_use(entity_id, ability_id, target_id);
+                        }
+                        ZoneCommand::LootPickup { entity_id, loot_id } => {
+                            world.handle_loot_pickup(entity_id, loot_id);
+                        }
+                        ZoneCommand::ItemEquip { entity_id, bag_slot } => {
+                            world.handle_item_equip(entity_id, bag_slot);
+                        }
+                        ZoneCommand::ItemUnequip { entity_id, equip_slot } => {
+                            world.handle_item_unequip(entity_id, equip_slot);
+                        }
+                        ZoneCommand::ItemUse { entity_id, bag_slot } => {
+                            world.handle_item_use(entity_id, bag_slot);
+                        }
+                        ZoneCommand::ItemDrop { entity_id, bag_slot } => {
+                            world.handle_item_drop(entity_id, bag_slot);
                         }
                         ZoneCommand::Chat { entity_id, text } => {
                             world.handle_chat(entity_id, text);
@@ -2615,5 +3303,284 @@ mod tests {
         }
         assert_eq!(world.npcs[&1_000_001].state, EntityState::Dead);
         assert_eq!(world.players[&1].xp, 35);
+    }
+
+    #[tokio::test]
+    async fn m7_loot_drop_exclusivity_range_partial_pickup_and_expiry() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+
+        let (tx1, mut rx1) = mpsc::channel(128);
+        let mut rec1 = CharacterRecord::new_starter(
+            1,
+            1,
+            "Killer".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        rec1.pos_x = 20.0;
+        rec1.pos_z = -18.0; // 2 m from Wolf 1_000_001 at (20, -20)
+        world.handle_join(1, "Killer".to_string(), rec1, false, tx1);
+
+        // First two messages on join must be LoginOk then InventorySync.
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::LoginOk { .. }
+        ));
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::InventorySync {
+                gold: 0,
+                bag_capacity: 16,
+                ..
+            }
+        ));
+
+        let (tx2, mut rx2) = mpsc::channel(128);
+        let mut rec2 = CharacterRecord::new_starter(
+            2,
+            2,
+            "Bystander".to_string(),
+            CharacterClass::Mage,
+            CharacterAppearance::default(),
+        );
+        rec2.pos_x = 20.0;
+        rec2.pos_z = -19.0; // 1 m from Wolf
+        world.handle_join(2, "Bystander".to_string(), rec2, false, tx2);
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+
+        // Kill wolf -> LootSpawn broadcast with loot_id >= 2_000_000.
+        world.npcs.get_mut(&1_000_001).unwrap().hp = 10;
+        world.handle_ability_use(1, ABILITY_HEROIC_STRIKE.to_string(), Some(1_000_001));
+        assert_eq!(world.loot_drops.len(), 1);
+        let loot_id = *world.loot_drops.keys().next().unwrap();
+        assert!(loot_id >= LOOT_ID_BASE);
+
+        // Bystander cannot loot during 30 s exclusivity.
+        while rx2.try_recv().is_ok() {}
+        world.handle_loot_pickup(2, loot_id);
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::NotLootOwner,
+                ..
+            }
+        ));
+
+        // Killer out of range (> 5 m) gets OutOfRange.
+        while rx1.try_recv().is_ok() {}
+        world.players.get_mut(&1).unwrap().position.z = -10.0;
+        world.handle_loot_pickup(1, loot_id);
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::OutOfRange,
+                ..
+            }
+        ));
+
+        // Move killer back in range and loot everything.
+        world.players.get_mut(&1).unwrap().position.z = -19.0;
+        world.handle_loot_pickup(1, loot_id);
+        assert!(world.loot_drops.is_empty());
+        assert!(world.players[&1].gold > 0);
+        assert!(!world.players[&1].bag_entries().is_empty());
+
+        let mut saw_sync = false;
+        let mut saw_despawn = false;
+        while let Ok(msg) = rx1.try_recv() {
+            match msg {
+                ServerMessage::InventorySync { gold, .. } if gold > 0 => saw_sync = true,
+                ServerMessage::LootDespawn {
+                    loot_id: id,
+                    reason: LootDespawnReason::Looted,
+                } if id == loot_id => saw_despawn = true,
+                _ => {}
+            }
+        }
+        assert!(saw_sync && saw_despawn);
+
+        // Partial loot when bag is completely full: transfers gold, leaves items, returns InventoryFull.
+        world.spawn_loot_for_npc(
+            ARCHETYPE_TIMBER_WOLF,
+            world.players[&1].position,
+            1,
+            1_000_002,
+        );
+        let full_loot_id = *world.loot_drops.keys().next().unwrap();
+        let gold_before = world.players[&1].gold;
+        for slot in &mut world.players.get_mut(&1).unwrap().bag {
+            *slot = Some(BagSlot {
+                item_id: "iron_broadsword".to_string(),
+                quantity: 1,
+            });
+        }
+        while rx1.try_recv().is_ok() {}
+        world.handle_loot_pickup(1, full_loot_id);
+        assert!(world.players[&1].gold > gold_before);
+        assert!(world.loot_drops.contains_key(&full_loot_id));
+        let mut saw_full = false;
+        while let Ok(msg) = rx1.try_recv() {
+            if matches!(
+                msg,
+                ServerMessage::Error {
+                    code: ErrorCode::InventoryFull,
+                    ..
+                }
+            ) {
+                saw_full = true;
+            }
+        }
+        assert!(saw_full);
+
+        // Expiry after 1200 ticks emits LootDespawn { reason: Expired }.
+        world.tick += LOOT_DESPAWN_TICKS;
+        while rx1.try_recv().is_ok() {}
+        world.step_loot_drops();
+        assert!(!world.loot_drops.contains_key(&full_loot_id));
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::LootDespawn {
+                loot_id: id,
+                reason: LootDespawnReason::Expired,
+            } if id == full_loot_id
+        ));
+    }
+
+    #[tokio::test]
+    async fn m7_equipment_stat_scaling_and_consumables() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let mut rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "GearTank".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        rec.pos_x = 8.0;
+        rec.pos_z = -6.0; // 2 m from Training Dummy 1_000_000
+        rec.bag = vec![
+            BagSlotEntry {
+                slot: 0,
+                item_id: "iron_broadsword".to_string(), // +4 power, warrior weapon
+                quantity: 1,
+            },
+            BagSlotEntry {
+                slot: 1,
+                item_id: "apprentice_ash_staff".to_string(), // mage only
+                quantity: 1,
+            },
+            BagSlotEntry {
+                slot: 2,
+                item_id: "wolfhide_jerkin".to_string(), // +30 hp, +2 armor
+                quantity: 1,
+            },
+            BagSlotEntry {
+                slot: 3,
+                item_id: "minor_healing_potion".to_string(),
+                quantity: 2,
+            },
+            BagSlotEntry {
+                slot: 4,
+                item_id: "minor_mana_draught".to_string(),
+                quantity: 1,
+            },
+        ];
+        world.handle_join(1, "GearTank".to_string(), rec, false, tx);
+        while rx.try_recv().is_ok() {}
+
+        // Wrong class weapon -> CannotEquip.
+        world.handle_item_equip(1, 1);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::CannotEquip,
+                ..
+            }
+        ));
+
+        // Equip Warrior weapon + Wolfhide Jerkin.
+        world.handle_item_equip(1, 0);
+        world.handle_item_equip(1, 2);
+        let p = &world.players[&1];
+        assert_eq!(p.bonus_power, 4);
+        assert_eq!(p.bonus_hp, 30);
+        assert_eq!(p.bonus_armor, 2);
+        assert_eq!(p.max_hp, 160); // 130 + 30
+        assert_eq!(p.hp, 130); // equipping preserves current hp
+
+        // Direct damage includes +bonus_power (18 + 4 = 22).
+        while rx.try_recv().is_ok() {}
+        world.handle_ability_use(1, ABILITY_HEROIC_STRIKE.to_string(), Some(1_000_000));
+        let mut saw_boosted_dmg = false;
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(
+                msg,
+                ServerMessage::CombatEvent {
+                    kind: CombatEventKind::Damage,
+                    amount: 22,
+                    ..
+                }
+            ) {
+                saw_boosted_dmg = true;
+            }
+        }
+        assert!(saw_boosted_dmg);
+
+        // Armor applies before Shield Wall DR: raw 11 -> 11 - 2 = 9 -> 9 * 50 / 100 = 4.
+        let p = world.players.get_mut(&1).unwrap();
+        assert_eq!(p.mitigate_damage(11), 9);
+        apply_or_refresh_effect(
+            &mut p.effects,
+            ActiveEffect {
+                id: EFFECT_SHIELD_WALL,
+                remaining_ticks: 100,
+                tick_interval: 0,
+                next_tick_in: 0,
+                source_entity_id: 1,
+                tick_amount: 0,
+            },
+        );
+        assert_eq!(p.mitigate_damage(11), 4);
+
+        // Mana potion on Warrior -> CannotUseItem.
+        while rx.try_recv().is_ok() {}
+        world.handle_item_use(1, 4);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::CannotUseItem,
+                ..
+            }
+        ));
+
+        // Healing potion restores +40 HP and starts 5 s consumable cooldown.
+        world.players.get_mut(&1).unwrap().hp = 80;
+        world.handle_item_use(1, 3);
+        assert_eq!(world.players[&1].hp, 120);
+        // Immediate second use -> OnCooldown.
+        while rx.try_recv().is_ok() {}
+        world.handle_item_use(1, 3);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::OnCooldown,
+                ..
+            }
+        ));
+
+        // Unequip chest when hp == 160 clamps hp down to 140 (130 base + 10 from iron_broadsword).
+        world.players.get_mut(&1).unwrap().hp = 160;
+        world.handle_item_unequip(1, "chest".to_string());
+        assert_eq!(world.players[&1].max_hp, 140);
+        assert_eq!(world.players[&1].hp, 140);
     }
 }
