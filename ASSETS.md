@@ -9,8 +9,11 @@ licensed (compatible with unrestricted open-source redistribution) and tracked i
 - **Allowed licenses:** CC0-1.0, MIT (no NC/ND/proprietary/paid-store packs).
 - **Format:** Runtime-ready `.glb` (glTF 2.0 binary) and compressed textures only — do not commit
   source `.blend`, `.fbx`, `.psd`, or unused pack variants.
-- **Size budget:** Keep total third-party binary assets in `client/assets/` under **25 MB** for
-  Milestone 3 so clones and CI remain fast. (Current total: ~5.1 MB across 22 `.glb` models.)
+- **Size budget (Milestone 6 / ADR-0007):** Keep total third-party binary assets and addons across
+  `client/assets/` and `client/addons/` under **100 MB** so clones and CI remain fast while
+  supporting Terrain3D cross-platform GDExtension binaries, compressed 1K CC0 PBR terrain textures,
+  and heroic/realistic humanoid `.glb` rigs. (If future zones exceed 100 MB, migrate heavy packs to
+  Git LFS or versioned GitHub Release bundles.)
 
 ## Asset Attribution Table
 
