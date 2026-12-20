@@ -6,7 +6,8 @@
 //! behind the `SessionStore` trait.
 
 use crate::protocol::{
-    AuthRejectReason, CharacterActionRejectReason, CharacterAppearance, STARTER_ZONE_ID,
+    AuthRejectReason, CharacterActionRejectReason, CharacterAppearance, CharacterClass,
+    STARTER_ZONE_ID,
 };
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -26,6 +27,7 @@ pub struct WorldSessionRecord {
     pub entity_id: u64,
     pub zone_id: u32,
     pub name: String,
+    pub class_id: CharacterClass,
     pub appearance: CharacterAppearance,
 }
 
@@ -54,6 +56,7 @@ pub trait SessionStore: Send + Sync {
         account_id: i64,
         character_id: i64,
         name: String,
+        class_id: CharacterClass,
         appearance: CharacterAppearance,
     ) -> BoxFuture<'a, Result<WorldSessionRecord, CharacterActionRejectReason>>;
 
@@ -137,6 +140,7 @@ impl SessionStore for InMemorySessionStore {
         account_id: i64,
         character_id: i64,
         name: String,
+        class_id: CharacterClass,
         appearance: CharacterAppearance,
     ) -> BoxFuture<'a, Result<WorldSessionRecord, CharacterActionRejectReason>> {
         Box::pin(async move {
@@ -157,6 +161,7 @@ impl SessionStore for InMemorySessionStore {
                 entity_id,
                 zone_id: STARTER_ZONE_ID,
                 name,
+                class_id,
                 appearance,
             };
             inner.active_character_ids.insert(character_id);
@@ -215,7 +220,14 @@ mod tests {
         store.authenticate_account(s2, 20).await.unwrap();
 
         let w1 = store
-            .enter_world(s1, 10, 100, "Brent".into(), CharacterAppearance::default())
+            .enter_world(
+                s1,
+                10,
+                100,
+                "Brent".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
             .await
             .unwrap();
         assert_eq!(w1.entity_id, 1);
@@ -223,7 +235,14 @@ mod tests {
         // Zone capacity of 1 blocks s2 from entering world.
         assert_eq!(
             store
-                .enter_world(s2, 20, 200, "Stacey".into(), CharacterAppearance::default())
+                .enter_world(
+                    s2,
+                    20,
+                    200,
+                    "Stacey".into(),
+                    CharacterClass::Cleric,
+                    CharacterAppearance::default()
+                )
                 .await,
             Err(CharacterActionRejectReason::ZoneFull)
         );
@@ -237,7 +256,14 @@ mod tests {
             Err(AuthRejectReason::AccountAlreadyLoggedIn)
         );
         let w2 = store
-            .enter_world(s2, 20, 200, "Stacey".into(), CharacterAppearance::default())
+            .enter_world(
+                s2,
+                20,
+                200,
+                "Stacey".into(),
+                CharacterClass::Cleric,
+                CharacterAppearance::default(),
+            )
             .await
             .unwrap();
         assert_eq!(w2.entity_id, 2);

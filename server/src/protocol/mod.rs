@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
 /// Locked v0.3 protocol version.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Maximum number of characters allowed per account (ADR-0005).
 pub const MAX_CHARACTERS_PER_ACCOUNT: usize = 5;
@@ -117,10 +117,34 @@ pub const NPC_MELEE_RANGE: f32 = 3.0;
 pub const NPC_LEASH_SPEED: f32 = 7.0;
 
 /// Canonical starter ability identifiers.
-pub const ABILITY_MELEE_STRIKE: &str = "melee_strike";
-pub const ABILITY_ARCANE_BOLT: &str = "arcane_bolt";
-pub const ABILITY_MEND: &str = "mend";
+pub const MAX_RESOURCE: u32 = 100;
+pub const GCD_MS: u64 = 1_000;
+pub const GCD_TICKS: u64 = 20;
+
+// Warrior abilities
+pub const ABILITY_HEROIC_STRIKE: &str = "heroic_strike";
+pub const ABILITY_WHIRLWIND: &str = "whirlwind";
+pub const ABILITY_SHIELD_WALL: &str = "shield_wall";
+pub const ABILITY_SECOND_WIND: &str = "second_wind";
+// Mage abilities
+pub const ABILITY_FIREBALL: &str = "fireball";
+pub const ABILITY_FROST_NOVA: &str = "frost_nova";
+pub const ABILITY_ARCANE_BARRAGE: &str = "arcane_barrage";
+pub const ABILITY_ARCANE_BARRIER: &str = "arcane_barrier";
+// Cleric abilities
+pub const ABILITY_SMITE: &str = "smite";
+pub const ABILITY_HOLY_BURN: &str = "holy_burn";
+pub const ABILITY_FLASH_HEAL: &str = "flash_heal";
+pub const ABILITY_BLESSING_OF_LIGHT: &str = "blessing_of_light";
+// NPC attack
 pub const ABILITY_NPC_ATTACK: &str = "npc_attack";
+
+// Status effects
+pub const EFFECT_SHIELD_WALL: &str = "shield_wall";
+pub const EFFECT_ARCANE_BARRIER: &str = "arcane_barrier";
+pub const EFFECT_FROZEN: &str = "frozen";
+pub const EFFECT_BURNING: &str = "burning";
+pub const EFFECT_BLESSED: &str = "blessed";
 
 /// Canonical NPC archetypes.
 pub const ARCHETYPE_PLAYER: &str = "player";
@@ -184,11 +208,82 @@ pub enum EntityState {
 }
 
 /// Combat event kind in `CombatEvent`.
+/// Playable character class (`ADR-0006`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CharacterClass {
+    #[default]
+    Warrior,
+    Mage,
+    Cleric,
+}
+
+impl CharacterClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warrior => "warrior",
+            Self::Mage => "mage",
+            Self::Cleric => "cleric",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "warrior" => Some(Self::Warrior),
+            "mage" => Some(Self::Mage),
+            "cleric" => Some(Self::Cleric),
+            _ => None,
+        }
+    }
+
+    pub fn resource_type(self) -> ResourceType {
+        match self {
+            Self::Warrior => ResourceType::Rage,
+            Self::Mage | Self::Cleric => ResourceType::Mana,
+        }
+    }
+
+    pub fn starting_resource(self) -> u32 {
+        match self {
+            Self::Warrior => 0,
+            Self::Mage | Self::Cleric => MAX_RESOURCE,
+        }
+    }
+
+    pub fn max_hp_for_level(self, level: u32) -> u32 {
+        let lvl = level.max(1);
+        match self {
+            Self::Warrior => 130 + (lvl - 1) * 26,
+            Self::Mage => 85 + (lvl - 1) * 16,
+            Self::Cleric => 105 + (lvl - 1) * 20,
+        }
+    }
+}
+
+/// Class resource pool type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceType {
+    Rage,
+    Mana,
+}
+
+/// Active status effect entry serialized in `EntitySnapshot.effects`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusEffectSnapshot {
+    pub id: String,
+    pub remaining_ms: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CombatEventKind {
     Damage,
     Heal,
+    DotTick,
+    HotTick,
+    EffectApplied,
+    EffectExpired,
     Death,
     Respawn,
 }
@@ -228,6 +323,7 @@ impl CharacterAppearance {
 pub struct CharacterSummary {
     pub character_id: i64,
     pub name: String,
+    pub class_id: CharacterClass,
     pub level: u32,
     pub zone_id: u32,
     pub appearance: CharacterAppearance,
@@ -262,6 +358,7 @@ pub enum CharacterActionRejectReason {
     NameTaken,
     MaxCharactersReached,
     InvalidAppearance,
+    InvalidClass,
     NotFound,
     ZoneFull,
     AlreadyInWorld,
@@ -289,6 +386,7 @@ pub enum ErrorCode {
     OnCooldown,
     CasterDead,
     UnknownAbility,
+    InsufficientResource,
 }
 
 /// Entity transform & combat snapshot inside `WorldSnapshot`.
@@ -300,8 +398,11 @@ pub struct EntitySnapshot {
     pub speed: f32,
     pub hp: u32,
     pub max_hp: u32,
+    pub resource: u32,
+    pub max_resource: u32,
     pub state: EntityState,
     pub target_id: Option<u64>,
+    pub effects: Vec<StatusEffectSnapshot>,
 }
 
 /// Validated movement intent payload.
@@ -335,6 +436,7 @@ pub enum ClientMessage {
     CharacterList,
     CharacterCreate {
         name: String,
+        class_id: String,
         appearance: CharacterAppearance,
     },
     CharacterDelete {
@@ -411,11 +513,15 @@ pub enum ServerMessage {
         zone_id: u32,
         server_tick: u64,
         name: String,
+        class_id: CharacterClass,
         appearance: CharacterAppearance,
         position: Vec3,
         yaw: f32,
         hp: u32,
         max_hp: u32,
+        resource_type: ResourceType,
+        resource: u32,
+        max_resource: u32,
         level: u32,
         xp: u32,
         xp_to_next: u32,
@@ -430,11 +536,19 @@ pub enum ServerMessage {
         archetype: String,
         name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        class_id: Option<CharacterClass>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         appearance: Option<CharacterAppearance>,
         position: Vec3,
         yaw: f32,
         hp: u32,
         max_hp: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resource_type: Option<ResourceType>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resource: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_resource: Option<u32>,
         level: u32,
         state: EntityState,
     },
@@ -451,6 +565,8 @@ pub enum ServerMessage {
         ability_id: String,
         cooldown_ms: u64,
         ready_at_tick: u64,
+        gcd_ms: u64,
+        gcd_ready_at_tick: u64,
     },
     CombatEvent {
         server_tick: u64,
@@ -722,7 +838,7 @@ mod tests {
         assert_eq!(decode_client_payload(&frame[4..]).unwrap(), ts);
 
         let au = ClientMessage::AbilityUse {
-            ability_id: ABILITY_MELEE_STRIKE.to_string(),
+            ability_id: ABILITY_HEROIC_STRIKE.to_string(),
             target_id: None,
         };
         let frame = encode_frame(&au).unwrap();
@@ -732,7 +848,7 @@ mod tests {
             server_tick: 100,
             source_id: 1,
             target_id: 1_000_001,
-            ability_id: ABILITY_MELEE_STRIKE.to_string(),
+            ability_id: ABILITY_HEROIC_STRIKE.to_string(),
             kind: CombatEventKind::Damage,
             amount: 15,
             target_hp: 45,

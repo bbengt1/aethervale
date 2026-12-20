@@ -8,15 +8,18 @@
 
 use crate::persistence::{CharacterRecord, CharacterStore};
 use crate::protocol::{
-    max_hp_for_level, normalize_yaw, xp_to_next, CharacterAppearance, CombatEventKind,
-    DespawnReason, EntityKind, EntitySnapshot, EntityState, ErrorCode, MoveInputData,
-    ServerMessage, Vec3, ABILITY_ARCANE_BOLT, ABILITY_MELEE_STRIKE, ABILITY_MEND,
-    ABILITY_NPC_ATTACK, ARCHETYPE_PLAYER, ARCHETYPE_TIMBER_WOLF, ARCHETYPE_TRAINING_DUMMY,
-    ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED, NPC_AGGRO_RADIUS,
-    NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED, NPC_MELEE_RANGE,
-    OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, REGEN_INTERVAL_TICKS, RUN_SPEED,
-    SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS, TRAINING_DUMMY_REGEN_DELAY_TICKS,
-    WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    normalize_yaw, xp_to_next, CharacterAppearance, CharacterClass, CombatEventKind, DespawnReason,
+    EntityKind, EntitySnapshot, EntityState, ErrorCode, MoveInputData, ResourceType, ServerMessage,
+    StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE, ABILITY_ARCANE_BARRIER,
+    ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL, ABILITY_FLASH_HEAL, ABILITY_FROST_NOVA,
+    ABILITY_HEROIC_STRIKE, ABILITY_HOLY_BURN, ABILITY_NPC_ATTACK, ABILITY_SECOND_WIND,
+    ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND, ARCHETYPE_PLAYER, ARCHETYPE_TIMBER_WOLF,
+    ARCHETYPE_TRAINING_DUMMY, ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED,
+    EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING, EFFECT_FROZEN, EFFECT_SHIELD_WALL,
+    GCD_MS, GCD_TICKS, MAX_RESOURCE, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS,
+    NPC_LEASH_SPEED, NPC_MELEE_RANGE, OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS,
+    REGEN_INTERVAL_TICKS, RUN_SPEED, SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS,
+    TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::{FlatTerrain, TerrainSampler};
 use std::collections::{BTreeMap, HashMap};
@@ -190,6 +193,38 @@ impl ZoneHandle {
     }
 }
 
+/// Active timed buff, debuff, DoT, or HoT on an entity (`ADR-0006`).
+#[derive(Debug, Clone)]
+struct ActiveEffect {
+    id: &'static str,
+    remaining_ticks: u64,
+    tick_interval: u64,
+    next_tick_in: u64,
+    source_entity_id: u64,
+    tick_amount: u32,
+}
+
+impl ActiveEffect {
+    fn to_snapshot(&self) -> StatusEffectSnapshot {
+        StatusEffectSnapshot {
+            id: self.id.to_string(),
+            remaining_ms: (self.remaining_ticks * TICK_INTERVAL_MS) as u32,
+        }
+    }
+}
+
+fn apply_or_refresh_effect(effects: &mut Vec<ActiveEffect>, next: ActiveEffect) {
+    if let Some(existing) = effects.iter_mut().find(|e| e.id == next.id) {
+        existing.remaining_ticks = next.remaining_ticks;
+        existing.tick_interval = next.tick_interval;
+        existing.next_tick_in = next.next_tick_in;
+        existing.source_entity_id = next.source_entity_id;
+        existing.tick_amount = next.tick_amount;
+    } else {
+        effects.push(next);
+    }
+}
+
 /// Authoritative per-player state inside a zone.
 #[derive(Debug)]
 struct ZonePlayer {
@@ -197,12 +232,15 @@ struct ZonePlayer {
     character_id: i64,
     account_id: i64,
     name: String,
+    class_id: CharacterClass,
     appearance: CharacterAppearance,
     position: Vec3,
     yaw: f32,
     speed: f32,
     hp: u32,
     max_hp: u32,
+    resource: u32,
+    max_resource: u32,
     level: u32,
     xp: u32,
     state: EntityState,
@@ -210,6 +248,8 @@ struct ZonePlayer {
     last_processed_seq: u32,
     pending_input: Option<MoveInputData>,
     cooldowns: HashMap<&'static str, u64>,
+    gcd_ready_at_tick: u64,
+    effects: Vec<ActiveEffect>,
     last_combat_tick: u64,
     respawn_at_tick: u64,
     dirty: bool,
@@ -222,6 +262,7 @@ impl ZonePlayer {
             id: self.character_id,
             account_id: self.account_id,
             name: self.name.clone(),
+            class_id: self.class_id,
             zone_id,
             pos_x: self.position.x,
             pos_y: self.position.y,
@@ -243,9 +284,32 @@ impl ZonePlayer {
             speed: self.speed,
             hp: self.hp,
             max_hp: self.max_hp,
+            resource: self.resource,
+            max_resource: self.max_resource,
             state: self.state,
             target_id: self.target_id,
+            effects: self.effects.iter().map(ActiveEffect::to_snapshot).collect(),
         }
+    }
+
+    fn has_effect(&self, id: &str) -> bool {
+        self.effects.iter().any(|e| e.id == id)
+    }
+
+    /// Applies active damage-reduction buffs (`shield_wall` 50%, `arcane_barrier` 35%),
+    /// using integer floor and minimum 1 damage on non-zero hits.
+    fn mitigate_damage(&self, raw_damage: u32) -> u32 {
+        if raw_damage == 0 {
+            return 0;
+        }
+        let mitigated = if self.has_effect(EFFECT_SHIELD_WALL) {
+            (raw_damage * 50) / 100
+        } else if self.has_effect(EFFECT_ARCANE_BARRIER) {
+            (raw_damage * 65) / 100
+        } else {
+            raw_damage
+        };
+        mitigated.max(1)
     }
 }
 
@@ -283,9 +347,14 @@ struct ZoneNpc {
     next_attack_tick: u64,
     last_hit_tick: u64,
     respawn_at_tick: u64,
+    effects: Vec<ActiveEffect>,
 }
 
 impl ZoneNpc {
+    fn has_effect(&self, id: &str) -> bool {
+        self.effects.iter().any(|e| e.id == id)
+    }
+
     fn to_snapshot(&self) -> EntitySnapshot {
         EntitySnapshot {
             entity_id: self.entity_id,
@@ -294,8 +363,11 @@ impl ZoneNpc {
             speed: self.speed,
             hp: self.hp,
             max_hp: self.max_hp,
+            resource: 0,
+            max_resource: 0,
             state: self.state,
             target_id: self.target_id,
+            effects: self.effects.iter().map(ActiveEffect::to_snapshot).collect(),
         }
     }
 
@@ -305,60 +377,196 @@ impl ZoneNpc {
             kind: EntityKind::Npc,
             archetype: self.archetype.to_string(),
             name: self.name.to_string(),
+            class_id: None,
             appearance: None,
             position: self.position,
             yaw: self.yaw,
             hp: self.hp,
             max_hp: self.max_hp,
+            resource_type: None,
+            resource: None,
+            max_resource: None,
             level: self.level,
             state: self.state,
         }
     }
 }
 
-/// Ability definition matching `protocol/messages.md` v0.2.
+/// Targeting mode for Milestone 5 class abilities (`protocol/messages.md` v0.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AbilityTargetMode {
+    HostileSingle,
+    HostileAoe,
+    SelfOnly,
+    FriendlySingle,
+}
+
+/// Authoritative Milestone 5 ability specification (`ADR-0006`).
 #[derive(Debug, Clone, Copy)]
 struct AbilitySpec {
     id: &'static str,
+    class_id: CharacterClass,
+    mode: AbilityTargetMode,
     range: f32,
     cooldown_ms: u64,
     cooldown_ticks: u64,
-    is_heal: bool,
+    resource_cost: u32,
+    resource_gain: u32,
 }
 
-fn lookup_ability(id: &str) -> Option<AbilitySpec> {
-    match id {
-        ABILITY_MELEE_STRIKE => Some(AbilitySpec {
-            id: ABILITY_MELEE_STRIKE,
+fn lookup_ability(class_id: CharacterClass, id: &str) -> Option<AbilitySpec> {
+    let spec = match id {
+        ABILITY_HEROIC_STRIKE => AbilitySpec {
+            id: ABILITY_HEROIC_STRIKE,
+            class_id: CharacterClass::Warrior,
+            mode: AbilityTargetMode::HostileSingle,
             range: 3.5,
             cooldown_ms: 1500,
             cooldown_ticks: 30,
-            is_heal: false,
-        }),
-        ABILITY_ARCANE_BOLT => Some(AbilitySpec {
-            id: ABILITY_ARCANE_BOLT,
-            range: 20.0,
-            cooldown_ms: 2500,
-            cooldown_ticks: 50,
-            is_heal: false,
-        }),
-        ABILITY_MEND => Some(AbilitySpec {
-            id: ABILITY_MEND,
+            resource_cost: 0,
+            resource_gain: 20,
+        },
+        ABILITY_WHIRLWIND => AbilitySpec {
+            id: ABILITY_WHIRLWIND,
+            class_id: CharacterClass::Warrior,
+            mode: AbilityTargetMode::HostileAoe,
+            range: 5.0,
+            cooldown_ms: 5000,
+            cooldown_ticks: 100,
+            resource_cost: 30,
+            resource_gain: 0,
+        },
+        ABILITY_SHIELD_WALL => AbilitySpec {
+            id: ABILITY_SHIELD_WALL,
+            class_id: CharacterClass::Warrior,
+            mode: AbilityTargetMode::SelfOnly,
             range: 0.0,
+            cooldown_ms: 15000,
+            cooldown_ticks: 300,
+            resource_cost: 20,
+            resource_gain: 0,
+        },
+        ABILITY_SECOND_WIND => AbilitySpec {
+            id: ABILITY_SECOND_WIND,
+            class_id: CharacterClass::Warrior,
+            mode: AbilityTargetMode::SelfOnly,
+            range: 0.0,
+            cooldown_ms: 12000,
+            cooldown_ticks: 240,
+            resource_cost: 0,
+            resource_gain: 15,
+        },
+        ABILITY_FIREBALL => AbilitySpec {
+            id: ABILITY_FIREBALL,
+            class_id: CharacterClass::Mage,
+            mode: AbilityTargetMode::HostileSingle,
+            range: 22.0,
+            cooldown_ms: 2000,
+            cooldown_ticks: 40,
+            resource_cost: 15,
+            resource_gain: 0,
+        },
+        ABILITY_FROST_NOVA => AbilitySpec {
+            id: ABILITY_FROST_NOVA,
+            class_id: CharacterClass::Mage,
+            mode: AbilityTargetMode::HostileAoe,
+            range: 6.0,
+            cooldown_ms: 10000,
+            cooldown_ticks: 200,
+            resource_cost: 25,
+            resource_gain: 0,
+        },
+        ABILITY_ARCANE_BARRAGE => AbilitySpec {
+            id: ABILITY_ARCANE_BARRAGE,
+            class_id: CharacterClass::Mage,
+            mode: AbilityTargetMode::HostileSingle,
+            range: 20.0,
+            cooldown_ms: 4000,
+            cooldown_ticks: 80,
+            resource_cost: 20,
+            resource_gain: 0,
+        },
+        ABILITY_ARCANE_BARRIER => AbilitySpec {
+            id: ABILITY_ARCANE_BARRIER,
+            class_id: CharacterClass::Mage,
+            mode: AbilityTargetMode::SelfOnly,
+            range: 0.0,
+            cooldown_ms: 12000,
+            cooldown_ticks: 240,
+            resource_cost: 20,
+            resource_gain: 0,
+        },
+        ABILITY_SMITE => AbilitySpec {
+            id: ABILITY_SMITE,
+            class_id: CharacterClass::Cleric,
+            mode: AbilityTargetMode::HostileSingle,
+            range: 18.0,
+            cooldown_ms: 1800,
+            cooldown_ticks: 36,
+            resource_cost: 12,
+            resource_gain: 0,
+        },
+        ABILITY_HOLY_BURN => AbilitySpec {
+            id: ABILITY_HOLY_BURN,
+            class_id: CharacterClass::Cleric,
+            mode: AbilityTargetMode::HostileSingle,
+            range: 18.0,
             cooldown_ms: 6000,
             cooldown_ticks: 120,
-            is_heal: true,
-        }),
-        _ => None,
+            resource_cost: 20,
+            resource_gain: 0,
+        },
+        ABILITY_FLASH_HEAL => AbilitySpec {
+            id: ABILITY_FLASH_HEAL,
+            class_id: CharacterClass::Cleric,
+            mode: AbilityTargetMode::FriendlySingle,
+            range: 20.0,
+            cooldown_ms: 3000,
+            cooldown_ticks: 60,
+            resource_cost: 20,
+            resource_gain: 0,
+        },
+        ABILITY_BLESSING_OF_LIGHT => AbilitySpec {
+            id: ABILITY_BLESSING_OF_LIGHT,
+            class_id: CharacterClass::Cleric,
+            mode: AbilityTargetMode::FriendlySingle,
+            range: 20.0,
+            cooldown_ms: 10000,
+            cooldown_ticks: 200,
+            resource_cost: 25,
+            resource_gain: 0,
+        },
+        _ => return None,
+    };
+    if spec.class_id == class_id {
+        Some(spec)
+    } else {
+        None
     }
 }
 
 fn ability_amount(ability_id: &str, level: u32) -> u32 {
     let bonus = level.saturating_sub(1);
     match ability_id {
-        ABILITY_MELEE_STRIKE => 15 + bonus * 3,
-        ABILITY_ARCANE_BOLT => 12 + bonus * 2,
-        ABILITY_MEND => 25 + bonus * 5,
+        ABILITY_HEROIC_STRIKE => 18 + bonus * 3,
+        ABILITY_WHIRLWIND => 20 + bonus * 3,
+        ABILITY_SECOND_WIND => 30 + bonus * 6,
+        ABILITY_FIREBALL => 22 + bonus * 4,
+        ABILITY_FROST_NOVA => 10 + bonus * 2,
+        ABILITY_ARCANE_BARRAGE => 26 + bonus * 4,
+        ABILITY_ARCANE_BARRIER => 15 + bonus * 3,
+        ABILITY_SMITE => 16 + bonus * 3,
+        ABILITY_HOLY_BURN => 8 + bonus * 2,
+        ABILITY_FLASH_HEAL => 35 + bonus * 6,
+        _ => 0,
+    }
+}
+
+fn periodic_tick_amount(effect_id: &str, level: u32) -> u32 {
+    let bonus = level.saturating_sub(1);
+    match effect_id {
+        EFFECT_BURNING => 6 + bonus * 2,
+        EFFECT_BLESSED => 8 + bonus * 2,
         _ => 0,
     }
 }
@@ -403,6 +611,7 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             next_attack_tick: 0,
             last_hit_tick: 0,
             respawn_at_tick: 0,
+            effects: Vec::new(),
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 1,
@@ -427,6 +636,7 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             next_attack_tick: 0,
             last_hit_tick: 0,
             respawn_at_tick: 0,
+            effects: Vec::new(),
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 2,
@@ -451,6 +661,7 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             next_attack_tick: 0,
             last_hit_tick: 0,
             respawn_at_tick: 0,
+            effects: Vec::new(),
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 3,
@@ -475,6 +686,7 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             next_attack_tick: 0,
             last_hit_tick: 0,
             respawn_at_tick: 0,
+            effects: Vec::new(),
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 4,
@@ -499,6 +711,7 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             next_attack_tick: 0,
             last_hit_tick: 0,
             respawn_at_tick: 0,
+            effects: Vec::new(),
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 5,
@@ -523,6 +736,7 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             next_attack_tick: 0,
             last_hit_tick: 0,
             respawn_at_tick: 0,
+            effects: Vec::new(),
         },
     ];
 
@@ -688,8 +902,12 @@ impl WorldState {
         };
         position.y = self.terrain.height_at(position.x, position.z);
         let yaw = normalize_yaw(record.yaw);
+        let class_id = record.class_id;
+        let resource_type = class_id.resource_type();
+        let resource = class_id.starting_resource();
+        let max_resource = MAX_RESOURCE;
         let level = record.level.max(1);
-        let max_hp = max_hp_for_level(level);
+        let max_hp = class_id.max_hp_for_level(level);
         let hp = if record.hp == 0 || record.hp > max_hp {
             max_hp
         } else {
@@ -708,11 +926,15 @@ impl WorldState {
             zone_id: self.zone_id,
             server_tick: self.tick,
             name: name.clone(),
+            class_id,
             appearance,
             position,
             yaw,
             hp,
             max_hp,
+            resource_type,
+            resource,
+            max_resource,
             level,
             xp,
             xp_to_next: xp_to_next(level),
@@ -725,11 +947,15 @@ impl WorldState {
                 kind: EntityKind::Player,
                 archetype: ARCHETYPE_PLAYER.to_string(),
                 name: existing.name.clone(),
+                class_id: Some(existing.class_id),
                 appearance: Some(existing.appearance),
                 position: existing.position,
                 yaw: existing.yaw,
                 hp: existing.hp,
                 max_hp: existing.max_hp,
+                resource_type: Some(existing.class_id.resource_type()),
+                resource: Some(existing.resource),
+                max_resource: Some(existing.max_resource),
                 level: existing.level,
                 state: existing.state,
             });
@@ -746,11 +972,15 @@ impl WorldState {
             kind: EntityKind::Player,
             archetype: ARCHETYPE_PLAYER.to_string(),
             name: name.clone(),
+            class_id: Some(class_id),
             appearance: Some(appearance),
             position,
             yaw,
             hp,
             max_hp,
+            resource_type: Some(resource_type),
+            resource: Some(resource),
+            max_resource: Some(max_resource),
             level,
             state: EntityState::Alive,
         };
@@ -765,12 +995,15 @@ impl WorldState {
                 character_id,
                 account_id,
                 name,
+                class_id,
                 appearance,
                 position,
                 yaw,
                 speed: 0.0,
                 hp,
                 max_hp,
+                resource,
+                max_resource,
                 level,
                 xp,
                 state: EntityState::Alive,
@@ -778,6 +1011,8 @@ impl WorldState {
                 last_processed_seq: 0,
                 pending_input: None,
                 cooldowns: HashMap::new(),
+                gcd_ready_at_tick: 0,
+                effects: Vec::new(),
                 last_combat_tick: 0,
                 respawn_at_tick: 0,
                 dirty: is_new_character,
@@ -817,141 +1052,52 @@ impl WorldState {
         }
     }
 
-    fn handle_ability_use(&mut self, entity_id: u64, ability_id: String, target_id: Option<u64>) {
-        let Some(player) = self.players.get(&entity_id) else {
-            return;
-        };
-
-        if player.state != EntityState::Alive {
-            let _ = player.outbound.try_send(ServerMessage::error(
-                ErrorCode::CasterDead,
-                "cannot cast abilities while dead",
-            ));
-            return;
-        }
-
-        let Some(spec) = lookup_ability(&ability_id) else {
-            let _ = player.outbound.try_send(ServerMessage::error(
-                ErrorCode::UnknownAbility,
-                format!("unknown ability: {ability_id}"),
-            ));
-            return;
-        };
-
-        if let Some(&ready_at) = player.cooldowns.get(spec.id) {
-            if self.tick < ready_at {
-                let _ = player.outbound.try_send(ServerMessage::error(
-                    ErrorCode::OnCooldown,
-                    format!("ability '{}' is on cooldown", spec.id),
-                ));
-                return;
-            }
-        }
-
-        let caster_level = player.level;
-        let caster_pos = player.position;
-        let caster_target = player.target_id;
-        let amount = ability_amount(spec.id, caster_level);
+    fn commit_ability_cast(&mut self, entity_id: u64, spec: AbilitySpec, mark_combat: bool) {
         let ready_at_tick = self.tick + spec.cooldown_ticks;
-
-        if spec.is_heal {
-            let player = self.players.get_mut(&entity_id).unwrap();
-            player.hp = (player.hp + amount).min(player.max_hp);
+        let gcd_ready_at_tick = self.tick + GCD_TICKS;
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            if spec.resource_cost > 0 {
+                player.resource = player.resource.saturating_sub(spec.resource_cost);
+            }
+            if spec.resource_gain > 0 {
+                player.resource = (player.resource + spec.resource_gain).min(player.max_resource);
+            }
             player.cooldowns.insert(spec.id, ready_at_tick);
-            player.dirty = true;
-            let new_hp = player.hp;
-            let max_hp = player.max_hp;
-            let _ = player.outbound.try_send(ServerMessage::AbilityCooldown {
-                ability_id: spec.id.to_string(),
-                cooldown_ms: spec.cooldown_ms,
-                ready_at_tick,
-            });
-            let event = ServerMessage::CombatEvent {
-                server_tick: self.tick,
-                source_id: entity_id,
-                target_id: entity_id,
-                ability_id: spec.id.to_string(),
-                kind: CombatEventKind::Heal,
-                amount,
-                target_hp: new_hp,
-                target_max_hp: max_hp,
-            };
-            self.broadcast(&event);
-            return;
-        }
-
-        // Damage ability: must target an alive NPC (PvP disabled in M2).
-        let Some(effective_target_id) = target_id.or(caster_target) else {
-            let _ = self
-                .players
-                .get(&entity_id)
-                .unwrap()
-                .outbound
-                .try_send(ServerMessage::error(
-                    ErrorCode::InvalidTarget,
-                    "no target selected",
-                ));
-            return;
-        };
-
-        let Some(npc) = self.npcs.get(&effective_target_id) else {
-            let _ = self
-                .players
-                .get(&entity_id)
-                .unwrap()
-                .outbound
-                .try_send(ServerMessage::error(
-                    ErrorCode::InvalidTarget,
-                    "damage abilities may only target alive NPCs",
-                ));
-            return;
-        };
-
-        if npc.state != EntityState::Alive {
-            let _ = self
-                .players
-                .get(&entity_id)
-                .unwrap()
-                .outbound
-                .try_send(ServerMessage::error(
-                    ErrorCode::InvalidTarget,
-                    "target NPC is dead",
-                ));
-            return;
-        }
-
-        let dist = caster_pos.planar_distance(npc.position);
-        if dist > spec.range {
-            let _ = self
-                .players
-                .get(&entity_id)
-                .unwrap()
-                .outbound
-                .try_send(ServerMessage::error(
-                    ErrorCode::OutOfRange,
-                    format!("target is out of range ({dist:.2} m > {:.2} m)", spec.range),
-                ));
-            return;
-        }
-
-        // Commit cooldown and combat timestamp on caster.
-        {
-            let player = self.players.get_mut(&entity_id).unwrap();
-            player.cooldowns.insert(spec.id, ready_at_tick);
-            player.last_combat_tick = self.tick;
+            player.gcd_ready_at_tick = gcd_ready_at_tick;
+            if mark_combat {
+                player.last_combat_tick = self.tick;
+            }
             player.dirty = true;
             let _ = player.outbound.try_send(ServerMessage::AbilityCooldown {
                 ability_id: spec.id.to_string(),
                 cooldown_ms: spec.cooldown_ms,
                 ready_at_tick,
+                gcd_ms: GCD_MS,
+                gcd_ready_at_tick,
             });
         }
+    }
 
-        // Apply damage to target NPC.
+    /// Applies damage from `source_id` to `npc_id`, emitting `CombatEvent`s for
+    /// damage (or `DotTick`) and `Death`, and awarding XP on kill.
+    /// Returns `true` if the NPC died from this hit.
+    fn apply_damage_to_npc(
+        &mut self,
+        source_id: u64,
+        npc_id: u64,
+        ability_id: &str,
+        kind: CombatEventKind,
+        amount: u32,
+    ) -> bool {
         let mut killed_xp = 0u32;
         let mut npc_died = false;
         let (target_hp, target_max_hp) = {
-            let npc = self.npcs.get_mut(&effective_target_id).unwrap();
+            let Some(npc) = self.npcs.get_mut(&npc_id) else {
+                return false;
+            };
+            if npc.state != EntityState::Alive {
+                return false;
+            }
             npc.last_hit_tick = self.tick;
             if npc.archetype == ARCHETYPE_TRAINING_DUMMY {
                 // Training Dummy is unkillable: clamps at 1 HP and regens 5 s after last hit.
@@ -963,12 +1109,13 @@ impl WorldState {
                     npc.ai = NpcAiState::Dead;
                     npc.speed = 0.0;
                     npc.target_id = None;
+                    npc.effects.clear();
                     npc.respawn_at_tick = self.tick + npc.respawn_ticks;
                     killed_xp = npc.xp_reward;
                     npc_died = true;
                 } else if !npc.passive && npc.ai == NpcAiState::Idle {
                     npc.ai = NpcAiState::Chasing;
-                    npc.target_id = Some(entity_id);
+                    npc.target_id = Some(source_id);
                 }
             }
             (npc.hp, npc.max_hp)
@@ -976,10 +1123,10 @@ impl WorldState {
 
         self.broadcast(&ServerMessage::CombatEvent {
             server_tick: self.tick,
-            source_id: entity_id,
-            target_id: effective_target_id,
-            ability_id: spec.id.to_string(),
-            kind: CombatEventKind::Damage,
+            source_id,
+            target_id: npc_id,
+            ability_id: ability_id.to_string(),
+            kind,
             amount,
             target_hp,
             target_max_hp,
@@ -988,8 +1135,8 @@ impl WorldState {
         if npc_died {
             self.broadcast(&ServerMessage::CombatEvent {
                 server_tick: self.tick,
-                source_id: entity_id,
-                target_id: effective_target_id,
+                source_id,
+                target_id: npc_id,
                 ability_id: String::new(),
                 kind: CombatEventKind::Death,
                 amount: 0,
@@ -998,7 +1145,376 @@ impl WorldState {
             });
 
             if killed_xp > 0 {
-                self.award_xp(entity_id, killed_xp);
+                self.award_xp(source_id, killed_xp);
+            }
+        }
+
+        npc_died
+    }
+
+    fn apply_player_effect(&mut self, source_id: u64, target_id: u64, effect: ActiveEffect) {
+        let effect_id = effect.id;
+        let (target_hp, target_max_hp) = {
+            let Some(target) = self.players.get_mut(&target_id) else {
+                return;
+            };
+            if target.state != EntityState::Alive {
+                return;
+            }
+            apply_or_refresh_effect(&mut target.effects, effect);
+            (target.hp, target.max_hp)
+        };
+        self.broadcast(&ServerMessage::CombatEvent {
+            server_tick: self.tick,
+            source_id,
+            target_id,
+            ability_id: effect_id.to_string(),
+            kind: CombatEventKind::EffectApplied,
+            amount: 0,
+            target_hp,
+            target_max_hp,
+        });
+    }
+
+    fn apply_npc_effect(&mut self, source_id: u64, npc_id: u64, effect: ActiveEffect) {
+        let effect_id = effect.id;
+        let (target_hp, target_max_hp) = {
+            let Some(npc) = self.npcs.get_mut(&npc_id) else {
+                return;
+            };
+            if npc.state != EntityState::Alive {
+                return;
+            }
+            apply_or_refresh_effect(&mut npc.effects, effect);
+            (npc.hp, npc.max_hp)
+        };
+        self.broadcast(&ServerMessage::CombatEvent {
+            server_tick: self.tick,
+            source_id,
+            target_id: npc_id,
+            ability_id: effect_id.to_string(),
+            kind: CombatEventKind::EffectApplied,
+            amount: 0,
+            target_hp,
+            target_max_hp,
+        });
+    }
+
+    fn handle_ability_use(&mut self, entity_id: u64, ability_id: String, target_id: Option<u64>) {
+        let Some(player) = self.players.get(&entity_id) else {
+            return;
+        };
+
+        // Strict error precedence (`protocol/messages.md` v0.4):
+        // 1. caster_dead
+        if player.state != EntityState::Alive {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::CasterDead,
+                "cannot cast abilities while dead",
+            ));
+            return;
+        }
+
+        // 2. unknown_ability (including wrong class or removed M2-M4 abilities)
+        let Some(spec) = lookup_ability(player.class_id, &ability_id) else {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::UnknownAbility,
+                format!("unknown ability: {ability_id}"),
+            ));
+            return;
+        };
+
+        // 3. on_cooldown (1.0 s GCD or per-ability cooldown)
+        if self.tick < player.gcd_ready_at_tick {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::OnCooldown,
+                "global cooldown is active",
+            ));
+            return;
+        }
+        if let Some(&ready_at) = player.cooldowns.get(spec.id) {
+            if self.tick < ready_at {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OnCooldown,
+                    format!("ability '{}' is on cooldown", spec.id),
+                ));
+                return;
+            }
+        }
+
+        // 4. insufficient_resource
+        if spec.resource_cost > 0 && player.resource < spec.resource_cost {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::InsufficientResource,
+                format!(
+                    "not enough {} for '{}'",
+                    match player.class_id.resource_type() {
+                        ResourceType::Rage => "rage",
+                        ResourceType::Mana => "mana",
+                    },
+                    spec.id
+                ),
+            ));
+            return;
+        }
+
+        let caster_level = player.level;
+        let caster_pos = player.position;
+        let caster_target = player.target_id;
+        let amount = ability_amount(spec.id, caster_level);
+
+        match spec.mode {
+            AbilityTargetMode::SelfOnly => {
+                self.commit_ability_cast(entity_id, spec, false);
+                match spec.id {
+                    ABILITY_SHIELD_WALL => {
+                        self.apply_player_effect(
+                            entity_id,
+                            entity_id,
+                            ActiveEffect {
+                                id: EFFECT_SHIELD_WALL,
+                                remaining_ticks: 120, // 6000 ms
+                                tick_interval: 0,
+                                next_tick_in: 0,
+                                source_entity_id: entity_id,
+                                tick_amount: 0,
+                            },
+                        );
+                    }
+                    ABILITY_SECOND_WIND => {
+                        let (new_hp, max_hp) = {
+                            let player = self.players.get_mut(&entity_id).unwrap();
+                            player.hp = (player.hp + amount).min(player.max_hp);
+                            (player.hp, player.max_hp)
+                        };
+                        self.broadcast(&ServerMessage::CombatEvent {
+                            server_tick: self.tick,
+                            source_id: entity_id,
+                            target_id: entity_id,
+                            ability_id: spec.id.to_string(),
+                            kind: CombatEventKind::Heal,
+                            amount,
+                            target_hp: new_hp,
+                            target_max_hp: max_hp,
+                        });
+                    }
+                    ABILITY_ARCANE_BARRIER => {
+                        let (new_hp, max_hp) = {
+                            let player = self.players.get_mut(&entity_id).unwrap();
+                            player.hp = (player.hp + amount).min(player.max_hp);
+                            (player.hp, player.max_hp)
+                        };
+                        self.broadcast(&ServerMessage::CombatEvent {
+                            server_tick: self.tick,
+                            source_id: entity_id,
+                            target_id: entity_id,
+                            ability_id: spec.id.to_string(),
+                            kind: CombatEventKind::Heal,
+                            amount,
+                            target_hp: new_hp,
+                            target_max_hp: max_hp,
+                        });
+                        self.apply_player_effect(
+                            entity_id,
+                            entity_id,
+                            ActiveEffect {
+                                id: EFFECT_ARCANE_BARRIER,
+                                remaining_ticks: 120, // 6000 ms
+                                tick_interval: 0,
+                                next_tick_in: 0,
+                                source_entity_id: entity_id,
+                                tick_amount: 0,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+
+            AbilityTargetMode::FriendlySingle => {
+                // 5. invalid_target / 6. out_of_range for friendly heals:
+                // null or NPC target falls back to self; explicit/selected player target
+                // that is dead -> invalid_target, or > range -> out_of_range (no silent fallback).
+                let resolved = target_id.or(caster_target);
+                let heal_target_id = match resolved {
+                    None => entity_id,
+                    Some(tid) if tid == entity_id => entity_id,
+                    Some(tid) if self.npcs.contains_key(&tid) => entity_id,
+                    Some(tid) => match self.players.get(&tid) {
+                        Some(ally) => {
+                            if ally.state != EntityState::Alive {
+                                let _ = self.players.get(&entity_id).unwrap().outbound.try_send(
+                                    ServerMessage::error(
+                                        ErrorCode::InvalidTarget,
+                                        "cannot heal a dead ally",
+                                    ),
+                                );
+                                return;
+                            }
+                            let dist = caster_pos.planar_distance(ally.position);
+                            if dist > spec.range {
+                                let _ = self.players.get(&entity_id).unwrap().outbound.try_send(
+                                    ServerMessage::error(
+                                        ErrorCode::OutOfRange,
+                                        format!(
+                                            "ally is out of range ({dist:.2} m > {:.2} m)",
+                                            spec.range
+                                        ),
+                                    ),
+                                );
+                                return;
+                            }
+                            tid
+                        }
+                        None => {
+                            let _ = self.players.get(&entity_id).unwrap().outbound.try_send(
+                                ServerMessage::error(
+                                    ErrorCode::InvalidTarget,
+                                    "target entity does not exist in zone",
+                                ),
+                            );
+                            return;
+                        }
+                    },
+                };
+
+                self.commit_ability_cast(entity_id, spec, false);
+                match spec.id {
+                    ABILITY_FLASH_HEAL => {
+                        let (new_hp, max_hp) = {
+                            let target = self.players.get_mut(&heal_target_id).unwrap();
+                            target.hp = (target.hp + amount).min(target.max_hp);
+                            target.dirty = true;
+                            (target.hp, target.max_hp)
+                        };
+                        self.broadcast(&ServerMessage::CombatEvent {
+                            server_tick: self.tick,
+                            source_id: entity_id,
+                            target_id: heal_target_id,
+                            ability_id: spec.id.to_string(),
+                            kind: CombatEventKind::Heal,
+                            amount,
+                            target_hp: new_hp,
+                            target_max_hp: max_hp,
+                        });
+                    }
+                    ABILITY_BLESSING_OF_LIGHT => {
+                        self.apply_player_effect(
+                            entity_id,
+                            heal_target_id,
+                            ActiveEffect {
+                                id: EFFECT_BLESSED,
+                                remaining_ticks: 160, // 8000 ms
+                                tick_interval: 40,    // 2000 ms
+                                next_tick_in: 40,
+                                source_entity_id: entity_id,
+                                tick_amount: periodic_tick_amount(EFFECT_BLESSED, caster_level),
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+
+            AbilityTargetMode::HostileAoe => {
+                // Empty-radius AoE still succeeds: spends resource, sets CD/GCD, emits 0 CombatEvents.
+                let hit_npcs: Vec<u64> = self
+                    .npcs
+                    .values()
+                    .filter(|npc| {
+                        npc.state == EntityState::Alive
+                            && caster_pos.planar_distance(npc.position) <= spec.range
+                    })
+                    .map(|npc| npc.entity_id)
+                    .collect();
+
+                self.commit_ability_cast(entity_id, spec, !hit_npcs.is_empty());
+
+                for npc_id in hit_npcs {
+                    let died = self.apply_damage_to_npc(
+                        entity_id,
+                        npc_id,
+                        spec.id,
+                        CombatEventKind::Damage,
+                        amount,
+                    );
+                    if !died && spec.id == ABILITY_FROST_NOVA {
+                        self.apply_npc_effect(
+                            entity_id,
+                            npc_id,
+                            ActiveEffect {
+                                id: EFFECT_FROZEN,
+                                remaining_ticks: 80, // 4000 ms
+                                tick_interval: 0,
+                                next_tick_in: 0,
+                                source_entity_id: entity_id,
+                                tick_amount: 0,
+                            },
+                        );
+                    }
+                }
+            }
+
+            AbilityTargetMode::HostileSingle => {
+                // 5. invalid_target
+                let Some(effective_target_id) = target_id.or(caster_target) else {
+                    let _ = self.players.get(&entity_id).unwrap().outbound.try_send(
+                        ServerMessage::error(ErrorCode::InvalidTarget, "no target selected"),
+                    );
+                    return;
+                };
+
+                let Some(npc) = self.npcs.get(&effective_target_id) else {
+                    let _ = self.players.get(&entity_id).unwrap().outbound.try_send(
+                        ServerMessage::error(
+                            ErrorCode::InvalidTarget,
+                            "damage abilities may only target alive NPCs",
+                        ),
+                    );
+                    return;
+                };
+
+                if npc.state != EntityState::Alive {
+                    let _ = self.players.get(&entity_id).unwrap().outbound.try_send(
+                        ServerMessage::error(ErrorCode::InvalidTarget, "target NPC is dead"),
+                    );
+                    return;
+                }
+
+                // 6. out_of_range
+                let dist = caster_pos.planar_distance(npc.position);
+                if dist > spec.range {
+                    let _ = self.players.get(&entity_id).unwrap().outbound.try_send(
+                        ServerMessage::error(
+                            ErrorCode::OutOfRange,
+                            format!("target is out of range ({dist:.2} m > {:.2} m)", spec.range),
+                        ),
+                    );
+                    return;
+                }
+
+                self.commit_ability_cast(entity_id, spec, true);
+                let died = self.apply_damage_to_npc(
+                    entity_id,
+                    effective_target_id,
+                    spec.id,
+                    CombatEventKind::Damage,
+                    amount,
+                );
+                if !died && spec.id == ABILITY_HOLY_BURN {
+                    self.apply_npc_effect(
+                        entity_id,
+                        effective_target_id,
+                        ActiveEffect {
+                            id: EFFECT_BURNING,
+                            remaining_ticks: 120, // 6000 ms
+                            tick_interval: 40,    // 2000 ms
+                            next_tick_in: 40,
+                            source_entity_id: entity_id,
+                            tick_amount: periodic_tick_amount(EFFECT_BURNING, caster_level),
+                        },
+                    );
+                }
             }
         }
     }
@@ -1011,8 +1527,11 @@ impl WorldState {
             while player.xp >= xp_to_next(player.level) {
                 player.xp -= xp_to_next(player.level);
                 player.level += 1;
-                player.max_hp = max_hp_for_level(player.level);
+                player.max_hp = player.class_id.max_hp_for_level(player.level);
                 player.hp = player.max_hp;
+                if player.class_id.resource_type() == ResourceType::Mana {
+                    player.resource = player.max_resource;
+                }
                 leveled_up = true;
             }
             player.dirty = true;
@@ -1031,6 +1550,140 @@ impl WorldState {
         }
         if let Some(rec) = save_record {
             self.spawn_save(rec);
+        }
+    }
+
+    /// Steps active status effects (HoTs, DoTs, buffs, roots) on all alive entities.
+    fn step_status_effects(&mut self) {
+        let tick = self.tick;
+        let mut events: Vec<ServerMessage> = Vec::new();
+
+        // 1. Player effects (buffs + HoTs).
+        for player in self.players.values_mut() {
+            if player.state != EntityState::Alive || player.effects.is_empty() {
+                continue;
+            }
+            let mut i = 0;
+            while i < player.effects.len() {
+                let eff = &mut player.effects[i];
+                eff.remaining_ticks = eff.remaining_ticks.saturating_sub(1);
+
+                if eff.tick_interval > 0 {
+                    eff.next_tick_in = eff.next_tick_in.saturating_sub(1);
+                    if eff.next_tick_in == 0 {
+                        eff.next_tick_in = eff.tick_interval;
+                        if eff.id == EFFECT_BLESSED && eff.tick_amount > 0 {
+                            let heal_amt = eff.tick_amount;
+                            let src = eff.source_entity_id;
+                            player.hp = (player.hp + heal_amt).min(player.max_hp);
+                            player.dirty = true;
+                            events.push(ServerMessage::CombatEvent {
+                                server_tick: tick,
+                                source_id: src,
+                                target_id: player.entity_id,
+                                ability_id: EFFECT_BLESSED.to_string(),
+                                kind: CombatEventKind::HotTick,
+                                amount: heal_amt,
+                                target_hp: player.hp,
+                                target_max_hp: player.max_hp,
+                            });
+                        }
+                    }
+                }
+
+                if player.effects[i].remaining_ticks == 0 {
+                    let expired = player.effects.remove(i);
+                    events.push(ServerMessage::CombatEvent {
+                        server_tick: tick,
+                        source_id: expired.source_entity_id,
+                        target_id: player.entity_id,
+                        ability_id: expired.id.to_string(),
+                        kind: CombatEventKind::EffectExpired,
+                        amount: 0,
+                        target_hp: player.hp,
+                        target_max_hp: player.max_hp,
+                    });
+                } else {
+                    i += 1;
+                }
+            }
+        }
+
+        for ev in events.drain(..) {
+            self.broadcast(&ev);
+        }
+
+        // 2. NPC effects (roots + DoTs).
+        let npc_ids: Vec<u64> = self.npcs.keys().copied().collect();
+        for npc_id in npc_ids {
+            let mut dot_triggers: Vec<(u64, u32)> = Vec::new();
+            let mut expired_list: Vec<(&'static str, u64)> = Vec::new();
+
+            if let Some(npc) = self.npcs.get_mut(&npc_id) {
+                if npc.state != EntityState::Alive || npc.effects.is_empty() {
+                    continue;
+                }
+                let mut i = 0;
+                while i < npc.effects.len() {
+                    let eff = &mut npc.effects[i];
+                    eff.remaining_ticks = eff.remaining_ticks.saturating_sub(1);
+                    if eff.tick_interval > 0 {
+                        eff.next_tick_in = eff.next_tick_in.saturating_sub(1);
+                        if eff.next_tick_in == 0 {
+                            eff.next_tick_in = eff.tick_interval;
+                            if eff.id == EFFECT_BURNING && eff.tick_amount > 0 {
+                                dot_triggers.push((eff.source_entity_id, eff.tick_amount));
+                            }
+                        }
+                    }
+                    if npc.effects[i].remaining_ticks == 0 {
+                        let expired = npc.effects.remove(i);
+                        expired_list.push((expired.id, expired.source_entity_id));
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+
+            let mut npc_died = false;
+            for (src_id, dmg) in dot_triggers {
+                if let Some(caster) = self.players.get_mut(&src_id) {
+                    caster.last_combat_tick = tick;
+                }
+                if self.apply_damage_to_npc(
+                    src_id,
+                    npc_id,
+                    EFFECT_BURNING,
+                    CombatEventKind::DotTick,
+                    dmg,
+                ) {
+                    npc_died = true;
+                    break;
+                }
+            }
+
+            if !npc_died {
+                if let Some(npc) = self.npcs.get(&npc_id) {
+                    let hp = npc.hp;
+                    let max_hp = npc.max_hp;
+                    for (eff_id, src_id) in expired_list {
+                        events.push(ServerMessage::CombatEvent {
+                            server_tick: tick,
+                            source_id: src_id,
+                            target_id: npc_id,
+                            ability_id: eff_id.to_string(),
+                            kind: CombatEventKind::EffectExpired,
+                            amount: 0,
+                            target_hp: hp,
+                            target_max_hp: max_hp,
+                        });
+                    }
+                }
+            }
+        }
+
+        for ev in events {
+            self.broadcast(&ev);
         }
     }
 
@@ -1178,22 +1831,31 @@ impl WorldState {
                     npc.yaw = yaw_towards(npc.position, target_pos);
                     let dist = npc.position.planar_distance(target_pos);
                     if dist > NPC_MELEE_RANGE {
-                        npc.speed = step_towards(
-                            &mut npc.position,
-                            target_pos,
-                            npc.move_speed * TICK_DT,
-                            NPC_MELEE_RANGE * 0.9,
-                            self.terrain.as_ref(),
-                        );
+                        if npc.has_effect(EFFECT_FROZEN) {
+                            npc.speed = 0.0;
+                        } else {
+                            npc.speed = step_towards(
+                                &mut npc.position,
+                                target_pos,
+                                npc.move_speed * TICK_DT,
+                                NPC_MELEE_RANGE * 0.9,
+                                self.terrain.as_ref(),
+                            );
+                        }
                     } else {
                         npc.speed = 0.0;
                         if tick >= npc.next_attack_tick {
                             npc.next_attack_tick = tick + npc.attack_interval_ticks;
-                            let dmg = npc.melee_damage;
+                            let raw_dmg = npc.melee_damage;
                             let npc_entity_id = npc.entity_id;
 
                             if let Some(player) = self.players.get_mut(&target_pid) {
+                                let dmg = player.mitigate_damage(raw_dmg);
                                 player.hp = player.hp.saturating_sub(dmg);
+                                if player.class_id == CharacterClass::Warrior && dmg > 0 {
+                                    player.resource =
+                                        (player.resource + 5).min(player.max_resource);
+                                }
                                 player.last_combat_tick = tick;
                                 player.dirty = true;
                                 let p_hp = player.hp;
@@ -1214,6 +1876,7 @@ impl WorldState {
                                     player.state = EntityState::Dead;
                                     player.speed = 0.0;
                                     player.pending_input = None;
+                                    player.effects.clear();
                                     player.respawn_at_tick = tick + player_respawn_ticks;
                                     events.push(ServerMessage::CombatEvent {
                                         server_tick: tick,
@@ -1234,6 +1897,10 @@ impl WorldState {
                 }
                 NpcAiState::Leashing => {
                     npc.target_id = None;
+                    if npc.has_effect(EFFECT_FROZEN) {
+                        npc.speed = 0.0;
+                        continue;
+                    }
                     let dist = npc.position.planar_distance(npc.home_position);
                     let step = NPC_LEASH_SPEED * TICK_DT;
                     if dist <= step {
@@ -1276,6 +1943,8 @@ impl WorldState {
                     player.position = Vec3::new(0.0, self.terrain.height_at(0.0, 0.0), 0.0);
                     player.yaw = 0.0;
                     player.hp = player.max_hp;
+                    player.resource = player.class_id.starting_resource();
+                    player.effects.clear();
                     player.state = EntityState::Alive;
                     player.dirty = true;
                     respawn_events.push(ServerMessage::CombatEvent {
@@ -1310,15 +1979,43 @@ impl WorldState {
                 player.speed = 0.0;
             }
 
-            // Out-of-combat regeneration: 5 HP/s (1 HP every 4 ticks) after 5 s (100 ticks).
+            let out_of_combat = player.last_combat_tick == 0
+                || tick >= player.last_combat_tick + OUT_OF_COMBAT_DELAY_TICKS;
+
+            // Out-of-combat HP regeneration: 5 HP/s (1 HP every 4 ticks) after 5 s (100 ticks).
             #[allow(clippy::manual_is_multiple_of)]
             let regen_due = (tick - player.last_combat_tick) % REGEN_INTERVAL_TICKS == 0;
-            if player.hp < player.max_hp
-                && tick >= player.last_combat_tick + OUT_OF_COMBAT_DELAY_TICKS
-                && regen_due
-            {
+            if player.hp < player.max_hp && out_of_combat && regen_due {
                 player.hp = (player.hp + 1).min(player.max_hp);
                 player.dirty = true;
+            }
+
+            // Class resource regen / decay (`ADR-0006`):
+            // - Mage Mana: +4/s in combat (+1 / 5 ticks), +12/s OOC (+3 / 5 ticks).
+            // - Cleric Mana: +5/s in combat (+1 / 4 ticks), +14/s OOC (+7 / 10 ticks).
+            // - Warrior Rage: -2/s OOC (-1 / 10 ticks).
+            #[allow(clippy::manual_is_multiple_of)]
+            match player.class_id {
+                CharacterClass::Mage => {
+                    if player.resource < player.max_resource && tick % 5 == 0 {
+                        let gain = if out_of_combat { 3 } else { 1 };
+                        player.resource = (player.resource + gain).min(player.max_resource);
+                    }
+                }
+                CharacterClass::Cleric => {
+                    if player.resource < player.max_resource {
+                        if out_of_combat && tick % 10 == 0 {
+                            player.resource = (player.resource + 7).min(player.max_resource);
+                        } else if !out_of_combat && tick % 4 == 0 {
+                            player.resource = (player.resource + 1).min(player.max_resource);
+                        }
+                    }
+                }
+                CharacterClass::Warrior => {
+                    if out_of_combat && player.resource > 0 && tick % 10 == 0 {
+                        player.resource = player.resource.saturating_sub(1);
+                    }
+                }
             }
         }
 
@@ -1326,7 +2023,10 @@ impl WorldState {
             self.broadcast(&ev);
         }
 
-        // 2. Step NPC AI, combat, leashing, and respawns.
+        // 2. Step active status effects (HoTs, DoTs, buffs, roots).
+        self.step_status_effects();
+
+        // 3. Step NPC AI, combat, leashing, and respawns.
         self.step_npcs();
 
         // 3. Periodic 30-second autosave for dirty characters (non-blocking).
@@ -1624,15 +2324,20 @@ mod tests {
             Arc::new(crate::terrain::AnalyticalTerrain::from_zone_1_spec());
         let mut world = WorldState::new(1, 1.0, store, terrain);
         let (tx, _rx) = mpsc::channel(256);
-        let mut rec =
-            CharacterRecord::new_starter(1, 1, "Hero".to_string(), CharacterAppearance::default());
+        let mut rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "Hero".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
         rec.pos_x = 8.0;
         rec.pos_z = -7.0; // 1.0 m from Training Dummy at (8, 0, -8)
         world.handle_join(1, "Hero".to_string(), rec, false, tx);
 
         // Set dummy HP to 5 and hit it with melee_strike (15 dmg) -> must clamp at 1 HP.
         world.npcs.get_mut(&1_000_000).unwrap().hp = 5;
-        world.handle_ability_use(1, ABILITY_MELEE_STRIKE.to_string(), Some(1_000_000));
+        world.handle_ability_use(1, ABILITY_HEROIC_STRIKE.to_string(), Some(1_000_000));
         let dummy = &world.npcs[&1_000_000];
         assert_eq!(dummy.hp, 1);
         assert_eq!(dummy.state, EntityState::Alive);
@@ -1655,6 +2360,7 @@ mod tests {
             2,
             1,
             "Slayer".to_string(),
+            CharacterClass::Warrior,
             CharacterAppearance::default(),
         );
         rec.pos_x = 20.0;
@@ -1664,14 +2370,14 @@ mod tests {
         while rx.try_recv().is_ok() {}
 
         world.npcs.get_mut(&1_000_001).unwrap().hp = 10;
-        world.handle_ability_use(1, ABILITY_MELEE_STRIKE.to_string(), Some(1_000_001));
+        world.handle_ability_use(1, ABILITY_HEROIC_STRIKE.to_string(), Some(1_000_001));
 
         assert_eq!(world.npcs[&1_000_001].state, EntityState::Dead);
         let player = &world.players[&1];
         assert_eq!(player.level, 2);
         assert_eq!(player.xp, 15);
-        assert_eq!(player.max_hp, 120);
-        assert_eq!(player.hp, 120);
+        assert_eq!(player.max_hp, 156);
+        assert_eq!(player.hp, 156);
 
         let mut saw_progression = false;
         while let Ok(msg) = rx.try_recv() {
@@ -1689,5 +2395,225 @@ mod tests {
             }
         }
         assert!(saw_progression);
+    }
+
+    #[tokio::test]
+    async fn m5_strict_ability_error_precedence_and_gcd() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "Valen".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        rec.pos_x = 8.0;
+        rec.pos_z = -6.0; // 2.0 m from Training Dummy 1_000_000
+        world.handle_join(1, "Valen".to_string(), rec, false, tx);
+        while rx.try_recv().is_ok() {}
+
+        // 1. Unknown/wrong-class ability beats insufficient_resource/invalid_target.
+        world.handle_ability_use(1, ABILITY_FIREBALL.to_string(), None);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::UnknownAbility,
+                ..
+            }
+        ));
+
+        // 2. Removed M2-M4 ability ID returns unknown_ability.
+        world.handle_ability_use(1, "melee_strike".to_string(), Some(1_000_000));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::UnknownAbility,
+                ..
+            }
+        ));
+
+        // 3. Insufficient resource (0 Rage < 30 Rage for whirlwind).
+        world.handle_ability_use(1, ABILITY_WHIRLWIND.to_string(), None);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InsufficientResource,
+                ..
+            }
+        ));
+
+        // 4. Cast heroic_strike -> gains 20 Rage and starts 1.0 s (20 tick) GCD.
+        world.handle_ability_use(1, ABILITY_HEROIC_STRIKE.to_string(), Some(1_000_000));
+        assert_eq!(world.players[&1].resource, 20);
+        let cd_msg = rx.try_recv().unwrap();
+        assert!(matches!(
+            cd_msg,
+            ServerMessage::AbilityCooldown {
+                gcd_ms: 1000,
+                gcd_ready_at_tick: 20,
+                ..
+            }
+        ));
+        while rx.try_recv().is_ok() {}
+
+        // 5. Immediately casting whirlwind while GCD active -> on_cooldown beats insufficient_resource!
+        world.handle_ability_use(1, ABILITY_WHIRLWIND.to_string(), None);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::OnCooldown,
+                ..
+            }
+        ));
+
+        // 6. Caster dead beats everything (even unknown_ability).
+        world.players.get_mut(&1).unwrap().state = EntityState::Dead;
+        world.handle_ability_use(1, "totally_fake".to_string(), None);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::CasterDead,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn m5_empty_radius_aoe_and_shield_wall_dr_and_frozen_root() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+
+        // Warrior far from all NPCs at (0, 0, 0) with 50 Rage.
+        let (tx_w, mut rx_w) = mpsc::channel(64);
+        let rec_w = CharacterRecord::new_starter(
+            1,
+            1,
+            "Tank".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        world.handle_join(1, "Tank".to_string(), rec_w, false, tx_w);
+        while rx_w.try_recv().is_ok() {}
+        world.players.get_mut(&1).unwrap().resource = 50;
+
+        // Empty-radius whirlwind spends 30 Rage, emits AbilityCooldown, 0 CombatEvents.
+        world.handle_ability_use(1, ABILITY_WHIRLWIND.to_string(), None);
+        assert_eq!(world.players[&1].resource, 20);
+        assert!(matches!(
+            rx_w.try_recv().unwrap(),
+            ServerMessage::AbilityCooldown { .. }
+        ));
+        assert!(rx_w.try_recv().is_err());
+
+        // Advance past GCD (20 ticks), cast shield_wall (costs 20 Rage) -> 50% DR floor.
+        world.tick = 25;
+        world.handle_ability_use(1, ABILITY_SHIELD_WALL.to_string(), None);
+        assert_eq!(world.players[&1].resource, 0);
+        assert!(world.players[&1].has_effect(EFFECT_SHIELD_WALL));
+        assert_eq!(world.players[&1].mitigate_damage(11), 5);
+        assert_eq!(world.players[&1].mitigate_damage(1), 1);
+
+        // Mage casts frost_nova near Timber Wolf (20, -20) -> wolf gets frozen and cannot chase.
+        let (tx_m, mut rx_m) = mpsc::channel(64);
+        let mut rec_m = CharacterRecord::new_starter(
+            2,
+            2,
+            "Frosty".to_string(),
+            CharacterClass::Mage,
+            CharacterAppearance::default(),
+        );
+        rec_m.pos_x = 20.0;
+        rec_m.pos_z = -15.0; // 5.0 m from wolf (inside 6.0 m Frost Nova, outside 3.0 m melee)
+        world.handle_join(2, "Frosty".to_string(), rec_m, false, tx_m);
+        while rx_m.try_recv().is_ok() {}
+
+        world.handle_ability_use(2, ABILITY_FROST_NOVA.to_string(), None);
+        assert!(world.npcs[&1_000_001].has_effect(EFFECT_FROZEN));
+        let wolf_pos_before = world.npcs[&1_000_001].position;
+        for _ in 0..10 {
+            world.step_tick();
+        }
+        assert_eq!(world.npcs[&1_000_001].position, wolf_pos_before);
+    }
+
+    #[tokio::test]
+    async fn m5_cleric_holy_burn_dot_kill_awards_xp_and_friendly_heal_rules() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+
+        let (tx_c, mut rx_c) = mpsc::channel(128);
+        let mut rec_c = CharacterRecord::new_starter(
+            1,
+            1,
+            "Healer".to_string(),
+            CharacterClass::Cleric,
+            CharacterAppearance::default(),
+        );
+        rec_c.pos_x = 20.0;
+        rec_c.pos_z = -10.0; // 10 m from Wolf 1_000_001
+        world.handle_join(1, "Healer".to_string(), rec_c, false, tx_c);
+
+        let (tx_a, mut rx_a) = mpsc::channel(128);
+        let mut rec_a = CharacterRecord::new_starter(
+            2,
+            2,
+            "Ally".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        rec_a.pos_x = 20.0;
+        rec_a.pos_z = -5.0; // 5 m from Cleric
+        world.handle_join(2, "Ally".to_string(), rec_a, false, tx_a);
+        while rx_c.try_recv().is_ok() {}
+        while rx_a.try_recv().is_ok() {}
+
+        // 1. Friendly heal targeting an NPC falls back to self.
+        world.players.get_mut(&1).unwrap().hp = 50;
+        world.handle_ability_use(1, ABILITY_FLASH_HEAL.to_string(), Some(1_000_001));
+        assert_eq!(world.players[&1].hp, 85); // 50 + 35
+
+        // 2. Friendly heal targeting a dead ally -> invalid_target (no self fallback).
+        world.tick = 100;
+        world.players.get_mut(&2).unwrap().state = EntityState::Dead;
+        while rx_c.try_recv().is_ok() {}
+        world.handle_ability_use(1, ABILITY_FLASH_HEAL.to_string(), Some(2));
+        assert!(matches!(
+            rx_c.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InvalidTarget,
+                ..
+            }
+        ));
+
+        // 3. Friendly heal targeting an alive ally > 20 m -> out_of_range (no self fallback).
+        world.players.get_mut(&2).unwrap().state = EntityState::Alive;
+        world.players.get_mut(&2).unwrap().position.z = 25.0; // 35 m away
+        world.handle_ability_use(1, ABILITY_FLASH_HEAL.to_string(), Some(2));
+        assert!(matches!(
+            rx_c.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::OutOfRange,
+                ..
+            }
+        ));
+
+        // 4. Holy Burn DoT kills Wolf -> awards 35 XP to Cleric!
+        world.npcs.get_mut(&1_000_001).unwrap().hp = 12; // 8 instant -> 4 HP left; first 6-dmg DoT tick kills it!
+        world.handle_ability_use(1, ABILITY_HOLY_BURN.to_string(), Some(1_000_001));
+        assert_eq!(world.npcs[&1_000_001].hp, 4);
+        for _ in 0..40 {
+            world.step_tick();
+        }
+        assert_eq!(world.npcs[&1_000_001].state, EntityState::Dead);
+        assert_eq!(world.players[&1].xp, 35);
     }
 }

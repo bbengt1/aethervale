@@ -1,8 +1,8 @@
-//! Wire protocol v0.3 types, constants, and framing helpers matching `protocol/messages.md`.
+//! Wire protocol v0.4 types, constants, and framing helpers matching `protocol/messages.md`.
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -22,36 +22,65 @@ pub const SPAWN_MAX_RADIUS: f32 = 2.0;
 pub const CHAT_MAX_CHARS: usize = 256;
 pub const CHAT_RATE_LIMIT_COUNT: usize = 5;
 
-// Combat, progression, and starter NPC constants (v0.2+)
+// Combat, class, progression, and starter NPC constants (v0.4)
 pub const NPC_ENTITY_ID_START: u64 = 1_000_000;
 pub const PLAYER_START_LEVEL: u32 = 1;
 pub const PLAYER_START_XP: u32 = 0;
-pub const PLAYER_START_HP: u32 = 100;
 
-pub const MELEE_STRIKE_COOLDOWN_MS: u32 = 1500;
-pub const ARCANE_BOLT_COOLDOWN_MS: u32 = 2500;
-pub const MEND_COOLDOWN_MS: u32 = 6000;
+pub const GCD_MS: u32 = 1000;
+pub const MAX_RESOURCE: u32 = 100;
+
+pub const HEROIC_STRIKE_COOLDOWN_MS: u32 = 1500;
+pub const WHIRLWIND_COOLDOWN_MS: u32 = 5000;
+pub const SHIELD_WALL_COOLDOWN_MS: u32 = 15000;
+pub const SECOND_WIND_COOLDOWN_MS: u32 = 12000;
+
+pub const FIREBALL_COOLDOWN_MS: u32 = 2000;
+pub const FROST_NOVA_COOLDOWN_MS: u32 = 10000;
+pub const HOLY_BURN_COOLDOWN_MS: u32 = 6000;
+pub const FLASH_HEAL_COOLDOWN_MS: u32 = 3000;
+pub const BLESSING_OF_LIGHT_COOLDOWN_MS: u32 = 10000;
 
 pub const STARTER_NPC_COUNT: usize = 6;
 pub const TIMBER_WOLF_XP: u32 = 35;
 
-// Account, character, and appearance constants (v0.3)
+// Account, character, and appearance constants (v0.3+)
 pub const MAX_CHARACTERS_PER_ACCOUNT: usize = 5;
 
 pub fn xp_to_next(level: u32) -> u32 {
     level * 100
 }
 
-pub fn max_hp_for_level(level: u32) -> u32 {
-    100 + (level.saturating_sub(1)) * 20
+pub fn class_max_hp(class_id: &str, level: u32) -> u32 {
+    let lvl_bonus = level.saturating_sub(1);
+    match class_id {
+        "warrior" => 130 + lvl_bonus * 26,
+        "mage" => 85 + lvl_bonus * 16,
+        "cleric" => 105 + lvl_bonus * 20,
+        _ => 100 + lvl_bonus * 20,
+    }
 }
 
-pub fn melee_strike_damage(level: u32) -> u32 {
-    15 + (level.saturating_sub(1)) * 3
+pub fn class_resource_type(class_id: &str) -> &'static str {
+    match class_id {
+        "warrior" => "rage",
+        _ => "mana",
+    }
 }
 
-pub fn arcane_bolt_damage(level: u32) -> u32 {
-    12 + (level.saturating_sub(1)) * 2
+pub fn class_start_resource(class_id: &str) -> u32 {
+    match class_id {
+        "warrior" => 0,
+        _ => MAX_RESOURCE,
+    }
+}
+
+pub fn heroic_strike_damage(level: u32) -> u32 {
+    18 + (level.saturating_sub(1)) * 3
+}
+
+pub fn fireball_damage(level: u32) -> u32 {
+    22 + (level.saturating_sub(1)) * 4
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -96,9 +125,16 @@ impl Default for CharacterAppearance {
 pub struct CharacterSummary {
     pub character_id: u64,
     pub name: String,
+    pub class_id: String,
     pub level: u32,
     pub zone_id: u32,
     pub appearance: CharacterAppearance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveEffect {
+    pub id: String,
+    pub remaining_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +156,7 @@ pub enum ClientMessage {
     CharacterList,
     CharacterCreate {
         name: String,
+        class_id: String,
         appearance: CharacterAppearance,
     },
     CharacterDelete {
@@ -162,8 +199,14 @@ pub struct EntitySnapshot {
     pub speed: f32,
     pub hp: u32,
     pub max_hp: u32,
+    #[serde(default)]
+    pub resource: u32,
+    #[serde(default)]
+    pub max_resource: u32,
     pub state: String,
     pub target_id: Option<u64>,
+    #[serde(default)]
+    pub effects: Vec<ActiveEffect>,
 }
 
 #[allow(dead_code)]
@@ -208,11 +251,15 @@ pub enum ServerMessage {
         zone_id: u32,
         server_tick: u64,
         name: String,
+        class_id: String,
         appearance: CharacterAppearance,
         position: Vec3,
         yaw: f32,
         hp: u32,
         max_hp: u32,
+        resource_type: String,
+        resource: u32,
+        max_resource: u32,
         level: u32,
         xp: u32,
         xp_to_next: u32,
@@ -227,11 +274,19 @@ pub enum ServerMessage {
         archetype: String,
         name: String,
         #[serde(default)]
+        class_id: Option<String>,
+        #[serde(default)]
         appearance: Option<CharacterAppearance>,
         position: Vec3,
         yaw: f32,
         hp: u32,
         max_hp: u32,
+        #[serde(default)]
+        resource_type: Option<String>,
+        #[serde(default)]
+        resource: Option<u32>,
+        #[serde(default)]
+        max_resource: Option<u32>,
         level: u32,
         state: String,
     },
@@ -248,6 +303,8 @@ pub enum ServerMessage {
         ability_id: String,
         cooldown_ms: u32,
         ready_at_tick: u64,
+        gcd_ms: u32,
+        gcd_ready_at_tick: u64,
     },
     CombatEvent {
         server_tick: u64,
@@ -308,7 +365,7 @@ pub fn encode_client_message(msg: &ClientMessage) -> Result<Vec<u8>, String> {
     encode_frame(&json)
 }
 
-/// Expected planar displacement per tick per `protocol/messages.md` v0.3.
+/// Expected planar displacement per tick per `protocol/messages.md` v0.4.
 pub fn expected_step(forward: i8, strafe: i8, yaw: f32, run: bool) -> (f32, f32, f32) {
     if forward == 0 && strafe == 0 {
         return (0.0, 0.0, 0.0);
@@ -346,7 +403,7 @@ mod tests {
 
         let msg = ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            client_version: "0.4.0-qa".into(),
+            client_version: "0.5.0-qa".into(),
         };
         let frame = encode_client_message(&msg).expect("encode Hello");
         let len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
@@ -356,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn client_v03_messages_roundtrip() {
+    fn client_v04_messages_roundtrip() {
         let msgs = [
             ClientMessage::AuthRegister {
                 email: "brent@example.com".into(),
@@ -370,6 +427,7 @@ mod tests {
             ClientMessage::CharacterList,
             ClientMessage::CharacterCreate {
                 name: "Brent".into(),
+                class_id: "warrior".into(),
                 appearance: CharacterAppearance {
                     primary_color: 1,
                     accent_color: 3,
@@ -383,11 +441,11 @@ mod tests {
             },
             ClientMessage::TargetSelect { target_id: None },
             ClientMessage::AbilityUse {
-                ability_id: "melee_strike".into(),
+                ability_id: "heroic_strike".into(),
                 target_id: Some(1_000_001),
             },
             ClientMessage::AbilityUse {
-                ability_id: "mend".into(),
+                ability_id: "whirlwind".into(),
                 target_id: None,
             },
         ];
@@ -399,29 +457,30 @@ mod tests {
     }
 
     #[test]
-    fn server_messages_deserialize_from_v03_spec_examples() {
+    fn server_messages_deserialize_from_v04_spec_examples() {
         let samples = [
-            r#"{ "type": "HelloAck", "protocol_version": 3, "server_tick_rate": 20 }"#,
-            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 3 }"#,
-            r#"{ "type": "AuthOk", "account_id": 1, "email": "brent@example.com", "max_characters": 5, "characters": [ { "character_id": 7, "name": "Brent", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } ] }"#,
+            r#"{ "type": "HelloAck", "protocol_version": 4, "server_tick_rate": 20 }"#,
+            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 4 }"#,
+            r#"{ "type": "AuthOk", "account_id": 1, "email": "brent@example.com", "max_characters": 5, "characters": [ { "character_id": 7, "name": "Brent", "class_id": "warrior", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } ] }"#,
             r#"{ "type": "AuthReject", "reason": "invalid_credentials" }"#,
             r#"{ "type": "AuthLoggedOut" }"#,
             r#"{ "type": "CharacterListOk", "max_characters": 5, "characters": [] }"#,
-            r#"{ "type": "CharacterCreated", "character": { "character_id": 7, "name": "Brent", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } }"#,
+            r#"{ "type": "CharacterCreated", "character": { "character_id": 7, "name": "Brent", "class_id": "mage", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } }"#,
             r#"{ "type": "CharacterDeleted", "character_id": 7 }"#,
-            r#"{ "type": "CharacterActionReject", "action": "create", "reason": "max_characters_reached" }"#,
-            r#"{ "type": "LoginOk", "character_id": 7, "entity_id": 42, "zone_id": 1, "server_tick": 1000, "name": "Brent", "appearance": { "primary_color": 0, "accent_color": 3 }, "position": { "x": 0.0, "y": 0.0, "z": 0.0 }, "yaw": 0.0, "hp": 100, "max_hp": 100, "level": 1, "xp": 0, "xp_to_next": 100 }"#,
+            r#"{ "type": "CharacterActionReject", "action": "create", "reason": "invalid_class" }"#,
+            r#"{ "type": "LoginOk", "character_id": 7, "entity_id": 42, "zone_id": 1, "server_tick": 1000, "name": "Brent", "class_id": "warrior", "appearance": { "primary_color": 0, "accent_color": 3 }, "position": { "x": 0.0, "y": 0.0, "z": 0.0 }, "yaw": 0.0, "hp": 130, "max_hp": 130, "resource_type": "rage", "resource": 0, "max_resource": 100, "level": 1, "xp": 0, "xp_to_next": 100 }"#,
             r#"{ "type": "ReturnedToCharacterSelect", "max_characters": 5, "characters": [] }"#,
-            r#"{ "type": "Spawn", "entity_id": 43, "kind": "player", "archetype": "player", "name": "Arthas", "appearance": { "primary_color": 1, "accent_color": 3 }, "position": { "x": 2.0, "y": 0.0, "z": -1.5 }, "yaw": 0.0, "hp": 100, "max_hp": 100, "level": 1, "state": "alive" }"#,
+            r#"{ "type": "Spawn", "entity_id": 43, "kind": "player", "archetype": "player", "name": "Arthas", "class_id": "mage", "appearance": { "primary_color": 1, "accent_color": 3 }, "position": { "x": 2.0, "y": 0.0, "z": -1.5 }, "yaw": 0.0, "hp": 85, "max_hp": 85, "resource_type": "mana", "resource": 100, "max_resource": 100, "level": 1, "state": "alive" }"#,
             r#"{ "type": "Spawn", "entity_id": 1000001, "kind": "npc", "archetype": "timber_wolf", "name": "Timber Wolf", "position": { "x": 20.0, "y": 6.605, "z": -20.0 }, "yaw": 0.0, "hp": 60, "max_hp": 60, "level": 1, "state": "alive" }"#,
             r#"{ "type": "Despawn", "entity_id": 43, "reason": "returned_to_character_select" }"#,
-            r#"{ "type": "WorldSnapshot", "server_tick": 1001, "last_processed_seq": 17, "entities": [ { "entity_id": 42, "position": { "x": 1.2, "y": 0.0, "z": -3.4 }, "yaw": 1.57, "speed": 7.0, "hp": 92, "max_hp": 100, "state": "alive", "target_id": 1000001 } ] }"#,
-            r#"{ "type": "AbilityCooldown", "ability_id": "melee_strike", "cooldown_ms": 1500, "ready_at_tick": 1050 }"#,
-            r#"{ "type": "CombatEvent", "server_tick": 1020, "source_id": 42, "target_id": 1000001, "ability_id": "melee_strike", "kind": "damage", "amount": 15, "target_hp": 45, "target_max_hp": 60 }"#,
-            r#"{ "type": "ProgressionUpdate", "entity_id": 42, "level": 2, "xp": 10, "xp_to_next": 200, "max_hp": 120, "leveled_up": true }"#,
+            r#"{ "type": "WorldSnapshot", "server_tick": 1001, "last_processed_seq": 17, "entities": [ { "entity_id": 42, "position": { "x": 1.2, "y": 0.0, "z": -3.4 }, "yaw": 1.57, "speed": 7.0, "hp": 122, "max_hp": 130, "resource": 40, "max_resource": 100, "state": "alive", "target_id": 1000001, "effects": [{ "id": "shield_wall", "remaining_ms": 4200 }] } ] }"#,
+            r#"{ "type": "AbilityCooldown", "ability_id": "heroic_strike", "cooldown_ms": 1500, "ready_at_tick": 1050, "gcd_ms": 1000, "gcd_ready_at_tick": 1040 }"#,
+            r#"{ "type": "CombatEvent", "server_tick": 1020, "source_id": 42, "target_id": 1000001, "ability_id": "heroic_strike", "kind": "damage", "amount": 18, "target_hp": 42, "target_max_hp": 60 }"#,
+            r#"{ "type": "CombatEvent", "server_tick": 1020, "source_id": 42, "target_id": 42, "ability_id": "shield_wall", "kind": "effect_applied", "amount": 0, "target_hp": 130, "target_max_hp": 130 }"#,
+            r#"{ "type": "ProgressionUpdate", "entity_id": 42, "level": 2, "xp": 10, "xp_to_next": 200, "max_hp": 156, "leveled_up": true }"#,
             r#"{ "type": "ChatBroadcast", "channel": "zone", "from_entity_id": 42, "from_name": "Brent", "text": "Hello, Aethervale!", "server_tick": 1002 }"#,
             r#"{ "type": "Pong", "nonce": 9, "client_time_ms": 1734530000000, "server_tick": 1003 }"#,
-            r#"{ "type": "Error", "code": "bad_message", "message": "unknown message type" }"#,
+            r#"{ "type": "Error", "code": "insufficient_resource", "message": "not enough rage" }"#,
         ];
         for raw in samples {
             let parsed: Result<ServerMessage, _> = serde_json::from_str(raw);
@@ -430,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn movement_and_yaw_math_matches_v03_spec() {
+    fn movement_and_yaw_math_matches_v04_spec() {
         let (dx, dz, speed) = expected_step(1, 0, 0.0, true);
         assert!((dx - 0.0).abs() < 1e-5);
         assert!((dz - (-RUN_SPEED * TICK_DT)).abs() < 1e-5);
@@ -463,14 +522,24 @@ mod tests {
     }
 
     #[test]
-    fn combat_and_progression_formulas_match_v03_spec() {
+    fn class_stats_and_combat_formulas_match_v04_spec() {
         assert_eq!(xp_to_next(1), 100);
         assert_eq!(xp_to_next(2), 200);
-        assert_eq!(max_hp_for_level(1), 100);
-        assert_eq!(max_hp_for_level(2), 120);
-        assert_eq!(melee_strike_damage(1), 15);
-        assert_eq!(melee_strike_damage(2), 18);
-        assert_eq!(arcane_bolt_damage(1), 12);
-        assert_eq!(arcane_bolt_damage(2), 14);
+        assert_eq!(class_max_hp("warrior", 1), 130);
+        assert_eq!(class_max_hp("warrior", 2), 156);
+        assert_eq!(class_max_hp("mage", 1), 85);
+        assert_eq!(class_max_hp("mage", 2), 101);
+        assert_eq!(class_max_hp("cleric", 1), 105);
+        assert_eq!(class_max_hp("cleric", 2), 125);
+        assert_eq!(class_resource_type("warrior"), "rage");
+        assert_eq!(class_resource_type("mage"), "mana");
+        assert_eq!(class_resource_type("cleric"), "mana");
+        assert_eq!(class_start_resource("warrior"), 0);
+        assert_eq!(class_start_resource("mage"), 100);
+        assert_eq!(class_start_resource("cleric"), 100);
+        assert_eq!(heroic_strike_damage(1), 18);
+        assert_eq!(heroic_strike_damage(2), 21);
+        assert_eq!(fireball_damage(1), 22);
+        assert_eq!(fireball_damage(2), 26);
     }
 }

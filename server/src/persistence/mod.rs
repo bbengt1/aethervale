@@ -6,9 +6,9 @@
 //! I/O executed via `tokio::task::spawn_blocking` off the 20 Hz tick loop).
 
 use crate::protocol::{
-    max_hp_for_level, normalize_yaw, CharacterAppearance, CharacterSummary,
-    MAX_CHARACTERS_PER_ACCOUNT, PLAYER_START_HP, PLAYER_START_LEVEL, STARTER_ZONE_ID, ZONE_MAX_X,
-    ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    normalize_yaw, CharacterAppearance, CharacterClass, CharacterSummary,
+    MAX_CHARACTERS_PER_ACCOUNT, PLAYER_START_LEVEL, STARTER_ZONE_ID, ZONE_MAX_X, ZONE_MAX_Z,
+    ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::{AnalyticalTerrain, TerrainSampler};
 use rusqlite::{params, Connection, ErrorCode as SqliteErrorCode, OptionalExtension};
@@ -35,6 +35,7 @@ pub struct CharacterRecord {
     pub id: i64,
     pub account_id: i64,
     pub name: String,
+    pub class_id: CharacterClass,
     pub zone_id: u32,
     pub pos_x: f32,
     pub pos_y: f32,
@@ -53,19 +54,22 @@ impl CharacterRecord {
         id: i64,
         account_id: i64,
         name: String,
+        class_id: CharacterClass,
         appearance: CharacterAppearance,
     ) -> Self {
+        let start_hp = class_id.max_hp_for_level(PLAYER_START_LEVEL);
         Self {
             id,
             account_id,
             name,
+            class_id,
             zone_id: STARTER_ZONE_ID,
             pos_x: 0.0,
             pos_y: 0.0,
             pos_z: 0.0,
             yaw: 0.0,
-            hp: PLAYER_START_HP,
-            max_hp: PLAYER_START_HP,
+            hp: start_hp,
+            max_hp: start_hp,
             level: PLAYER_START_LEVEL,
             xp: 0,
             appearance,
@@ -77,6 +81,7 @@ impl CharacterRecord {
         CharacterSummary {
             character_id: self.id,
             name: self.name.clone(),
+            class_id: self.class_id,
             level: self.level,
             zone_id: self.zone_id,
             appearance: self.appearance,
@@ -92,7 +97,7 @@ impl CharacterRecord {
     /// Sanitizes loaded coordinates, yaw, level, HP, and appearance invariants using `terrain`.
     pub fn sanitized_with_terrain(mut self, terrain: &dyn TerrainSampler) -> Self {
         self.level = self.level.max(PLAYER_START_LEVEL);
-        self.max_hp = max_hp_for_level(self.level);
+        self.max_hp = self.class_id.max_hp_for_level(self.level);
         if self.hp == 0 || self.hp > self.max_hp {
             self.hp = self.max_hp;
         }
@@ -188,6 +193,7 @@ pub trait CharacterStore: Send + Sync {
         &'a self,
         account_id: i64,
         name: String,
+        class_id: CharacterClass,
         appearance: CharacterAppearance,
     ) -> BoxFuture<'a, Result<CharacterSummary, CharacterCreateError>>;
 
@@ -266,69 +272,88 @@ impl SqliteStore {
     /// M2/M3 rows with zero data loss), then `accounts` and the new
     /// account-owned `characters` table are created and `user_version` is set to 1.
     fn migrate(conn: &Connection) -> Result<(), PersistenceError> {
-        let user_version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
-        if user_version >= 1 {
-            return Ok(());
+        let mut user_version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+
+        if user_version < 1 {
+            let tx = conn.unchecked_transaction()?;
+
+            let has_characters: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'characters')",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?
+                != 0;
+
+            if has_characters {
+                let mut stmt = tx.prepare("PRAGMA table_info(characters)")?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |row| row.get::<_, String>(1))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+
+                if !cols.iter().any(|c| c == "account_id") {
+                    tx.execute_batch("ALTER TABLE characters RENAME TO legacy_characters;")?;
+                }
+            }
+
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT NOT NULL,
+                    email_lower TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+                );
+
+                CREATE TABLE IF NOT EXISTS characters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                    name_lower TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    class_id TEXT NOT NULL DEFAULT 'warrior',
+                    zone_id INTEGER NOT NULL DEFAULT 1,
+                    pos_x REAL NOT NULL DEFAULT 0.0,
+                    pos_y REAL NOT NULL DEFAULT 0.0,
+                    pos_z REAL NOT NULL DEFAULT 0.0,
+                    yaw REAL NOT NULL DEFAULT 0.0,
+                    hp INTEGER NOT NULL DEFAULT 130,
+                    max_hp INTEGER NOT NULL DEFAULT 130,
+                    level INTEGER NOT NULL DEFAULT 1,
+                    xp INTEGER NOT NULL DEFAULT 0,
+                    primary_color INTEGER NOT NULL DEFAULT 0,
+                    accent_color INTEGER NOT NULL DEFAULT 3,
+                    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_characters_account_id
+                    ON characters(account_id);
+
+                PRAGMA user_version = 2;",
+            )?;
+
+            tx.commit()?;
+            user_version = 2;
         }
 
-        let tx = conn.unchecked_transaction()?;
-
-        let has_characters: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'characters')",
-                [],
-                |row| row.get::<_, i64>(0),
-            )?
-            != 0;
-
-        if has_characters {
+        if user_version < 2 {
+            let tx = conn.unchecked_transaction()?;
             let mut stmt = tx.prepare("PRAGMA table_info(characters)")?;
             let cols: Vec<String> = stmt
                 .query_map([], |row| row.get::<_, String>(1))?
                 .collect::<Result<Vec<_>, _>>()?;
             drop(stmt);
 
-            if !cols.iter().any(|c| c == "account_id") {
-                tx.execute_batch("ALTER TABLE characters RENAME TO legacy_characters;")?;
+            if !cols.iter().any(|c| c == "class_id") {
+                tx.execute_batch(
+                    "ALTER TABLE characters ADD COLUMN class_id TEXT NOT NULL DEFAULT 'warrior';",
+                )?;
             }
+            tx.execute_batch("PRAGMA user_version = 2;")?;
+            tx.commit()?;
         }
 
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS accounts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                email TEXT NOT NULL,
-                email_lower TEXT NOT NULL UNIQUE,
-                password_hash TEXT NOT NULL,
-                created_at INTEGER NOT NULL DEFAULT (unixepoch())
-            );
-
-            CREATE TABLE IF NOT EXISTS characters (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                name_lower TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL,
-                zone_id INTEGER NOT NULL DEFAULT 1,
-                pos_x REAL NOT NULL DEFAULT 0.0,
-                pos_y REAL NOT NULL DEFAULT 0.0,
-                pos_z REAL NOT NULL DEFAULT 0.0,
-                yaw REAL NOT NULL DEFAULT 0.0,
-                hp INTEGER NOT NULL DEFAULT 100,
-                max_hp INTEGER NOT NULL DEFAULT 100,
-                level INTEGER NOT NULL DEFAULT 1,
-                xp INTEGER NOT NULL DEFAULT 0,
-                primary_color INTEGER NOT NULL DEFAULT 0,
-                accent_color INTEGER NOT NULL DEFAULT 3,
-                created_at INTEGER NOT NULL DEFAULT (unixepoch()),
-                updated_at INTEGER NOT NULL DEFAULT (unixepoch())
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_characters_account_id
-                ON characters(account_id);
-
-            PRAGMA user_version = 1;",
-        )?;
-
-        tx.commit()?;
         Ok(())
     }
 }
@@ -409,21 +434,24 @@ impl CharacterStore for SqliteStore {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
                 let mut stmt = guard.prepare(
-                    "SELECT id, name, level, zone_id, primary_color, accent_color
+                    "SELECT id, name, class_id, level, zone_id, primary_color, accent_color
                      FROM characters
                      WHERE account_id = ?1
                      ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map(params![account_id], |row| {
+                    let raw_class: String = row.get(2)?;
+                    let class_id = CharacterClass::parse(&raw_class).unwrap_or_default();
                     let app = CharacterAppearance {
-                        primary_color: row.get::<_, u32>(4)? as u8,
-                        accent_color: row.get::<_, u32>(5)? as u8,
+                        primary_color: row.get::<_, u32>(5)? as u8,
+                        accent_color: row.get::<_, u32>(6)? as u8,
                     };
                     Ok(CharacterSummary {
                         character_id: row.get(0)?,
                         name: row.get(1)?,
-                        level: row.get::<_, u32>(2)?.max(PLAYER_START_LEVEL),
-                        zone_id: row.get(3)?,
+                        class_id,
+                        level: row.get::<_, u32>(3)?.max(PLAYER_START_LEVEL),
+                        zone_id: row.get(4)?,
                         appearance: if app.is_valid() {
                             app
                         } else {
@@ -446,6 +474,7 @@ impl CharacterStore for SqliteStore {
         &'a self,
         account_id: i64,
         name: String,
+        class_id: CharacterClass,
         appearance: CharacterAppearance,
     ) -> BoxFuture<'a, Result<CharacterSummary, CharacterCreateError>> {
         let conn = Arc::clone(&self.conn);
@@ -469,17 +498,19 @@ impl CharacterStore for SqliteStore {
                 }
 
                 let name_lower = name.to_ascii_lowercase();
+                let start_hp = class_id.max_hp_for_level(PLAYER_START_LEVEL);
                 match tx.execute(
                     "INSERT INTO characters
-                        (account_id, name_lower, name, zone_id, pos_x, pos_y, pos_z, yaw,
+                        (account_id, name_lower, name, class_id, zone_id, pos_x, pos_y, pos_z, yaw,
                          hp, max_hp, level, xp, primary_color, accent_color)
-                     VALUES (?1, ?2, ?3, ?4, 0.0, 0.0, 0.0, 0.0, ?5, ?5, ?6, 0, ?7, ?8)",
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0.0, 0.0, 0.0, 0.0, ?6, ?6, ?7, 0, ?8, ?9)",
                     params![
                         account_id,
                         name_lower,
                         name,
+                        class_id.as_str(),
                         STARTER_ZONE_ID,
-                        PLAYER_START_HP,
+                        start_hp,
                         PLAYER_START_LEVEL,
                         appearance.primary_color as u32,
                         appearance.accent_color as u32,
@@ -493,6 +524,7 @@ impl CharacterStore for SqliteStore {
                         Ok(CharacterSummary {
                             character_id,
                             name,
+                            class_id,
                             level: PLAYER_START_LEVEL,
                             zone_id: STARTER_ZONE_ID,
                             appearance,
@@ -540,28 +572,31 @@ impl CharacterStore for SqliteStore {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
                 let existing = guard
                     .query_row(
-                        "SELECT id, account_id, name, zone_id, pos_x, pos_y, pos_z, yaw,
+                        "SELECT id, account_id, name, class_id, zone_id, pos_x, pos_y, pos_z, yaw,
                                 hp, max_hp, level, xp, primary_color, accent_color
                          FROM characters
                          WHERE id = ?1 AND account_id = ?2",
                         params![character_id, account_id],
                         |row| {
+                            let raw_class: String = row.get(3)?;
+                            let class_id = CharacterClass::parse(&raw_class).unwrap_or_default();
                             Ok(CharacterRecord {
                                 id: row.get(0)?,
                                 account_id: row.get(1)?,
                                 name: row.get(2)?,
-                                zone_id: row.get(3)?,
-                                pos_x: row.get::<_, f64>(4)? as f32,
-                                pos_y: row.get::<_, f64>(5)? as f32,
-                                pos_z: row.get::<_, f64>(6)? as f32,
-                                yaw: row.get::<_, f64>(7)? as f32,
-                                hp: row.get(8)?,
-                                max_hp: row.get(9)?,
-                                level: row.get(10)?,
-                                xp: row.get(11)?,
+                                class_id,
+                                zone_id: row.get(4)?,
+                                pos_x: row.get::<_, f64>(5)? as f32,
+                                pos_y: row.get::<_, f64>(6)? as f32,
+                                pos_z: row.get::<_, f64>(7)? as f32,
+                                yaw: row.get::<_, f64>(8)? as f32,
+                                hp: row.get(9)?,
+                                max_hp: row.get(10)?,
+                                level: row.get(11)?,
+                                xp: row.get(12)?,
                                 appearance: CharacterAppearance {
-                                    primary_color: row.get::<_, u32>(12)? as u8,
-                                    accent_color: row.get::<_, u32>(13)? as u8,
+                                    primary_color: row.get::<_, u32>(13)? as u8,
+                                    accent_color: row.get::<_, u32>(14)? as u8,
                                 },
                             })
                         },
@@ -657,6 +692,7 @@ mod tests {
                 .create_character(
                     acc1.id,
                     format!("Hero_{i}"),
+                    CharacterClass::Warrior,
                     CharacterAppearance {
                         primary_color: (i % 6) as u8,
                         accent_color: 3,
@@ -670,7 +706,12 @@ mod tests {
         // 6th character is rejected with MaxCharactersReached.
         assert!(matches!(
             store
-                .create_character(acc1.id, "Hero_6".into(), CharacterAppearance::default())
+                .create_character(
+                    acc1.id,
+                    "Hero_6".into(),
+                    CharacterClass::Mage,
+                    CharacterAppearance::default()
+                )
                 .await,
             Err(CharacterCreateError::MaxCharactersReached)
         ));
@@ -678,7 +719,12 @@ mod tests {
         // Global case-insensitive name uniqueness across accounts.
         assert!(matches!(
             store
-                .create_character(acc2.id, "hero_1".into(), CharacterAppearance::default())
+                .create_character(
+                    acc2.id,
+                    "hero_1".into(),
+                    CharacterClass::Cleric,
+                    CharacterAppearance::default()
+                )
                 .await,
             Err(CharacterCreateError::NameTaken)
         ));
@@ -694,7 +740,12 @@ mod tests {
         // Deleting a character frees a slot on acc1.
         assert!(store.delete_character(acc1.id, ids[0]).await.unwrap());
         let replacement = store
-            .create_character(acc1.id, "Hero_6".into(), CharacterAppearance::default())
+            .create_character(
+                acc1.id,
+                "Hero_6".into(),
+                CharacterClass::Mage,
+                CharacterAppearance::default(),
+            )
             .await
             .unwrap();
         assert_eq!(replacement.name, "Hero_6");
@@ -720,8 +771,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(loaded.level, 2);
-        assert_eq!(loaded.max_hp, 120);
-        assert_eq!(loaded.hp, 120);
+        assert_eq!(loaded.max_hp, CharacterClass::Mage.max_hp_for_level(2));
+        assert_eq!(loaded.hp, CharacterClass::Mage.max_hp_for_level(2));
         assert_eq!(loaded.xp, 45);
     }
 
@@ -767,7 +818,12 @@ mod tests {
             .await
             .unwrap();
         let new_brent = store
-            .create_character(acc.id, "Brent".into(), CharacterAppearance::default())
+            .create_character(
+                acc.id,
+                "Brent".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
             .await
             .unwrap();
         assert_eq!(new_brent.name, "Brent");
@@ -778,7 +834,7 @@ mod tests {
             let ver: i32 = conn
                 .query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 1);
+            assert_eq!(ver, 2);
             let legacy_level: u32 = conn
                 .query_row(
                     "SELECT level FROM legacy_characters WHERE name_lower = 'brent'",
@@ -803,6 +859,7 @@ mod tests {
             1,
             1,
             "LegacyHero".to_string(),
+            CharacterClass::Warrior,
             CharacterAppearance::default(),
         );
         rec.pos_x = 20.0;
@@ -816,5 +873,83 @@ mod tests {
             sanitized.pos_y
         );
         assert!(sanitized.pos_y > 6.0, "timber_wolf_1 hill should be > 6m");
+    }
+
+    #[tokio::test]
+    async fn migrates_v1_database_to_v2_with_default_warrior_class() {
+        let dir = std::env::temp_dir().join(format!(
+            "aethervale_m5_mig_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("world.db");
+
+        // Seed an M4 (user_version = 1) database without the `class_id` column.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT NOT NULL,
+                    email_lower TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+                );
+                CREATE TABLE characters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                    name_lower TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    zone_id INTEGER NOT NULL DEFAULT 1,
+                    pos_x REAL NOT NULL DEFAULT 0.0,
+                    pos_y REAL NOT NULL DEFAULT 0.0,
+                    pos_z REAL NOT NULL DEFAULT 0.0,
+                    yaw REAL NOT NULL DEFAULT 0.0,
+                    hp INTEGER NOT NULL DEFAULT 100,
+                    max_hp INTEGER NOT NULL DEFAULT 100,
+                    level INTEGER NOT NULL DEFAULT 1,
+                    xp INTEGER NOT NULL DEFAULT 0,
+                    primary_color INTEGER NOT NULL DEFAULT 0,
+                    accent_color INTEGER NOT NULL DEFAULT 3,
+                    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+                );
+                INSERT INTO accounts (email, email_lower, password_hash)
+                    VALUES ('legacy@example.com', 'legacy@example.com', 'hash');
+                INSERT INTO characters (account_id, name_lower, name, hp, max_hp, level, xp)
+                    VALUES (1, 'oldknight', 'OldKnight', 100, 100, 2, 42);
+                PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+
+        let store = SqliteStore::open(db_path.to_str().unwrap()).unwrap();
+        let roster = store.list_characters(1).await.unwrap();
+        assert_eq!(roster.len(), 1);
+        assert_eq!(roster[0].name, "OldKnight");
+        assert_eq!(roster[0].class_id, CharacterClass::Warrior);
+        assert_eq!(roster[0].level, 2);
+
+        let loaded = store
+            .load_owned_character(1, roster[0].character_id)
+            .await
+            .unwrap()
+            .expect("migrated character loads");
+        assert_eq!(loaded.class_id, CharacterClass::Warrior);
+        assert_eq!(loaded.xp, 42);
+        assert_eq!(loaded.max_hp, CharacterClass::Warrior.max_hp_for_level(2));
+
+        let ver: i32 = {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(ver, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
