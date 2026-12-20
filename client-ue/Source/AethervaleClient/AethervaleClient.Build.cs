@@ -14,6 +14,7 @@ public class AethervaleClient : ModuleRules
 			"Engine",
 			"InputCore",
 			"EnhancedInput",
+			"ProceduralMeshComponent",
 			"Sockets",
 			"Networking",
 			"Json",

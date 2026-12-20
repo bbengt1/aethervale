@@ -11,4 +11,6 @@ class AETHERVALECLIENT_API AAethervaleGameMode : public AGameModeBase
 
 public:
 	AAethervaleGameMode();
+
+	virtual void StartPlay() override;
 };
