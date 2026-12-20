@@ -349,6 +349,8 @@ func _test_ui_full_rect_roots() -> void:
 
 	login2.queue_free()
 	char_select.queue_free()
+	var top_right: Control = hud.get_node_or_null("TopRightHUD") as Control
+	_assert(top_right != null and top_right.grow_horizontal == Control.GROW_DIRECTION_BEGIN and top_right.offset_right <= -14.0, "TopRightHUD grows left and stays inside right edge")
 	hud.queue_free()
 	ui_layer.queue_free()
 	await process_frame

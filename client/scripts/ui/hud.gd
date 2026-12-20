@@ -497,13 +497,15 @@ func _build_ui() -> void:
 	death_lbl.add_theme_color_override("font_color", Color(1.0, 0.45, 0.42))
 	_death_banner.add_child(death_lbl)
 
-	# Top-right disconnect + controls legend
+	# Top-right buttons + controls legend (grow_horizontal = BEGIN so wider rows expand left, never off-screen right)
 	var top_right := VBoxContainer.new()
+	top_right.name = "TopRightHUD"
 	top_right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	top_right.offset_left = -290.0
+	top_right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	top_right.offset_left = -380.0
 	top_right.offset_top = 14.0
 	top_right.offset_right = -14.0
-	top_right.offset_bottom = 320.0
+	top_right.offset_bottom = 340.0
 	top_right.add_theme_constant_override("separation", 8)
 	top_right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(top_right)
@@ -529,6 +531,7 @@ func _build_ui() -> void:
 	top_btn_row.add_child(disc_btn)
 
 	_controls_panel = PanelContainer.new()
+	_controls_panel.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_controls_panel.add_theme_stylebox_override("panel", panel_style)
 	_controls_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_right.add_child(_controls_panel)
