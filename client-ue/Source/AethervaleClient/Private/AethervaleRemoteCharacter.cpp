@@ -29,14 +29,17 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 	DisplayName = InitialState.Name.IsEmpty()
 		? FString::Printf(TEXT("Entity_%lld"), EntityId)
 		: InitialState.Name;
+	EntityKind = InitialState.EntityKind.IsEmpty() ? TEXT("player") : InitialState.EntityKind;
 	ClassId = InitialState.ClassId;
 	PrimaryColor = InitialState.PrimaryColor;
+	Hp = InitialState.Hp;
+	MaxHp = FMath::Max(1, InitialState.MaxHp);
+	Level = FMath::Max(1, InitialState.Level);
+	EntityState = InitialState.State.IsEmpty() ? TEXT("alive") : InitialState.State;
+	LatestWirePosition = InitialState.WirePosition;
+	ActiveEffects = InitialState.Effects;
 
-	if (NameplateText)
-	{
-		NameplateText->SetText(FText::FromString(DisplayName));
-		NameplateText->SetTextRenderColor(AethervalePalettes::GetPaletteColor(PrimaryColor).ToFColor(true));
-	}
+	RefreshNameplate();
 
 	Interpolator.Clear();
 	PushServerSnapshot(FPlatformTime::Seconds(), InitialState.WirePosition, InitialState.WireYawRad);
@@ -51,7 +54,49 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 
 void AAethervaleRemoteCharacter::PushServerSnapshot(double NowSeconds, const FVector& WirePos, double WireYawRad)
 {
+	LatestWirePosition = WirePos;
 	Interpolator.PushSnapshot(NowSeconds, {WirePos.X, WirePos.Y, WirePos.Z}, WireYawRad);
+}
+
+void AAethervaleRemoteCharacter::UpdateVitals(int32 NewHp, int32 NewMaxHp, const FString& NewState, const TArray<FAethervaleStatusEffect>& NewEffects)
+{
+	Hp = FMath::Max(0, NewHp);
+	if (NewMaxHp > 0)
+	{
+		MaxHp = NewMaxHp;
+	}
+	if (!NewState.IsEmpty())
+	{
+		EntityState = NewState;
+	}
+	ActiveEffects = NewEffects;
+	RefreshNameplate();
+}
+
+void AAethervaleRemoteCharacter::RefreshNameplate()
+{
+	if (!NameplateText)
+	{
+		return;
+	}
+
+	const FString Label = IsAlive()
+		? FString::Printf(TEXT("%s [L%d] %d/%d"), *DisplayName, Level, Hp, MaxHp)
+		: FString::Printf(TEXT("%s [DEAD]"), *DisplayName);
+	NameplateText->SetText(FText::FromString(Label));
+
+	if (!IsAlive())
+	{
+		NameplateText->SetTextRenderColor(FColor(145, 145, 155));
+	}
+	else if (IsHostileNpc())
+	{
+		NameplateText->SetTextRenderColor(FColor(235, 95, 85));
+	}
+	else
+	{
+		NameplateText->SetTextRenderColor(AethervalePalettes::GetPaletteColor(PrimaryColor).ToFColor(true));
+	}
 }
 
 void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)

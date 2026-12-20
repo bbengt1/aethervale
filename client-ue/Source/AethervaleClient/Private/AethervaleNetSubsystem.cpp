@@ -261,6 +261,58 @@ bool UAethervaleNetSubsystem::SendMoveInput(uint32 Seq, int32 Forward, int32 Str
 	return SendJsonPayload(aethervale::FProtocolV5::MakeMoveInput(Seq, Forward, Strafe, Turn, YawRad, bRun));
 }
 
+bool UAethervaleNetSubsystem::SendTargetSelect(TOptional<int64> TargetId)
+{
+	std::optional<uint64_t> TargetOpt;
+	if (TargetId.IsSet() && TargetId.GetValue() > 0)
+	{
+		TargetOpt = static_cast<uint64_t>(TargetId.GetValue());
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakeTargetSelect(TargetOpt));
+}
+
+bool UAethervaleNetSubsystem::SendAbilityUse(const FString& AbilityId, TOptional<int64> TargetId)
+{
+	const FTCHARToUTF8 AbilityUtf8(*AbilityId);
+	std::optional<uint64_t> TargetOpt;
+	if (TargetId.IsSet() && TargetId.GetValue() > 0)
+	{
+		TargetOpt = static_cast<uint64_t>(TargetId.GetValue());
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakeAbilityUse(
+		std::string_view(AbilityUtf8.Get(), AbilityUtf8.Length()),
+		TargetOpt
+	));
+}
+
+bool UAethervaleNetSubsystem::SendLootPickup(int64 LootId)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeLootPickup(static_cast<uint64_t>(LootId)));
+}
+
+bool UAethervaleNetSubsystem::SendItemEquip(int32 BagSlot)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeItemEquip(static_cast<uint32_t>(FMath::Max(0, BagSlot))));
+}
+
+bool UAethervaleNetSubsystem::SendItemUnequip(const FString& EquipSlot)
+{
+	const FTCHARToUTF8 SlotUtf8(*EquipSlot);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeItemUnequip(
+		std::string_view(SlotUtf8.Get(), SlotUtf8.Length())
+	));
+}
+
+bool UAethervaleNetSubsystem::SendItemUse(int32 BagSlot)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeItemUse(static_cast<uint32_t>(FMath::Max(0, BagSlot))));
+}
+
+bool UAethervaleNetSubsystem::SendItemDrop(int32 BagSlot)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeItemDrop(static_cast<uint32_t>(FMath::Max(0, BagSlot))));
+}
+
 bool UAethervaleNetSubsystem::SendChatSend(const FString& Text, const FString& Channel)
 {
 	const FTCHARToUTF8 TextUtf8(*Text);
@@ -325,6 +377,51 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 	if (Obj->TryGetNumberField(TEXT("max_hp"), NumVal))
 	{
 		State.MaxHp = static_cast<int32>(NumVal);
+	}
+	Obj->TryGetStringField(TEXT("resource_type"), State.ResourceType);
+	if (Obj->TryGetNumberField(TEXT("resource"), NumVal))
+	{
+		State.Resource = static_cast<int32>(NumVal);
+	}
+	if (Obj->TryGetNumberField(TEXT("max_resource"), NumVal))
+	{
+		State.MaxResource = static_cast<int32>(NumVal);
+	}
+	if (Obj->TryGetNumberField(TEXT("level"), NumVal))
+	{
+		State.Level = static_cast<int32>(NumVal);
+	}
+	if (Obj->TryGetNumberField(TEXT("xp"), NumVal))
+	{
+		State.Xp = static_cast<int32>(NumVal);
+	}
+	if (Obj->TryGetNumberField(TEXT("xp_to_next"), NumVal))
+	{
+		State.XpToNext = static_cast<int32>(NumVal);
+	}
+	Obj->TryGetStringField(TEXT("state"), State.State);
+	if (Obj->TryGetNumberField(TEXT("target_id"), NumVal))
+	{
+		State.TargetId = static_cast<int64>(NumVal);
+	}
+	const TArray<TSharedPtr<FJsonValue>>* EffectsArr = nullptr;
+	if (Obj->TryGetArrayField(TEXT("effects"), EffectsArr) && EffectsArr)
+	{
+		for (const TSharedPtr<FJsonValue>& Val : *EffectsArr)
+		{
+			const TSharedPtr<FJsonObject> EffObj = Val.IsValid() ? Val->AsObject() : nullptr;
+			if (!EffObj.IsValid())
+			{
+				continue;
+			}
+			FAethervaleStatusEffect Eff;
+			EffObj->TryGetStringField(TEXT("id"), Eff.EffectId);
+			if (EffObj->TryGetNumberField(TEXT("remaining_ms"), NumVal))
+			{
+				Eff.RemainingMs = static_cast<int64>(NumVal);
+			}
+			State.Effects.Add(Eff);
+		}
 	}
 
 	return State;
@@ -511,6 +608,145 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		{
 			OnEntityDespawn.Broadcast(static_cast<int64>(EntityId));
 		}
+		return true;
+	}
+
+	if (MsgType == TEXT("AbilityCooldown"))
+	{
+		FAethervaleAbilityCooldownData Cd;
+		double Num = 0.0;
+		Root->TryGetStringField(TEXT("ability_id"), Cd.AbilityId);
+		if (Root->TryGetNumberField(TEXT("cooldown_ms"), Num)) { Cd.CooldownMs = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("ready_at_tick"), Num)) { Cd.ReadyAtTick = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("gcd_ms"), Num)) { Cd.GcdMs = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("gcd_ready_at_tick"), Num)) { Cd.GcdReadyAtTick = static_cast<int64>(Num); }
+		OnAbilityCooldown.Broadcast(Cd);
+		return true;
+	}
+
+	if (MsgType == TEXT("CombatEvent"))
+	{
+		FAethervaleCombatEventData Ev;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("server_tick"), Num)) { Ev.ServerTick = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("source_id"), Num)) { Ev.SourceId = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("target_id"), Num)) { Ev.TargetId = static_cast<int64>(Num); }
+		Root->TryGetStringField(TEXT("ability_id"), Ev.AbilityId);
+		Root->TryGetStringField(TEXT("kind"), Ev.Kind);
+		if (Root->TryGetNumberField(TEXT("amount"), Num)) { Ev.Amount = static_cast<int32>(Num); }
+		if (Root->TryGetNumberField(TEXT("target_hp"), Num)) { Ev.TargetHp = static_cast<int32>(Num); }
+		if (Root->TryGetNumberField(TEXT("target_max_hp"), Num)) { Ev.TargetMaxHp = static_cast<int32>(Num); }
+		OnCombatEvent.Broadcast(Ev);
+		return true;
+	}
+
+	if (MsgType == TEXT("ProgressionUpdate"))
+	{
+		FAethervaleProgressionData Prog;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("entity_id"), Num)) { Prog.EntityId = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("level"), Num)) { Prog.Level = static_cast<int32>(Num); }
+		if (Root->TryGetNumberField(TEXT("xp"), Num)) { Prog.Xp = static_cast<int32>(Num); }
+		if (Root->TryGetNumberField(TEXT("xp_to_next"), Num)) { Prog.XpToNext = static_cast<int32>(Num); }
+		if (Root->TryGetNumberField(TEXT("max_hp"), Num)) { Prog.MaxHp = static_cast<int32>(Num); }
+		Root->TryGetBoolField(TEXT("leveled_up"), Prog.bLeveledUp);
+		OnProgressionUpdate.Broadcast(Prog);
+		return true;
+	}
+
+	if (MsgType == TEXT("InventorySync"))
+	{
+		FAethervaleInventoryData Inv;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("gold"), Num)) { Inv.Gold = static_cast<int32>(Num); }
+		if (Root->TryGetNumberField(TEXT("bag_capacity"), Num)) { Inv.BagCapacity = static_cast<int32>(Num); }
+
+		const TArray<TSharedPtr<FJsonValue>>* BagArr = nullptr;
+		if (Root->TryGetArrayField(TEXT("bag"), BagArr) && BagArr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *BagArr)
+			{
+				const TSharedPtr<FJsonObject> SlotObj = Val.IsValid() ? Val->AsObject() : nullptr;
+				if (!SlotObj.IsValid())
+				{
+					continue;
+				}
+				FAethervaleBagSlot Slot;
+				if (SlotObj->TryGetNumberField(TEXT("slot"), Num)) { Slot.Slot = static_cast<int32>(Num); }
+				SlotObj->TryGetStringField(TEXT("item_id"), Slot.ItemId);
+				if (SlotObj->TryGetNumberField(TEXT("quantity"), Num)) { Slot.Quantity = static_cast<int32>(Num); }
+				Inv.Bag.Add(Slot);
+			}
+		}
+
+		const TSharedPtr<FJsonObject>* EquipObj = nullptr;
+		if (Root->TryGetObjectField(TEXT("equipment"), EquipObj) && EquipObj && EquipObj->IsValid())
+		{
+			(*EquipObj)->TryGetStringField(TEXT("weapon"), Inv.Equipment.Weapon);
+			(*EquipObj)->TryGetStringField(TEXT("head"), Inv.Equipment.Head);
+			(*EquipObj)->TryGetStringField(TEXT("chest"), Inv.Equipment.Chest);
+			(*EquipObj)->TryGetStringField(TEXT("trinket"), Inv.Equipment.Trinket);
+		}
+
+		const TSharedPtr<FJsonObject>* StatsObj = nullptr;
+		if (Root->TryGetObjectField(TEXT("stats"), StatsObj) && StatsObj && StatsObj->IsValid())
+		{
+			if ((*StatsObj)->TryGetNumberField(TEXT("max_hp"), Num)) { Inv.Stats.MaxHp = static_cast<int32>(Num); }
+			if ((*StatsObj)->TryGetNumberField(TEXT("bonus_hp"), Num)) { Inv.Stats.BonusHp = static_cast<int32>(Num); }
+			if ((*StatsObj)->TryGetNumberField(TEXT("bonus_power"), Num)) { Inv.Stats.BonusPower = static_cast<int32>(Num); }
+			if ((*StatsObj)->TryGetNumberField(TEXT("bonus_armor"), Num)) { Inv.Stats.BonusArmor = static_cast<int32>(Num); }
+		}
+
+		OnInventorySync.Broadcast(Inv);
+		return true;
+	}
+
+	if (MsgType == TEXT("LootSpawn"))
+	{
+		FAethervaleLootDropData Drop;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("loot_id"), Num)) { Drop.LootId = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("owner_entity_id"), Num)) { Drop.OwnerEntityId = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("gold"), Num)) { Drop.Gold = static_cast<int32>(Num); }
+
+		const TSharedPtr<FJsonObject>* PosObj = nullptr;
+		if (Root->TryGetObjectField(TEXT("position"), PosObj) && PosObj && PosObj->IsValid())
+		{
+			double X = 0.0, Y = 0.0, Z = 0.0;
+			(*PosObj)->TryGetNumberField(TEXT("x"), X);
+			(*PosObj)->TryGetNumberField(TEXT("y"), Y);
+			(*PosObj)->TryGetNumberField(TEXT("z"), Z);
+			Drop.WirePosition = FVector(X, Y, Z);
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* ItemsArr = nullptr;
+		if (Root->TryGetArrayField(TEXT("items"), ItemsArr) && ItemsArr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *ItemsArr)
+			{
+				const TSharedPtr<FJsonObject> ItemObj = Val.IsValid() ? Val->AsObject() : nullptr;
+				if (!ItemObj.IsValid())
+				{
+					continue;
+				}
+				FAethervaleLootItem Item;
+				ItemObj->TryGetStringField(TEXT("item_id"), Item.ItemId);
+				if (ItemObj->TryGetNumberField(TEXT("quantity"), Num)) { Item.Quantity = static_cast<int32>(Num); }
+				Drop.Items.Add(Item);
+			}
+		}
+
+		OnLootSpawn.Broadcast(Drop);
+		return true;
+	}
+
+	if (MsgType == TEXT("LootDespawn"))
+	{
+		double LootId = 0.0;
+		FString Reason;
+		Root->TryGetNumberField(TEXT("loot_id"), LootId);
+		Root->TryGetStringField(TEXT("reason"), Reason);
+		OnLootDespawn.Broadcast(static_cast<int64>(LootId), Reason);
 		return true;
 	}
 

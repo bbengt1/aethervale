@@ -21,6 +21,12 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleEntitySpawnEvent, const FAetherva
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleEntityDespawnEvent, int64 /*EntityId*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleChatEvent, const FAethervaleChatEntry&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervalePongEvent, double /*RttMs*/);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleAbilityCooldownEvent, const FAethervaleAbilityCooldownData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleCombatEventDelegate, const FAethervaleCombatEventData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleProgressionEvent, const FAethervaleProgressionData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleInventorySyncEvent, const FAethervaleInventoryData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleLootSpawnEvent, const FAethervaleLootDropData&);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FAethervaleLootDespawnEvent, int64 /*LootId*/, const FString& /*Reason*/);
 
 /**
  * Non-blocking TCP framed transport wired to AethervaleCore::FProtocolV5.
@@ -52,6 +58,13 @@ public:
 	bool SendCharacterEnterWorld(int64 CharacterId);
 	bool SendReturnToCharacterSelect();
 	bool SendMoveInput(uint32 Seq, int32 Forward, int32 Strafe, int32 Turn, double YawRad, bool bRun);
+	bool SendTargetSelect(TOptional<int64> TargetId);
+	bool SendAbilityUse(const FString& AbilityId, TOptional<int64> TargetId);
+	bool SendLootPickup(int64 LootId);
+	bool SendItemEquip(int32 BagSlot);
+	bool SendItemUnequip(const FString& EquipSlot);
+	bool SendItemUse(int32 BagSlot);
+	bool SendItemDrop(int32 BagSlot);
 	bool SendChatSend(const FString& Text, const FString& Channel = TEXT("zone"));
 	bool SendPing();
 
@@ -72,6 +85,12 @@ public:
 	FAethervaleChatEvent OnChatMessage;
 	FAethervalePongEvent OnPong;
 	FAethervaleStringNetEvent OnServerError;
+	FAethervaleAbilityCooldownEvent OnAbilityCooldown;
+	FAethervaleCombatEventDelegate OnCombatEvent;
+	FAethervaleProgressionEvent OnProgressionUpdate;
+	FAethervaleInventorySyncEvent OnInventorySync;
+	FAethervaleLootSpawnEvent OnLootSpawn;
+	FAethervaleLootDespawnEvent OnLootDespawn;
 
 	double GetLastRttMs() const { return LastRttMs; }
 

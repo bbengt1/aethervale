@@ -23,18 +23,37 @@ public:
 
 	void InitEntity(const FAethervaleEntityState& InitialState);
 	void PushServerSnapshot(double NowSeconds, const FVector& WirePos, double WireYawRad);
+	void UpdateVitals(int32 NewHp, int32 NewMaxHp, const FString& NewState, const TArray<FAethervaleStatusEffect>& NewEffects);
 
 	int64 GetEntityId() const { return EntityId; }
 	const FString& GetDisplayName() const { return DisplayName; }
+	const FString& GetEntityKind() const { return EntityKind; }
+	FVector GetLatestWirePosition() const { return LatestWirePosition; }
+	int32 GetHp() const { return Hp; }
+	int32 GetMaxHp() const { return MaxHp; }
+	int32 GetLevel() const { return Level; }
+	const FString& GetEntityState() const { return EntityState; }
+	const TArray<FAethervaleStatusEffect>& GetEffects() const { return ActiveEffects; }
+	bool IsAlive() const { return EntityState != TEXT("dead") && Hp > 0; }
+	bool IsHostileNpc() const { return EntityKind == TEXT("npc") || EntityKind == TEXT("mob"); }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
 	TObjectPtr<UTextRenderComponent> NameplateText;
 
 private:
+	void RefreshNameplate();
+
 	int64 EntityId = 0;
 	FString DisplayName;
+	FString EntityKind = TEXT("player");
 	FString ClassId;
 	int32 PrimaryColor = 0;
+	int32 Hp = 100;
+	int32 MaxHp = 100;
+	int32 Level = 1;
+	FString EntityState = TEXT("alive");
+	FVector LatestWirePosition = FVector::ZeroVector;
+	TArray<FAethervaleStatusEffect> ActiveEffects;
 	aethervale::FRemoteInterpolator Interpolator;
 };

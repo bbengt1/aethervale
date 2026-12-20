@@ -39,6 +39,18 @@ struct AETHERVALECLIENT_API FAethervaleCharacterSummary
 };
 
 USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleStatusEffect
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString EffectId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 RemainingMs = 0;
+};
+
+USTRUCT(BlueprintType)
 struct AETHERVALECLIENT_API FAethervaleEntityState
 {
 	GENERATED_BODY()
@@ -69,6 +81,33 @@ struct AETHERVALECLIENT_API FAethervaleEntityState
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int32 MaxHp = 100;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ResourceType = TEXT("rage");
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Resource = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 MaxResource = 100;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Level = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Xp = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 XpToNext = 100;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString State = TEXT("alive");
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 TargetId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleStatusEffect> Effects;
 };
 
 USTRUCT(BlueprintType)
@@ -99,6 +138,186 @@ struct AETHERVALECLIENT_API FAethervaleChatEntry
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	FString Text;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleAbilityCooldownData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString AbilityId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 CooldownMs = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 ReadyAtTick = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 GcdMs = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 GcdReadyAtTick = 0;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleCombatEventData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 ServerTick = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 SourceId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 TargetId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString AbilityId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Kind;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Amount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 TargetHp = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 TargetMaxHp = 0;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleProgressionData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 EntityId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Level = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Xp = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 XpToNext = 100;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 MaxHp = 100;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bLeveledUp = false;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleBagSlot
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Slot = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ItemId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Quantity = 1;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleEquipmentLoadout
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Weapon;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Head;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Chest;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Trinket;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleCharacterStats
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 MaxHp = 100;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 BonusHp = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 BonusPower = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 BonusArmor = 0;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleInventoryData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Gold = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 BagCapacity = 16;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleBagSlot> Bag;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FAethervaleEquipmentLoadout Equipment;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FAethervaleCharacterStats Stats;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleLootItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ItemId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Quantity = 1;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleLootDropData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 LootId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 OwnerEntityId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FVector WirePosition = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Gold = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleLootItem> Items;
 };
 
 namespace AethervalePalettes

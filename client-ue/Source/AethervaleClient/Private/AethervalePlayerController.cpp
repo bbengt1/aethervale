@@ -4,8 +4,10 @@
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "InputCoreTypes.h"
 #include "Misc/Paths.h"
 
+#include "AethervaleLootActor.h"
 #include "AethervaleNetSubsystem.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervaleRemoteCharacter.h"
@@ -57,6 +59,7 @@ void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReas
 {
 	ClearActiveWidget();
 	ClearRemoteEntities();
+	ClearLootActors();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -69,22 +72,13 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
 			Net->PollNetwork(DeltaTime);
-
-			if (CurrentPhase == EAethervaleClientPhase::InWorld && ZoneChatWidget.IsValid())
-			{
-				if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
-				{
-					const FVector Pos = LocalChar->GetPredictedWirePosition();
-					ZoneChatWidget->SetHudStatus(FString::Printf(
-						TEXT("Zone 1: Aethervale | %.0f ms | Pos (%.1f, %.1f, %.1f)"),
-						Net->GetLastRttMs(),
-						Pos.X,
-						Pos.Y,
-						Pos.Z
-					));
-				}
-			}
 		}
+	}
+
+	if (CurrentPhase == EAethervaleClientPhase::InWorld)
+	{
+		PollInWorldHotkeys();
+		RefreshInWorldHud();
 	}
 }
 
@@ -109,6 +103,12 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnEntityDespawn.AddUObject(this, &AAethervalePlayerController::OnNetEntityDespawn);
 	Net->OnChatMessage.AddUObject(this, &AAethervalePlayerController::OnNetChatMessage);
 	Net->OnServerError.AddUObject(this, &AAethervalePlayerController::OnNetServerError);
+	Net->OnAbilityCooldown.AddUObject(this, &AAethervalePlayerController::OnNetAbilityCooldown);
+	Net->OnCombatEvent.AddUObject(this, &AAethervalePlayerController::OnNetCombatEvent);
+	Net->OnProgressionUpdate.AddUObject(this, &AAethervalePlayerController::OnNetProgressionUpdate);
+	Net->OnInventorySync.AddUObject(this, &AAethervalePlayerController::OnNetInventorySync);
+	Net->OnLootSpawn.AddUObject(this, &AAethervalePlayerController::OnNetLootSpawn);
+	Net->OnLootDespawn.AddUObject(this, &AAethervalePlayerController::OnNetLootDespawn);
 }
 
 void AAethervalePlayerController::ClearActiveWidget()
@@ -164,7 +164,14 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 	{
 		SAssignNew(ZoneChatWidget, SAethervaleZoneChatWidget)
 			.OnChatSubmitted_UObject(this, &AAethervalePlayerController::HandleChatSubmit)
-			.OnReturnToCharSelect_UObject(this, &AAethervalePlayerController::HandleReturnToCharSelect);
+			.OnReturnToCharSelect_UObject(this, &AAethervalePlayerController::HandleReturnToCharSelect)
+			.OnAbilitySlotClicked_UObject(this, &AAethervalePlayerController::HandleUseAbilitySlot)
+			.OnClearTargetClicked_UObject(this, &AAethervalePlayerController::HandleClearTarget)
+			.OnLootNearbyClicked_UObject(this, &AAethervalePlayerController::HandleLootNearby)
+			.OnItemEquipClicked_UObject(this, &AAethervalePlayerController::HandleItemEquip)
+			.OnItemUnequipClicked_UObject(this, &AAethervalePlayerController::HandleItemUnequip)
+			.OnItemUseClicked_UObject(this, &AAethervalePlayerController::HandleItemUse)
+			.OnItemDropClicked_UObject(this, &AAethervalePlayerController::HandleItemDrop);
 		ActiveViewportWidget = ZoneChatWidget;
 		FInputModeGameAndUI Mode;
 		Mode.SetHideCursorDuringCapture(false);
@@ -187,6 +194,194 @@ void AAethervalePlayerController::ClearRemoteEntities()
 		}
 	}
 	RemoteEntities.Empty();
+}
+
+void AAethervalePlayerController::ClearLootActors()
+{
+	for (auto& Pair : LootActors)
+	{
+		if (AAethervaleLootActor* Actor = Pair.Value.Get())
+		{
+			Actor->Destroy();
+		}
+	}
+	LootActors.Empty();
+}
+
+void AAethervalePlayerController::PollInWorldHotkeys()
+{
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsChatInputFocused())
+	{
+		return;
+	}
+
+	if (WasInputKeyJustPressed(EKeys::Tab)) { HandleCycleTarget(); }
+	if (WasInputKeyJustPressed(EKeys::Escape)) { HandleClearTarget(); }
+	if (WasInputKeyJustPressed(EKeys::One)) { HandleUseAbilitySlot(0); }
+	if (WasInputKeyJustPressed(EKeys::Two)) { HandleUseAbilitySlot(1); }
+	if (WasInputKeyJustPressed(EKeys::Three)) { HandleUseAbilitySlot(2); }
+	if (WasInputKeyJustPressed(EKeys::Four)) { HandleUseAbilitySlot(3); }
+	if (WasInputKeyJustPressed(EKeys::E)) { HandleLootNearby(); }
+	if (WasInputKeyJustPressed(EKeys::I) && ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ToggleInventory();
+	}
+}
+
+void AAethervalePlayerController::RefreshInWorldHud()
+{
+	if (!ZoneChatWidget.IsValid())
+	{
+		return;
+	}
+
+	double RttMs = 0.0;
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			RttMs = Net->GetLastRttMs();
+		}
+	}
+
+	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		const FVector Pos = LocalChar->GetPredictedWirePosition();
+		ZoneChatWidget->SetHudStatus(FString::Printf(
+			TEXT("Zone 1: Aethervale | %.0f ms | Pos (%.1f, %.1f, %.1f)"),
+			RttMs, Pos.X, Pos.Y, Pos.Z
+		));
+	}
+
+	ZoneChatWidget->SetPlayerVitals(LocalSelfState);
+
+	// Target Unit Frame
+	if (CurrentTargetId > 0)
+	{
+		if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(CurrentTargetId))
+		{
+			if (AAethervaleRemoteCharacter* Target = Found->Get())
+			{
+				const FString TargetLine = FString::Printf(
+					TEXT("Target: %s [Lv %d %s] | HP %d/%d | %s"),
+					*Target->GetDisplayName(),
+					Target->GetLevel(),
+					*Target->GetEntityKind(),
+					Target->GetHp(),
+					Target->GetMaxHp(),
+					*Target->GetEntityState().ToUpper()
+				);
+				ZoneChatWidget->SetTargetVitals(true, TargetLine);
+			}
+			else
+			{
+				CurrentTargetId = 0;
+				ZoneChatWidget->SetTargetVitals(false, FString());
+			}
+		}
+		else
+		{
+			CurrentTargetId = 0;
+			ZoneChatWidget->SetTargetVitals(false, FString());
+		}
+	}
+	else
+	{
+		ZoneChatWidget->SetTargetVitals(false, FString());
+	}
+
+	// 4-Slot Ability Hotbar with live server-tick cooldown countdown
+	TArray<FString> Labels;
+	Labels.Reserve(4);
+	for (size_t i = 0; i < 4; ++i)
+	{
+		if (i < ClassAbilities.size())
+		{
+			const aethervale::FAbilitySpec& Spec = ClassAbilities[i];
+			const double RemSec = CooldownTracker.GetRemainingSeconds(
+				Spec.id,
+				static_cast<uint64_t>(FMath::Max<int64>(0, CurrentServerTick))
+			);
+			const FString Name(UTF8_TO_TCHAR(Spec.display_name.c_str()));
+			if (RemSec > 0.05)
+			{
+				Labels.Add(FString::Printf(TEXT("[%d] %s (%.1fs)"), static_cast<int32>(i + 1), *Name, RemSec));
+			}
+			else
+			{
+				Labels.Add(FString::Printf(TEXT("[%d] %s"), static_cast<int32>(i + 1), *Name));
+			}
+		}
+		else
+		{
+			Labels.Add(FString::Printf(TEXT("[%d] —"), static_cast<int32>(i + 1)));
+		}
+	}
+	ZoneChatWidget->SetHotbarLabels(Labels);
+
+	// Nearby Loot Prompt (within 6.0 m)
+	const int64 NearestLootId = FindNearestLootDropId(6.0);
+	if (NearestLootId > 0)
+	{
+		if (TWeakObjectPtr<AAethervaleLootActor>* Found = LootActors.Find(NearestLootId))
+		{
+			if (AAethervaleLootActor* DropActor = Found->Get())
+			{
+				const FAethervaleLootDropData& Drop = DropActor->GetDropData();
+				ZoneChatWidget->SetNearbyLoot(true, FString::Printf(TEXT("Loot #%lld: %dg, %d item(s)"), Drop.LootId, Drop.Gold, Drop.Items.Num()));
+			}
+		}
+	}
+	else
+	{
+		ZoneChatWidget->SetNearbyLoot(false, FString());
+	}
+}
+
+int64 AAethervalePlayerController::FindNearestLootDropId(double MaxRangeMeters) const
+{
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (!LocalChar)
+	{
+		return 0;
+	}
+	const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
+	const double MaxDistSq = MaxRangeMeters * MaxRangeMeters;
+	double BestDistSq = MaxDistSq + 1.0;
+	int64 BestLootId = 0;
+
+	for (const auto& Pair : LootActors)
+	{
+		if (const AAethervaleLootActor* Actor = Pair.Value.Get())
+		{
+			const FVector DropPos = Actor->GetWirePosition();
+			const double Dx = DropPos.X - PlayerPos.X;
+			const double Dz = DropPos.Z - PlayerPos.Z;
+			const double DistSq = Dx * Dx + Dz * Dz;
+			if (DistSq <= MaxDistSq && DistSq < BestDistSq)
+			{
+				BestDistSq = DistSq;
+				BestLootId = Pair.Key;
+			}
+		}
+	}
+	return BestLootId;
+}
+
+FString AAethervalePlayerController::ResolveEntityDisplayName(int64 EntityId) const
+{
+	if (EntityId == LocalEntityId)
+	{
+		return LocalSelfState.Name.IsEmpty() ? TEXT("You") : LocalSelfState.Name;
+	}
+	if (const TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(EntityId))
+	{
+		if (const AAethervaleRemoteCharacter* Actor = Found->Get())
+		{
+			return Actor->GetDisplayName();
+		}
+	}
+	return FString::Printf(TEXT("Entity#%lld"), EntityId);
 }
 
 void AAethervalePlayerController::HandleLoginSubmit(const FString& Host, int32 Port, const FString& Email, const FString& Password, bool bRegister)
@@ -253,6 +448,7 @@ void AAethervalePlayerController::HandleLogout()
 		}
 	}
 	ClearRemoteEntities();
+	ClearLootActors();
 	ShowPhaseWidget(EAethervaleClientPhase::Login);
 }
 
@@ -263,10 +459,12 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
 			Net->SendReturnToCharacterSelect();
-			Net->SendCharacterList();
 		}
 	}
+	CurrentTargetId = 0;
+	CooldownTracker.Clear();
 	ClearRemoteEntities();
+	ClearLootActors();
 	ShowPhaseWidget(EAethervaleClientPhase::CharacterSelect);
 }
 
@@ -277,6 +475,144 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
 			Net->SendChatSend(Text, TEXT("zone"));
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleCycleTarget()
+{
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (!LocalChar)
+	{
+		return;
+	}
+	const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
+
+	std::vector<aethervale::FTargetCandidate> Candidates;
+	Candidates.reserve(RemoteEntities.Num());
+	for (const auto& Pair : RemoteEntities)
+	{
+		if (const AAethervaleRemoteCharacter* Actor = Pair.Value.Get())
+		{
+			const FVector Pos = Actor->GetLatestWirePosition();
+			Candidates.push_back({
+				Actor->GetEntityId(),
+				{Pos.X, Pos.Y, Pos.Z},
+				Actor->IsAlive(),
+				Actor->IsHostileNpc(),
+			});
+		}
+	}
+
+	const std::optional<int64_t> CurOpt = (CurrentTargetId > 0) ? std::optional<int64_t>(CurrentTargetId) : std::nullopt;
+	const std::optional<int64_t> NextOpt = aethervale::FTargetSelector::SelectNextTarget(
+		{PlayerPos.X, PlayerPos.Y, PlayerPos.Z},
+		Candidates,
+		CurOpt,
+		35.0
+	);
+
+	CurrentTargetId = NextOpt.has_value() ? *NextOpt : 0;
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendTargetSelect(CurrentTargetId > 0 ? TOptional<int64>(CurrentTargetId) : TOptional<int64>());
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleClearTarget()
+{
+	if (CurrentTargetId == 0)
+	{
+		return;
+	}
+	CurrentTargetId = 0;
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendTargetSelect(TOptional<int64>());
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleUseAbilitySlot(int32 SlotIndex)
+{
+	if (SlotIndex < 0 || static_cast<size_t>(SlotIndex) >= ClassAbilities.size())
+	{
+		return;
+	}
+	const aethervale::FAbilitySpec& Spec = ClassAbilities[static_cast<size_t>(SlotIndex)];
+	const FString AbilityId(UTF8_TO_TCHAR(Spec.id.c_str()));
+	const TOptional<int64> TargetOpt = (CurrentTargetId > 0) ? TOptional<int64>(CurrentTargetId) : TOptional<int64>();
+
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendAbilityUse(AbilityId, TargetOpt);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleLootNearby()
+{
+	const int64 LootId = FindNearestLootDropId(6.0);
+	if (LootId <= 0)
+	{
+		return;
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendLootPickup(LootId);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleItemEquip(int32 BagSlot)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendItemEquip(BagSlot);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleItemUnequip(const FString& EquipSlot)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendItemUnequip(EquipSlot);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleItemUse(int32 BagSlot)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendItemUse(BagSlot);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleItemDrop(int32 BagSlot)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendItemDrop(BagSlot);
 		}
 	}
 }
@@ -310,13 +646,6 @@ void AAethervalePlayerController::OnNetAuthOk(int64 AccountId, const FString& Em
 	{
 		CharSelectWidget->SetStatusText(FString::Printf(TEXT("Signed in as %s (Account #%lld)"), *Email, AccountId));
 	}
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-		{
-			Net->SendCharacterList();
-		}
-	}
 }
 
 void AAethervalePlayerController::OnNetAuthError(const FString& Message)
@@ -329,7 +658,10 @@ void AAethervalePlayerController::OnNetAuthError(const FString& Message)
 
 void AAethervalePlayerController::OnNetDisconnected(const FString& Reason)
 {
+	CurrentTargetId = 0;
+	CooldownTracker.Clear();
 	ClearRemoteEntities();
+	ClearLootActors();
 	ShowPhaseWidget(EAethervaleClientPhase::Login);
 	if (LoginWidget.IsValid())
 	{
@@ -348,7 +680,15 @@ void AAethervalePlayerController::OnNetCharacterList(const TArray<FAethervaleCha
 void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethervaleEntityState& SelfState)
 {
 	LocalEntityId = EntityId;
+	LocalSelfState = SelfState;
+	CurrentTargetId = 0;
+	CooldownTracker.Clear();
+
+	const FTCHARToUTF8 ClassUtf8(*SelfState.ClassId);
+	ClassAbilities = aethervale::GetClassAbilities(std::string_view(ClassUtf8.Get(), ClassUtf8.Length()));
+
 	ClearRemoteEntities();
+	ClearLootActors();
 	ShowPhaseWidget(EAethervaleClientPhase::InWorld);
 
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
@@ -357,17 +697,24 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	}
 	if (ZoneChatWidget.IsValid())
 	{
-		ZoneChatWidget->AppendChatMessage(TEXT("[System] Entered Zone 1: Aethervale."));
+		ZoneChatWidget->AppendChatMessage(TEXT("[System] Entered Zone 1: Aethervale. Press Tab to target, 1-4 for abilities, E to loot, I for bag."));
 	}
 }
 
 void AAethervalePlayerController::OnNetWorldSnapshot(const FAethervaleWorldSnapshotData& Snapshot)
 {
+	CurrentServerTick = Snapshot.ServerTick;
 	const double NowSec = FPlatformTime::Seconds();
 	for (const FAethervaleEntityState& Ent : Snapshot.Entities)
 	{
 		if (Ent.EntityId == LocalEntityId)
 		{
+			LocalSelfState.Hp = Ent.Hp;
+			LocalSelfState.MaxHp = Ent.MaxHp;
+			LocalSelfState.Resource = Ent.Resource;
+			LocalSelfState.MaxResource = Ent.MaxResource;
+			LocalSelfState.State = Ent.State;
+			LocalSelfState.Effects = Ent.Effects;
 			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 			{
 				LocalChar->ReconcileFromSnapshot(static_cast<uint32>(Snapshot.AckSeq), Ent.WirePosition, Ent.WireYawRad);
@@ -391,6 +738,10 @@ void AAethervalePlayerController::OnNetEntitySpawn(const FAethervaleEntityState&
 
 void AAethervalePlayerController::OnNetEntityDespawn(int64 EntityId)
 {
+	if (EntityId == CurrentTargetId)
+	{
+		CurrentTargetId = 0;
+	}
 	if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(EntityId))
 	{
 		if (AAethervaleRemoteCharacter* Actor = Found->Get())
@@ -426,6 +777,102 @@ void AAethervalePlayerController::OnNetServerError(const FString& Message)
 	}
 }
 
+void AAethervalePlayerController::OnNetAbilityCooldown(const FAethervaleAbilityCooldownData& Cooldown)
+{
+	const FTCHARToUTF8 IdUtf8(*Cooldown.AbilityId);
+	CooldownTracker.RecordCooldown(
+		std::string(IdUtf8.Get(), IdUtf8.Length()),
+		static_cast<uint64_t>(FMath::Max<int64>(0, Cooldown.ReadyAtTick)),
+		static_cast<uint64_t>(FMath::Max<int64>(0, Cooldown.GcdReadyAtTick))
+	);
+}
+
+void AAethervalePlayerController::OnNetCombatEvent(const FAethervaleCombatEventData& Event)
+{
+	if (Event.ServerTick > CurrentServerTick)
+	{
+		CurrentServerTick = Event.ServerTick;
+	}
+	if (ZoneChatWidget.IsValid())
+	{
+		const FString Src = ResolveEntityDisplayName(Event.SourceId);
+		const FString Dst = ResolveEntityDisplayName(Event.TargetId);
+		if (Event.Kind == TEXT("damage") || Event.Kind == TEXT("dot_tick"))
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Combat] %s's %s hits %s for %d (%d/%d)"), *Src, *Event.AbilityId, *Dst, Event.Amount, Event.TargetHp, Event.TargetMaxHp));
+		}
+		else if (Event.Kind == TEXT("heal") || Event.Kind == TEXT("hot_tick"))
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Combat] %s's %s heals %s for %d (%d/%d)"), *Src, *Event.AbilityId, *Dst, Event.Amount, Event.TargetHp, Event.TargetMaxHp));
+		}
+		else if (Event.Kind == TEXT("death"))
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Combat] %s has been slain!"), *Dst));
+		}
+		else if (Event.Kind == TEXT("respawn"))
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Combat] %s respawned."), *Dst));
+		}
+	}
+}
+
+void AAethervalePlayerController::OnNetProgressionUpdate(const FAethervaleProgressionData& Progression)
+{
+	if (Progression.EntityId == LocalEntityId)
+	{
+		LocalSelfState.Level = Progression.Level;
+		LocalSelfState.Xp = Progression.Xp;
+		LocalSelfState.XpToNext = Progression.XpToNext;
+		LocalSelfState.MaxHp = Progression.MaxHp;
+		if (Progression.bLeveledUp && ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] LEVEL UP! You reached Level %d (Max HP %d)."), Progression.Level, Progression.MaxHp));
+		}
+	}
+}
+
+void AAethervalePlayerController::OnNetInventorySync(const FAethervaleInventoryData& Inventory)
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->SetInventory(Inventory);
+	}
+}
+
+void AAethervalePlayerController::OnNetLootSpawn(const FAethervaleLootDropData& Drop)
+{
+	if (UWorld* World = GetWorld())
+	{
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AAethervaleLootActor* Spawned = World->SpawnActor<AAethervaleLootActor>(
+			AAethervaleLootActor::StaticClass(),
+			FVector::ZeroVector,
+			FRotator::ZeroRotator,
+			SpawnParams))
+		{
+			Spawned->InitLootDrop(Drop);
+			LootActors.Add(Drop.LootId, Spawned);
+		}
+	}
+}
+
+void AAethervalePlayerController::OnNetLootDespawn(int64 LootId, const FString& Reason)
+{
+	if (TWeakObjectPtr<AAethervaleLootActor>* Found = LootActors.Find(LootId))
+	{
+		if (AAethervaleLootActor* Actor = Found->Get())
+		{
+			Actor->Destroy();
+		}
+		LootActors.Remove(LootId);
+	}
+	if (Reason == TEXT("looted") && ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Loot] Collected loot drop #%lld."), LootId));
+	}
+}
+
 void AAethervalePlayerController::UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds)
 {
 	if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Existing = RemoteEntities.Find(State.EntityId))
@@ -433,6 +880,7 @@ void AAethervalePlayerController::UpsertRemoteEntity(const FAethervaleEntityStat
 		if (AAethervaleRemoteCharacter* Actor = Existing->Get())
 		{
 			Actor->PushServerSnapshot(NowSeconds, State.WirePosition, State.WireYawRad);
+			Actor->UpdateVitals(State.Hp, State.MaxHp, State.State, State.Effects);
 			return;
 		}
 		RemoteEntities.Remove(State.EntityId);

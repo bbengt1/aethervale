@@ -6,6 +6,7 @@
 #include "ItemCatalog.h"
 #include "MovementSim.h"
 #include "ProtocolV5.h"
+#include "CombatState.h"
 #include "RemoteInterpolator.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -226,6 +227,98 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 	));
 	TestEqual(TEXT("ChatBroadcast from_name"), GotChat.SenderName, TEXT("Aldric"));
 	TestEqual(TEXT("ChatBroadcast text"), GotChat.Text, TEXT("Hello UE 5.9!"));
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleCombatLootInventoryTest,
+	"Aethervale.Client.CombatLootInventoryParsing",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleCombatLootInventoryTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* DummyGI = NewObject<UGameInstance>();
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(DummyGI);
+	TestNotNull(TEXT("NetSubsystem instantiated"), Net);
+	if (!Net)
+	{
+		return false;
+	}
+
+	// 1. AbilityCooldown + FCooldownTracker
+	FAethervaleAbilityCooldownData GotCd;
+	Net->OnAbilityCooldown.AddLambda([&GotCd](const FAethervaleAbilityCooldownData& Cd) { GotCd = Cd; });
+	TestTrue(TEXT("AbilityCooldown parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"AbilityCooldown\",\"ability_id\":\"heroic_strike\",\"cooldown_ms\":1500,\"ready_at_tick\":130,\"gcd_ms\":1000,\"gcd_ready_at_tick\":120}")
+	));
+	TestEqual(TEXT("AbilityCooldown ability_id"), GotCd.AbilityId, TEXT("heroic_strike"));
+	TestEqual(TEXT("AbilityCooldown ready_at_tick"), GotCd.ReadyAtTick, int64(130));
+
+	aethervale::FCooldownTracker Tracker;
+	Tracker.RecordCooldown("heroic_strike", static_cast<uint64_t>(GotCd.ReadyAtTick), static_cast<uint64_t>(GotCd.GcdReadyAtTick));
+	TestTrue(TEXT("Cooldown 1.5s at tick 100"), FMath::IsNearlyEqual(Tracker.GetRemainingSeconds("heroic_strike", 100), 1.5, 1e-4));
+
+	// 2. CombatEvent
+	FAethervaleCombatEventData GotEv;
+	Net->OnCombatEvent.AddLambda([&GotEv](const FAethervaleCombatEventData& Ev) { GotEv = Ev; });
+	TestTrue(TEXT("CombatEvent parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"CombatEvent\",\"server_tick\":101,\"source_id\":101,\"target_id\":1000001,\"ability_id\":\"heroic_strike\",\"kind\":\"damage\",\"amount\":18,\"target_hp\":42,\"target_max_hp\":60}")
+	));
+	TestEqual(TEXT("CombatEvent amount == 18"), GotEv.Amount, 18);
+	TestEqual(TEXT("CombatEvent target_hp == 42"), GotEv.TargetHp, 42);
+
+	// 3. ProgressionUpdate
+	FAethervaleProgressionData GotProg;
+	Net->OnProgressionUpdate.AddLambda([&GotProg](const FAethervaleProgressionData& Prog) { GotProg = Prog; });
+	TestTrue(TEXT("ProgressionUpdate parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"ProgressionUpdate\",\"entity_id\":101,\"level\":2,\"xp\":10,\"xp_to_next\":150,\"max_hp\":140,\"leveled_up\":true}")
+	));
+	TestEqual(TEXT("ProgressionUpdate level == 2"), GotProg.Level, 2);
+	TestTrue(TEXT("ProgressionUpdate leveled_up"), GotProg.bLeveledUp);
+
+	// 4. InventorySync
+	FAethervaleInventoryData GotInv;
+	Net->OnInventorySync.AddLambda([&GotInv](const FAethervaleInventoryData& Inv) { GotInv = Inv; });
+	TestTrue(TEXT("InventorySync parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"InventorySync\",\"gold\":45,\"bag_capacity\":16,\"bag\":[{\"slot\":0,\"item_id\":\"minor_healing_potion\",\"quantity\":3}],\"equipment\":{\"weapon\":\"iron_broadsword\",\"head\":null,\"chest\":null,\"trinket\":null},\"stats\":{\"max_hp\":150,\"bonus_hp\":10,\"bonus_power\":4,\"bonus_armor\":2}}")
+	));
+	TestEqual(TEXT("InventorySync gold == 45"), GotInv.Gold, 45);
+	TestEqual(TEXT("InventorySync bag count == 1"), GotInv.Bag.Num(), 1);
+	TestEqual(TEXT("InventorySync weapon"), GotInv.Equipment.Weapon, TEXT("iron_broadsword"));
+	TestEqual(TEXT("InventorySync bonus_power == 4"), GotInv.Stats.BonusPower, 4);
+
+	// 5. LootSpawn & LootDespawn
+	FAethervaleLootDropData GotDrop;
+	Net->OnLootSpawn.AddLambda([&GotDrop](const FAethervaleLootDropData& Drop) { GotDrop = Drop; });
+	TestTrue(TEXT("LootSpawn parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"LootSpawn\",\"loot_id\":501,\"owner_entity_id\":101,\"position\":{\"x\":4.5,\"y\":0.0,\"z\":-2.5},\"gold\":12,\"items\":[{\"item_id\":\"direwolf_fang_blade\",\"quantity\":1}]}")
+	));
+	TestEqual(TEXT("LootSpawn loot_id == 501"), GotDrop.LootId, int64(501));
+	TestEqual(TEXT("LootSpawn gold == 12"), GotDrop.Gold, 12);
+	TestEqual(TEXT("LootSpawn items count == 1"), GotDrop.Items.Num(), 1);
+
+	int64 DespawnedLootId = 0;
+	FString DespawnReason;
+	Net->OnLootDespawn.AddLambda([&DespawnedLootId, &DespawnReason](int64 Id, const FString& Reason) {
+		DespawnedLootId = Id;
+		DespawnReason = Reason;
+	});
+	TestTrue(TEXT("LootDespawn parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"LootDespawn\",\"loot_id\":501,\"reason\":\"looted\"}")
+	));
+	TestEqual(TEXT("LootDespawn loot_id == 501"), DespawnedLootId, int64(501));
+	TestEqual(TEXT("LootDespawn reason == looted"), DespawnReason, TEXT("looted"));
+
+	// 6. Tab-Target Selector inside UE 5.9
+	const std::vector<aethervale::FTargetCandidate> Candidates = {
+		{1000002, {12.0, 0.0, 0.0}, true, true},
+		{1000001, {4.0, 0.0, 0.0}, true, true},
+	};
+	const auto Pick = aethervale::FTargetSelector::SelectNextTarget({0.0, 0.0, 0.0}, Candidates, std::nullopt, 35.0);
+	TestTrue(TEXT("TargetSelector picks closest NPC"), Pick.has_value() && *Pick == 1000001);
 
 	return true;
 }
