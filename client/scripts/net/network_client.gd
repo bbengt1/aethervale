@@ -1,7 +1,7 @@
 class_name NetworkClient
 extends Node
 
-## Authoritative v0.4 TCP network client with length-prefixed JSON framing,
+## Authoritative v0.5 TCP network client with length-prefixed JSON framing,
 ## 4-state session flow (Hello -> AuthRegister/AuthLogin -> Character Select -> InWorld),
 ## combat/targeting messages, and 1.5s Ping/Pong keep-alive.
 
@@ -54,6 +54,9 @@ signal progression_updated(
 	leveled_up: bool
 )
 signal chat_received(channel: String, from_entity_id: int, from_name: String, text: String, server_tick: int)
+signal inventory_synced(inventory: Dictionary)
+signal loot_spawned(loot: Dictionary)
+signal loot_despawned(loot_id: int, reason: String)
 signal server_error_received(code: String, message: String)
 signal rtt_updated(rtt_ms: int)
 signal disconnected(reason: String)
@@ -215,6 +218,35 @@ func send_chat(text: String) -> void:
 	if state != State.IN_WORLD:
 		return
 	send_message(Protocol.make_chat_send(text, "zone"))
+
+func send_loot_pickup(loot_id: int) -> void:
+	if state != State.IN_WORLD:
+		return
+	send_message(Protocol.make_loot_pickup(loot_id))
+
+
+func send_item_equip(bag_slot: int) -> void:
+	if state != State.IN_WORLD:
+		return
+	send_message(Protocol.make_item_equip(bag_slot))
+
+
+func send_item_unequip(equip_slot: String) -> void:
+	if state != State.IN_WORLD:
+		return
+	send_message(Protocol.make_item_unequip(equip_slot))
+
+
+func send_item_use(bag_slot: int) -> void:
+	if state != State.IN_WORLD:
+		return
+	send_message(Protocol.make_item_use(bag_slot))
+
+
+func send_item_drop(bag_slot: int) -> void:
+	if state != State.IN_WORLD:
+		return
+	send_message(Protocol.make_item_drop(bag_slot))
 
 
 func _clear_pending_auth() -> void:
@@ -459,6 +491,28 @@ func _handle_message(msg: Dictionary) -> void:
 			var max_hp: int = int(msg.get("max_hp", Protocol.max_hp_for_level(level)))
 			var leveled_up: bool = bool(msg.get("leveled_up", false))
 			progression_updated.emit(eid, level, xp, xp_next, max_hp, leveled_up)
+		"InventorySync":
+			var inv: Dictionary = {
+				"gold": int(msg.get("gold", 0)),
+				"bag_capacity": int(msg.get("bag_capacity", ItemCatalog.BAG_CAPACITY)),
+				"bag": msg.get("bag", []),
+				"equipment": msg.get("equipment", {}),
+				"stats": msg.get("stats", {}),
+			}
+			inventory_synced.emit(inv)
+		"LootSpawn":
+			var loot: Dictionary = {
+				"loot_id": int(msg.get("loot_id", 0)),
+				"owner_entity_id": int(msg.get("owner_entity_id", 0)),
+				"position": Protocol.vec3_from_dict(msg.get("position", {})),
+				"gold": int(msg.get("gold", 0)),
+				"items": msg.get("items", []),
+			}
+			loot_spawned.emit(loot)
+		"LootDespawn":
+			var lid: int = int(msg.get("loot_id", 0))
+			var reason: String = str(msg.get("reason", "looted"))
+			loot_despawned.emit(lid, reason)
 		"ChatBroadcast":
 			var channel: String = str(msg.get("channel", "zone"))
 			var from_id: int = int(msg.get("from_entity_id", 0))

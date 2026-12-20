@@ -14,6 +14,7 @@ signal target_selected(entity_id: int)
 signal target_info_updated(info: Dictionary)
 signal local_stats_updated(stats: Dictionary)
 signal ability_requested(ability_id: String)
+signal loot_clicked(loot_id: int)
 
 const TAB_TARGET_RANGE: float = 35.0
 const TERRAIN_GRID_RES: int = 128
@@ -34,6 +35,7 @@ var selected_target_id: int = 0
 var terrain: TerrainSampler = null
 
 var _entities: Dictionary = {} # entity_id (int) -> RemotePlayer (other players & NPCs)
+var _loot_bags: Dictionary = {} # loot_id (int) -> LootBag
 var _entities_root: Node3D
 var _fx_root: Node3D
 var _preview_camera: Camera3D
@@ -385,6 +387,61 @@ func get_entity_name(entity_id: int) -> String:
 	return "Entity #%d" % entity_id
 
 
+
+
+func spawn_loot_bag(loot: Dictionary) -> void:
+	var lid: int = int(loot.get("loot_id", 0))
+	if lid <= 0:
+		return
+	if _loot_bags.has(lid):
+		despawn_loot_bag(lid)
+	var pos: Vector3 = loot.get("position", Vector3.ZERO) as Vector3
+	if terrain != null:
+		pos.y = terrain.height_at(pos.x, pos.z)
+	var bag := LootBag.new()
+	bag.setup(
+		lid,
+		int(loot.get("owner_entity_id", 0)),
+		pos,
+		int(loot.get("gold", 0)),
+		loot.get("items", []) as Array
+	)
+	_entities_root.add_child(bag)
+	_loot_bags[lid] = bag
+
+
+func despawn_loot_bag(loot_id: int) -> Dictionary:
+	if not _loot_bags.has(loot_id):
+		return {}
+	var bag: LootBag = _loot_bags[loot_id]
+	var info: Dictionary = {
+		"loot_id": loot_id,
+		"gold": bag.gold,
+		"items": bag.items.duplicate(true),
+	}
+	_loot_bags.erase(loot_id)
+	if is_instance_valid(bag):
+		bag.queue_free()
+	return info
+
+
+func find_nearest_loot_id(max_range: float = ItemCatalog.LOOT_PICKUP_RANGE) -> int:
+	if local_player == null or _loot_bags.is_empty():
+		return 0
+	var local_pos: Vector3 = local_player.get_sim_position()
+	var best_id: int = 0
+	var best_dist: float = max_range + 0.001
+	for lid in _loot_bags.keys():
+		var bag: LootBag = _loot_bags[lid]
+		if not is_instance_valid(bag):
+			continue
+		var dist: float = Protocol.planar_distance(local_pos, bag.position)
+		if dist <= max_range and dist < best_dist:
+			best_dist = dist
+			best_id = int(lid)
+	return best_id
+
+
 func clear_entities() -> void:
 	selected_target_id = 0
 	if local_player != null:
@@ -393,6 +450,10 @@ func clear_entities() -> void:
 	for rp in _entities.values():
 		rp.queue_free()
 	_entities.clear()
+	for bag in _loot_bags.values():
+		if is_instance_valid(bag):
+			bag.queue_free()
+	_loot_bags.clear()
 	for b in _active_bolts:
 		var node: Node3D = b["node"]
 		if is_instance_valid(node):
@@ -424,6 +485,9 @@ func _on_world_clicked(screen_pos: Vector2) -> void:
 	var hit: Dictionary = space.intersect_ray(query)
 	if not hit.is_empty():
 		var collider: Object = hit.get("collider")
+		if collider != null and collider.has_meta("loot_id"):
+			loot_clicked.emit(int(collider.get_meta("loot_id")))
+			return
 		if collider != null and collider.has_meta("entity_id"):
 			select_target(int(collider.get_meta("entity_id")))
 			return

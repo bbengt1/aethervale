@@ -2,7 +2,7 @@ class_name Main
 extends Node
 
 ## Top-level orchestrator wiring NetworkClient, StarterZone, LoginScreen,
-## CharacterSelectScreen, and GameHUD across the v0.4 4-state session flow.
+## CharacterSelectScreen, and GameHUD across the v0.5 4-state session flow.
 
 var _net: NetworkClient
 var _zone: StarterZone
@@ -76,6 +76,9 @@ func _wire_signals() -> void:
 	_net.combat_event_received.connect(_on_combat_event_received)
 	_net.progression_updated.connect(_on_progression_updated)
 	_net.chat_received.connect(_on_chat_received)
+	_net.inventory_synced.connect(_on_inventory_synced)
+	_net.loot_spawned.connect(_on_loot_spawned)
+	_net.loot_despawned.connect(_on_loot_despawned)
 	_net.server_error_received.connect(_on_server_error_received)
 	_net.rtt_updated.connect(func(ms: int) -> void: _hud.set_rtt(ms))
 	_net.disconnected.connect(_on_disconnected)
@@ -90,12 +93,18 @@ func _wire_signals() -> void:
 	_zone.target_info_updated.connect(func(info: Dictionary) -> void: _hud.update_target_info(info))
 	_zone.local_stats_updated.connect(func(stats: Dictionary) -> void: _hud.update_local_stats(stats))
 	_zone.ability_requested.connect(_on_ability_requested)
+	_zone.loot_clicked.connect(_on_loot_clicked)
 
 	_hud.chat_submitted.connect(func(text: String) -> void: _net.send_chat(text))
 	_hud.chat_focus_changed.connect(func(focused: bool) -> void: _zone.set_input_blocked(focused))
 	_hud.ability_clicked.connect(_on_ability_requested)
 	_hud.return_to_characters_requested.connect(_on_return_to_characters_requested)
 	_hud.disconnect_requested.connect(_on_disconnect_requested)
+	_hud.loot_nearest_requested.connect(_on_loot_nearest_requested)
+	_hud.equip_requested.connect(func(slot: int) -> void: _net.send_item_equip(slot))
+	_hud.unequip_requested.connect(func(eslot: String) -> void: _net.send_item_unequip(eslot))
+	_hud.use_requested.connect(func(slot: int) -> void: _net.send_item_use(slot))
+	_hud.drop_requested.connect(func(slot: int) -> void: _net.send_item_drop(slot))
 
 
 func _on_auth_requested(host: String, port: int, email: String, password: String, is_register: bool) -> void:
@@ -146,6 +155,7 @@ func _on_auth_rejected(reason: String) -> void:
 func _on_auth_logged_out() -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_zone.clear_entities()
+	_hud.reset_inventory()
 	_zone.hide_lobby_preview()
 	_hud.visible = false
 	_char_select_screen.visible = false
@@ -225,6 +235,7 @@ func _on_return_to_characters_requested() -> void:
 func _on_returned_to_character_select(max_characters: int, characters: Array) -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_zone.clear_entities()
+	_hud.reset_inventory()
 	_hud.clear_cooldowns()
 	_hud.visible = false
 	_char_select_screen.visible = true
@@ -379,6 +390,7 @@ func _on_disconnect_requested() -> void:
 func _on_disconnected(reason: String) -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_zone.clear_entities()
+	_hud.reset_inventory()
 	_zone.hide_lobby_preview()
 	_hud.clear_cooldowns()
 	_hud.visible = false
@@ -388,3 +400,46 @@ func _on_disconnected(reason: String) -> void:
 	_login_screen.visible = true
 	_login_screen.set_busy(false)
 	_login_screen.set_status(reason, reason != "Disconnected.")
+
+func _on_inventory_synced(inv: Dictionary) -> void:
+	_hud.update_inventory(inv)
+
+
+func _on_loot_spawned(loot: Dictionary) -> void:
+	_zone.spawn_loot_bag(loot)
+	if int(loot.get("owner_entity_id", 0)) == _net.local_entity_id:
+		var parts: PackedStringArray = PackedStringArray()
+		var g: int = int(loot.get("gold", 0))
+		if g > 0:
+			parts.append("%dg" % g)
+		for it in (loot.get("items", []) as Array):
+			if it is Dictionary:
+				var nm: String = ItemCatalog.get_item_name(str(it.get("item_id", "")))
+				var q: int = int(it.get("quantity", 1))
+				parts.append("%s x%d" % [nm, q] if q > 1 else nm)
+		if not parts.is_empty():
+			_hud.append_system_message("Loot dropped: %s (click or press F/E within 5m)" % ", ".join(parts))
+
+
+func _on_loot_despawned(loot_id: int, reason: String) -> void:
+	var info: Dictionary = _zone.despawn_loot_bag(loot_id)
+	if reason == "looted" and not info.is_empty():
+		var parts: PackedStringArray = PackedStringArray()
+		var g: int = int(info.get("gold", 0))
+		if g > 0:
+			parts.append("%dg" % g)
+		for it in (info.get("items", []) as Array):
+			if it is Dictionary:
+				parts.append(ItemCatalog.get_item_name(str(it.get("item_id", ""))))
+		if not parts.is_empty():
+			_hud.append_system_message("Loot picked up: %s" % ", ".join(parts))
+
+
+func _on_loot_clicked(loot_id: int) -> void:
+	_net.send_loot_pickup(loot_id)
+
+
+func _on_loot_nearest_requested() -> void:
+	var lid: int = _zone.find_nearest_loot_id(ItemCatalog.LOOT_PICKUP_RANGE)
+	if lid > 0:
+		_net.send_loot_pickup(lid)

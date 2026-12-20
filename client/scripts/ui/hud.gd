@@ -11,9 +11,16 @@ signal chat_focus_changed(is_focused: bool)
 signal ability_clicked(ability_id: String)
 signal return_to_characters_requested
 signal disconnect_requested
+signal loot_nearest_requested
+signal equip_requested(bag_slot: int)
+signal unequip_requested(equip_slot: String)
+signal use_requested(bag_slot: int)
+signal drop_requested(bag_slot: int)
 
 var _status_label: Label
 var _controls_panel: PanelContainer
+var _inventory_panel: InventoryPanel
+var _bag_btn: Button
 var _chat_log: RichTextLabel
 var _chat_input: LineEdit
 
@@ -94,6 +101,29 @@ func set_player_position(pos: Vector3) -> void:
 	_refresh_status()
 
 
+
+
+func update_inventory(inv: Dictionary) -> void:
+	if _inventory_panel != null:
+		_inventory_panel.update_inventory(inv)
+	if _bag_btn != null:
+		var g: int = int(inv.get("gold", 0))
+		var used: int = (inv.get("bag", []) as Array).size() if inv.get("bag", []) is Array else 0
+		_bag_btn.text = "Bag %d/16 (%dg) [I]" % [used, g]
+
+
+func toggle_inventory() -> void:
+	if _inventory_panel != null:
+		_inventory_panel.visible = not _inventory_panel.visible
+
+
+func reset_inventory() -> void:
+	if _inventory_panel != null:
+		_inventory_panel.reset_inventory()
+	if _bag_btn != null:
+		_bag_btn.text = "Bag 0/16 (0g) [I]"
+
+
 func update_local_stats(stats: Dictionary) -> void:
 	var dname: String = str(stats.get("name", "Player"))
 	var class_id: String = Protocol.normalize_class_id(stats.get("class_id", _local_class_id))
@@ -109,6 +139,8 @@ func update_local_stats(stats: Dictionary) -> void:
 	var fx_list: Array[Dictionary] = Protocol.normalize_effects(stats.get("effects", []))
 	_local_dead = str(stats.get("state", "alive")) == "dead"
 	_local_class_id = class_id
+	if _inventory_panel != null:
+		_inventory_panel.set_player_class(class_id)
 	_local_resource_type = res_type
 	_local_resource = res_val
 	_local_max_resource = max_res
@@ -254,6 +286,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif ke.keycode == KEY_H and not is_chat_focused():
 			if _controls_panel != null:
 				_controls_panel.visible = not _controls_panel.visible
+		elif (ke.keycode == KEY_I or ke.keycode == KEY_B) and not is_chat_focused():
+			toggle_inventory()
+			get_viewport().set_input_as_handled()
+		elif (ke.keycode == KEY_F or ke.keycode == KEY_E) and not is_chat_focused():
+			loot_nearest_requested.emit()
+			if ke.keycode == KEY_F:
+				get_viewport().set_input_as_handled()
 
 
 func _make_panel_style(border_col: Color = Color(0.35, 0.44, 0.58, 0.70)) -> StyleBoxFlat:
@@ -479,6 +518,11 @@ func _build_ui() -> void:
 	chars_btn.pressed.connect(func() -> void: return_to_characters_requested.emit())
 	top_btn_row.add_child(chars_btn)
 
+	_bag_btn = Button.new()
+	_bag_btn.text = "Bag 0/16 (0g) [I]"
+	_bag_btn.pressed.connect(toggle_inventory)
+	top_btn_row.add_child(_bag_btn)
+
 	var disc_btn := Button.new()
 	disc_btn.text = "Disconnect"
 	disc_btn.pressed.connect(func() -> void: disconnect_requested.emit())
@@ -502,6 +546,8 @@ func _build_ui() -> void:
 		+ "Click: Target NPC or Ally\n"
 		+ "Tab: Cycle Hostile NPCs\n"
 		+ "1 / 2 / 3 / 4: Class Abilities\n"
+		+ "I / B: Inventory & Gear\n"
+		+ "F / E / Click: Loot Bag\n"
 		+ "Esc: Clear Target | /: Walk\n"
 		+ "Enter: Zone Chat"
 	)
@@ -559,6 +605,19 @@ func _build_ui() -> void:
 	action_vbox.add_child(_action_btn_row)
 
 	_rebuild_action_bar_for_class(_local_class_id)
+
+	# Centered Inventory & Equipment Panel (toggled with I / B or Bag button)
+	var inv_center := CenterContainer.new()
+	inv_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	inv_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(inv_center)
+	_inventory_panel = InventoryPanel.new()
+	_inventory_panel.equip_requested.connect(func(slot: int) -> void: equip_requested.emit(slot))
+	_inventory_panel.unequip_requested.connect(func(eslot: String) -> void: unequip_requested.emit(eslot))
+	_inventory_panel.use_requested.connect(func(slot: int) -> void: use_requested.emit(slot))
+	_inventory_panel.drop_requested.connect(func(slot: int) -> void: drop_requested.emit(slot))
+	_inventory_panel.close_requested.connect(func() -> void: _inventory_panel.visible = false)
+	inv_center.add_child(_inventory_panel)
 
 	var xp_box := VBoxContainer.new()
 	xp_box.add_theme_constant_override("separation", 2)

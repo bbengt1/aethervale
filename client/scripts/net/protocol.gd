@@ -1,10 +1,10 @@
 class_name Protocol
 extends RefCounted
 
-## Protocol v0.4 constants and helpers matching /protocol/messages.md.
+## Protocol v0.5 constants and helpers matching /protocol/messages.md.
 
-const PROTOCOL_VERSION: int = 4
-const CLIENT_VERSION: String = "0.5.0"
+const PROTOCOL_VERSION: int = 5
+const CLIENT_VERSION: String = "0.7.0"
 const DEFAULT_HOST: String = "127.0.0.1"
 const DEFAULT_PORT: int = 7777
 
@@ -395,6 +395,8 @@ static func get_ability_for_slot(class_id: String, slot_index: int) -> String:
 static func get_ability_info(ability_id: String) -> Dictionary:
 	if ABILITIES.has(ability_id):
 		return ABILITIES[ability_id]
+	if ItemCatalog.has_item(ability_id):
+		return {"id": ability_id, "label": ItemCatalog.get_item_name(ability_id), "kind": "heal"}
 	return {}
 
 
@@ -782,4 +784,38 @@ static func make_ping(nonce: int, client_time_ms: int) -> Dictionary:
 		"type": "Ping",
 		"nonce": nonce,
 		"client_time_ms": client_time_ms,
+	}
+
+static func make_loot_pickup(loot_id: int) -> Dictionary:
+	return {
+		"type": "LootPickup",
+		"loot_id": loot_id,
+	}
+
+
+static func make_item_equip(bag_slot: int) -> Dictionary:
+	return {
+		"type": "ItemEquip",
+		"bag_slot": bag_slot,
+	}
+
+
+static func make_item_unequip(equip_slot: String) -> Dictionary:
+	return {
+		"type": "ItemUnequip",
+		"equip_slot": equip_slot,
+	}
+
+
+static func make_item_use(bag_slot: int) -> Dictionary:
+	return {
+		"type": "ItemUse",
+		"bag_slot": bag_slot,
+	}
+
+
+static func make_item_drop(bag_slot: int) -> Dictionary:
+	return {
+		"type": "ItemDrop",
+		"bag_slot": bag_slot,
 	}
