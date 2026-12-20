@@ -294,9 +294,14 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 	Obj->TryGetStringField(TEXT("name"), State.Name);
 	Obj->TryGetStringField(TEXT("kind"), State.EntityKind);
 	Obj->TryGetStringField(TEXT("class_id"), State.ClassId);
-	if (Obj->TryGetNumberField(TEXT("primary_color"), NumVal))
+
+	const TSharedPtr<FJsonObject>* AppearanceObj = nullptr;
+	if (Obj->TryGetObjectField(TEXT("appearance"), AppearanceObj) && AppearanceObj && AppearanceObj->IsValid())
 	{
-		State.PrimaryColor = static_cast<int32>(NumVal);
+		if ((*AppearanceObj)->TryGetNumberField(TEXT("primary_color"), NumVal))
+		{
+			State.PrimaryColor = static_cast<int32>(NumVal);
+		}
 	}
 
 	const TSharedPtr<FJsonObject>* PosObj = nullptr;
@@ -306,14 +311,6 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 		(*PosObj)->TryGetNumberField(TEXT("x"), X);
 		(*PosObj)->TryGetNumberField(TEXT("y"), Y);
 		(*PosObj)->TryGetNumberField(TEXT("z"), Z);
-		State.WirePosition = FVector(X, Y, Z);
-	}
-	else
-	{
-		double X = 0.0, Y = 0.0, Z = 0.0;
-		Obj->TryGetNumberField(TEXT("x"), X);
-		Obj->TryGetNumberField(TEXT("y"), Y);
-		Obj->TryGetNumberField(TEXT("z"), Z);
 		State.WirePosition = FVector(X, Y, Z);
 	}
 
@@ -333,6 +330,58 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 	return State;
 }
 
+TArray<FAethervaleCharacterSummary> UAethervaleNetSubsystem::ParseCharacterListJson(const TSharedPtr<FJsonObject>& Obj)
+{
+	TArray<FAethervaleCharacterSummary> List;
+	if (!Obj.IsValid())
+	{
+		return List;
+	}
+
+	const TArray<TSharedPtr<FJsonValue>>* Chars = nullptr;
+	if (Obj->TryGetArrayField(TEXT("characters"), Chars) && Chars)
+	{
+		for (const TSharedPtr<FJsonValue>& Val : *Chars)
+		{
+			const TSharedPtr<FJsonObject> CharObj = Val.IsValid() ? Val->AsObject() : nullptr;
+			if (!CharObj.IsValid())
+			{
+				continue;
+			}
+			FAethervaleCharacterSummary Summary;
+			double Num = 0.0;
+			if (CharObj->TryGetNumberField(TEXT("character_id"), Num))
+			{
+				Summary.CharacterId = static_cast<int64>(Num);
+			}
+			CharObj->TryGetStringField(TEXT("name"), Summary.Name);
+			CharObj->TryGetStringField(TEXT("class_id"), Summary.ClassId);
+			if (CharObj->TryGetNumberField(TEXT("level"), Num))
+			{
+				Summary.Level = static_cast<int32>(Num);
+			}
+			if (CharObj->TryGetNumberField(TEXT("zone_id"), Num))
+			{
+				Summary.ZoneId = static_cast<int32>(Num);
+			}
+			const TSharedPtr<FJsonObject>* AppearanceObj = nullptr;
+			if (CharObj->TryGetObjectField(TEXT("appearance"), AppearanceObj) && AppearanceObj && AppearanceObj->IsValid())
+			{
+				if ((*AppearanceObj)->TryGetNumberField(TEXT("primary_color"), Num))
+				{
+					Summary.PrimaryColor = static_cast<int32>(Num);
+				}
+				if ((*AppearanceObj)->TryGetNumberField(TEXT("accent_color"), Num))
+				{
+					Summary.AccentColor = static_cast<int32>(Num);
+				}
+			}
+			List.Add(Summary);
+		}
+	}
+	return List;
+}
+
 bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 {
 	TSharedPtr<FJsonObject> Root;
@@ -348,13 +397,24 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		return false;
 	}
 
-	if (MsgType == TEXT("Welcome"))
+	if (MsgType == TEXT("HelloAck"))
 	{
 		double ProtoVer = 0.0;
-		FString ServerVer;
+		double TickRate = 0.0;
 		Root->TryGetNumberField(TEXT("protocol_version"), ProtoVer);
-		Root->TryGetStringField(TEXT("server_version"), ServerVer);
-		OnWelcome.Broadcast(static_cast<int32>(ProtoVer), ServerVer);
+		Root->TryGetNumberField(TEXT("server_tick_rate"), TickRate);
+		const FString ServerInfo = FString::Printf(TEXT("%dHz"), static_cast<int32>(TickRate));
+		OnWelcome.Broadcast(static_cast<int32>(ProtoVer), ServerInfo);
+		return true;
+	}
+
+	if (MsgType == TEXT("HelloReject"))
+	{
+		FString Reason;
+		double SupportedVer = 0.0;
+		Root->TryGetStringField(TEXT("reason"), Reason);
+		Root->TryGetNumberField(TEXT("supported_version"), SupportedVer);
+		OnAuthError.Broadcast(FString::Printf(TEXT("Hello rejected: %s (supported v%d)"), *Reason, static_cast<int32>(SupportedVer)));
 		return true;
 	}
 
@@ -365,62 +425,21 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetNumberField(TEXT("account_id"), AccountId);
 		Root->TryGetStringField(TEXT("email"), Email);
 		OnAuthOk.Broadcast(static_cast<int64>(AccountId), Email);
+		OnCharacterList.Broadcast(ParseCharacterListJson(Root));
 		return true;
 	}
 
-	if (MsgType == TEXT("AuthError"))
+	if (MsgType == TEXT("AuthReject"))
 	{
-		FString Message;
-		Root->TryGetStringField(TEXT("message"), Message);
-		if (Message.IsEmpty())
-		{
-			Root->TryGetStringField(TEXT("code"), Message);
-		}
-		OnAuthError.Broadcast(Message);
+		FString Reason;
+		Root->TryGetStringField(TEXT("reason"), Reason);
+		OnAuthError.Broadcast(Reason);
 		return true;
 	}
 
-	if (MsgType == TEXT("CharacterListResult"))
+	if (MsgType == TEXT("CharacterListOk") || MsgType == TEXT("ReturnedToCharacterSelect"))
 	{
-		TArray<FAethervaleCharacterSummary> List;
-		const TArray<TSharedPtr<FJsonValue>>* Chars = nullptr;
-		if (Root->TryGetArrayField(TEXT("characters"), Chars) && Chars)
-		{
-			for (const TSharedPtr<FJsonValue>& Val : *Chars)
-			{
-				const TSharedPtr<FJsonObject> Obj = Val.IsValid() ? Val->AsObject() : nullptr;
-				if (!Obj.IsValid())
-				{
-					continue;
-				}
-				FAethervaleCharacterSummary Summary;
-				double Num = 0.0;
-				if (Obj->TryGetNumberField(TEXT("character_id"), Num))
-				{
-					Summary.CharacterId = static_cast<int64>(Num);
-				}
-				Obj->TryGetStringField(TEXT("name"), Summary.Name);
-				Obj->TryGetStringField(TEXT("class_id"), Summary.ClassId);
-				if (Obj->TryGetNumberField(TEXT("level"), Num))
-				{
-					Summary.Level = static_cast<int32>(Num);
-				}
-				if (Obj->TryGetNumberField(TEXT("zone_id"), Num))
-				{
-					Summary.ZoneId = static_cast<int32>(Num);
-				}
-				if (Obj->TryGetNumberField(TEXT("primary_color"), Num))
-				{
-					Summary.PrimaryColor = static_cast<int32>(Num);
-				}
-				if (Obj->TryGetNumberField(TEXT("accent_color"), Num))
-				{
-					Summary.AccentColor = static_cast<int32>(Num);
-				}
-				List.Add(Summary);
-			}
-		}
-		OnCharacterList.Broadcast(List);
+		OnCharacterList.Broadcast(ParseCharacterListJson(Root));
 		return true;
 	}
 
@@ -433,20 +452,19 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		return true;
 	}
 
-	if (MsgType == TEXT("EnterWorldOk"))
+	if (MsgType == TEXT("CharacterActionReject"))
 	{
-		double EntityId = 0.0;
-		Root->TryGetNumberField(TEXT("entity_id"), EntityId);
-		FAethervaleEntityState SelfState = ParseEntityJson(Root);
-		const TSharedPtr<FJsonObject>* SelfObj = nullptr;
-		if (Root->TryGetObjectField(TEXT("self_entity"), SelfObj) && SelfObj && SelfObj->IsValid())
-		{
-			SelfState = ParseEntityJson(*SelfObj);
-		}
-		if (SelfState.EntityId == 0)
-		{
-			SelfState.EntityId = static_cast<int64>(EntityId);
-		}
+		FString Action;
+		FString Reason;
+		Root->TryGetStringField(TEXT("action"), Action);
+		Root->TryGetStringField(TEXT("reason"), Reason);
+		OnServerError.Broadcast(FString::Printf(TEXT("%s rejected: %s"), *Action, *Reason));
+		return true;
+	}
+
+	if (MsgType == TEXT("LoginOk"))
+	{
+		const FAethervaleEntityState SelfState = ParseEntityJson(Root);
 		OnEnterWorldOk.Broadcast(SelfState.EntityId, SelfState);
 		return true;
 	}
@@ -455,12 +473,11 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 	{
 		FAethervaleWorldSnapshotData Snap;
 		double Num = 0.0;
-		if (Root->TryGetNumberField(TEXT("tick"), Num))
+		if (Root->TryGetNumberField(TEXT("server_tick"), Num))
 		{
 			Snap.ServerTick = static_cast<int64>(Num);
 		}
-		if (Root->TryGetNumberField(TEXT("last_processed_input_seq"), Num) ||
-			Root->TryGetNumberField(TEXT("ack_seq"), Num))
+		if (Root->TryGetNumberField(TEXT("last_processed_seq"), Num))
 		{
 			Snap.AckSeq = static_cast<int32>(Num);
 		}
@@ -480,17 +497,14 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		return true;
 	}
 
-	if (MsgType == TEXT("EntitySpawn"))
+	if (MsgType == TEXT("Spawn"))
 	{
-		const TSharedPtr<FJsonObject>* EntityObj = nullptr;
-		FAethervaleEntityState State = (Root->TryGetObjectField(TEXT("entity"), EntityObj) && EntityObj)
-			? ParseEntityJson(*EntityObj)
-			: ParseEntityJson(Root);
+		const FAethervaleEntityState State = ParseEntityJson(Root);
 		OnEntitySpawn.Broadcast(State);
 		return true;
 	}
 
-	if (MsgType == TEXT("EntityDespawn"))
+	if (MsgType == TEXT("Despawn"))
 	{
 		double EntityId = 0.0;
 		if (Root->TryGetNumberField(TEXT("entity_id"), EntityId))
@@ -500,15 +514,11 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		return true;
 	}
 
-	if (MsgType == TEXT("ChatMessage"))
+	if (MsgType == TEXT("ChatBroadcast"))
 	{
 		FAethervaleChatEntry Entry;
 		Root->TryGetStringField(TEXT("channel"), Entry.Channel);
-		Root->TryGetStringField(TEXT("sender_name"), Entry.SenderName);
-		if (Entry.SenderName.IsEmpty())
-		{
-			Root->TryGetStringField(TEXT("from"), Entry.SenderName);
-		}
+		Root->TryGetStringField(TEXT("from_name"), Entry.SenderName);
 		Root->TryGetStringField(TEXT("text"), Entry.Text);
 		OnChatMessage.Broadcast(Entry);
 		return true;
@@ -526,7 +536,7 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		return true;
 	}
 
-	if (MsgType == TEXT("ServerError") || MsgType == TEXT("Error"))
+	if (MsgType == TEXT("Error"))
 	{
 		FString Message;
 		Root->TryGetStringField(TEXT("message"), Message);

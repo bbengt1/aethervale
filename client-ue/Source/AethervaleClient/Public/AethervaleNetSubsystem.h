@@ -78,6 +78,7 @@ public:
 private:
 	bool SendJsonPayload(const std::string& JsonPayload);
 	static FAethervaleEntityState ParseEntityJson(const TSharedPtr<class FJsonObject>& Obj);
+	static TArray<FAethervaleCharacterSummary> ParseCharacterListJson(const TSharedPtr<class FJsonObject>& Obj);
 
 	FSocket* Socket = nullptr;
 	bool bConnected = false;

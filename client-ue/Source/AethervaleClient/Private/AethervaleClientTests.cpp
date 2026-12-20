@@ -110,29 +110,122 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
+	// 1. HelloAck & HelloReject
 	int32 GotProto = 0;
-	Net->OnWelcome.AddLambda([&GotProto](int32 Proto, const FString&) { GotProto = Proto; });
-	TestTrue(TEXT("Welcome parses"), Net->ProcessServerPayload(TEXT("{\"type\":\"Welcome\",\"protocol_version\":5,\"server_version\":\"0.7.0\"}")));
-	TestEqual(TEXT("Welcome protocol_version == 5"), GotProto, 5);
-
-	TArray<FAethervaleCharacterSummary> GotChars;
-	Net->OnCharacterList.AddLambda([&GotChars](const TArray<FAethervaleCharacterSummary>& List) { GotChars = List; });
-	TestTrue(TEXT("CharacterListResult parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"CharacterListResult\",\"characters\":[{\"character_id\":7,\"name\":\"Aldric\",\"class_id\":\"warrior\",\"level\":1,\"zone_id\":1,\"primary_color\":2,\"accent_color\":3}]}")
+	FString GotTickInfo;
+	Net->OnWelcome.AddLambda([&GotProto, &GotTickInfo](int32 Proto, const FString& Info) {
+		GotProto = Proto;
+		GotTickInfo = Info;
+	});
+	TestTrue(TEXT("HelloAck parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"HelloAck\",\"protocol_version\":5,\"server_tick_rate\":20}")
 	));
-	TestEqual(TEXT("One character parsed"), GotChars.Num(), 1);
+	TestEqual(TEXT("HelloAck protocol_version == 5"), GotProto, 5);
+	TestEqual(TEXT("HelloAck server_tick_rate == 20Hz"), GotTickInfo, TEXT("20Hz"));
+
+	FString GotAuthErr;
+	Net->OnAuthError.AddLambda([&GotAuthErr](const FString& Err) { GotAuthErr = Err; });
+	TestTrue(TEXT("HelloReject parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"HelloReject\",\"reason\":\"unsupported_protocol_version\",\"supported_version\":5}")
+	));
+	TestTrue(TEXT("HelloReject reports reason"), GotAuthErr.Contains(TEXT("unsupported_protocol_version")));
+
+	// 2. AuthReject & AuthOk (with embedded characters + nested appearance)
+	TestTrue(TEXT("AuthReject parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"AuthReject\",\"reason\":\"invalid_credentials\"}")
+	));
+	TestEqual(TEXT("AuthReject reason"), GotAuthErr, TEXT("invalid_credentials"));
+
+	int64 GotAccountId = 0;
+	TArray<FAethervaleCharacterSummary> GotChars;
+	Net->OnAuthOk.AddLambda([&GotAccountId](int64 AccId, const FString&) { GotAccountId = AccId; });
+	Net->OnCharacterList.AddLambda([&GotChars](const TArray<FAethervaleCharacterSummary>& List) { GotChars = List; });
+	TestTrue(TEXT("AuthOk parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"AuthOk\",\"account_id\":42,\"email\":\"hero@aethervale.test\",\"max_characters\":5,\"characters\":[{\"character_id\":7,\"name\":\"Aldric\",\"class_id\":\"warrior\",\"level\":1,\"zone_id\":1,\"appearance\":{\"primary_color\":2,\"accent_color\":3}}]}")
+	));
+	TestEqual(TEXT("AuthOk account_id == 42"), GotAccountId, int64(42));
+	TestEqual(TEXT("AuthOk populates characters"), GotChars.Num(), 1);
 	if (GotChars.Num() == 1)
 	{
 		TestEqual(TEXT("Character name"), GotChars[0].Name, TEXT("Aldric"));
 		TestEqual(TEXT("Character class"), GotChars[0].ClassId, TEXT("warrior"));
+		TestEqual(TEXT("Nested primary_color"), GotChars[0].PrimaryColor, 2);
+		TestEqual(TEXT("Nested accent_color"), GotChars[0].AccentColor, 3);
 	}
 
+	// 3. CharacterListOk, ReturnedToCharacterSelect, CharacterActionReject
+	GotChars.Empty();
+	TestTrue(TEXT("CharacterListOk parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"CharacterListOk\",\"max_characters\":5,\"characters\":[{\"character_id\":8,\"name\":\"Lyra\",\"class_id\":\"mage\",\"level\":2,\"zone_id\":1,\"appearance\":{\"primary_color\":4,\"accent_color\":1}}]}")
+	));
+	TestEqual(TEXT("CharacterListOk count"), GotChars.Num(), 1);
+	if (GotChars.Num() == 1)
+	{
+		TestEqual(TEXT("CharacterListOk name"), GotChars[0].Name, TEXT("Lyra"));
+		TestEqual(TEXT("CharacterListOk primary_color"), GotChars[0].PrimaryColor, 4);
+	}
+
+	GotChars.Empty();
+	TestTrue(TEXT("ReturnedToCharacterSelect parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"ReturnedToCharacterSelect\",\"max_characters\":5,\"characters\":[{\"character_id\":7,\"name\":\"Aldric\",\"class_id\":\"warrior\",\"level\":1,\"zone_id\":1,\"appearance\":{\"primary_color\":0,\"accent_color\":3}}]}")
+	));
+	TestEqual(TEXT("ReturnedToCharacterSelect count"), GotChars.Num(), 1);
+
+	FString GotServerErr;
+	Net->OnServerError.AddLambda([&GotServerErr](const FString& Err) { GotServerErr = Err; });
+	TestTrue(TEXT("CharacterActionReject parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"create\",\"reason\":\"name_taken\"}")
+	));
+	TestTrue(TEXT("CharacterActionReject reports reason"), GotServerErr.Contains(TEXT("name_taken")));
+
+	// 4. LoginOk (top-level entity fields + nested appearance)
+	int64 GotSelfId = 0;
+	FAethervaleEntityState GotSelfState;
+	Net->OnEnterWorldOk.AddLambda([&GotSelfId, &GotSelfState](int64 Id, const FAethervaleEntityState& State) {
+		GotSelfId = Id;
+		GotSelfState = State;
+	});
+	TestTrue(TEXT("LoginOk parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"LoginOk\",\"character_id\":7,\"entity_id\":101,\"zone_id\":1,\"server_tick\":50,\"name\":\"Aldric\",\"class_id\":\"warrior\",\"appearance\":{\"primary_color\":5,\"accent_color\":2},\"position\":{\"x\":1.5,\"y\":2.0,\"z\":-3.5},\"yaw\":0.5,\"hp\":120,\"max_hp\":120}")
+	));
+	TestEqual(TEXT("LoginOk entity_id == 101"), GotSelfId, int64(101));
+	TestEqual(TEXT("LoginOk primary_color == 5"), GotSelfState.PrimaryColor, 5);
+	TestTrue(TEXT("LoginOk position.x"), FMath::IsNearlyEqual(GotSelfState.WirePosition.X, 1.5, 1e-4));
+
+	// 5. WorldSnapshot (server_tick + last_processed_seq)
+	FAethervaleWorldSnapshotData GotSnap;
+	Net->OnWorldSnapshot.AddLambda([&GotSnap](const FAethervaleWorldSnapshotData& Snap) { GotSnap = Snap; });
+	TestTrue(TEXT("WorldSnapshot parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"WorldSnapshot\",\"server_tick\":55,\"last_processed_seq\":12,\"entities\":[{\"entity_id\":101,\"position\":{\"x\":2.0,\"y\":2.0,\"z\":-3.0},\"yaw\":0.25,\"speed\":7.0,\"hp\":120,\"max_hp\":120}]}")
+	));
+	TestEqual(TEXT("WorldSnapshot server_tick == 55"), GotSnap.ServerTick, int64(55));
+	TestEqual(TEXT("WorldSnapshot last_processed_seq == 12"), GotSnap.AckSeq, 12);
+	TestEqual(TEXT("WorldSnapshot entity count == 1"), GotSnap.Entities.Num(), 1);
+
+	// 6. Spawn & Despawn
+	FAethervaleEntityState GotSpawn;
+	Net->OnEntitySpawn.AddLambda([&GotSpawn](const FAethervaleEntityState& State) { GotSpawn = State; });
+	TestTrue(TEXT("Spawn parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"Spawn\",\"entity_id\":202,\"kind\":\"player\",\"archetype\":\"player\",\"name\":\"Lyra\",\"class_id\":\"mage\",\"appearance\":{\"primary_color\":3,\"accent_color\":1},\"position\":{\"x\":5.0,\"y\":1.0,\"z\":4.0},\"yaw\":1.0,\"hp\":80,\"max_hp\":80,\"level\":1,\"state\":\"alive\"}")
+	));
+	TestEqual(TEXT("Spawn entity_id == 202"), GotSpawn.EntityId, int64(202));
+	TestEqual(TEXT("Spawn primary_color == 3"), GotSpawn.PrimaryColor, 3);
+
+	int64 GotDespawnId = 0;
+	Net->OnEntityDespawn.AddLambda([&GotDespawnId](int64 Id) { GotDespawnId = Id; });
+	TestTrue(TEXT("Despawn parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"Despawn\",\"entity_id\":202,\"reason\":\"left_zone\"}")
+	));
+	TestEqual(TEXT("Despawn entity_id == 202"), GotDespawnId, int64(202));
+
+	// 7. ChatBroadcast (from_name)
 	FAethervaleChatEntry GotChat;
 	Net->OnChatMessage.AddLambda([&GotChat](const FAethervaleChatEntry& Entry) { GotChat = Entry; });
-	TestTrue(TEXT("ChatMessage parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"ChatMessage\",\"channel\":\"zone\",\"sender_name\":\"Aldric\",\"text\":\"Hello UE 5.9!\"}")
+	TestTrue(TEXT("ChatBroadcast parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"zone\",\"from_entity_id\":101,\"from_name\":\"Aldric\",\"text\":\"Hello UE 5.9!\",\"server_tick\":60}")
 	));
-	TestEqual(TEXT("Chat text"), GotChat.Text, TEXT("Hello UE 5.9!"));
+	TestEqual(TEXT("ChatBroadcast from_name"), GotChat.SenderName, TEXT("Aldric"));
+	TestEqual(TEXT("ChatBroadcast text"), GotChat.Text, TEXT("Hello UE 5.9!"));
 
 	return true;
 }
