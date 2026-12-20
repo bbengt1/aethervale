@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod config;
 pub mod gateway;
+pub mod items;
 pub mod persistence;
 pub mod protocol;
 pub mod session;
