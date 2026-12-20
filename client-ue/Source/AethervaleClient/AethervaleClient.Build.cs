@@ -1,0 +1,25 @@
+using UnrealBuildTool;
+
+public class AethervaleClient : ModuleRules
+{
+	public AethervaleClient(ReadOnlyTargetRules Target) : base(Target)
+	{
+		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		CppStandard = CppStandardVersion.Cpp20;
+
+		PublicDependencyModuleNames.AddRange(new string[]
+		{
+			"Core",
+			"CoreUObject",
+			"Engine",
+			"InputCore",
+			"EnhancedInput",
+			"Sockets",
+			"Networking",
+			"UMG",
+			"Slate",
+			"SlateCore",
+			"AethervaleCore"
+		});
+	}
+}

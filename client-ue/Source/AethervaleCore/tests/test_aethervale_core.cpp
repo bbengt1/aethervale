@@ -1,0 +1,211 @@
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "AethervaleCoords.h"
+#include "HeightmapSampler.h"
+#include "ItemCatalog.h"
+#include "ProtocolV5.h"
+
+namespace {
+
+int g_failures = 0;
+
+void Expect(bool cond, const std::string& msg) {
+	if (!cond) {
+		++g_failures;
+		std::cerr << "ASSERTION FAILED: " << msg << "\n";
+	}
+}
+
+void ExpectNear(double actual, double expected, double eps, const std::string& msg) {
+	if (std::fabs(actual - expected) > eps) {
+		++g_failures;
+		std::cerr << "ASSERTION FAILED: " << msg
+			<< " (expected " << expected << ", got " << actual
+			<< ", diff " << std::fabs(actual - expected) << ")\n";
+	}
+}
+
+void TestCoords() {
+	using namespace aethervale;
+
+	// Forward at yaw=0: wire (0, 0, -1) -> UE (100, 0, 0)
+	const UnrealVec3 fwd = FAethervaleCoords::WireToUnrealPos({0.0, 0.0, -1.0});
+	ExpectNear(fwd.x, 100.0, 1e-9, "forward -Z maps to UE +X (100 cm)");
+	ExpectNear(fwd.y, 0.0, 1e-9, "forward Y is 0");
+	ExpectNear(fwd.z, 0.0, 1e-9, "forward Z is 0");
+
+	// Right at yaw=0: wire (1, 0, 0) -> UE (0, 100, 0)
+	const UnrealVec3 right = FAethervaleCoords::WireToUnrealPos({1.0, 0.0, 0.0});
+	ExpectNear(right.x, 0.0, 1e-9, "right X is 0");
+	ExpectNear(right.y, 100.0, 1e-9, "right +X maps to UE +Y (100 cm)");
+	ExpectNear(right.z, 0.0, 1e-9, "right Z is 0");
+
+	// Up: wire (0, 1, 0) -> UE (0, 0, 100)
+	const UnrealVec3 up = FAethervaleCoords::WireToUnrealPos({0.0, 1.0, 0.0});
+	ExpectNear(up.x, 0.0, 1e-9, "up X is 0");
+	ExpectNear(up.y, 0.0, 1e-9, "up Y is 0");
+	ExpectNear(up.z, 100.0, 1e-9, "up +Y maps to UE +Z (100 cm)");
+
+	// Yaw: turning left (+pi/2 rad) -> UE -90 deg
+	ExpectNear(FAethervaleCoords::WireYawToUnrealDeg(FAethervaleCoords::PI * 0.5), -90.0, 1e-9, "+pi/2 wire yaw -> -90 UE deg");
+	ExpectNear(FAethervaleCoords::WireYawToUnrealDeg(-FAethervaleCoords::PI * 0.5), 90.0, 1e-9, "-pi/2 wire yaw -> +90 UE deg");
+	ExpectNear(FAethervaleCoords::UnrealDegToWireYaw(-90.0), FAethervaleCoords::PI * 0.5, 1e-9, "-90 UE deg -> +pi/2 wire yaw");
+
+	// Roundtrip bijection across arbitrary coordinates & yaws
+	const std::vector<WireVec3> pts = {
+		{0.0, 0.0, 0.0},
+		{14.35, 6.1336, -19.72},
+		{-28.0, 2.918, 22.0},
+		{95.0, 23.479, -95.0},
+	};
+	for (const WireVec3& p : pts) {
+		const WireVec3 rt = FAethervaleCoords::UnrealToWirePos(FAethervaleCoords::WireToUnrealPos(p));
+		ExpectNear(rt.x, p.x, 1e-9, "roundtrip x");
+		ExpectNear(rt.y, p.y, 1e-9, "roundtrip y");
+		ExpectNear(rt.z, p.z, 1e-9, "roundtrip z");
+	}
+	for (double deg : {-179.5, -90.0, -12.345, 0.0, 45.0, 135.25, 179.5}) {
+		const double rt_deg = FAethervaleCoords::WireYawToUnrealDeg(FAethervaleCoords::UnrealDegToWireYaw(deg));
+		ExpectNear(rt_deg, deg, 1e-9, "yaw roundtrip deg");
+	}
+}
+
+void TestHeightmapGoldenSamples(const std::string& r16_path) {
+	using namespace aethervale;
+
+	FHeightmapSampler sampler;
+	Expect(sampler.LoadFromR16File(r16_path), "loaded zone_1_heightmap.r16 from " + r16_path);
+	if (!sampler.IsLoaded()) {
+		return;
+	}
+
+	struct GoldenSample {
+		const char* label;
+		double x;
+		double z;
+		double y;
+	};
+	const GoldenSample samples[14] = {
+		{"origin_camp", 0.0, 0.0, 0.0},
+		{"training_dummy", 8.0, -8.0, 0.0},
+		{"camp_blend_edge", 16.0, 0.0, 0.624},
+		{"pond_center", -22.0, 8.0, -1.283},
+		{"pond_bank_east", -12.0, 6.0, -0.003},
+		{"timber_wolf_1", 20.0, -20.0, 6.8},
+		{"timber_wolf_2", -22.0, -18.0, 3.986},
+		{"timber_wolf_3", 15.0, 24.0, 2.543},
+		{"wild_boar_1", -28.0, 22.0, 2.918},
+		{"wild_boar_2", 32.0, -30.0, 9.54},
+		{"valley_rim_north", 0.0, -88.0, 6.079},
+		{"valley_corner_ne", 95.0, -95.0, 23.479},
+		{"subtexel_mid", 14.35, -19.72, 6.1336},
+		{"subtexel_pond_slope", -17.6, 11.25, -1.1477},
+	};
+
+	for (const GoldenSample& gs : samples) {
+		const double got = sampler.HeightAtWireMeters(gs.x, gs.z);
+		ExpectNear(got, gs.y, 0.002, std::string("golden sample ") + gs.label);
+
+		const UnrealVec3 ue = FAethervaleCoords::WireToUnrealPos({gs.x, gs.y, gs.z});
+		const double got_ue_z = sampler.HeightAtUnrealCm(ue.x, ue.y);
+		ExpectNear(got_ue_z, ue.z, 0.2, std::string("UE cm golden sample ") + gs.label);
+	}
+}
+
+void TestProtocolV5() {
+	using namespace aethervale;
+
+	Expect(FProtocolV5::PROTOCOL_VERSION == 5, "PROTOCOL_VERSION == 5");
+	const std::string hello = FProtocolV5::MakeHello();
+	Expect(hello.find("\"type\":\"Hello\"") != std::string::npos, "Hello type");
+	Expect(hello.find("\"protocol_version\":5") != std::string::npos, "Hello protocol_version 5");
+	Expect(FProtocolV5::ExtractMessageType(hello) == "Hello", "ExtractMessageType(Hello)");
+
+	const std::string login = FProtocolV5::MakeAuthLogin("hero@example.com", "p@ss\"word\\123");
+	Expect(login.find("p@ss\\\"word\\\\123") != std::string::npos, "JSON escaping in AuthLogin");
+
+	const std::string loot = FProtocolV5::MakeLootPickup(2000001);
+	Expect(loot == "{\"type\":\"LootPickup\",\"loot_id\":2000001}", "LootPickup JSON");
+	Expect(FProtocolV5::MakeItemEquip(3) == "{\"type\":\"ItemEquip\",\"bag_slot\":3}", "ItemEquip JSON");
+	Expect(FProtocolV5::MakeItemUnequip("weapon") == "{\"type\":\"ItemUnequip\",\"equip_slot\":\"weapon\"}", "ItemUnequip JSON");
+	Expect(FProtocolV5::MakeItemUse(0) == "{\"type\":\"ItemUse\",\"bag_slot\":0}", "ItemUse JSON");
+	Expect(FProtocolV5::MakeItemDrop(15) == "{\"type\":\"ItemDrop\",\"bag_slot\":15}", "ItemDrop JSON");
+	Expect(FProtocolV5::MakeTargetSelect(std::nullopt) == "{\"type\":\"TargetSelect\",\"target_id\":null}", "TargetSelect clear emits null");
+	Expect(FProtocolV5::MakeTargetSelect(42) == "{\"type\":\"TargetSelect\",\"target_id\":42}", "TargetSelect entity emits id");
+	Expect(FProtocolV5::MakeAbilityUse("mend") == "{\"type\":\"AbilityUse\",\"ability_id\":\"mend\",\"target_id\":null}", "AbilityUse self-cast emits null target_id");
+	Expect(FProtocolV5::MakeAbilityUse("firebolt", 99) == "{\"type\":\"AbilityUse\",\"ability_id\":\"firebolt\",\"target_id\":99}", "AbilityUse targeted emits id");
+
+	// Framing roundtrip + mid-frame split across TCP chunks
+	const auto f1 = FProtocolV5::EncodeFrame(hello);
+	const auto f2 = FProtocolV5::EncodeFrame(loot);
+	Expect(f1.has_value() && f2.has_value(), "EncodeFrame succeeds");
+	if (f1 && f2) {
+		std::vector<uint8_t> combined = *f1;
+		combined.insert(combined.end(), f2->begin(), f2->end());
+
+		const size_t split = f1->size() + 5;
+		std::vector<uint8_t> rx(combined.begin(), combined.begin() + static_cast<std::ptrdiff_t>(split));
+		const FFrameDecodeResult r1 = FProtocolV5::DecodeFrames(rx);
+		Expect(r1.error.empty(), "chunk 1 no error");
+		Expect(r1.payloads.size() == 1 && r1.payloads[0] == hello, "chunk 1 decoded Hello");
+		Expect(rx.size() == 5, "chunk 1 retained 5 trailing bytes");
+
+		rx.insert(rx.end(), combined.begin() + static_cast<std::ptrdiff_t>(split), combined.end());
+		const FFrameDecodeResult r2 = FProtocolV5::DecodeFrames(rx);
+		Expect(r2.error.empty(), "chunk 2 no error");
+		Expect(r2.payloads.size() == 1 && r2.payloads[0] == loot, "chunk 2 decoded LootPickup");
+		Expect(rx.empty(), "buffer drained cleanly");
+	}
+
+	// Oversized frame rejection
+	std::vector<uint8_t> oversized = {0x00, 0x01, 0x00, 0x01}; // 65537 > 65536
+	const FFrameDecodeResult ro = FProtocolV5::DecodeFrames(oversized);
+	Expect(ro.error == "frame_too_large", "oversized frame rejected");
+}
+
+void TestItemCatalog() {
+	using namespace aethervale;
+
+	Expect(FItemCatalog::AllItems().size() == 13, "13 canonical ADR-0008 items");
+	Expect(FItemCatalog::BAG_CAPACITY == 16, "bag capacity == 16");
+
+	const FItemDef* sword = FItemCatalog::Lookup("iron_broadsword");
+	Expect(sword != nullptr && sword->CanEquipBy(ECharacterClass::Warrior), "warrior equips iron_broadsword");
+	Expect(sword != nullptr && !sword->CanEquipBy(ECharacterClass::Mage), "mage cannot equip iron_broadsword");
+
+	const FItemDef* hammer = FItemCatalog::Lookup("sunsteel_warhammer");
+	Expect(hammer != nullptr && hammer->CanEquipBy(ECharacterClass::Cleric) && hammer->bonus_armor == 2, "cleric equips sunsteel_warhammer");
+
+	const FItemDef* mana = FItemCatalog::Lookup("minor_mana_draught");
+	Expect(mana != nullptr && mana->CanUseBy(ECharacterClass::Mage) && mana->CanUseBy(ECharacterClass::Cleric), "mana users can drink mana draught");
+	Expect(mana != nullptr && !mana->CanUseBy(ECharacterClass::Warrior), "warrior cannot drink mana draught");
+
+	const FItemDef* charm = FItemCatalog::Lookup("aether_charm");
+	Expect(charm != nullptr && charm->rarity == EItemRarity::Rare && charm->CanEquipBy(ECharacterClass::Warrior), "aether_charm is universal rare trinket");
+
+	const FEquipmentLoadout loadout{"direwolf_fang_blade", "boarhide_helm", "wolfhide_jerkin", "aether_charm"};
+	const FEquipmentBonuses bonuses = FItemCatalog::ComputeBonuses(loadout);
+	Expect(bonuses.bonus_hp == (15 + 18 + 20 + 15), "derived bonus_hp == 68");
+	Expect(bonuses.bonus_power == (8 + 0 + 0 + 5), "derived bonus_power == 13");
+	Expect(bonuses.bonus_armor == (0 + 3 + 2 + 2), "derived bonus_armor == 7");
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+	const std::string r16_path = (argc > 1) ? argv[1] : "protocol/terrain/zone_1_heightmap.r16";
+	TestCoords();
+	TestHeightmapGoldenSamples(r16_path);
+	TestProtocolV5();
+	TestItemCatalog();
+
+	if (g_failures > 0) {
+		std::cerr << "FAILED: " << g_failures << " assertion(s) failed.\n";
+		return 1;
+	}
+	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
+	return 0;
+}
