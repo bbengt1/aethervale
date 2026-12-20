@@ -1,0 +1,13 @@
+# Milestone 7 QA Verification Checklist — Loot, Inventory & Equipment
+
+Mapped 1:1 to [docs/MILESTONE-7.md](MILESTONE-7.md) Acceptance Criteria and [docs/ADR-0008-loot-inventory-and-equipment.md](ADR-0008-loot-inventory-and-equipment.md).
+
+## Acceptance Criteria Checks
+
+- [ ] **AC #1 — Protocol v0.5 Handshake:** Server boots on `protocol_version = 5` and rejects `protocol_version` `1..=4` and unknown versions with `HelloReject { reason: "unsupported_protocol_version", supported_version: 5 }` and closes the socket (`--suite negative`).
+- [ ] **AC #2 — Additive SQLite Migration (`user_version = 2 -> 3`):** Existing M5/M6 databases migrate cleanly with `characters.gold = 0`, empty `character_inventory`, and empty `character_equipment`; deleting a character cascades cleanly via `ON DELETE CASCADE` (`server` persistence tests).
+- [ ] **AC #3 — Authoritative Loot Drops & Pickup Rules:** Killing `timber_wolf` or `wild_boar` spawns a `LootSpawn` (`loot_id >= 2_000_000`) at the corpse with deterministic gold + guaranteed trophy + bonus item; `LootPickup` enforces alive state, 30 s killer exclusivity (`not_loot_owner`), `5.0 m` planar range (`out_of_range`), and 16-slot bag capacity (`inventory_full`), emitting `InventorySync` and `LootDespawn { reason: "looted" | "expired" }` (`--suite loot_inventory`).
+- [ ] **AC #4 — Equipment, Consumables & Derived Combat Stats:** `ItemEquip`, `ItemUnequip`, `ItemUse`, and `ItemDrop` enforce class restrictions (`cannot_equip`), atomic slot swapping, `5000 ms` consumable cooldown (`on_cooldown`), and immediate stat recomputation (`effective_max_hp`, `+bonus_power` on direct hits/heals and `bonus_power / 2` on DoT/HoT ticks, flat `bonus_armor` before DR buffs) (`server` unit/integration tests + `--suite loot_inventory`).
+- [ ] **AC #5 — Persistence Across Sessions:** Gold, 16-slot bag contents, and 4-slot equipped gear persist across `ReturnToCharacterSelect`, re-entering the world, and server restarts (`--suite loot_inventory` + `server` integration tests).
+- [ ] **AC #6 — Godot 4.8 Client Integration:** Client bumps to `protocol_version = 5` (`client_version = "0.7.0"`), mirrors the 13-item catalog in `item_catalog.gd`, renders glowing world loot bags (click / `E` / `F` pickup), renders the `I` / `B` Inventory & Equipment panel (4 gear slots, 16-slot bag, stats, gold, tooltips, equip/unequip/use/discard), and passes headless `--import` + `res://tests/test_protocol.gd`.
+- [ ] **AC #7 — Full CI & Live Smoke Green:** All 4 GitHub Actions jobs (`Rust server`, `Rust QA harness`, `Godot client`, `End-to-end server + QA suite` covering M1–M7 — 17/17 scenarios) pass green on `main`, and live smoke passes on `10.0.1.139:7777` after deploy.

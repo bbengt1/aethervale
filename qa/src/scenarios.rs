@@ -4,13 +4,13 @@ use crate::client::{HeadlessClient, NpcSpawn};
 use crate::protocol::{
     class_max_hp, class_resource_type, class_start_resource, expected_step, fireball_damage,
     heroic_strike_damage, xp_to_next, CharacterAppearance, ClientMessage, EntitySnapshot,
-    ServerMessage, Vec3, BLESSING_OF_LIGHT_COOLDOWN_MS, CHAT_MAX_CHARS, CHAT_RATE_LIMIT_COUNT,
-    FIREBALL_COOLDOWN_MS, FLASH_HEAL_COOLDOWN_MS, FROST_NOVA_COOLDOWN_MS, GCD_MS,
-    HEROIC_STRIKE_COOLDOWN_MS, HOLY_BURN_COOLDOWN_MS, MAX_CHARACTERS_PER_ACCOUNT, MAX_FRAME_LEN,
-    MAX_RESOURCE, NPC_ENTITY_ID_START, PLAYER_START_LEVEL, PLAYER_START_XP, PROTOCOL_VERSION,
-    RUN_SPEED, SECOND_WIND_COOLDOWN_MS, SHIELD_WALL_COOLDOWN_MS, SPAWN_MAX_RADIUS,
-    STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP, WHIRLWIND_COOLDOWN_MS, ZONE_MAX_X, ZONE_MAX_Z,
-    ZONE_MIN_X, ZONE_MIN_Z,
+    ServerMessage, Vec3, BAG_CAPACITY, BLESSING_OF_LIGHT_COOLDOWN_MS, CHAT_MAX_CHARS,
+    CHAT_RATE_LIMIT_COUNT, FIREBALL_COOLDOWN_MS, FLASH_HEAL_COOLDOWN_MS, FROST_NOVA_COOLDOWN_MS,
+    GCD_MS, HEROIC_STRIKE_COOLDOWN_MS, HOLY_BURN_COOLDOWN_MS, LOOT_ID_START,
+    MAX_CHARACTERS_PER_ACCOUNT, MAX_FRAME_LEN, MAX_RESOURCE, NPC_ENTITY_ID_START,
+    PLAYER_START_LEVEL, PLAYER_START_XP, PROTOCOL_VERSION, RUN_SPEED, SECOND_WIND_COOLDOWN_MS,
+    SHIELD_WALL_COOLDOWN_MS, SPAWN_MAX_RADIUS, STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP,
+    WHIRLWIND_COOLDOWN_MS, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::{HeightmapTerrain, TerrainSampler};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -492,8 +492,8 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
 
 /// Scenario 6: Negative framing, v0.1 & unknown protocol_version rejection, malformed JSON/UTF-8, state violations.
 pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
-    // 6a: Legacy protocol_version = 1, 2, 3 AND unknown version = 99 -> HelloReject(supported_version: 4) + close.
-    for bad_ver in [1u32, 2u32, 3u32, 99u32] {
+    // 6a: Legacy protocol_version = 1..=4 AND unknown version = 99 -> HelloReject(supported_version: 5) + close.
+    for bad_ver in [1u32, 2u32, 3u32, 4u32, 99u32] {
         let mut c = HeadlessClient::connect(addr).await?;
         c.send(&ClientMessage::Hello {
             protocol_version: bad_ver,
@@ -2194,6 +2194,461 @@ pub async fn combat_effects_aoe_root_dot_and_coop_heal(addr: &str) -> Result<(),
     Ok(())
 }
 
+/// Scenario 17 (M7): Authoritative loot drops, ownership/range enforcement, bag/equip/unequip/use/drop, and persistence.
+pub async fn loot_inventory_and_equipment(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let email = format!("qa_m7_{tag}@example.com");
+    let password = "QaM7Password123!";
+    let char_name = format!("QaM7M_{tag}");
+
+    let mut killer = HeadlessClient::connect(addr).await?;
+    killer.handshake().await?;
+    let _ = killer.register_account(&email, password).await?;
+    let created = killer
+        .create_character(&char_name, "mage", CharacterAppearance::default())
+        .await?;
+    let killer_info = killer.enter_world(created.character_id).await?;
+
+    // 1. Initial InventorySync on LoginOk must be empty with base Mage max_hp.
+    let initial_inv = killer
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing initial InventorySync after LoginOk: {e}"))?;
+    let base_max_hp = class_max_hp("mage", killer_info.level);
+    if initial_inv.gold != 0
+        || initial_inv.bag_capacity != BAG_CAPACITY
+        || !initial_inv.bag.is_empty()
+        || initial_inv.equipment.weapon.is_some()
+        || initial_inv.equipment.head.is_some()
+        || initial_inv.equipment.chest.is_some()
+        || initial_inv.equipment.trinket.is_some()
+        || initial_inv.stats.max_hp != base_max_hp
+        || initial_inv.stats.bonus_hp != 0
+        || initial_inv.stats.bonus_power != 0
+        || initial_inv.stats.bonus_armor != 0
+    {
+        return Err(format!("unexpected initial InventorySync: {initial_inv:?}"));
+    }
+
+    // 2. Negative inventory checks on empty bag/equipment.
+    killer.loot_pickup(LOOT_ID_START + 999_999).await?;
+    killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "loot_not_found" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected loot_not_found for bogus loot_id: {e}"))?;
+
+    killer.item_equip(0).await?;
+    killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "empty_slot" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected empty_slot on ItemEquip(0): {e}"))?;
+
+    killer.item_unequip("weapon").await?;
+    killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "empty_slot" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected empty_slot on ItemUnequip(weapon): {e}"))?;
+
+    killer.item_use(0).await?;
+    killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "empty_slot" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected empty_slot on ItemUse(0): {e}"))?;
+
+    killer.item_drop(0).await?;
+    killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "empty_slot" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected empty_slot on ItemDrop(0): {e}"))?;
+
+    killer.item_equip(BAG_CAPACITY).await?;
+    killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "bad_message" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected bad_message on out-of-range bag_slot: {e}"))?;
+
+    // Collect starter NPCs and pick a Timber Wolf.
+    let npcs = killer
+        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
+        .await?;
+    let wolf = npcs
+        .iter()
+        .find(|n| n.archetype == "timber_wolf")
+        .ok_or("no timber_wolf in starter NPC roster")?
+        .clone();
+
+    // Connect a second player (bystander) to verify 30 s loot exclusivity.
+    let (mut bystander, bystander_info) =
+        HeadlessClient::connect_and_login_as(addr, &format!("QaM7B_{tag}"), "warrior").await?;
+    let _ = bystander
+        .expect_inventory_sync(Duration::from_secs(2))
+        .await?;
+
+    // Wait until the chosen wolf is alive (in case a prior scenario just killed it).
+    let wolf_pos = killer
+        .recv_until(Duration::from_secs(16), |msg| match msg {
+            ServerMessage::WorldSnapshot { entities, .. } => {
+                let w = find_entity(&entities, wolf.entity_id)?;
+                (w.state == "alive" && w.hp > 0).then_some(w.position)
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("wolf did not become alive: {e}"))?;
+
+    // Walk Mage within 16 m of wolf (well outside 5 m loot pickup range, inside 22 m Fireball range).
+    bystander.ping(701, 1000).await?;
+    let _ = killer
+        .walk_within_range(killer_info.entity_id, wolf_pos, 16.0, 200)
+        .await?;
+
+    // 3. Kill the Timber Wolf and capture LootSpawn.
+    struct ObservedLoot {
+        loot_id: u64,
+        owner_id: u64,
+        position: Vec3,
+        gold: u64,
+        items: Vec<(String, u32)>,
+    }
+    let mut loot_drop: Option<ObservedLoot> = None;
+    let kill_deadline = Instant::now() + Duration::from_secs(25);
+    let mut ping_nonce = 702u64;
+    while loot_drop.is_none() && Instant::now() < kill_deadline {
+        bystander.ping(ping_nonce, 1000).await?;
+        ping_nonce += 1;
+        killer.use_ability("fireball", Some(wolf.entity_id)).await?;
+        let step_deadline = Instant::now() + Duration::from_millis(2_150);
+        while Instant::now() < step_deadline {
+            let rem = step_deadline.saturating_duration_since(Instant::now());
+            match killer.recv(rem).await {
+                Ok(Some(ServerMessage::LootSpawn {
+                    loot_id,
+                    owner_entity_id,
+                    position,
+                    gold,
+                    items,
+                })) if owner_entity_id == killer_info.entity_id => {
+                    let item_pairs = items
+                        .into_iter()
+                        .map(|it| (it.item_id, it.quantity))
+                        .collect();
+                    loot_drop = Some(ObservedLoot {
+                        loot_id,
+                        owner_id: owner_entity_id,
+                        position,
+                        gold,
+                        items: item_pairs,
+                    });
+                    break;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => return Err("killer disconnected during wolf kill".into()),
+                Err(_) => break,
+            }
+        }
+    }
+
+    let ObservedLoot {
+        loot_id,
+        owner_id,
+        position: loot_pos,
+        gold: loot_gold,
+        items: loot_items,
+    } = loot_drop.ok_or("did not receive LootSpawn after killing timber_wolf")?;
+    if loot_id < LOOT_ID_START {
+        return Err(format!(
+            "expected loot_id >= {LOOT_ID_START}, got {loot_id}"
+        ));
+    }
+    if owner_id != killer_info.entity_id {
+        return Err(format!(
+            "expected loot owner {}, got {owner_id}",
+            killer_info.entity_id
+        ));
+    }
+    if !(3..=6).contains(&loot_gold) {
+        return Err(format!(
+            "timber_wolf gold out of [3..=6] range: {loot_gold}"
+        ));
+    }
+    if !loot_items
+        .iter()
+        .any(|(id, qty)| id == "wolf_pelt" && *qty == 1)
+        || loot_items.len() != 2
+    {
+        return Err(format!(
+            "expected 1x wolf_pelt + 1 bonus item from timber_wolf, got {loot_items:?}"
+        ));
+    }
+
+    // 4. Bystander walks within 3.5 m and attempts to steal -> not_loot_owner.
+    killer.ping(750, 2000).await?;
+    bystander
+        .walk_within_range(bystander_info.entity_id, loot_pos, 3.5, 220)
+        .await?;
+    bystander.loot_pickup(loot_id).await?;
+    bystander
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "not_loot_owner" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected not_loot_owner for bystander LootPickup: {e}"))?;
+    drop(bystander);
+
+    // 5. Killer attempts out-of-range LootPickup (> 5 m) -> out_of_range.
+    let current_killer_pos = killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::WorldSnapshot { entities, .. } => {
+                find_entity(&entities, killer_info.entity_id).map(|e| e.position)
+            }
+            _ => None,
+        })
+        .await?;
+    if current_killer_pos.planar_distance(&loot_pos) <= 5.5 {
+        killer
+            .walk_within_range(
+                killer_info.entity_id,
+                Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                2.5,
+                200,
+            )
+            .await?;
+    }
+    killer.loot_pickup(loot_id).await?;
+    killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected out_of_range for distant LootPickup: {e}"))?;
+
+    // 6. Killer walks within 3.5 m and loots -> InventorySync + LootDespawn("looted").
+    killer
+        .walk_within_range(killer_info.entity_id, loot_pos, 3.5, 220)
+        .await?;
+    killer.loot_pickup(loot_id).await?;
+
+    let mut post_loot_inv = None;
+    let mut got_despawn = false;
+    let loot_deadline = Instant::now() + Duration::from_secs(3);
+    while (post_loot_inv.is_none() || !got_despawn) && Instant::now() < loot_deadline {
+        let rem = loot_deadline.saturating_duration_since(Instant::now());
+        match killer.recv(rem).await? {
+            Some(ServerMessage::InventorySync {
+                gold,
+                bag_capacity,
+                bag,
+                equipment,
+                stats,
+            }) => {
+                post_loot_inv = Some(crate::client::InventoryState {
+                    gold,
+                    bag_capacity,
+                    bag,
+                    equipment,
+                    stats,
+                });
+            }
+            Some(ServerMessage::LootDespawn {
+                loot_id: despawned_id,
+                reason,
+            }) if despawned_id == loot_id && reason == "looted" => {
+                got_despawn = true;
+            }
+            Some(_) => {}
+            None => return Err("killer disconnected during LootPickup".into()),
+        }
+    }
+    let inv = post_loot_inv.ok_or("missing InventorySync after LootPickup")?;
+    if !got_despawn {
+        return Err("missing LootDespawn(reason=looted) after LootPickup".into());
+    }
+    if inv.gold != loot_gold {
+        return Err(format!(
+            "expected gold={loot_gold} after loot, got {}",
+            inv.gold
+        ));
+    }
+
+    // 7. Non-equippable / non-consumable checks on guaranteed wolf_pelt.
+    let pelt_slot = inv
+        .bag
+        .iter()
+        .find(|s| s.item_id == "wolf_pelt")
+        .ok_or("wolf_pelt missing from bag after LootPickup")?
+        .slot;
+    killer.item_equip(pelt_slot).await?;
+    killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "cannot_equip" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected cannot_equip on wolf_pelt: {e}"))?;
+
+    killer.item_use(pelt_slot).await?;
+    killer
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "cannot_use_item" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected cannot_use_item on wolf_pelt: {e}"))?;
+
+    // 8. Exercise bonus item (equip/unequip/re-equip for gear, or use for potion).
+    let mut expected_equipped_weapon: Option<String> = None;
+    let mut expected_equipped_chest: Option<String> = None;
+    if let Some(gear) = inv.bag.iter().find(|s| {
+        matches!(
+            s.item_id.as_str(),
+            "wolfhide_jerkin" | "apprentice_ash_staff" | "runed_frost_staff"
+        )
+    }) {
+        let gear_slot = gear.slot;
+        let gear_id = gear.item_id.clone();
+        let equip_slot_name = if gear_id == "wolfhide_jerkin" {
+            "chest"
+        } else {
+            "weapon"
+        };
+        killer.item_equip(gear_slot).await?;
+        let eq_inv = killer
+            .expect_inventory_sync(Duration::from_secs(2))
+            .await
+            .map_err(|e| format!("missing InventorySync after ItemEquip({gear_id}): {e}"))?;
+        if eq_inv.stats.bonus_hp == 0 || eq_inv.stats.max_hp <= base_max_hp {
+            return Err(format!(
+                "expected bonus_hp > 0 after equipping {gear_id}, got {:?}",
+                eq_inv.stats
+            ));
+        }
+
+        // Unequip and verify stats revert.
+        killer.item_unequip(equip_slot_name).await?;
+        let uneq_inv = killer
+            .expect_inventory_sync(Duration::from_secs(2))
+            .await
+            .map_err(|e| {
+                format!("missing InventorySync after ItemUnequip({equip_slot_name}): {e}")
+            })?;
+        if uneq_inv.stats.bonus_hp != 0 {
+            return Err(format!(
+                "expected bonus_hp == 0 after unequip, got {:?}",
+                uneq_inv.stats
+            ));
+        }
+
+        // Re-equip so equipped gear persistence is also verified below.
+        let returned_slot = uneq_inv
+            .bag
+            .iter()
+            .find(|s| s.item_id == gear_id)
+            .ok_or("unequipped gear missing from bag")?
+            .slot;
+        killer.item_equip(returned_slot).await?;
+        let _ = killer.expect_inventory_sync(Duration::from_secs(2)).await?;
+        if equip_slot_name == "weapon" {
+            expected_equipped_weapon = Some(gear_id);
+        } else {
+            expected_equipped_chest = Some(gear_id);
+        }
+    } else if let Some(potion) = inv.bag.iter().find(|s| s.item_id == "minor_healing_potion") {
+        killer.item_use(potion.slot).await?;
+        let mut got_heal = false;
+        let mut got_sync = false;
+        let use_deadline = Instant::now() + Duration::from_secs(3);
+        while (!got_heal || !got_sync) && Instant::now() < use_deadline {
+            let rem = use_deadline.saturating_duration_since(Instant::now());
+            match killer.recv(rem).await? {
+                Some(ServerMessage::CombatEvent {
+                    source_id,
+                    ability_id,
+                    kind,
+                    ..
+                }) if source_id == killer_info.entity_id
+                    && ability_id == "minor_healing_potion"
+                    && kind == "heal" =>
+                {
+                    got_heal = true;
+                }
+                Some(ServerMessage::InventorySync { .. }) => {
+                    got_sync = true;
+                }
+                Some(_) => {}
+                None => return Err("killer disconnected during ItemUse".into()),
+            }
+        }
+        if !got_heal || !got_sync {
+            return Err(format!(
+                "expected CombatEvent(heal) + InventorySync after potion use (got_heal={got_heal}, got_sync={got_sync})"
+            ));
+        }
+    }
+
+    // 9. Persistence across ReturnToCharacterSelect -> CharacterEnterWorld.
+    killer.return_to_character_select().await?;
+    let _ = killer.enter_world(created.character_id).await?;
+    let persisted_inv = killer
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing InventorySync after re-entering world: {e}"))?;
+    if persisted_inv.gold != loot_gold {
+        return Err(format!(
+            "persisted gold mismatch: expected {loot_gold}, got {}",
+            persisted_inv.gold
+        ));
+    }
+    let persisted_pelt = persisted_inv
+        .bag
+        .iter()
+        .find(|s| s.item_id == "wolf_pelt")
+        .ok_or("wolf_pelt did not persist across ReturnToCharacterSelect")?;
+    if persisted_inv.equipment.weapon != expected_equipped_weapon
+        || persisted_inv.equipment.chest != expected_equipped_chest
+    {
+        return Err(format!(
+            "persisted equipment mismatch: expected weapon={expected_equipped_weapon:?} chest={expected_equipped_chest:?}, got {:?}",
+            persisted_inv.equipment
+        ));
+    }
+
+    // 10. ItemDrop removes wolf_pelt cleanly and emits InventorySync.
+    killer.item_drop(persisted_pelt.slot).await?;
+    let after_drop = killer
+        .expect_inventory_sync(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("missing InventorySync after ItemDrop: {e}"))?;
+    if after_drop.bag.iter().any(|s| s.item_id == "wolf_pelt") {
+        return Err("wolf_pelt still in bag after ItemDrop".into());
+    }
+
+    Ok(())
+}
+
 pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<ScenarioResult> {
     let mut results = Vec::new();
     let run_all = suite == "all";
@@ -2339,6 +2794,16 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = combat_effects_aoe_root_dot_and_coop_heal(addr).await;
         results.push(ScenarioResult {
             name: "combat_effects_aoe_root_dot_and_coop_heal",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "loot_inventory" {
+        let t = Instant::now();
+        let outcome = loot_inventory_and_equipment(addr).await;
+        results.push(ScenarioResult {
+            name: "loot_inventory_and_equipment",
             outcome,
             elapsed: t.elapsed(),
         });

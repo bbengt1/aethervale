@@ -1,8 +1,8 @@
-//! Wire protocol v0.4 types, constants, and framing helpers matching `protocol/messages.md`.
+//! Wire protocol v0.5 types, constants, and framing helpers matching `protocol/messages.md`.
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -46,6 +46,14 @@ pub const TIMBER_WOLF_XP: u32 = 35;
 
 // Account, character, and appearance constants (v0.3+)
 pub const MAX_CHARACTERS_PER_ACCOUNT: usize = 5;
+
+// Loot, inventory, and equipment constants (v0.5)
+pub const BAG_CAPACITY: u8 = 16;
+pub const LOOT_ID_START: u64 = 2_000_000;
+#[allow(dead_code)]
+pub const LOOT_PICKUP_RANGE: f32 = 5.0;
+#[allow(dead_code)]
+pub const CONSUMABLE_COOLDOWN_MS: u32 = 5_000;
 
 pub fn xp_to_next(level: u32) -> u32 {
     level * 100
@@ -137,6 +145,35 @@ pub struct ActiveEffect {
     pub remaining_ms: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BagSlot {
+    pub slot: u8,
+    pub item_id: String,
+    pub quantity: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EquipmentSlots {
+    pub weapon: Option<String>,
+    pub head: Option<String>,
+    pub chest: Option<String>,
+    pub trinket: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivedStats {
+    pub max_hp: u32,
+    pub bonus_hp: u32,
+    pub bonus_power: u32,
+    pub bonus_armor: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LootItem {
+    pub item_id: String,
+    pub quantity: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
@@ -180,6 +217,21 @@ pub enum ClientMessage {
     AbilityUse {
         ability_id: String,
         target_id: Option<u64>,
+    },
+    LootPickup {
+        loot_id: u64,
+    },
+    ItemEquip {
+        bag_slot: u8,
+    },
+    ItemUnequip {
+        equip_slot: String,
+    },
+    ItemUse {
+        bag_slot: u8,
+    },
+    ItemDrop {
+        bag_slot: u8,
     },
     ChatSend {
         channel: String,
@@ -324,6 +376,24 @@ pub enum ServerMessage {
         max_hp: u32,
         leveled_up: bool,
     },
+    InventorySync {
+        gold: u64,
+        bag_capacity: u8,
+        bag: Vec<BagSlot>,
+        equipment: EquipmentSlots,
+        stats: DerivedStats,
+    },
+    LootSpawn {
+        loot_id: u64,
+        owner_entity_id: u64,
+        position: Vec3,
+        gold: u64,
+        items: Vec<LootItem>,
+    },
+    LootDespawn {
+        loot_id: u64,
+        reason: String,
+    },
     ChatBroadcast {
         channel: String,
         from_entity_id: u64,
@@ -403,7 +473,7 @@ mod tests {
 
         let msg = ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
-            client_version: "0.5.0-qa".into(),
+            client_version: "0.7.0-qa".into(),
         };
         let frame = encode_client_message(&msg).expect("encode Hello");
         let len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
@@ -459,8 +529,8 @@ mod tests {
     #[test]
     fn server_messages_deserialize_from_v04_spec_examples() {
         let samples = [
-            r#"{ "type": "HelloAck", "protocol_version": 4, "server_tick_rate": 20 }"#,
-            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 4 }"#,
+            r#"{ "type": "HelloAck", "protocol_version": 5, "server_tick_rate": 20 }"#,
+            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 5 }"#,
             r#"{ "type": "AuthOk", "account_id": 1, "email": "brent@example.com", "max_characters": 5, "characters": [ { "character_id": 7, "name": "Brent", "class_id": "warrior", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } ] }"#,
             r#"{ "type": "AuthReject", "reason": "invalid_credentials" }"#,
             r#"{ "type": "AuthLoggedOut" }"#,
@@ -541,5 +611,70 @@ mod tests {
         assert_eq!(heroic_strike_damage(2), 21);
         assert_eq!(fireball_damage(1), 22);
         assert_eq!(fireball_damage(2), 26);
+    }
+
+    #[test]
+    fn client_v05_loot_inventory_messages_roundtrip() {
+        let msgs = [
+            ClientMessage::LootPickup { loot_id: 2_000_001 },
+            ClientMessage::ItemEquip { bag_slot: 1 },
+            ClientMessage::ItemUnequip {
+                equip_slot: "weapon".into(),
+            },
+            ClientMessage::ItemUse { bag_slot: 2 },
+            ClientMessage::ItemDrop { bag_slot: 0 },
+        ];
+        for msg in &msgs {
+            let frame = encode_client_message(msg).expect("encode v0.5 client msg");
+            let decoded: ClientMessage =
+                serde_json::from_slice(&frame[4..]).expect("decode v0.5 client msg");
+            assert_eq!(&decoded, msg);
+        }
+    }
+
+    #[test]
+    fn server_v05_loot_inventory_examples_deserialize() {
+        let samples = [
+            r#"{
+                "type": "InventorySync",
+                "gold": 12,
+                "bag_capacity": 16,
+                "bag": [
+                    { "slot": 0, "item_id": "wolf_pelt", "quantity": 2 },
+                    { "slot": 1, "item_id": "minor_healing_potion", "quantity": 1 }
+                ],
+                "equipment": {
+                    "weapon": "iron_broadsword",
+                    "head": null,
+                    "chest": "wolfhide_jerkin",
+                    "trinket": null
+                },
+                "stats": {
+                    "max_hp": 160,
+                    "bonus_hp": 30,
+                    "bonus_power": 4,
+                    "bonus_armor": 2
+                }
+            }"#,
+            r#"{
+                "type": "LootSpawn",
+                "loot_id": 2000001,
+                "owner_entity_id": 42,
+                "position": { "x": 19.5, "y": 1.2, "z": -19.8 },
+                "gold": 5,
+                "items": [
+                    { "item_id": "wolf_pelt", "quantity": 1 },
+                    { "item_id": "wolfhide_jerkin", "quantity": 1 }
+                ]
+            }"#,
+            r#"{ "type": "LootDespawn", "loot_id": 2000001, "reason": "looted" }"#,
+            r#"{ "type": "Error", "code": "not_loot_owner", "message": "loot belongs to another player" }"#,
+            r#"{ "type": "Error", "code": "cannot_equip", "message": "wrong class" }"#,
+        ];
+        for raw in samples {
+            let parsed: ServerMessage = serde_json::from_str(raw)
+                .unwrap_or_else(|e| panic!("failed to parse v0.5 sample {raw}: {e}"));
+            let _ = parsed;
+        }
     }
 }
