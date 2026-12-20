@@ -2306,7 +2306,7 @@ mod tests {
 
     #[test]
     fn starter_npc_roster_is_deterministic() {
-        let terrain = crate::terrain::AnalyticalTerrain::from_zone_1_spec();
+        let terrain = crate::terrain::HeightmapTerrain::from_zone_1_spec();
         let npcs = build_starter_npcs(1.0, &terrain);
         assert_eq!(npcs.len(), 6);
         assert_eq!(npcs[&1_000_000].archetype, ARCHETYPE_TRAINING_DUMMY);
@@ -2321,7 +2321,7 @@ mod tests {
     async fn training_dummy_clamps_at_one_hp_and_regens() {
         let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
         let terrain: Arc<dyn TerrainSampler> =
-            Arc::new(crate::terrain::AnalyticalTerrain::from_zone_1_spec());
+            Arc::new(crate::terrain::HeightmapTerrain::from_zone_1_spec());
         let mut world = WorldState::new(1, 1.0, store, terrain);
         let (tx, _rx) = mpsc::channel(256);
         let mut rec = CharacterRecord::new_starter(
@@ -2353,7 +2353,7 @@ mod tests {
     async fn killing_wolf_awards_xp_and_levels_up() {
         let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
         let terrain: Arc<dyn TerrainSampler> =
-            Arc::new(crate::terrain::AnalyticalTerrain::from_zone_1_spec());
+            Arc::new(crate::terrain::HeightmapTerrain::from_zone_1_spec());
         let mut world = WorldState::new(1, 0.05, store, terrain);
         let (tx, mut rx) = mpsc::channel(256);
         let mut rec = CharacterRecord::new_starter(

@@ -10,7 +10,7 @@ use crate::protocol::{
     MAX_CHARACTERS_PER_ACCOUNT, PLAYER_START_LEVEL, STARTER_ZONE_ID, ZONE_MAX_X, ZONE_MAX_Z,
     ZONE_MIN_X, ZONE_MIN_Z,
 };
-use crate::terrain::{AnalyticalTerrain, TerrainSampler};
+use crate::terrain::{HeightmapTerrain, TerrainSampler};
 use rusqlite::{params, Connection, ErrorCode as SqliteErrorCode, OptionalExtension};
 use std::future::Future;
 use std::path::Path;
@@ -91,7 +91,7 @@ impl CharacterRecord {
     /// Sanitizes loaded coordinates, yaw, level, HP, and appearance invariants,
     /// snapping `pos_y` to the authoritative Zone 1 terrain height (ADR-0004).
     pub fn sanitized(self) -> Self {
-        self.sanitized_with_terrain(AnalyticalTerrain::zone_1())
+        self.sanitized_with_terrain(HeightmapTerrain::zone_1())
     }
 
     /// Sanitizes loaded coordinates, yaw, level, HP, and appearance invariants using `terrain`.
@@ -866,7 +866,7 @@ mod tests {
         rec.pos_y = 0.0;
         rec.pos_z = -20.0;
         let sanitized = rec.sanitized();
-        let expected_y = AnalyticalTerrain::zone_1().height_at(20.0, -20.0);
+        let expected_y = HeightmapTerrain::zone_1().height_at(20.0, -20.0);
         assert!(
             (sanitized.pos_y - expected_y).abs() < 0.002,
             "expected lifted y={expected_y}, got {}",
