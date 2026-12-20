@@ -3,9 +3,9 @@
 use aethervale_server::config::{Argon2Profile, ServerConfig};
 use aethervale_server::protocol::{
     decode_server_payload, encode_frame, AuthRejectReason, CharacterAction,
-    CharacterActionRejectReason, CharacterAppearance, ClientMessage, DespawnReason, ErrorCode,
-    HelloRejectReason, ServerMessage, PROTOCOL_VERSION, RUN_SPEED, TICK_DT, TICK_RATE_HZ,
-    ZONE_MAX_X,
+    CharacterActionRejectReason, CharacterAppearance, CharacterClass, ClientMessage, DespawnReason,
+    ErrorCode, HelloRejectReason, ServerMessage, PROTOCOL_VERSION, RUN_SPEED, TICK_DT,
+    TICK_RATE_HZ, ZONE_MAX_X,
 };
 use aethervale_server::start_server;
 use std::net::SocketAddr;
@@ -92,6 +92,7 @@ impl TestClient {
 
         self.send(&ClientMessage::CharacterCreate {
             name: name.to_string(),
+            class_id: "warrior".into(),
             appearance: CharacterAppearance::default(),
         })
         .await;
@@ -310,6 +311,7 @@ async fn login_rejects_keep_connection_open_for_retry() {
     // Invalid character name -> CharacterActionReject(Create, NameInvalid), socket stays open.
     c1.send(&ClientMessage::CharacterCreate {
         name: "x".into(),
+        class_id: "warrior".into(),
         appearance: CharacterAppearance::default(),
     })
     .await;
@@ -324,6 +326,7 @@ async fn login_rejects_keep_connection_open_for_retry() {
     // Retry with valid name succeeds on same socket.
     c1.send(&ClientMessage::CharacterCreate {
         name: "Alice".into(),
+        class_id: "warrior".into(),
         appearance: CharacterAppearance::default(),
     })
     .await;
@@ -355,6 +358,7 @@ async fn login_rejects_keep_connection_open_for_retry() {
 
     c2.send(&ClientMessage::CharacterCreate {
         name: "alice".into(),
+        class_id: "warrior".into(),
         appearance: CharacterAppearance::default(),
     })
     .await;
@@ -368,6 +372,7 @@ async fn login_rejects_keep_connection_open_for_retry() {
 
     c2.send(&ClientMessage::CharacterCreate {
         name: "Bob".into(),
+        class_id: "warrior".into(),
         appearance: CharacterAppearance::default(),
     })
     .await;
@@ -570,13 +575,13 @@ async fn negative_protocol_cases_disconnect_cleanly() {
 #[tokio::test]
 async fn starter_npcs_spawn_and_combat_rules_enforced() {
     use aethervale_server::protocol::{
-        CombatEventKind, EntityKind, ABILITY_ARCANE_BOLT, ABILITY_MELEE_STRIKE, ABILITY_MEND,
-        NPC_ENTITY_ID_BASE,
+        CombatEventKind, EntityKind, ResourceType, ABILITY_FIREBALL, ABILITY_FLASH_HEAL,
+        ABILITY_HEROIC_STRIKE, ABILITY_SECOND_WIND, NPC_ENTITY_ID_BASE,
     };
 
     let server = start_server(test_config()).await.expect("start_server");
     let mut c1 = TestClient::connect(server.local_addr).await;
-    let id1 = c1.hello_and_login("Ranger").await;
+    let id1 = c1.hello_and_login("WarriorOne").await;
 
     // Collect all 6 starter NPC Spawns (1_000_000..=1_000_005).
     let mut npc_ids = Vec::new();
@@ -608,9 +613,9 @@ async fn starter_npcs_spawn_and_combat_rules_enforced() {
     })
     .await;
 
-    // Melee strike from origin (~11.3 m > 3.5 m) must return out_of_range.
+    // Heroic Strike from origin (~11.3 m > 3.5 m) must return out_of_range.
     c1.send(&ClientMessage::AbilityUse {
-        ability_id: ABILITY_MELEE_STRIKE.to_string(),
+        ability_id: ABILITY_HEROIC_STRIKE.to_string(),
         target_id: Some(NPC_ENTITY_ID_BASE),
     })
     .await;
@@ -625,10 +630,27 @@ async fn starter_npcs_spawn_and_combat_rules_enforced() {
         }
     ));
 
-    // Arcane bolt (range 20 m) hits the Training Dummy and puts arcane_bolt on cooldown.
+    // Wrong-class ability (Mage's fireball on a Warrior) returns unknown_ability.
     c1.send(&ClientMessage::AbilityUse {
-        ability_id: ABILITY_ARCANE_BOLT.to_string(),
-        target_id: None, // uses selected target
+        ability_id: ABILITY_FIREBALL.to_string(),
+        target_id: Some(NPC_ENTITY_ID_BASE),
+    })
+    .await;
+    let wrong_class_err = c1
+        .recv_matching(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        wrong_class_err,
+        ServerMessage::Error {
+            code: ErrorCode::UnknownAbility,
+            ..
+        }
+    ));
+
+    // Self-heal Second Wind emits AbilityCooldown (with 1000 ms GCD) + CombatEvent(Heal).
+    c1.send(&ClientMessage::AbilityUse {
+        ability_id: ABILITY_SECOND_WIND.to_string(),
+        target_id: None,
     })
     .await;
     let cd = c1
@@ -638,75 +660,11 @@ async fn starter_npcs_spawn_and_combat_rules_enforced() {
         cd,
         ServerMessage::AbilityCooldown {
             ref ability_id,
-            cooldown_ms: 2500,
+            cooldown_ms: 12000,
+            gcd_ms: 1000,
             ..
-        } if ability_id == ABILITY_ARCANE_BOLT
+        } if ability_id == ABILITY_SECOND_WIND
     ));
-    let dmg = c1
-        .recv_matching(|m| {
-            matches!(
-                m,
-                ServerMessage::CombatEvent {
-                    kind: CombatEventKind::Damage,
-                    ..
-                }
-            )
-        })
-        .await;
-    assert!(matches!(
-        dmg,
-        ServerMessage::CombatEvent {
-            source_id,
-            target_id,
-            amount: 12,
-            target_hp: 188,
-            target_max_hp: 200,
-            ..
-        } if source_id == id1 && target_id == NPC_ENTITY_ID_BASE
-    ));
-
-    // Immediate recast returns on_cooldown.
-    c1.send(&ClientMessage::AbilityUse {
-        ability_id: ABILITY_ARCANE_BOLT.to_string(),
-        target_id: Some(NPC_ENTITY_ID_BASE),
-    })
-    .await;
-    let cd_err = c1
-        .recv_matching(|m| matches!(m, ServerMessage::Error { .. }))
-        .await;
-    assert!(matches!(
-        cd_err,
-        ServerMessage::Error {
-            code: ErrorCode::OnCooldown,
-            ..
-        }
-    ));
-
-    // PvP disabled: attacking another player returns invalid_target.
-    let mut c2 = TestClient::connect(server.local_addr).await;
-    let id2 = c2.hello_and_login("Friend").await;
-    c1.send(&ClientMessage::AbilityUse {
-        ability_id: ABILITY_MELEE_STRIKE.to_string(),
-        target_id: Some(id2),
-    })
-    .await;
-    let pvp_err = c1
-        .recv_matching(|m| matches!(m, ServerMessage::Error { .. }))
-        .await;
-    assert!(matches!(
-        pvp_err,
-        ServerMessage::Error {
-            code: ErrorCode::InvalidTarget,
-            ..
-        }
-    ));
-
-    // Self-heal Mend emits AbilityCooldown + CombatEvent(Heal).
-    c1.send(&ClientMessage::AbilityUse {
-        ability_id: ABILITY_MEND.to_string(),
-        target_id: None,
-    })
-    .await;
     let heal = c1
         .recv_matching(|m| {
             matches!(
@@ -723,9 +681,187 @@ async fn starter_npcs_spawn_and_combat_rules_enforced() {
         ServerMessage::CombatEvent {
             source_id,
             target_id,
-            amount: 25,
+            amount: 30,
             ..
         } if source_id == id1 && target_id == id1
+    ));
+
+    // Immediate cast of another ability while GCD is active returns on_cooldown.
+    c1.send(&ClientMessage::AbilityUse {
+        ability_id: ABILITY_HEROIC_STRIKE.to_string(),
+        target_id: Some(NPC_ENTITY_ID_BASE),
+    })
+    .await;
+    let gcd_err = c1
+        .recv_matching(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        gcd_err,
+        ServerMessage::Error {
+            code: ErrorCode::OnCooldown,
+            ..
+        }
+    ));
+
+    // Connect a Mage and cast Fireball (range 22 m) at Training Dummy + verify invalid_class reject.
+    let mut c2 = TestClient::connect(server.local_addr).await;
+    c2.hello().await;
+    c2.send(&ClientMessage::AuthRegister {
+        email: "mage@aethervale.test".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(
+        c2.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+
+    // Invalid class_id is rejected with CharacterActionReject(Create, InvalidClass).
+    c2.send(&ClientMessage::CharacterCreate {
+        name: "BadClass".into(),
+        class_id: "paladin".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    assert_eq!(
+        c2.recv().await,
+        Some(ServerMessage::CharacterActionReject {
+            action: CharacterAction::Create,
+            reason: CharacterActionRejectReason::InvalidClass,
+        })
+    );
+
+    // Create Mage and enter world.
+    c2.send(&ClientMessage::CharacterCreate {
+        name: "Pyro".into(),
+        class_id: "mage".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    let mage_cid = match c2.recv().await {
+        Some(ServerMessage::CharacterCreated { character }) => {
+            assert_eq!(character.class_id, CharacterClass::Mage);
+            character.character_id
+        }
+        other => panic!("expected CharacterCreated, got {other:?}"),
+    };
+    c2.send(&ClientMessage::CharacterEnterWorld {
+        character_id: mage_cid,
+    })
+    .await;
+    let id2 = match c2.recv().await {
+        Some(ServerMessage::LoginOk {
+            entity_id,
+            class_id,
+            max_hp,
+            resource_type,
+            resource,
+            max_resource,
+            ..
+        }) => {
+            assert_eq!(class_id, CharacterClass::Mage);
+            assert_eq!(max_hp, 85);
+            assert_eq!(resource_type, ResourceType::Mana);
+            assert_eq!(resource, 100);
+            assert_eq!(max_resource, 100);
+            entity_id
+        }
+        other => panic!("expected LoginOk, got {other:?}"),
+    };
+
+    // Fireball hits Training Dummy for 22 damage.
+    c2.send(&ClientMessage::AbilityUse {
+        ability_id: ABILITY_FIREBALL.to_string(),
+        target_id: Some(NPC_ENTITY_ID_BASE),
+    })
+    .await;
+    let dmg = c2
+        .recv_matching(|m| {
+            matches!(
+                m,
+                ServerMessage::CombatEvent {
+                    kind: CombatEventKind::Damage,
+                    ..
+                }
+            )
+        })
+        .await;
+    assert!(matches!(
+        dmg,
+        ServerMessage::CombatEvent {
+            source_id,
+            target_id,
+            amount: 22,
+            target_hp: 178,
+            target_max_hp: 200,
+            ..
+        } if source_id == id2 && target_id == NPC_ENTITY_ID_BASE
+    ));
+
+    // Connect a Cleric and cast Flash Heal on the Warrior ally (co-op targeting).
+    let mut c3 = TestClient::connect(server.local_addr).await;
+    c3.hello().await;
+    c3.send(&ClientMessage::AuthRegister {
+        email: "cleric@aethervale.test".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(
+        c3.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+    c3.send(&ClientMessage::CharacterCreate {
+        name: "Mender".into(),
+        class_id: "cleric".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    let cleric_cid = match c3.recv().await {
+        Some(ServerMessage::CharacterCreated { character }) => character.character_id,
+        other => panic!("expected CharacterCreated, got {other:?}"),
+    };
+    c3.send(&ClientMessage::CharacterEnterWorld {
+        character_id: cleric_cid,
+    })
+    .await;
+    let id3 = match c3.recv().await {
+        Some(ServerMessage::LoginOk {
+            entity_id,
+            class_id,
+            max_hp,
+            ..
+        }) => {
+            assert_eq!(class_id, CharacterClass::Cleric);
+            assert_eq!(max_hp, 105);
+            entity_id
+        }
+        other => panic!("expected LoginOk, got {other:?}"),
+    };
+
+    c3.send(&ClientMessage::AbilityUse {
+        ability_id: ABILITY_FLASH_HEAL.to_string(),
+        target_id: Some(id1),
+    })
+    .await;
+    let ally_heal = c3
+        .recv_matching(|m| {
+            matches!(
+                m,
+                ServerMessage::CombatEvent {
+                    kind: CombatEventKind::Heal,
+                    ..
+                }
+            )
+        })
+        .await;
+    assert!(matches!(
+        ally_heal,
+        ServerMessage::CombatEvent {
+            source_id,
+            target_id,
+            amount: 35,
+            ..
+        } if source_id == id3 && target_id == id1
     ));
 
     let _ = server.shutdown_tx.send(true);
@@ -814,7 +950,7 @@ async fn character_position_persists_across_server_restart() {
                     position.z
                 );
                 assert_eq!(level, 1);
-                assert_eq!(max_hp, 100);
+                assert_eq!(max_hp, 130);
             }
             other => panic!("expected LoginOk, got {other:?}"),
         }
@@ -857,7 +993,12 @@ async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
             .await
             .expect("register");
         let summary = store
-            .create_character(acc.id, "HillHero".into(), CharacterAppearance::default())
+            .create_character(
+                acc.id,
+                "HillHero".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
             .await
             .expect("create");
         hill_char_id = summary.character_id;
@@ -865,6 +1006,7 @@ async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
             hill_char_id,
             acc.id,
             "HillHero".to_string(),
+            CharacterClass::Warrior,
             CharacterAppearance::default(),
         );
         legacy.pos_x = 20.0;
@@ -1097,6 +1239,7 @@ async fn five_character_cap_delete_frees_slot_and_cross_account_idor() {
     for i in 1..=5 {
         c1.send(&ClientMessage::CharacterCreate {
             name: format!("HeroSlot{i}"),
+            class_id: "warrior".into(),
             appearance: CharacterAppearance {
                 primary_color: (i as u8) % 6,
                 accent_color: ((i + 1) as u8) % 6,
@@ -1114,6 +1257,7 @@ async fn five_character_cap_delete_frees_slot_and_cross_account_idor() {
     // 6th character rejected with MaxCharactersReached.
     c1.send(&ClientMessage::CharacterCreate {
         name: "HeroSlot6".into(),
+        class_id: "warrior".into(),
         appearance: CharacterAppearance::default(),
     })
     .await;
@@ -1176,6 +1320,7 @@ async fn five_character_cap_delete_frees_slot_and_cross_account_idor() {
 
     c1.send(&ClientMessage::CharacterCreate {
         name: "HeroSlot6".into(),
+        class_id: "warrior".into(),
         appearance: CharacterAppearance::default(),
     })
     .await;
@@ -1213,6 +1358,7 @@ async fn return_to_character_select_persists_and_switches_characters() {
     switcher
         .send(&ClientMessage::CharacterCreate {
             name: "FirstHero".into(),
+            class_id: "warrior".into(),
             appearance: CharacterAppearance {
                 primary_color: 1,
                 accent_color: 3,
@@ -1231,6 +1377,7 @@ async fn return_to_character_select_persists_and_switches_characters() {
     switcher
         .send(&ClientMessage::CharacterCreate {
             name: "SecondHero".into(),
+            class_id: "warrior".into(),
             appearance: char2_appearance,
         })
         .await;

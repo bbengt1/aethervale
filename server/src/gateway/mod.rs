@@ -13,9 +13,9 @@ use crate::protocol::{
     decode_client_payload, encode_frame, normalize_and_validate_email, validate_chat,
     validate_client_version, validate_display_name, validate_frame_length, validate_move_input,
     validate_password, AuthRejectReason, CharacterAction, CharacterActionRejectReason,
-    ClientMessage, DespawnReason, ErrorCode, FrameError, HelloRejectReason, MoveInputData,
-    ServerMessage, AUTH_RATE_LIMIT_WINDOW_SECS, CHAT_RATE_LIMIT_MAX, CHAT_RATE_LIMIT_WINDOW_SECS,
-    MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION, TICK_RATE_HZ,
+    CharacterClass, ClientMessage, DespawnReason, ErrorCode, FrameError, HelloRejectReason,
+    MoveInputData, ServerMessage, AUTH_RATE_LIMIT_WINDOW_SECS, CHAT_RATE_LIMIT_MAX,
+    CHAT_RATE_LIMIT_WINDOW_SECS, MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION, TICK_RATE_HZ,
 };
 use crate::session::{SessionStore, WorldSessionRecord};
 use crate::zone::ZoneHandle;
@@ -615,7 +615,11 @@ async fn handle_connection<S: SessionStore>(
                         }
                     }
 
-                    ClientMessage::CharacterCreate { name, appearance } => {
+                    ClientMessage::CharacterCreate {
+                        name,
+                        class_id,
+                        appearance,
+                    } => {
                         let trimmed = name.trim();
                         if !validate_display_name(trimmed) {
                             let _ = outbound_tx
@@ -626,6 +630,15 @@ async fn handle_connection<S: SessionStore>(
                                 .await;
                             continue;
                         }
+                        let Some(parsed_class) = CharacterClass::parse(&class_id) else {
+                            let _ = outbound_tx
+                                .send(ServerMessage::CharacterActionReject {
+                                    action: CharacterAction::Create,
+                                    reason: CharacterActionRejectReason::InvalidClass,
+                                })
+                                .await;
+                            continue;
+                        };
                         if !appearance.is_valid() {
                             let _ = outbound_tx
                                 .send(ServerMessage::CharacterActionReject {
@@ -637,7 +650,12 @@ async fn handle_connection<S: SessionStore>(
                         }
 
                         match characters
-                            .create_character(account_id, trimmed.to_string(), appearance)
+                            .create_character(
+                                account_id,
+                                trimmed.to_string(),
+                                parsed_class,
+                                appearance,
+                            )
                             .await
                         {
                             Ok(summary) => {
@@ -741,6 +759,7 @@ async fn handle_connection<S: SessionStore>(
                                 account_id,
                                 char_record.id,
                                 char_record.name.clone(),
+                                char_record.class_id,
                                 char_record.appearance,
                             )
                             .await
