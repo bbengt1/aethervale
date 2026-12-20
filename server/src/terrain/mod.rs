@@ -1,15 +1,23 @@
-//! Deterministic shared terrain height sampling (ADR-0004).
+//! Deterministic shared terrain height sampling (ADR-0004, ADR-0007).
 //!
-//! Defines the pluggable `TerrainSampler` trait and the Milestone 3 analytical
-//! Zone 1 implementation (`AnalyticalTerrain`), loaded at compile time from
-//! `protocol/terrain/zone_1.json` so server, client, and QA evaluate the exact
-//! same ground elevation.
+//! Defines the pluggable `TerrainSampler` trait, the Milestone 6 Terrain3D
+//! shared 16-bit heightmap sampler (`HeightmapTerrain`, loaded at compile time
+//! from `protocol/terrain/zone_1_heightmap.{r16,json}`), and the legacy
+//! Milestone 3 analytical sampler (`AnalyticalTerrain`) retained for unit tests.
 
 use serde::Deserialize;
 use std::sync::OnceLock;
 
-/// Embedded Zone 1 terrain descriptor (`protocol/terrain/zone_1.json`).
+/// Embedded Zone 1 legacy analytical terrain descriptor (`protocol/terrain/zone_1.json`).
 pub const ZONE_1_TERRAIN_JSON: &str = include_str!("../../../protocol/terrain/zone_1.json");
+
+/// Embedded Zone 1 Terrain3D heightmap metadata (`protocol/terrain/zone_1_heightmap.json`).
+pub const ZONE_1_HEIGHTMAP_JSON: &str =
+    include_str!("../../../protocol/terrain/zone_1_heightmap.json");
+
+/// Embedded Zone 1 Terrain3D raw 16-bit little-endian heightmap (`protocol/terrain/zone_1_heightmap.r16`).
+pub const ZONE_1_HEIGHTMAP_R16: &[u8] =
+    include_bytes!("../../../protocol/terrain/zone_1_heightmap.r16");
 
 /// Pluggable terrain elevation seam (ADR-0004).
 ///
@@ -188,6 +196,142 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Deserialized representation of `protocol/terrain/zone_1_heightmap.json` (ADR-0007).
+#[derive(Debug, Clone, Deserialize)]
+pub struct HeightmapTerrainSpec {
+    pub schema_version: u32,
+    pub zone_id: u32,
+    pub name: String,
+    pub heightmap_file: String,
+    pub heightmap_sha256: String,
+    pub format: String,
+    pub width: usize,
+    pub height: usize,
+    pub origin_x: f64,
+    pub origin_z: f64,
+    pub vertex_spacing: f64,
+    pub min_height: f64,
+    pub height_scale: f64,
+    pub bounds: TerrainBounds,
+    pub water_level: f64,
+    #[serde(default)]
+    pub golden_samples: Vec<GoldenSample>,
+}
+
+/// Deterministic 16-bit bilinear heightmap terrain sampler (ADR-0007).
+#[derive(Debug, Clone)]
+pub struct HeightmapTerrain {
+    spec: HeightmapTerrainSpec,
+    samples: Vec<u16>,
+}
+
+impl HeightmapTerrain {
+    /// Parses a heightmap JSON descriptor and raw `u16_le` `.r16` bytes.
+    pub fn from_parts(json: &str, r16_bytes: &[u8]) -> Result<Self, String> {
+        let spec: HeightmapTerrainSpec =
+            serde_json::from_str(json).map_err(|e| format!("invalid heightmap JSON: {e}"))?;
+        if spec.format != "u16_le" {
+            return Err(format!(
+                "unsupported heightmap format '{}', expected 'u16_le'",
+                spec.format
+            ));
+        }
+        if spec.width == 0 || spec.height == 0 {
+            return Err("heightmap width and height must be > 0".to_string());
+        }
+        if !spec.vertex_spacing.is_finite() || spec.vertex_spacing <= 0.0 {
+            return Err("heightmap vertex_spacing must be finite and > 0".to_string());
+        }
+        let expected_cells = spec
+            .width
+            .checked_mul(spec.height)
+            .ok_or_else(|| "heightmap dimensions overflow usize".to_string())?;
+        let expected_bytes = expected_cells
+            .checked_mul(2)
+            .ok_or_else(|| "heightmap byte size overflows usize".to_string())?;
+        if r16_bytes.len() != expected_bytes {
+            return Err(format!(
+                "heightmap byte length mismatch: expected {expected_bytes} bytes ({}x{} u16_le), got {}",
+                spec.width,
+                spec.height,
+                r16_bytes.len()
+            ));
+        }
+
+        let mut samples = Vec::with_capacity(expected_cells);
+        for idx in 0..expected_cells {
+            let b = idx * 2;
+            samples.push(u16::from_le_bytes([r16_bytes[b], r16_bytes[b + 1]]));
+        }
+
+        Ok(Self { spec, samples })
+    }
+
+    /// Loads the embedded Zone 1 ("Aethervale Starter Valley") Terrain3D heightmap.
+    pub fn from_zone_1_spec() -> Self {
+        Self::from_parts(ZONE_1_HEIGHTMAP_JSON, ZONE_1_HEIGHTMAP_R16)
+            .expect("embedded protocol/terrain/zone_1_heightmap.{json,r16} must be valid")
+    }
+
+    /// Returns a shared singleton reference to the Zone 1 heightmap terrain sampler.
+    pub fn zone_1() -> &'static Self {
+        static ZONE_1_HEIGHTMAP: OnceLock<HeightmapTerrain> = OnceLock::new();
+        ZONE_1_HEIGHTMAP.get_or_init(Self::from_zone_1_spec)
+    }
+
+    /// Exposes the parsed heightmap spec.
+    pub fn spec(&self) -> &HeightmapTerrainSpec {
+        &self.spec
+    }
+
+    #[inline]
+    fn sample_cell(&self, ix: usize, iz: usize) -> f64 {
+        let raw = self.samples[iz * self.spec.width + ix] as f64;
+        self.spec.min_height + raw * self.spec.height_scale
+    }
+
+    /// Evaluates the exact ADR-0007 bilinear heightmap lookup in `f64`.
+    pub fn height_at_f64(&self, x: f64, z: f64) -> f64 {
+        let x = if x.is_finite() {
+            x.clamp(self.spec.bounds.min_x, self.spec.bounds.max_x)
+        } else {
+            0.0
+        };
+        let z = if z.is_finite() {
+            z.clamp(self.spec.bounds.min_z, self.spec.bounds.max_z)
+        } else {
+            0.0
+        };
+
+        let max_gx = (self.spec.width - 1) as f64;
+        let max_gz = (self.spec.height - 1) as f64;
+        let gx = ((x - self.spec.origin_x) / self.spec.vertex_spacing).clamp(0.0, max_gx);
+        let gz = ((z - self.spec.origin_z) / self.spec.vertex_spacing).clamp(0.0, max_gz);
+
+        let x0 = gx.floor() as usize;
+        let z0 = gz.floor() as usize;
+        let x1 = (x0 + 1).min(self.spec.width - 1);
+        let z1 = (z0 + 1).min(self.spec.height - 1);
+        let tx = gx - x0 as f64;
+        let tz = gz - z0 as f64;
+
+        let h00 = self.sample_cell(x0, z0);
+        let h10 = self.sample_cell(x1, z0);
+        let h01 = self.sample_cell(x0, z1);
+        let h11 = self.sample_cell(x1, z1);
+
+        let hx0 = h00 + (h10 - h00) * tx;
+        let hx1 = h01 + (h11 - h01) * tx;
+        hx0 + (hx1 - hx0) * tz
+    }
+}
+
+impl TerrainSampler for HeightmapTerrain {
+    fn height_at(&self, x: f32, z: f32) -> f32 {
+        self.height_at_f64(x as f64, z as f64) as f32
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +369,47 @@ mod tests {
     #[test]
     fn out_of_bounds_clamps_cleanly() {
         let terrain = AnalyticalTerrain::from_zone_1_spec();
+        assert_eq!(
+            terrain.height_at(500.0, -500.0),
+            terrain.height_at(100.0, -100.0)
+        );
+        assert_eq!(terrain.height_at(f32::NAN, f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn zone_1_heightmap_matches_all_14_golden_samples_within_2mm() {
+        let terrain = HeightmapTerrain::from_zone_1_spec();
+        assert_eq!(terrain.spec().schema_version, 2);
+        assert_eq!(terrain.spec().zone_id, 1);
+        assert_eq!(terrain.spec().width, 256);
+        assert_eq!(terrain.spec().height, 256);
+        assert_eq!(terrain.spec().golden_samples.len(), 14);
+
+        for sample in &terrain.spec().golden_samples {
+            let actual = terrain.height_at(sample.x as f32, sample.z as f32);
+            let err = (actual as f64 - sample.y).abs();
+            assert!(
+                err <= 0.002,
+                "heightmap golden sample '{}' at ({}, {}) mismatch: expected {}, got {} (err={}m)",
+                sample.label,
+                sample.x,
+                sample.z,
+                sample.y,
+                actual,
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn zone_1_heightmap_camp_pond_and_bounds() {
+        let terrain = HeightmapTerrain::from_zone_1_spec();
+        assert_eq!(terrain.height_at(0.0, 0.0), 0.0);
+        assert_eq!(terrain.height_at(8.0, -8.0), 0.0);
+        assert!(
+            (terrain.height_at(-22.0, 8.0) as f64) < terrain.spec().water_level,
+            "pond center must be below water_level"
+        );
         assert_eq!(
             terrain.height_at(500.0, -500.0),
             terrain.height_at(100.0, -100.0)

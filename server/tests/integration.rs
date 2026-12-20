@@ -967,9 +967,9 @@ async fn character_position_persists_across_server_restart() {
 #[tokio::test]
 async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
     use aethervale_server::persistence::{CharacterRecord, CharacterStore, SqliteCharacterStore};
-    use aethervale_server::terrain::{AnalyticalTerrain, TerrainSampler};
+    use aethervale_server::terrain::{HeightmapTerrain, TerrainSampler};
 
-    let terrain = AnalyticalTerrain::from_zone_1_spec();
+    let terrain = HeightmapTerrain::from_zone_1_spec();
     let tmp_db =
         std::env::temp_dir().join(format!("aethervale-m3-terrain-{}.db", std::process::id()));
     let db_str = tmp_db.to_string_lossy().to_string();
