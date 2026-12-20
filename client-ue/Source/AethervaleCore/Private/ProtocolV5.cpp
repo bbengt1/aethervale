@@ -180,16 +180,28 @@ std::string FProtocolV5::MakeMoveInput(
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeTargetSelect(uint64_t target_id) {
+std::string FProtocolV5::MakeTargetSelect(std::optional<uint64_t> target_id) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"TargetSelect\",\"target_id\":" << target_id << "}";
+	oss << "{\"type\":\"TargetSelect\",\"target_id\":";
+	if (target_id.has_value()) {
+		oss << *target_id;
+	} else {
+		oss << "null";
+	}
+	oss << "}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeAbilityUse(std::string_view ability_id, uint64_t target_id) {
+std::string FProtocolV5::MakeAbilityUse(std::string_view ability_id, std::optional<uint64_t> target_id) {
 	std::ostringstream oss;
 	oss << "{\"type\":\"AbilityUse\",\"ability_id\":\"" << EscapeJsonString(ability_id)
-		<< "\",\"target_id\":" << target_id << "}";
+		<< "\",\"target_id\":";
+	if (target_id.has_value()) {
+		oss << *target_id;
+	} else {
+		oss << "null";
+	}
+	oss << "}";
 	return oss.str();
 }
 

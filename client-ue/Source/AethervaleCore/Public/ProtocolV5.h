@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+#include "AethervaleCoreExport.h"
+
 namespace aethervale {
 
 struct FFrameDecodeResult {
@@ -14,7 +16,7 @@ struct FFrameDecodeResult {
 };
 
 /// Pure C++20 implementation of Aethervale protocol/messages.md v0.5 framing & C->S builders.
-class FProtocolV5 {
+class AETHERVALECORE_API FProtocolV5 {
 public:
 	static constexpr uint32_t PROTOCOL_VERSION = 5;
 	static constexpr std::string_view CLIENT_VERSION = "0.8.0-ue";
@@ -56,8 +58,8 @@ public:
 		double yaw_rad,
 		bool run
 	);
-	static std::string MakeTargetSelect(uint64_t target_id);
-	static std::string MakeAbilityUse(std::string_view ability_id, uint64_t target_id = 0);
+	static std::string MakeTargetSelect(std::optional<uint64_t> target_id);
+	static std::string MakeAbilityUse(std::string_view ability_id, std::optional<uint64_t> target_id = std::nullopt);
 	static std::string MakeChatSend(std::string_view text, std::string_view channel = "zone");
 	static std::string MakePing(uint64_t nonce, uint64_t client_time_ms);
 	static std::string MakeLootPickup(uint64_t loot_id);

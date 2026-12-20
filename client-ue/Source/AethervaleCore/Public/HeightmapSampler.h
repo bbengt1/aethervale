@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "AethervaleCoords.h"
+#include "AethervaleCoreExport.h"
 
 namespace aethervale {
 
@@ -20,7 +21,7 @@ struct HeightmapConfig {
 };
 
 /// Pure C++20 bilinear heightmap sampler matching ADR-0007 / server/src/terrain/mod.rs.
-class FHeightmapSampler {
+class AETHERVALECORE_API FHeightmapSampler {
 public:
 	bool LoadFromR16File(const std::string& r16_path, const HeightmapConfig& cfg = HeightmapConfig{});
 	bool LoadFromSamples(std::vector<uint16_t> samples, const HeightmapConfig& cfg = HeightmapConfig{});

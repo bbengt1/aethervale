@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include "AethervaleCoreExport.h"
+
 namespace aethervale {
 
 enum class ECharacterClass : uint8_t {
@@ -33,7 +35,7 @@ enum class EEquipSlot : uint8_t {
 	Trinket = 3,
 };
 
-struct FItemDef {
+struct AETHERVALECORE_API FItemDef {
 	std::string_view id;
 	std::string_view name;
 	EItemKind kind;
@@ -66,7 +68,7 @@ struct FEquipmentLoadout {
 	std::string trinket;
 };
 
-class FItemCatalog {
+class AETHERVALECORE_API FItemCatalog {
 public:
 	static constexpr uint32_t BAG_CAPACITY = 16;
 	static constexpr double LOOT_PICKUP_RANGE_METERS = 5.0;

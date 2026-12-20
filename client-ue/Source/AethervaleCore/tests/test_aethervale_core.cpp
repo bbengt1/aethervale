@@ -133,6 +133,10 @@ void TestProtocolV5() {
 	Expect(FProtocolV5::MakeItemUnequip("weapon") == "{\"type\":\"ItemUnequip\",\"equip_slot\":\"weapon\"}", "ItemUnequip JSON");
 	Expect(FProtocolV5::MakeItemUse(0) == "{\"type\":\"ItemUse\",\"bag_slot\":0}", "ItemUse JSON");
 	Expect(FProtocolV5::MakeItemDrop(15) == "{\"type\":\"ItemDrop\",\"bag_slot\":15}", "ItemDrop JSON");
+	Expect(FProtocolV5::MakeTargetSelect(std::nullopt) == "{\"type\":\"TargetSelect\",\"target_id\":null}", "TargetSelect clear emits null");
+	Expect(FProtocolV5::MakeTargetSelect(42) == "{\"type\":\"TargetSelect\",\"target_id\":42}", "TargetSelect entity emits id");
+	Expect(FProtocolV5::MakeAbilityUse("mend") == "{\"type\":\"AbilityUse\",\"ability_id\":\"mend\",\"target_id\":null}", "AbilityUse self-cast emits null target_id");
+	Expect(FProtocolV5::MakeAbilityUse("firebolt", 99) == "{\"type\":\"AbilityUse\",\"ability_id\":\"firebolt\",\"target_id\":99}", "AbilityUse targeted emits id");
 
 	// Framing roundtrip + mid-frame split across TCP chunks
 	const auto f1 = FProtocolV5::EncodeFrame(hello);
