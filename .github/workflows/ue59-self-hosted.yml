@@ -6,17 +6,17 @@ name: UE 5.9 Build & Automation (Self-Hosted)
 # `[self-hosted, linux, ue59]`, uncomment the `push` / `pull_request` triggers below.
 on:
   workflow_dispatch:
-  # push:
-  #   branches: [main]
-  #   paths:
-  #     - "client-ue/**"
-  #     - "protocol/terrain/**"
-  #     - ".github/workflows/ue59-self-hosted.yml"
-  # pull_request:
-  #   paths:
-  #     - "client-ue/**"
-  #     - "protocol/terrain/**"
-  #     - ".github/workflows/ue59-self-hosted.yml"
+  push:
+    branches: [main]
+    paths:
+      - "client-ue/**"
+      - "protocol/terrain/**"
+      - ".github/workflows/ue59-self-hosted.yml"
+  pull_request:
+    paths:
+      - "client-ue/**"
+      - "protocol/terrain/**"
+      - ".github/workflows/ue59-self-hosted.yml"
 
 permissions:
   contents: read

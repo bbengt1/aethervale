@@ -1,0 +1,70 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "HeightmapSampler.h"
+#include "MovementSim.h"
+#include "AethervalePlayerCharacter.generated.h"
+
+class USpringArmComponent;
+class UCameraComponent;
+
+DECLARE_DELEGATE_SixParams(
+	FAethervaleMoveInputDelegate,
+	uint32 /*Seq*/,
+	int32 /*Forward*/,
+	int32 /*Strafe*/,
+	int32 /*Turn*/,
+	double /*YawRad*/,
+	bool /*bRun*/
+);
+
+/**
+ * Local player character with WoW-style third-person spring-arm camera
+ * (LMB orbit, RMB steer, scroll zoom), 20 Hz MoveInput prediction, and
+ * authoritative server reconciliation via AethervaleCore::FMovementPredictor.
+ */
+UCLASS()
+class AETHERVALECLIENT_API AAethervalePlayerCharacter : public ACharacter
+{
+	GENERATED_BODY()
+
+public:
+	AAethervalePlayerCharacter();
+
+	virtual void Tick(float DeltaSeconds) override;
+
+	void SetHeightmapSampler(const aethervale::FHeightmapSampler* InSampler);
+	void SetInputActive(bool bActive);
+	void ResetAuthoritativeState(const FVector& WirePos, double WireYawRad);
+	void ReconcileFromSnapshot(uint32 AckSeq, const FVector& AuthWirePos, double AuthWireYawRad);
+
+	FVector GetPredictedWirePosition() const;
+	double GetPredictedWireYawRad() const;
+
+	FAethervaleMoveInputDelegate OnMoveInputReady;
+
+protected:
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
+	TObjectPtr<USpringArmComponent> CameraBoom;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
+	TObjectPtr<UCameraComponent> FollowCamera;
+
+private:
+	void UpdateWoWCamera(float DeltaSeconds);
+	void SyncActorToPredictedPose();
+
+	const aethervale::FHeightmapSampler* HeightmapSampler = nullptr;
+	aethervale::FMovementPredictor Predictor;
+
+	bool bInputActive = false;
+	bool bRunEnabled = true;
+	uint32 NextInputSeq = 0;
+	float MoveTickAccumulator = 0.0f;
+
+	double CharYawRad = 0.0;
+	float CameraYawOffsetDeg = 0.0f;
+	float CameraPitchDeg = -22.0f;
+	float TargetZoomCm = 600.0f;
+};
