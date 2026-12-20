@@ -43,7 +43,7 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 						+ SHorizontalBox::Slot().FillWidth(0.72f).Padding(0.0f, 0.0f, 6.0f, 0.0f)
 						[
 							SAssignNew(HostBox, SEditableTextBox)
-							.Text(FText::FromString(TEXT("10.0.1.139")))
+							.Text(FText::FromString(TEXT("127.0.0.1")))
 							.HintText(FText::FromString(TEXT("Server Host")))
 						]
 						+ SHorizontalBox::Slot().FillWidth(0.28f)
@@ -108,7 +108,7 @@ void SAethervaleLoginWidget::SetStatusText(const FString& Status)
 
 FReply SAethervaleLoginWidget::HandleSubmit(bool bRegister)
 {
-	const FString Host = HostBox.IsValid() ? HostBox->GetText().ToString().TrimStartAndEnd() : TEXT("10.0.1.139");
+	const FString Host = HostBox.IsValid() ? HostBox->GetText().ToString().TrimStartAndEnd() : TEXT("127.0.0.1");
 	const int32 Port = PortBox.IsValid() ? FCString::Atoi(*PortBox->GetText().ToString()) : 7777;
 	const FString Email = EmailBox.IsValid() ? EmailBox->GetText().ToString().TrimStartAndEnd() : FString();
 	const FString Password = PasswordBox.IsValid() ? PasswordBox->GetText().ToString() : FString();

@@ -24,7 +24,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervalePongEvent, double /*RttMs*/);
 
 /**
  * Non-blocking TCP framed transport wired to AethervaleCore::FProtocolV5.
- * Connects to the authoritative Rust server (default 10.0.1.139:7777).
+ * Connects to the authoritative Rust server (default 127.0.0.1:7777).
  */
 UCLASS()
 class AETHERVALECLIENT_API UAethervaleNetSubsystem : public UGameInstanceSubsystem
