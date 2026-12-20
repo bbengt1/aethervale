@@ -1,0 +1,54 @@
+name: UE 5.9 Build & Automation (Self-Hosted)
+
+# Tier 2 CI workflow (ADR-0009 / docs/UE59-RUNNER-SETUP.md).
+# Starts on `workflow_dispatch` so PRs don't queue while the dedicated Ubuntu 24.04
+# `ue59` runner VM is being provisioned. Once the runner is online with labels
+# `[self-hosted, linux, ue59]`, uncomment the `push` / `pull_request` triggers below.
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+  #   paths:
+  #     - "client-ue/**"
+  #     - "protocol/terrain/**"
+  #     - ".github/workflows/ue59-self-hosted.yml"
+  # pull_request:
+  #   paths:
+  #     - "client-ue/**"
+  #     - "protocol/terrain/**"
+  #     - ".github/workflows/ue59-self-hosted.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  ue59-build-and-test:
+    name: UE 5.9 Compile & Automation Tests
+    runs-on: [self-hosted, linux, ue59]
+    # Security guard (public repo): never execute untrusted fork PRs on the self-hosted LAN VM.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify UE_ROOT is configured
+        run: |
+          set -euo pipefail
+          : "${UE_ROOT:=/opt/unreal/UE_5.9}"
+          test -x "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh"
+          test -x "$UE_ROOT/Engine/Binaries/Linux/UnrealEditor-Cmd"
+          echo "UE_ROOT=$UE_ROOT" >> "$GITHUB_ENV"
+
+      - name: Compile AethervaleEditor (Linux Development)
+        run: |
+          "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh" \
+            AethervaleEditor Linux Development \
+            -Project="$GITHUB_WORKSPACE/client-ue/Aethervale.uproject" \
+            -WaitMutex -FromMsBuild
+
+      - name: Run headless UE 5.9 Automation Tests
+        run: |
+          "$UE_ROOT/Engine/Binaries/Linux/UnrealEditor-Cmd" \
+            "$GITHUB_WORKSPACE/client-ue/Aethervale.uproject" \
+            -nullrhi -unattended -nop4 -nosplash -stdout \
+            -ExecCmds="Automation RunTests Aethervale;Quit" \
+            -ReportExportPath="$GITHUB_WORKSPACE/ue-test-report"
