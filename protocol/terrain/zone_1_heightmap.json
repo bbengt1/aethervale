@@ -1,0 +1,190 @@
+{
+  "schema_version": 2,
+  "zone_id": 1,
+  "name": "Aethervale Starter Valley",
+  "heightmap_file": "zone_1_heightmap.r16",
+  "heightmap_sha256": "de0e14525c7bf8537de53f0e1f80c844975b84c8a16418b1b874c0dc5fa26571",
+  "format": "u16_le",
+  "width": 256,
+  "height": 256,
+  "origin_x": -128.0,
+  "origin_z": -128.0,
+  "vertex_spacing": 1.0,
+  "min_height": -10.0,
+  "height_scale": 0.001,
+  "bounds": {
+    "min_x": -100.0,
+    "max_x": 100.0,
+    "min_z": -100.0,
+    "max_z": 100.0
+  },
+  "water_level": -0.35,
+  "paths": [
+    {
+      "name": "camp_to_wolves_ne",
+      "width": 3.4,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          10.0,
+          -10.0
+        ],
+        [
+          20.0,
+          -20.0
+        ],
+        [
+          32.0,
+          -30.0
+        ]
+      ]
+    },
+    {
+      "name": "camp_to_wolves_nw",
+      "width": 3.2,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -12.0,
+          -9.0
+        ],
+        [
+          -22.0,
+          -18.0
+        ]
+      ]
+    },
+    {
+      "name": "camp_to_pond_and_boars",
+      "width": 3.0,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -10.0,
+          5.0
+        ],
+        [
+          -16.0,
+          14.0
+        ],
+        [
+          -28.0,
+          22.0
+        ]
+      ]
+    },
+    {
+      "name": "camp_to_south_glade",
+      "width": 3.0,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          12.0
+        ],
+        [
+          15.0,
+          24.0
+        ]
+      ]
+    }
+  ],
+  "golden_samples": [
+    {
+      "label": "origin_camp",
+      "x": 0.0,
+      "z": 0.0,
+      "y": 0.0
+    },
+    {
+      "label": "training_dummy",
+      "x": 8.0,
+      "z": -8.0,
+      "y": 0.0
+    },
+    {
+      "label": "camp_blend_edge",
+      "x": 16.0,
+      "z": 0.0,
+      "y": 0.624
+    },
+    {
+      "label": "pond_center",
+      "x": -22.0,
+      "z": 8.0,
+      "y": -1.283
+    },
+    {
+      "label": "pond_bank_east",
+      "x": -12.0,
+      "z": 6.0,
+      "y": -0.003
+    },
+    {
+      "label": "timber_wolf_1",
+      "x": 20.0,
+      "z": -20.0,
+      "y": 6.8
+    },
+    {
+      "label": "timber_wolf_2",
+      "x": -22.0,
+      "z": -18.0,
+      "y": 3.986
+    },
+    {
+      "label": "timber_wolf_3",
+      "x": 15.0,
+      "z": 24.0,
+      "y": 2.543
+    },
+    {
+      "label": "wild_boar_1",
+      "x": -28.0,
+      "z": 22.0,
+      "y": 2.918
+    },
+    {
+      "label": "wild_boar_2",
+      "x": 32.0,
+      "z": -30.0,
+      "y": 9.54
+    },
+    {
+      "label": "valley_rim_north",
+      "x": 0.0,
+      "z": -88.0,
+      "y": 6.079
+    },
+    {
+      "label": "valley_corner_ne",
+      "x": 95.0,
+      "z": -95.0,
+      "y": 23.479
+    },
+    {
+      "label": "subtexel_mid",
+      "x": 14.35,
+      "z": -19.72,
+      "y": 6.1336
+    },
+    {
+      "label": "subtexel_pond_slope",
+      "x": -17.6,
+      "z": 11.25,
+      "y": -1.1477
+    }
+  ]
+}
