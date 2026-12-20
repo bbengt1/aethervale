@@ -1,3 +1,7 @@
+// Standalone clang++ unit test (Tier 1 CI). UBT also compiles every .cpp under
+// Source/AethervaleCore/, so the body is compiled out inside Unreal Engine builds.
+#if !defined(__UNREAL__)
+
 #include <cmath>
 #include <iostream>
 #include <string>
@@ -50,9 +54,9 @@ void TestCoords() {
 	ExpectNear(up.z, 100.0, 1e-9, "up +Y maps to UE +Z (100 cm)");
 
 	// Yaw: turning left (+pi/2 rad) -> UE -90 deg
-	ExpectNear(FAethervaleCoords::WireYawToUnrealDeg(FAethervaleCoords::PI * 0.5), -90.0, 1e-9, "+pi/2 wire yaw -> -90 UE deg");
-	ExpectNear(FAethervaleCoords::WireYawToUnrealDeg(-FAethervaleCoords::PI * 0.5), 90.0, 1e-9, "-pi/2 wire yaw -> +90 UE deg");
-	ExpectNear(FAethervaleCoords::UnrealDegToWireYaw(-90.0), FAethervaleCoords::PI * 0.5, 1e-9, "-90 UE deg -> +pi/2 wire yaw");
+	ExpectNear(FAethervaleCoords::WireYawToUnrealDeg(FAethervaleCoords::kPi * 0.5), -90.0, 1e-9, "+pi/2 wire yaw -> -90 UE deg");
+	ExpectNear(FAethervaleCoords::WireYawToUnrealDeg(-FAethervaleCoords::kPi * 0.5), 90.0, 1e-9, "-pi/2 wire yaw -> +90 UE deg");
+	ExpectNear(FAethervaleCoords::UnrealDegToWireYaw(-90.0), FAethervaleCoords::kPi * 0.5, 1e-9, "-90 UE deg -> +pi/2 wire yaw");
 
 	// Roundtrip bijection across arbitrary coordinates & yaws
 	const std::vector<WireVec3> pts = {
@@ -209,3 +213,5 @@ int main(int argc, char** argv) {
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
 	return 0;
 }
+
+#endif // !defined(__UNREAL__)

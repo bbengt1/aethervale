@@ -23,9 +23,9 @@ struct UnrealVec3 {
 struct FAethervaleCoords {
 	static constexpr double METERS_TO_CM = 100.0;
 	static constexpr double CM_TO_METERS = 0.01;
-	static constexpr double PI = std::numbers::pi_v<double>;
-	static constexpr double RAD_TO_DEG = 180.0 / PI;
-	static constexpr double DEG_TO_RAD = PI / 180.0;
+	static constexpr double kPi = std::numbers::pi_v<double>;
+	static constexpr double RAD_TO_DEG = 180.0 / kPi;
+	static constexpr double DEG_TO_RAD = kPi / 180.0;
 
 	static constexpr UnrealVec3 WireToUnrealPos(const WireVec3& w) noexcept {
 		return UnrealVec3{
@@ -44,11 +44,11 @@ struct FAethervaleCoords {
 	}
 
 	static double NormalizeRadians(double rad) noexcept {
-		double r = std::fmod(rad + PI, 2.0 * PI);
+		double r = std::fmod(rad + kPi, 2.0 * kPi);
 		if (r < 0.0) {
-			r += 2.0 * PI;
+			r += 2.0 * kPi;
 		}
-		double out = r - PI;
+		double out = r - kPi;
 		// Normalize -pi to +pi for canonical stability if needed, or keep in [-pi, pi]
 		return out;
 	}
