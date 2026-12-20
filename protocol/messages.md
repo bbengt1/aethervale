@@ -1,6 +1,6 @@
-# Protocol Messages — v0.4 (Locked)
+# Protocol Messages — v0.5 (Locked)
 
-> **Status:** Locked for Milestone 5 (Character Classes & Expanded Abilities). Changes require
+> **Status:** Locked for Milestone 7 (Loot, Inventory & Equipment). Changes require
 > Architect review and must land with matching server/client/test updates.
 
 All messages are UTF-8 JSON objects framed per [README.md](README.md) (`[u32 BE length][JSON]`).
@@ -145,11 +145,54 @@ Both server and client MUST share these exact conventions:
 
 ---
 
+## Loot, Inventory & Equipment Constants (v0.5)
+
+Authoritative item definitions, stat formulas, and loot tables (see ADR-0008):
+
+- **Bag capacity:** `BAG_CAPACITY = 16` slots (`slot_index` in `0..=15`).
+- **Equipment slots:** `"weapon"` | `"head"` | `"chest"` | `"trinket"`.
+- **Loot ID space:** Zone-spawned loot drops start at `loot_id = 2_000_000`.
+- **Loot rules:**
+  - Hostile NPCs (`timber_wolf`, `wild_boar`) spawn a loot drop at their death `(x, y, z)` owned by
+    the killing player (`owner_entity_id`). `training_dummy` never drops loot.
+  - Pickup range: `5.0 m` planar distance (`dx² + dz² <= 25.0`), player must be `alive`.
+  - Owner exclusivity: **30 s (600 ticks)**; afterwards any alive player within `5.0 m` may loot.
+  - Despawn timer: **60 s (1200 ticks)** (`LootDespawn { reason: "expired" }`). Not scaled by
+    `--respawn-scale`.
+  - **Consumable cooldown:** `5000 ms` (`100 ticks`) dedicated potion cooldown per player (independent
+    of the 1000 ms ability GCD).
+- **Effective combat stats (integer arithmetic):**
+  - `effective_max_hp = class_max_hp(class_id, level) + sum(equipped.bonus_hp)`.
+  - `bonus_power = sum(equipped.bonus_power)` — added directly to direct damage and direct heal
+    abilities; `bonus_power / 2` (integer floor) added to each `burning` DoT / `blessed` HoT tick.
+  - `bonus_armor = sum(equipped.bonus_armor)` — flat reduction on incoming NPC melee damage applied
+    **before** percentage DR buffs (`shield_wall`, `arcane_barrier`), clamped to minimum `1` damage.
+
+- **Canonical Item Catalog (`item_id`, 13 items):**
+
+| `item_id` | Name | Kind | Rarity | Slot | Class | Max Stack | Sell | Stats / Effect |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `minor_healing_potion` | Minor Healing Potion | `consumable` | `common` | — | Any | 20 | 3 | Restores `40` HP (`5000 ms` CD) |
+| `minor_mana_draught` | Minor Mana Draught | `consumable` | `common` | — | Mana (`mage`/`cleric`) | 20 | 3 | Restores `35` Mana (`5000 ms` CD) |
+| `wolf_pelt` | Timber Wolf Pelt | `junk` | `common` | — | Any | 20 | 4 | Trophy item |
+| `boar_tusk` | Cracked Boar Tusk | `junk` | `common` | — | Any | 20 | 6 | Trophy item |
+| `iron_broadsword` | Iron Broadsword | `equipment` | `common` | `weapon` | `warrior` | 1 | 12 | `+10 HP`, `+4 Power` |
+| `apprentice_ash_staff` | Apprentice Ash Staff | `equipment` | `common` | `weapon` | `mage` | 1 | 12 | `+5 HP`, `+5 Power` |
+| `sanctified_mace` | Sanctified Mace | `equipment` | `common` | `weapon` | `cleric` | 1 | 12 | `+10 HP`, `+4 Power` |
+| `direwolf_fang_blade` | Direwolf Fang Blade | `equipment` | `uncommon` | `weapon` | `warrior` | 1 | 28 | `+15 HP`, `+8 Power` |
+| `runed_frost_staff` | Runed Frost Staff | `equipment` | `uncommon` | `weapon` | `mage` | 1 | 28 | `+10 HP`, `+9 Power` |
+| `sunsteel_warhammer` | Sunsteel Warhammer | `equipment` | `uncommon` | `weapon` | `cleric` | 1 | 28 | `+15 HP`, `+7 Power`, `+2 Armor` |
+| `wolfhide_jerkin` | Wolfhide Jerkin | `equipment` | `common` | `chest` | Any | 1 | 15 | `+20 HP`, `+2 Armor` |
+| `boarhide_helm` | Boarhide Helm | `equipment` | `uncommon` | `head` | Any | 1 | 22 | `+18 HP`, `+3 Armor` |
+| `aether_charm` | Aethervale Charm | `equipment` | `rare` | `trinket` | Any | 1 | 45 | `+15 HP`, `+5 Power`, `+2 Armor` |
+
+---
+
 ## Session State Machine
 
 Each TCP connection moves through four states:
 
-1. **`Connected`** — Expects `Hello` (`protocol_version = 4`) within **5 seconds**. Any other
+1. **`Connected`** — Expects `Hello` (`protocol_version = 5`) within **5 seconds**. Any other
    message returns `Error { "code": "not_logged_in" }` and closes the connection.
 2. **`Handshaked`** — Accepts `AuthRegister`, `AuthLogin`, and `Ping`. Any character-lobby or
    gameplay message returns `Error { "code": "not_logged_in" }`. Duplicate `Hello` returns
@@ -158,8 +201,9 @@ Each TCP connection moves through four states:
    `CharacterDelete`, `CharacterEnterWorld`, `AuthLogout`, and `Ping`. Any in-world gameplay
    message returns `Error { "code": "not_logged_in" }`. Duplicate `Hello`/`AuthRegister`/`AuthLogin`
    returns `Error { "code": "bad_message" }`.
-4. **`InWorld`** — Accepts `MoveInput`, `TargetSelect`, `AbilityUse`, `ChatSend`,
-   `ReturnToCharacterSelect`, and `Ping`. Duplicate `Hello`, auth, or character-lobby messages
+4. **`InWorld`** — Accepts `MoveInput`, `TargetSelect`, `AbilityUse`, `LootPickup`,
+   `ItemEquip`, `ItemUnequip`, `ItemUse`, `ItemDrop`, `ChatSend`, `ReturnToCharacterSelect`,
+   and `Ping`. Duplicate `Hello`, auth, or character-lobby messages
    return `Error { "code": "bad_message" }`.
 
 ---
@@ -168,18 +212,18 @@ Each TCP connection moves through four states:
 
 ### `Hello` — C -> S
 ```json
-{ "type": "Hello", "protocol_version": 4, "client_version": "0.5.0" }
+{ "type": "Hello", "protocol_version": 5, "client_version": "0.7.0" }
 ```
 
 ### `HelloAck` — S -> C
 ```json
-{ "type": "HelloAck", "protocol_version": 4, "server_tick_rate": 20 }
+{ "type": "HelloAck", "protocol_version": 5, "server_tick_rate": 20 }
 ```
 
 ### `HelloReject` — S -> C
 Sent immediately before closing the connection.
 ```json
-{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 4 }
+{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 5 }
 ```
 
 ### `AuthRegister` — C -> S
@@ -331,9 +375,10 @@ Sent in response to `CharacterEnterWorld` when the character enters Zone 1; tran
   "xp_to_next": 100
 }
 ```
-- Immediately after `LoginOk`, the server sends one `Spawn` message to the entering client for every
-  other active player **and** every active NPC in the zone, and broadcasts a `Spawn` message for
-  the entering player to all other players in the zone.
+- Immediately after `LoginOk`, the server sends `InventorySync` to the entering client, sends one
+  `Spawn` message for every other active player **and** every active NPC in the zone, sends one
+  `LootSpawn` for every active loot drop in the zone, and broadcasts a `Spawn` message for the
+  entering player to all other players in the zone.
 
 ### `ReturnToCharacterSelect` — C -> S
 Valid in `InWorld`. Despawns the character from Zone 1, persists its latest state to SQLite, and
@@ -508,6 +553,113 @@ Sent to the player whenever they gain XP or level up.
 
 ---
 
+## Loot, Inventory & Equipment
+
+### `InventorySync` — S -> C
+Sent to the owning player immediately after `LoginOk` and after every inventory, equipment, or gold
+change. Always carries the complete authoritative inventory state.
+```json
+{
+  "type": "InventorySync",
+  "gold": 12,
+  "bag_capacity": 16,
+  "bag": [
+    { "slot": 0, "item_id": "wolf_pelt", "quantity": 2 },
+    { "slot": 1, "item_id": "minor_healing_potion", "quantity": 1 }
+  ],
+  "equipment": {
+    "weapon": "iron_broadsword",
+    "head": null,
+    "chest": "wolfhide_jerkin",
+    "trinket": null
+  },
+  "stats": {
+    "max_hp": 160,
+    "bonus_hp": 30,
+    "bonus_power": 4,
+    "bonus_armor": 2
+  }
+}
+```
+- `bag` lists occupied slots in ascending `slot` order (`0..=15`); empty slots are omitted.
+
+### `LootSpawn` — S -> C
+Broadcast to all `InWorld` clients in the zone when a hostile NPC drops loot (and sent to newly
+entering clients on `LoginOk` for active drops).
+```json
+{
+  "type": "LootSpawn",
+  "loot_id": 2000001,
+  "owner_entity_id": 42,
+  "position": { "x": 19.5, "y": 1.2, "z": -19.8 },
+  "gold": 5,
+  "items": [
+    { "item_id": "wolf_pelt", "quantity": 1 },
+    { "item_id": "wolfhide_jerkin", "quantity": 1 }
+  ]
+}
+```
+
+### `LootDespawn` — S -> C
+Broadcast to all `InWorld` clients when a loot drop is fully looted or expires.
+```json
+{ "type": "LootDespawn", "loot_id": 2000001, "reason": "looted" }
+```
+- `reason`: `"looted"` | `"expired"`.
+
+### `LootPickup` — C -> S
+Valid in `InWorld`. Loots gold and as many items as fit in the player's 16-slot bag.
+```json
+{ "type": "LootPickup", "loot_id": 2000001 }
+```
+- **Validation & error precedence:** `caster_dead` → `loot_not_found` → `not_loot_owner` (during
+  30 s exclusivity) → `out_of_range` (`> 5.0 m` planar distance).
+- Transfers gold and stacks/places items into bag slots `0..=15`, sends `InventorySync`, and
+  broadcasts `LootDespawn { reason: "looted" }` when emptied. If bag space runs out mid-pickup,
+  retains remaining items on the drop and returns `Error { "code": "inventory_full" }`.
+
+### `ItemEquip` — C -> S
+Valid in `InWorld` while alive. Equips the equipment item in `bag_slot` (`0..=15`) into its
+designated slot, atomically swapping any currently equipped item back into `bag_slot`.
+```json
+{ "type": "ItemEquip", "bag_slot": 1 }
+```
+- **Validation:** `caster_dead` → `bad_message` (`bag_slot >= 16`) → `empty_slot` → `cannot_equip`
+  (non-equipment or wrong `class_restriction`). Sends `InventorySync` on success.
+
+### `ItemUnequip` — C -> S
+Valid in `InWorld` while alive. Moves the item in `equip_slot` (`"weapon"` | `"head"` | `"chest"` |
+`"trinket"`) to the first empty bag slot and clamps `hp <= effective_max_hp`.
+```json
+{ "type": "ItemUnequip", "equip_slot": "weapon" }
+```
+- **Validation:** `caster_dead` → `bad_message` (invalid `equip_slot`) → `empty_slot` →
+  `inventory_full`. Sends `InventorySync` on success.
+
+### `ItemUse` — C -> S
+Valid in `InWorld` while alive. Consumes `1` unit of a `"consumable"` item in `bag_slot` (`0..=15`).
+```json
+{ "type": "ItemUse", "bag_slot": 1 }
+```
+- **Validation:** `caster_dead` → `bad_message` (`bag_slot >= 16`) → `empty_slot` →
+  `cannot_use_item` (non-consumable or `minor_mana_draught` on a Rage class) → `on_cooldown`
+  (5000 ms consumable CD).
+- On `minor_healing_potion`, restores up to `40` HP (clamped to `effective_max_hp`) and broadcasts
+  `CombatEvent { "kind": "heal", "ability_id": "minor_healing_potion", ... }`. On
+  `minor_mana_draught`, restores up to `35` Mana (clamped to `max_resource`). Always sends
+  `InventorySync`.
+
+### `ItemDrop` — C -> S
+Valid in `InWorld` while alive. Permanently discards the stack in `bag_slot` (`0..=15`) to free bag
+space.
+```json
+{ "type": "ItemDrop", "bag_slot": 0 }
+```
+- **Validation:** `caster_dead` → `bad_message` (`bag_slot >= 16`) → `empty_slot`. Sends
+  `InventorySync` on success.
+
+---
+
 ## Chat
 
 ### `ChatSend` — C -> S
@@ -553,13 +705,13 @@ Sent to the player whenever they gain XP or level up.
 { "type": "Error", "code": "bad_message", "message": "unknown message type" }
 ```
 
-Canonical v0.4 error codes and connection behavior:
+Canonical v0.5 error codes and connection behavior:
 
 | Condition / Code | Server Action | Connection |
 | --- | --- | --- |
 | Frame length `0` or `> 65536` bytes | Drop without allocating payload | **Close** |
 | Invalid UTF-8 or malformed JSON | Optional `Error("bad_message")` | **Close** |
-| Unsupported `protocol_version` | Send `HelloReject` (`supported_version: 4`) | **Close** |
+| Unsupported `protocol_version` | Send `HelloReject` (`supported_version: 5`) | **Close** |
 | Handshake timeout (`5 s` without `Hello`) | Close silently | **Close** |
 | Idle timeout (`5 s` without valid frame) | Broadcast `Despawn("timeout")` | **Close** |
 | Any non-`Hello` frame in `Connected` state | Send `Error("not_logged_in")` | **Close** |
@@ -574,4 +726,10 @@ Canonical v0.4 error codes and connection behavior:
 | `Error("caster_dead")` | Ignore action | **Keep open** |
 | `Error("unknown_ability")` | Ignore action (unknown or wrong class) | **Keep open** |
 | `Error("insufficient_resource")` | Ignore action (not enough Rage/Mana) | **Keep open** |
+| `Error("loot_not_found")` | Ignore action (missing or already looted/expired) | **Keep open** |
+| `Error("not_loot_owner")` | Ignore action (killer exclusivity window active) | **Keep open** |
+| `Error("inventory_full")` | Ignore action (or partial loot kept on ground) | **Keep open** |
+| `Error("empty_slot")` | Ignore action (bag or equip slot is empty) | **Keep open** |
+| `Error("cannot_equip")` | Ignore action (not equipment or wrong class) | **Keep open** |
+| `Error("cannot_use_item")` | Ignore action (not consumable or incompatible class) | **Keep open** |
 | Out-of-bounds movement, stale `MoveInput.seq`, or `MoveInput` while dead | Clamp / ignore silently (no `Error`) | **Keep open** |
