@@ -4,6 +4,7 @@
 #include "Widgets/SCompoundWidget.h"
 #include "AethervaleClientTypes.h"
 
+class SBorder;
 class SEditableTextBox;
 class SScrollBox;
 class STextBlock;
@@ -13,6 +14,8 @@ DECLARE_DELEGATE_FourParams(FAethervaleLoginSubmit, const FString& /*Host*/, int
 DECLARE_DELEGATE_FourParams(FAethervaleCharCreateSubmit, const FString& /*Name*/, const FString& /*ClassId*/, int32 /*PrimaryColor*/, int32 /*AccentColor*/);
 DECLARE_DELEGATE_OneParam(FAethervaleCharIdAction, int64 /*CharacterId*/);
 DECLARE_DELEGATE_OneParam(FAethervaleChatSubmit, const FString& /*Text*/);
+DECLARE_DELEGATE_OneParam(FAethervaleIntAction, int32 /*IndexOrSlot*/);
+DECLARE_DELEGATE_OneParam(FAethervaleStringAction, const FString& /*SlotOrId*/);
 DECLARE_DELEGATE(FAethervaleSimpleAction);
 
 class AETHERVALECLIENT_API SAethervaleLoginWidget : public SCompoundWidget
@@ -78,19 +81,54 @@ public:
 	SLATE_BEGIN_ARGS(SAethervaleZoneChatWidget) {}
 		SLATE_EVENT(FAethervaleChatSubmit, OnChatSubmitted)
 		SLATE_EVENT(FAethervaleSimpleAction, OnReturnToCharSelect)
+		SLATE_EVENT(FAethervaleIntAction, OnAbilitySlotClicked)
+		SLATE_EVENT(FAethervaleSimpleAction, OnClearTargetClicked)
+		SLATE_EVENT(FAethervaleSimpleAction, OnLootNearbyClicked)
+		SLATE_EVENT(FAethervaleIntAction, OnItemEquipClicked)
+		SLATE_EVENT(FAethervaleStringAction, OnItemUnequipClicked)
+		SLATE_EVENT(FAethervaleIntAction, OnItemUseClicked)
+		SLATE_EVENT(FAethervaleIntAction, OnItemDropClicked)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
 	void AppendChatMessage(const FString& Line);
 	void SetHudStatus(const FString& StatusLine);
+	void SetPlayerVitals(const FAethervaleEntityState& SelfState);
+	void SetTargetVitals(bool bHasTarget, const FString& TargetLine);
+	void SetHotbarLabels(const TArray<FString>& Labels);
+	void SetNearbyLoot(bool bHasLoot, const FString& LootSummary);
+	void SetInventory(const FAethervaleInventoryData& Inventory);
+	void ToggleInventory();
+	bool IsChatInputFocused() const;
 
 private:
 	void HandleChatCommitted(const FText& Text, ETextCommit::Type CommitType);
+	void RebuildInventoryRows();
 
 	FAethervaleChatSubmit OnChatSubmitted;
 	FAethervaleSimpleAction OnReturnToCharSelect;
+	FAethervaleIntAction OnAbilitySlotClicked;
+	FAethervaleSimpleAction OnClearTargetClicked;
+	FAethervaleSimpleAction OnLootNearbyClicked;
+	FAethervaleIntAction OnItemEquipClicked;
+	FAethervaleStringAction OnItemUnequipClicked;
+	FAethervaleIntAction OnItemUseClicked;
+	FAethervaleIntAction OnItemDropClicked;
 
 	TSharedPtr<SScrollBox> ChatScrollBox;
 	TSharedPtr<SEditableTextBox> ChatInputBox;
 	TSharedPtr<STextBlock> HudStatusBlock;
+	TSharedPtr<STextBlock> PlayerVitalsBlock;
+	TSharedPtr<SBorder> TargetFrameContainer;
+	TSharedPtr<STextBlock> TargetVitalsBlock;
+	TArray<TSharedPtr<STextBlock>> HotbarSlotLabels;
+	TSharedPtr<SBorder> LootPromptContainer;
+	TSharedPtr<STextBlock> LootPromptBlock;
+	TSharedPtr<SBorder> InventoryContainer;
+	TSharedPtr<STextBlock> InventoryHeaderBlock;
+	TSharedPtr<SVerticalBox> EquipmentListBox;
+	TSharedPtr<SVerticalBox> BagListBox;
+
+	FAethervaleInventoryData CachedInventory;
+	bool bInventoryOpen = false;
 };

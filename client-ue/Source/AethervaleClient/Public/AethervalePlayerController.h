@@ -1,11 +1,15 @@
 #pragma once
 
+#include <vector>
+
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
 #include "AethervaleClientTypes.h"
+#include "CombatState.h"
 #include "HeightmapSampler.h"
 #include "AethervalePlayerController.generated.h"
 
+class AAethervaleLootActor;
 class AAethervaleRemoteCharacter;
 class SAethervaleCharSelectWidget;
 class SAethervaleLoginWidget;
@@ -15,7 +19,8 @@ class UAethervaleNetSubsystem;
 
 /**
  * Drives the Aethervale client flow (Login -> CharacterSelect -> InWorld),
- * polls UAethervaleNetSubsystem, spawns/updates remote players, and hosts Slate UI.
+ * polls UAethervaleNetSubsystem, spawns/updates remote entities & loot drops,
+ * handles combat/hotbar/inventory hotkeys, and hosts Slate UI.
  */
 UCLASS()
 class AETHERVALECLIENT_API AAethervalePlayerController : public APlayerController
@@ -34,9 +39,14 @@ private:
 	void ShowPhaseWidget(EAethervaleClientPhase NewPhase);
 	void ClearActiveWidget();
 	void ClearRemoteEntities();
+	void ClearLootActors();
 	void TryLoadHeightmap();
+	void PollInWorldHotkeys();
+	void RefreshInWorldHud();
+	int64 FindNearestLootDropId(double MaxRangeMeters) const;
+	FString ResolveEntityDisplayName(int64 EntityId) const;
 
-	// --- UI actions ---
+	// --- UI & Hotkey actions ---
 	void HandleLoginSubmit(const FString& Host, int32 Port, const FString& Email, const FString& Password, bool bRegister);
 	void HandleCreateCharacter(const FString& Name, const FString& ClassId, int32 PrimaryColor, int32 AccentColor);
 	void HandleEnterWorldRequest(int64 CharacterId);
@@ -44,6 +54,14 @@ private:
 	void HandleLogout();
 	void HandleReturnToCharSelect();
 	void HandleChatSubmit(const FString& Text);
+	void HandleCycleTarget();
+	void HandleClearTarget();
+	void HandleUseAbilitySlot(int32 SlotIndex);
+	void HandleLootNearby();
+	void HandleItemEquip(int32 BagSlot);
+	void HandleItemUnequip(const FString& EquipSlot);
+	void HandleItemUse(int32 BagSlot);
+	void HandleItemDrop(int32 BagSlot);
 
 	// --- Net callbacks ---
 	void OnNetWelcome(int32 ProtocolVersion, const FString& ServerVersion);
@@ -57,19 +75,31 @@ private:
 	void OnNetEntityDespawn(int64 EntityId);
 	void OnNetChatMessage(const FAethervaleChatEntry& Entry);
 	void OnNetServerError(const FString& Message);
+	void OnNetAbilityCooldown(const FAethervaleAbilityCooldownData& Cooldown);
+	void OnNetCombatEvent(const FAethervaleCombatEventData& Event);
+	void OnNetProgressionUpdate(const FAethervaleProgressionData& Progression);
+	void OnNetInventorySync(const FAethervaleInventoryData& Inventory);
+	void OnNetLootSpawn(const FAethervaleLootDropData& Drop);
+	void OnNetLootDespawn(int64 LootId, const FString& Reason);
 
 	void UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds);
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	int64 LocalEntityId = 0;
+	int64 CurrentServerTick = 0;
+	int64 CurrentTargetId = 0;
+	FAethervaleEntityState LocalSelfState;
 
 	FString PendingAuthEmail;
 	FString PendingAuthPassword;
 	bool bPendingRegister = false;
 
 	aethervale::FHeightmapSampler HeightmapSampler;
+	aethervale::FCooldownTracker CooldownTracker;
+	std::vector<aethervale::FAbilitySpec> ClassAbilities;
 
 	TMap<int64, TWeakObjectPtr<AAethervaleRemoteCharacter>> RemoteEntities;
+	TMap<int64, TWeakObjectPtr<AAethervaleLootActor>> LootActors;
 
 	TSharedPtr<SWidget> ActiveViewportWidget;
 	TSharedPtr<SAethervaleLoginWidget> LoginWidget;

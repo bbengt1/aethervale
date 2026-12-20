@@ -12,6 +12,7 @@
 #include "ItemCatalog.h"
 #include "MovementSim.h"
 #include "ProtocolV5.h"
+#include "CombatState.h"
 #include "RemoteInterpolator.h"
 
 namespace {
@@ -247,6 +248,42 @@ void TestMovementAndInterpolation(const std::string& r16_path) {
 	}
 }
 
+
+void TestCombatState() {
+	using namespace aethervale;
+	// Canonical 4 abilities per class
+	const auto warrior = GetClassAbilities("warrior");
+	const auto mage = GetClassAbilities("mage");
+	const auto cleric = GetClassAbilities("cleric");
+	Expect(warrior.size() == 4 && warrior[0].id == "heroic_strike", "warrior abilities");
+	Expect(mage.size() == 4 && mage[0].id == "fireball", "mage abilities");
+	Expect(cleric.size() == 4 && cleric[0].id == "smite", "cleric abilities");
+
+	// Server-tick cooldown & GCD tracking
+	FCooldownTracker cd;
+	cd.RecordCooldown("heroic_strike", 130, 120);
+	Expect(!cd.IsReady("heroic_strike", 100), "heroic_strike on CD at tick 100");
+	ExpectNear(cd.GetRemainingSeconds("heroic_strike", 100, 20.0), 1.5, 1e-6, "heroic_strike 1.5s remaining");
+	ExpectNear(cd.GetRemainingSeconds("whirlwind", 100, 20.0), 1.0, 1e-6, "whirlwind respects 1.0s GCD");
+	Expect(cd.IsReady("whirlwind", 120), "whirlwind ready at tick 120");
+	Expect(cd.IsReady("heroic_strike", 130), "heroic_strike ready at tick 130");
+
+	// Deterministic Tab-target cycling (closest alive hostile NPC first, then cycle)
+	const std::vector<FTargetCandidate> candidates = {
+		{10, {2.0, 0.0, 0.0}, false, true},   // dead NPC (skip)
+		{11, {3.0, 0.0, 0.0}, true, false},   // friendly player (skip)
+		{12, {12.0, 0.0, 0.0}, true, true},   // farther alive NPC
+		{13, {5.0, 0.0, 0.0}, true, true},    // closest alive NPC
+		{14, {50.0, 0.0, 0.0}, true, true},   // out of range (skip)
+	};
+	const auto t1 = FTargetSelector::SelectNextTarget({0.0, 0.0, 0.0}, candidates, std::nullopt, 35.0);
+	Expect(t1.has_value() && *t1 == 13, "first Tab picks closest alive hostile NPC (13)");
+	const auto t2 = FTargetSelector::SelectNextTarget({0.0, 0.0, 0.0}, candidates, t1, 35.0);
+	Expect(t2.has_value() && *t2 == 12, "second Tab cycles to next NPC (12)");
+	const auto t3 = FTargetSelector::SelectNextTarget({0.0, 0.0, 0.0}, candidates, t2, 35.0);
+	Expect(t3.has_value() && *t3 == 13, "third Tab wraps back to 13");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -256,6 +293,7 @@ int main(int argc, char** argv) {
 	TestProtocolV5();
 	TestItemCatalog();
 	TestMovementAndInterpolation(r16_path);
+	TestCombatState();
 
 	if (g_failures > 0) {
 		std::cerr << "FAILED: " << g_failures << " assertion(s) failed.\n";
