@@ -195,6 +195,8 @@ func _build_ui() -> void:
 	side_panel.offset_top = 20
 	side_panel.offset_right = -20
 	side_panel.offset_bottom = -20
+	side_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	side_panel.clip_contents = true
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.09, 0.12, 0.18, 0.93)
 	style.border_color = Color(0.42, 0.58, 0.80, 0.85)
@@ -221,6 +223,7 @@ func _build_ui() -> void:
 	_account_label = Label.new()
 	_account_label.text = ""
 	_account_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_account_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_account_label.add_theme_font_size_override("font_size", 12)
 	_account_label.add_theme_color_override("font_color", Color(0.70, 0.78, 0.90))
 	root_v.add_child(_account_label)
@@ -333,6 +336,7 @@ func _build_ui() -> void:
 
 	var name_lbl := Label.new()
 	name_lbl.text = "Character Name (3–20 chars: A-Z, 0-9, _, -)"
+	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	name_lbl.add_theme_color_override("font_color", Color(0.80, 0.86, 0.94))
 	_create_box.add_child(name_lbl)
 
@@ -499,7 +503,10 @@ func _rebuild_roster_list() -> void:
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.custom_minimum_size = Vector2(0, 56)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.text = "  %s  [%s]\n  Lv. %d %s — Starter Valley  (%s / %s)" % [
+		btn.clip_text = true
+		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		btn.add_theme_font_size_override("font_size", 13)
+		btn.text = "  %s  [%s]\n  Lv. %d %s · %s / %s" % [
 			cname,
 			class_name_str.to_upper(),
 			lvl,
