@@ -6,6 +6,8 @@
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/SkyLight.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -63,6 +65,9 @@ void AAethervaleGameMode::StartPlay()
 		}
 
 		// 4. Hide any leftover default UE template Floor or legacy static PondWater plane.
+		// Note: Outliner labels ("Zone1_PondWater", "Floor") live in GetActorLabel() in editor
+		// builds while GetName() is the UObject name (e.g. "StaticMeshActor_0"), so check both
+		// plus the BasicShapes/Plane mesh at pond coordinates for packaged builds.
 		for (TActorIterator<AStaticMeshActor> MeshIt(World); MeshIt; ++MeshIt)
 		{
 			AStaticMeshActor* MeshActor = *MeshIt;
@@ -71,7 +76,32 @@ void AAethervaleGameMode::StartPlay()
 				continue;
 			}
 			const FString ActorName = MeshActor->GetName();
-			if (ActorName.Contains(TEXT("Floor")) || ActorName.Contains(TEXT("Zone1_PondWater")))
+			bool bIsLegacyFloorOrPond =
+				ActorName.Contains(TEXT("Floor")) || ActorName.Contains(TEXT("Zone1_PondWater"));
+#if WITH_EDITOR
+			const FString ActorLabel = MeshActor->GetActorLabel();
+			bIsLegacyFloorOrPond = bIsLegacyFloorOrPond
+				|| ActorLabel.Contains(TEXT("Floor"))
+				|| ActorLabel.Contains(TEXT("Zone1_PondWater"));
+#endif
+			if (!bIsLegacyFloorOrPond)
+			{
+				if (const UStaticMeshComponent* MeshComp = MeshActor->GetStaticMeshComponent())
+				{
+					if (const UStaticMesh* StaticMesh = MeshComp->GetStaticMesh())
+					{
+						const FString MeshPath = StaticMesh->GetPathName();
+						const FVector Loc = MeshActor->GetActorLocation();
+						if (MeshPath.Contains(TEXT("/Engine/BasicShapes/Plane"))
+							&& FMath::IsNearlyEqual(Loc.Z, -35.0, 25.0)
+							&& FVector2D::Distance(FVector2D(Loc.X, Loc.Y), FVector2D(-800.0, -2200.0)) < 3000.0)
+						{
+							bIsLegacyFloorOrPond = true;
+						}
+					}
+				}
+			}
+			if (bIsLegacyFloorOrPond)
 			{
 				MeshActor->SetActorHiddenInGame(true);
 				MeshActor->SetActorEnableCollision(false);
