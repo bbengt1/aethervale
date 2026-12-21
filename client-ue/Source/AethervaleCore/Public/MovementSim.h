@@ -90,4 +90,50 @@ private:
 	std::deque<FMoveInputCmd> pending_;
 };
 
+
+/// Smooths 20 Hz predicted movement steps and authoritative server reconciliations
+/// onto 60/120+ FPS render frames without discrete teleporting or rubber-band jolts.
+class AETHERVALECORE_API FLocalMovementSmoother {
+public:
+	static constexpr double kErrorDecayRate = 14.0;
+	static constexpr double kSnapThresholdMeters = 3.0;
+	static constexpr double kErrorEpsilonMeters = 1e-4;
+
+	void Reset(const WireVec3& pos) noexcept;
+
+	/// Called whenever the 20 Hz movement predictor advances one fixed tick.
+	void OnSimulationStep(const WireVec3& new_curr_pos) noexcept;
+
+	/// Called immediately after FMovementPredictor::Reconcile() so any server
+	/// correction is absorbed into an exponentially decaying visual offset.
+	void OnReconcile(
+		const WireVec3& new_curr_pos,
+		const FHeightmapSampler* heightmap = nullptr
+	) noexcept;
+
+	/// Sets the sub-tick elapsed time within the current 50 ms step after a
+	/// simulation step fired on this frame, and decays any reconciliation offset.
+	void SyncStepRemainderAndDecay(double step_remainder_sec, double frame_dt) noexcept;
+
+	/// Advances sub-tick interpolation and decays any reconciliation offset on
+	/// render frames where no 20 Hz simulation step fired (including mid-tick release).
+	void AdvanceRenderFrame(double frame_dt) noexcept;
+
+	/// Evaluates the smooth render-frame position in Wire meters.
+	WireVec3 SampleVisualPosition(const FHeightmapSampler* heightmap = nullptr) const noexcept;
+
+	const WireVec3& VisualErrorOffset() const noexcept { return visual_error_offset_; }
+	bool IsInterpolating() const noexcept { return interp_active_; }
+
+private:
+	WireVec3 SampleInterpolatedBase(const FHeightmapSampler* heightmap) const noexcept;
+	void DecayVisualError(double frame_dt) noexcept;
+
+	WireVec3 prev_pos_{};
+	WireVec3 curr_pos_{};
+	WireVec3 visual_error_offset_{};
+	double step_elapsed_ = 0.0;
+	bool interp_active_ = false;
+};
+
 } // namespace aethervale

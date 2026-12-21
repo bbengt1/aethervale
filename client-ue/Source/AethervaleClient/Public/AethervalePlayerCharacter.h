@@ -62,14 +62,16 @@ protected:
 	TObjectPtr<UAethervaleCharacterRigComponent> CharacterRig;
 
 private:
-	void UpdateWoWCamera(float DeltaSeconds);
-	void SyncActorToPredictedPose();
+	void UpdateWoWCamera(float DeltaSeconds, bool bIsMoving);
+	void SyncActorToVisualPose();
 
 	const aethervale::FHeightmapSampler* HeightmapSampler = nullptr;
 	aethervale::FMovementPredictor Predictor;
+	aethervale::FLocalMovementSmoother VisualSmoother;
 
 	bool bInputActive = false;
 	bool bRunEnabled = true;
+	bool bWasTranslatingLastFrame = false;
 	uint32 NextInputSeq = 0;
 	float MoveTickAccumulator = 0.0f;
 
