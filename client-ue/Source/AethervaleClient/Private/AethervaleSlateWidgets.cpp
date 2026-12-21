@@ -1,4 +1,5 @@
 #include "AethervaleSlateWidgets.h"
+#include "ItemCatalog.h"
 
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -1240,7 +1241,7 @@ void SAethervaleZoneChatWidget::RebuildVendorRows()
 		VendorSellListBox->ClearChildren();
 		const int64 NpcIdCopy = CachedVendorCatalog.NpcEntityId;
 		int32 OccupiedCount = 0;
-		for (const FAethervaleBagSlotData& SlotData : CachedInventory.Bag)
+		for (const FAethervaleBagSlot& SlotData : CachedInventory.Bag)
 		{
 			if (SlotData.ItemId.IsEmpty() || SlotData.Quantity <= 0)
 			{

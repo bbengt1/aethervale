@@ -717,7 +717,7 @@ bool FAethervaleQuestsAndVendorsM10Test::RunTest(const FString& Parameters)
 		Net->OnQuestSync.AddLambda([&](const TArray<FAethervaleQuestEntry>& InQ) { ReceivedQuests = InQ; });
 		Net->OnVendorCatalog.AddLambda([&](const FAethervaleVendorCatalogData& InCat) { ReceivedCatalog = InCat; });
 
-		const FString QuestSyncJson = TEXT("{"type":"QuestSync","quests":[{"quest_id":"training_grounds","title":"Training Grounds","description":"Hit dummy 3 times.","giver_archetype":"quest_giver","status":"in_progress","objective_text":"Hit Training Dummy","progress":2,"required":3,"reward_xp":40,"reward_gold":10,"reward_items":[{"item_id":"minor_healing_potion","quantity":2}]}]}");
+		const FString QuestSyncJson = TEXT("{\"type\":\"QuestSync\",\"quests\":[{\"quest_id\":\"training_grounds\",\"title\":\"Training Grounds\",\"description\":\"Hit dummy 3 times.\",\"giver_archetype\":\"quest_giver\",\"status\":\"in_progress\",\"objective_text\":\"Hit Training Dummy\",\"progress\":2,\"required\":3,\"reward_xp\":40,\"reward_gold\":10,\"reward_items\":[{\"item_id\":\"minor_healing_potion\",\"quantity\":2}]}]}");
 		TestTrue(TEXT("ProcessServerPayload QuestSync"), Net->ProcessServerPayload(QuestSyncJson));
 		TestEqual(TEXT("Decoded 1 quest"), ReceivedQuests.Num(), 1);
 		if (ReceivedQuests.Num() == 1)
@@ -728,7 +728,7 @@ bool FAethervaleQuestsAndVendorsM10Test::RunTest(const FString& Parameters)
 			TestEqual(TEXT("RewardItems count"), ReceivedQuests[0].RewardItems.Num(), 1);
 		}
 
-		const FString VendorJson = TEXT("{"type":"VendorCatalog","npc_entity_id":1000007,"npc_name":"Merchant Mara","items":[{"item_id":"minor_healing_potion","buy_price":8,"sell_price":3},{"item_id":"wolfhide_jerkin","buy_price":36,"sell_price":15}]}");
+		const FString VendorJson = TEXT("{\"type\":\"VendorCatalog\",\"npc_entity_id\":1000007,\"npc_name\":\"Merchant Mara\",\"items\":[{\"item_id\":\"minor_healing_potion\",\"buy_price\":8,\"sell_price\":3},{\"item_id\":\"wolfhide_jerkin\",\"buy_price\":36,\"sell_price\":15}]}");
 		TestTrue(TEXT("ProcessServerPayload VendorCatalog"), Net->ProcessServerPayload(VendorJson));
 		TestEqual(TEXT("Vendor entity id decoded"), ReceivedCatalog.NpcEntityId, static_cast<int64>(1000007));
 		TestEqual(TEXT("Vendor name decoded"), ReceivedCatalog.NpcName, TEXT("Merchant Mara"));
