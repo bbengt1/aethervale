@@ -11,6 +11,11 @@ class UPointLightComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
 
+namespace aethervale
+{
+	class FHeightmapSampler;
+}
+
 UENUM()
 enum class EAethervalePropKind : uint8
 {
@@ -59,7 +64,7 @@ private:
 		bool bCastShadow);
 
 	void BuildStarterCamp(
-		const class aethervale::FHeightmapSampler& Sampler);
+		const aethervale::FHeightmapSampler& Sampler);
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> PropsRoot;

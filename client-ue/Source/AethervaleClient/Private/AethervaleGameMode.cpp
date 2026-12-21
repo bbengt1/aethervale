@@ -131,10 +131,9 @@ void AAethervaleGameMode::StartPlay()
 		}
 
 		ASkyLight* SkyLight = nullptr;
-		for (TActorIterator<ASkyLight> SkyIt(World); SkyIt; ++SkyIt)
+		if (TActorIterator<ASkyLight> SkyIt(World); SkyIt)
 		{
 			SkyLight = *SkyIt;
-			break;
 		}
 		if (!SkyLight)
 		{
@@ -155,10 +154,9 @@ void AAethervaleGameMode::StartPlay()
 		}
 
 		AExponentialHeightFog* FogActor = nullptr;
-		for (TActorIterator<AExponentialHeightFog> FogIt(World); FogIt; ++FogIt)
+		if (TActorIterator<AExponentialHeightFog> FogIt(World); FogIt)
 		{
 			FogActor = *FogIt;
-			break;
 		}
 		if (!FogActor)
 		{
