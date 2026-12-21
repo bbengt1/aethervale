@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 fn print_usage() {
     eprintln!(
-        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|timeout] [--idle-timeout-ms MS]"
+        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|timeout] [--idle-timeout-ms MS]"
     );
 }
 

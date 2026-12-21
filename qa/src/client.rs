@@ -2,8 +2,8 @@
 
 use crate::protocol::{
     encode_client_message, encode_frame, BagSlot, CharacterAppearance, CharacterSummary,
-    ClientMessage, DerivedStats, EntitySnapshot, EquipmentSlots, ServerMessage, Vec3,
-    MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION, SERVER_TICK_RATE,
+    ClientMessage, DerivedStats, EntitySnapshot, EquipmentSlots, QuestEntry, ServerMessage, Vec3,
+    VendorCatalogItem, MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION, SERVER_TICK_RATE,
 };
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -169,6 +169,98 @@ impl HeadlessClient {
     /// Send `ItemDrop`.
     pub async fn item_drop(&mut self, bag_slot: u8) -> Result<(), String> {
         self.send(&ClientMessage::ItemDrop { bag_slot }).await
+    }
+
+    /// Send `QuestAccept`.
+    pub async fn quest_accept(&mut self, npc_entity_id: u64, quest_id: &str) -> Result<(), String> {
+        self.send(&ClientMessage::QuestAccept {
+            npc_entity_id,
+            quest_id: quest_id.to_string(),
+        })
+        .await
+    }
+
+    /// Send `QuestAbandon`.
+    pub async fn quest_abandon(&mut self, quest_id: &str) -> Result<(), String> {
+        self.send(&ClientMessage::QuestAbandon {
+            quest_id: quest_id.to_string(),
+        })
+        .await
+    }
+
+    /// Send `QuestTurnIn`.
+    pub async fn quest_turn_in(
+        &mut self,
+        npc_entity_id: u64,
+        quest_id: &str,
+    ) -> Result<(), String> {
+        self.send(&ClientMessage::QuestTurnIn {
+            npc_entity_id,
+            quest_id: quest_id.to_string(),
+        })
+        .await
+    }
+
+    /// Send `VendorCatalogRequest`.
+    pub async fn vendor_catalog_request(&mut self, npc_entity_id: u64) -> Result<(), String> {
+        self.send(&ClientMessage::VendorCatalogRequest { npc_entity_id })
+            .await
+    }
+
+    /// Send `VendorBuy`.
+    pub async fn vendor_buy(
+        &mut self,
+        npc_entity_id: u64,
+        item_id: &str,
+        quantity: u32,
+    ) -> Result<(), String> {
+        self.send(&ClientMessage::VendorBuy {
+            npc_entity_id,
+            item_id: item_id.to_string(),
+            quantity,
+        })
+        .await
+    }
+
+    /// Send `VendorSell`.
+    pub async fn vendor_sell(
+        &mut self,
+        npc_entity_id: u64,
+        bag_slot: u8,
+        quantity: u32,
+    ) -> Result<(), String> {
+        self.send(&ClientMessage::VendorSell {
+            npc_entity_id,
+            bag_slot,
+            quantity,
+        })
+        .await
+    }
+
+    /// Wait for the next `QuestSync` frame.
+    pub async fn expect_quest_sync(&mut self, wait: Duration) -> Result<Vec<QuestEntry>, String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::QuestSync { quests } => Some(quests),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for the next `VendorCatalog` frame for `npc_entity_id`.
+    pub async fn expect_vendor_catalog(
+        &mut self,
+        npc_entity_id: u64,
+        wait: Duration,
+    ) -> Result<(String, Vec<VendorCatalogItem>), String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::VendorCatalog {
+                npc_entity_id: id,
+                npc_name,
+                items,
+            } if id == npc_entity_id => Some((npc_name, items)),
+            _ => None,
+        })
+        .await
     }
 
     /// Wait for the next `InventorySync` frame.
