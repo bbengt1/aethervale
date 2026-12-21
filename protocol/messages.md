@@ -1,6 +1,6 @@
-# Protocol Messages — v0.5 (Locked)
+# Protocol Messages — v0.6 (Locked)
 
-> **Status:** Locked for Milestone 7 (Loot, Inventory & Equipment). Changes require
+> **Status:** Locked for Milestone 10 (Quests, Friendly NPCs, Vendors & Gold Economy). Changes require
 > Architect review and must land with matching server/client/test updates.
 
 All messages are UTF-8 JSON objects framed per [README.md](README.md) (`[u32 BE length][JSON]`).
@@ -188,11 +188,41 @@ Authoritative item definitions, stat formulas, and loot tables (see ADR-0008):
 
 ---
 
+## Quests, Friendly NPCs & Vendors Constants (v0.6)
+
+Authoritative Zone 1 friendly NPCs, starter quests, and vendor stock (see ADR-0011):
+
+- **Interact range:** `5.0 m` planar distance (`dx² + dz² <= 25.0`), player must be `alive`.
+- **Friendly Camp NPCs (appended to deterministic Zone 1 roster, never aggro, unattackable):**
+  - `1_000_006`: `Captain Aldric` (`archetype: "quest_giver"`, L10, `max_hp: 500`, stationary at `(-4.5, y, -3.5)`).
+  - `1_000_007`: `Merchant Mara` (`archetype: "vendor"`, L10, `max_hp: 500`, stationary at `(4.5, y, -3.5)`).
+  - Hostile `AbilityUse` targeting a friendly NPC returns `Error { "code": "invalid_target" }`.
+- **Canonical Starter Quest Catalog (3 quests, giver `quest_giver` / Captain Aldric):**
+
+| `quest_id` | Title | Objective (`kind` / `target_archetype` / `required`) | Rewards |
+| --- | --- | --- | --- |
+| `training_grounds` | Training Grounds | `hit_npc` / `training_dummy` / `3` | `40 XP`, `10 gold`, `2 × minor_healing_potion` |
+| `cull_the_pack` | Cull the Pack | `kill_npc` / `timber_wolf` / `3` | `75 XP`, `20 gold`, `1 × wolfhide_jerkin` |
+| `tusk_trouble` | Tusk Trouble | `kill_npc` / `wild_boar` / `2` | `110 XP`, `30 gold`, `1 × boarhide_helm` |
+
+- **Canonical Vendor Catalog (Merchant Mara, `archetype: "vendor"`):**
+
+| `item_id` | Buy Price (gold) | Sell Price (gold) | Max Quantity / Purchase |
+| --- | --- | --- | --- |
+| `minor_healing_potion` | `8` | `3` | `20` |
+| `minor_mana_draught` | `8` | `3` | `20` |
+| `iron_broadsword` | `30` | `12` | `1` |
+| `apprentice_ash_staff` | `30` | `12` | `1` |
+| `sanctified_mace` | `30` | `12` | `1` |
+| `wolfhide_jerkin` | `36` | `15` | `1` |
+
+---
+
 ## Session State Machine
 
 Each TCP connection moves through four states:
 
-1. **`Connected`** — Expects `Hello` (`protocol_version = 5`) within **5 seconds**. Any other
+1. **`Connected`** — Expects `Hello` (`protocol_version = 6`) within **5 seconds**. Any other
    message returns `Error { "code": "not_logged_in" }` and closes the connection.
 2. **`Handshaked`** — Accepts `AuthRegister`, `AuthLogin`, and `Ping`. Any character-lobby or
    gameplay message returns `Error { "code": "not_logged_in" }`. Duplicate `Hello` returns
@@ -202,7 +232,7 @@ Each TCP connection moves through four states:
    message returns `Error { "code": "not_logged_in" }`. Duplicate `Hello`/`AuthRegister`/`AuthLogin`
    returns `Error { "code": "bad_message" }`.
 4. **`InWorld`** — Accepts `MoveInput`, `TargetSelect`, `AbilityUse`, `LootPickup`,
-   `ItemEquip`, `ItemUnequip`, `ItemUse`, `ItemDrop`, `ChatSend`, `ReturnToCharacterSelect`,
+   `ItemEquip`, `ItemUnequip`, `ItemUse`, `ItemDrop`, `QuestAccept`, `QuestAbandon`, `QuestTurnIn`, `VendorCatalogRequest`, `VendorBuy`, `VendorSell`, `ChatSend`, `ReturnToCharacterSelect`,
    and `Ping`. Duplicate `Hello`, auth, or character-lobby messages
    return `Error { "code": "bad_message" }`.
 
@@ -212,18 +242,18 @@ Each TCP connection moves through four states:
 
 ### `Hello` — C -> S
 ```json
-{ "type": "Hello", "protocol_version": 5, "client_version": "0.7.0" }
+{ "type": "Hello", "protocol_version": 6, "client_version": "0.10.0" }
 ```
 
 ### `HelloAck` — S -> C
 ```json
-{ "type": "HelloAck", "protocol_version": 5, "server_tick_rate": 20 }
+{ "type": "HelloAck", "protocol_version": 6, "server_tick_rate": 20 }
 ```
 
 ### `HelloReject` — S -> C
 Sent immediately before closing the connection.
 ```json
-{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 5 }
+{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 6 }
 ```
 
 ### `AuthRegister` — C -> S
@@ -425,7 +455,7 @@ An entity (another player or an NPC) has entered the zone/view.
 ```
 
 - `kind`: `"player"` | `"npc"`.
-- `archetype`: `"player"` for players; `"training_dummy"` | `"timber_wolf"` | `"wild_boar"` for NPCs.
+- `archetype`: `"player"` for players; `"training_dummy"` | `"timber_wolf"` | `"wild_boar"` | `"quest_giver"` | `"vendor"` for NPCs.
 - `class_id`, `appearance`, `resource_type`, `resource`, `max_resource`: Present for `kind == "player"`, omitted or `null` for `kind == "npc"`.
 - `state`: `"alive"` | `"dead"`.
 
@@ -660,6 +690,111 @@ space.
 
 ---
 
+## Quests & Vendors (v0.6)
+
+### `QuestSync` — S -> C
+Sent to the owning player immediately after `InventorySync` on `LoginOk`, and after every quest
+accept, progress update, abandon, or turn-in. Always carries the complete authoritative quest list.
+```json
+{
+  "type": "QuestSync",
+  "quests": [
+    {
+      "quest_id": "training_grounds",
+      "title": "Training Grounds",
+      "description": "Test your combat skills by landing 3 ability hits on the Training Dummy.",
+      "giver_archetype": "quest_giver",
+      "status": "in_progress",
+      "objective_text": "Hit Training Dummy",
+      "progress": 1,
+      "required": 3,
+      "reward_xp": 40,
+      "reward_gold": 10,
+      "reward_items": [
+        { "item_id": "minor_healing_potion", "quantity": 2 }
+      ]
+    }
+  ]
+}
+```
+- `status`: `"available"` | `"in_progress"` | `"ready"` | `"completed"`.
+
+### `QuestAccept` — C -> S
+Valid in `InWorld` while alive within `5.0 m` of Captain Aldric (`quest_giver`).
+```json
+{ "type": "QuestAccept", "npc_entity_id": 1000006, "quest_id": "training_grounds" }
+```
+- **Validation:** `caster_dead` → `invalid_target` (not `quest_giver`) → `out_of_range` (`> 5.0 m`)
+  → `quest_not_found` → `quest_not_available` (already active or completed). Persists and sends
+  `QuestSync`.
+
+### `QuestAbandon` — C -> S
+Valid in `InWorld` while alive (anywhere in zone) for any `"in_progress"` or `"ready"` quest.
+```json
+{ "type": "QuestAbandon", "quest_id": "training_grounds" }
+```
+- **Validation:** `caster_dead` → `quest_not_found` → `quest_not_active`. Resets quest to
+  `"available"`, deletes its `character_quests` row, and sends `QuestSync`.
+
+### `QuestTurnIn` — C -> S
+Valid in `InWorld` while alive within `5.0 m` of Captain Aldric (`quest_giver`) for a `"ready"`
+quest.
+```json
+{ "type": "QuestTurnIn", "npc_entity_id": 1000006, "quest_id": "training_grounds" }
+```
+- **Validation:** `caster_dead` → `invalid_target` (not `quest_giver`) → `out_of_range` (`> 5.0 m`)
+  → `quest_not_found` → `quest_not_ready` → `inventory_full` (checked atomically before mutating
+  quest state or granting XP/gold).
+- On success: marks quest `"completed"` in SQLite, awards XP (`ProgressionUpdate`), awards gold
+  and reward items (`InventorySync`), and sends `QuestSync`.
+
+### `VendorCatalogRequest` — C -> S
+Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
+```json
+{ "type": "VendorCatalogRequest", "npc_entity_id": 1000007 }
+```
+- **Validation:** `caster_dead` → `invalid_target` (not `vendor`) → `out_of_range` (`> 5.0 m`).
+  Replies with `VendorCatalog`.
+
+### `VendorCatalog` — S -> C
+```json
+{
+  "type": "VendorCatalog",
+  "npc_entity_id": 1000007,
+  "npc_name": "Merchant Mara",
+  "items": [
+    { "item_id": "minor_healing_potion", "buy_price": 8, "sell_price": 3 },
+    { "item_id": "minor_mana_draught", "buy_price": 8, "sell_price": 3 },
+    { "item_id": "iron_broadsword", "buy_price": 30, "sell_price": 12 },
+    { "item_id": "apprentice_ash_staff", "buy_price": 30, "sell_price": 12 },
+    { "item_id": "sanctified_mace", "buy_price": 30, "sell_price": 12 },
+    { "item_id": "wolfhide_jerkin", "buy_price": 36, "sell_price": 15 }
+  ]
+}
+```
+
+### `VendorBuy` — C -> S
+Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
+```json
+{ "type": "VendorBuy", "npc_entity_id": 1000007, "item_id": "minor_healing_potion", "quantity": 2 }
+```
+- **Validation:** `caster_dead` → `invalid_target` (not `vendor`) → `out_of_range` (`> 5.0 m`) →
+  `bad_message` (`quantity == 0` or `> max_stack`) → `unknown_item` (not in vendor stock) →
+  `insufficient_gold` → `inventory_full`. Deducts `buy_price * quantity` gold, adds items to bag,
+  persists to SQLite, and sends `InventorySync`.
+
+### `VendorSell` — C -> S
+Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
+```json
+{ "type": "VendorSell", "npc_entity_id": 1000007, "bag_slot": 0, "quantity": 2 }
+```
+- **Validation:** `caster_dead` → `invalid_target` (not `vendor`) → `out_of_range` (`> 5.0 m`) →
+  `bad_message` (`bag_slot >= 16` or `quantity == 0`) → `empty_slot` → `bad_message` (`quantity >
+  slot.quantity`). Credits `sell_value * quantity` gold, removes `quantity` from `bag_slot`,
+  persists to SQLite, and sends `InventorySync`.
+
+---
+
 ## Chat
 
 ### `ChatSend` — C -> S
@@ -705,13 +840,13 @@ space.
 { "type": "Error", "code": "bad_message", "message": "unknown message type" }
 ```
 
-Canonical v0.5 error codes and connection behavior:
+Canonical v0.6 error codes and connection behavior:
 
 | Condition / Code | Server Action | Connection |
 | --- | --- | --- |
 | Frame length `0` or `> 65536` bytes | Drop without allocating payload | **Close** |
 | Invalid UTF-8 or malformed JSON | Optional `Error("bad_message")` | **Close** |
-| Unsupported `protocol_version` | Send `HelloReject` (`supported_version: 5`) | **Close** |
+| Unsupported `protocol_version` | Send `HelloReject` (`supported_version: 6`) | **Close** |
 | Handshake timeout (`5 s` without `Hello`) | Close silently | **Close** |
 | Idle timeout (`5 s` without valid frame) | Broadcast `Despawn("timeout")` | **Close** |
 | Any non-`Hello` frame in `Connected` state | Send `Error("not_logged_in")` | **Close** |
@@ -732,4 +867,10 @@ Canonical v0.5 error codes and connection behavior:
 | `Error("empty_slot")` | Ignore action (bag or equip slot is empty) | **Keep open** |
 | `Error("cannot_equip")` | Ignore action (not equipment or wrong class) | **Keep open** |
 | `Error("cannot_use_item")` | Ignore action (not consumable or incompatible class) | **Keep open** |
+| `Error("quest_not_found")` | Ignore action (unknown `quest_id`) | **Keep open** |
+| `Error("quest_not_available")` | Ignore action (quest already active or completed) | **Keep open** |
+| `Error("quest_not_active")` | Ignore action (quest not currently `in_progress`/`ready`) | **Keep open** |
+| `Error("quest_not_ready")` | Ignore action (quest objective not complete or already turned in) | **Keep open** |
+| `Error("insufficient_gold")` | Ignore action (not enough gold for `VendorBuy`) | **Keep open** |
+| `Error("unknown_item")` | Ignore action (item not sold by vendor) | **Keep open** |
 | Out-of-bounds movement, stale `MoveInput.seq`, or `MoveInput` while dead | Clamp / ignore silently (no `Error`) | **Keep open** |
