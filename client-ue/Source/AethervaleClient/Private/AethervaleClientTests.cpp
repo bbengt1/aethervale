@@ -127,7 +127,7 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 		GotTickInfo = Info;
 	});
 	TestTrue(TEXT("HelloAck parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"HelloAck\",\"protocol_version\":5,\"server_tick_rate\":20}")
+		TEXT("{\"type\":\"HelloAck\",\"protocol_version\":6,\"server_tick_rate\":20}")
 	));
 	TestEqual(TEXT("HelloAck protocol_version == 6"), GotProto, 6);
 	TestEqual(TEXT("HelloAck server_tick_rate == 20Hz"), GotTickInfo, TEXT("20Hz"));
@@ -708,7 +708,8 @@ bool FAethervaleQuestsAndVendorsM10Test::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Ready color is gold"), Color.R > 240 && Color.G > 200 && Color.B < 80);
 
 	// 3. S->C QuestSync & VendorCatalog JSON decoding through UAethervaleNetSubsystem
-	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(GetTransientPackage());
+	UGameInstance* FakeGI = NewObject<UGameInstance>(GetTransientPackage());
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(FakeGI);
 	TestNotNull(TEXT("NetSubsystem created"), Net);
 	if (Net)
 	{
