@@ -394,7 +394,7 @@ bool FAethervaleCharacterRigVisualsTest::RunTest(const FString& Parameters)
 	{
 		Rig->ConfigureVisual(Arch, 2, 4, 88.0f);
 		TestTrue(TEXT("Archetype built articulated parts"), Rig->GetBuiltPartCount() >= 10);
-		TestNearlyEqual(TEXT("Rig grounded at -CapsuleHalfHeight"), Rig->GetRelativeLocation().Z, -88.0f, 1e-3f);
+		TestNearlyEqual(TEXT("Rig grounded at -CapsuleHalfHeight"), static_cast<double>(Rig->GetRelativeLocation().Z), -88.0, 1e-3);
 	}
 
 	// 3. Animation state machine transitions (Idle -> Walk -> Run -> Attack -> Cast -> Death -> Respawn)
