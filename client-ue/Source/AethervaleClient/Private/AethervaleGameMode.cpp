@@ -1,10 +1,8 @@
 #include "AethervaleGameMode.h"
 
-#include "Components/DirectionalLightComponent.h"
-#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
-#include "Components/SkyLightComponent.h"
+#include "Components/VolumetricCloudComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/SkyLight.h"
@@ -12,6 +10,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 
+#include "AethervaleAtmosphereActor.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervalePlayerController.h"
 #include "AethervaleTerrainActor.h"
@@ -79,102 +78,65 @@ void AAethervaleGameMode::StartPlay()
 			}
 		}
 
-		// 5. Tune single-sun twilight Lumen lighting (zero competing-directional-light warnings).
-		ADirectionalLight* PrimarySun = nullptr;
+		// 5. Disable any legacy template atmosphere/light actors so AAethervaleAtmosphereActor is the
+		//    sole authoritative twilight Lumen + volumetric cloud + volumetric fog rig (zero competing sun warnings).
 		for (TActorIterator<ADirectionalLight> LightIt(World); LightIt; ++LightIt)
 		{
-			ADirectionalLight* DirLight = *LightIt;
-			if (!DirLight)
+			if (ADirectionalLight* DirLight = *LightIt)
 			{
-				continue;
+				if (ULightComponent* Comp = DirLight->GetLightComponent())
+				{
+					Comp->SetVisibility(false);
+					Comp->SetActive(false);
+				}
 			}
-			if (!PrimarySun)
+		}
+		for (TActorIterator<ASkyLight> SkyIt(World); SkyIt; ++SkyIt)
+		{
+			if (ASkyLight* LegacySky = *SkyIt)
 			{
-				PrimarySun = DirLight;
-				continue;
+				LegacySky->SetActorHiddenInGame(true);
 			}
-			if (ULightComponent* ExtraComp = DirLight->GetLightComponent())
+		}
+		for (TActorIterator<AExponentialHeightFog> FogIt(World); FogIt; ++FogIt)
+		{
+			if (AExponentialHeightFog* LegacyFog = *FogIt)
 			{
-				ExtraComp->SetVisibility(false);
-				ExtraComp->SetActive(false);
+				LegacyFog->SetActorHiddenInGame(true);
+			}
+		}
+		for (TActorIterator<ASkyAtmosphere> AtmoIt(World); AtmoIt; ++AtmoIt)
+		{
+			if (ASkyAtmosphere* LegacyAtmo = *AtmoIt)
+			{
+				LegacyAtmo->SetActorHiddenInGame(true);
+			}
+		}
+		for (TActorIterator<AVolumetricCloud> CloudIt(World); CloudIt; ++CloudIt)
+		{
+			if (AVolumetricCloud* LegacyCloud = *CloudIt)
+			{
+				LegacyCloud->SetActorHiddenInGame(true);
 			}
 		}
 
-		if (!PrimarySun)
+		// 6. Spawn parameterized volumetric atmosphere + twilight Lumen lighting rig (ADR-0012 Section 2.4).
+		AAethervaleAtmosphereActor* Atmosphere = nullptr;
+		if (TActorIterator<AAethervaleAtmosphereActor> AtmoActorIt(World); AtmoActorIt)
 		{
-			PrimarySun = World->SpawnActor<ADirectionalLight>(
-				ADirectionalLight::StaticClass(),
-				FVector(0.0, 0.0, 5000.0),
-				FRotator(-22.0, -38.0, 0.0),
-				SpawnParams);
+			Atmosphere = *AtmoActorIt;
 		}
-
-		if (PrimarySun)
+		if (!Atmosphere)
 		{
-			PrimarySun->SetActorRotation(FRotator(-22.0, -38.0, 0.0));
-			if (UDirectionalLightComponent* SunComp = Cast<UDirectionalLightComponent>(PrimarySun->GetLightComponent()))
-			{
-				SunComp->SetLightColor(FLinearColor(1.0f, 0.78f, 0.56f));
-				SunComp->SetIntensity(5.5f);
-				SunComp->SetAtmosphereSunLight(true);
-				SunComp->SetAtmosphereSunLightIndex(0);
-			}
-		}
-
-		if (!static_cast<bool>(TActorIterator<ASkyAtmosphere>(World)))
-		{
-			World->SpawnActor<ASkyAtmosphere>(
-				ASkyAtmosphere::StaticClass(),
+			Atmosphere = World->SpawnActor<AAethervaleAtmosphereActor>(
+				AAethervaleAtmosphereActor::StaticClass(),
 				FVector::ZeroVector,
 				FRotator::ZeroRotator,
 				SpawnParams);
 		}
-
-		ASkyLight* SkyLight = nullptr;
-		if (TActorIterator<ASkyLight> SkyIt(World); SkyIt)
+		if (Atmosphere)
 		{
-			SkyLight = *SkyIt;
-		}
-		if (!SkyLight)
-		{
-			SkyLight = World->SpawnActor<ASkyLight>(
-				ASkyLight::StaticClass(),
-				FVector(0.0, 0.0, 2000.0),
-				FRotator::ZeroRotator,
-				SpawnParams);
-		}
-		if (SkyLight)
-		{
-			if (USkyLightComponent* SkyComp = SkyLight->GetLightComponent())
-			{
-				SkyComp->bRealTimeCapture = true;
-				SkyComp->SetLightColor(FLinearColor(0.76f, 0.84f, 1.0f));
-				SkyComp->SetIntensity(0.85f);
-			}
-		}
-
-		AExponentialHeightFog* FogActor = nullptr;
-		if (TActorIterator<AExponentialHeightFog> FogIt(World); FogIt)
-		{
-			FogActor = *FogIt;
-		}
-		if (!FogActor)
-		{
-			FogActor = World->SpawnActor<AExponentialHeightFog>(
-				AExponentialHeightFog::StaticClass(),
-				FVector::ZeroVector,
-				FRotator::ZeroRotator,
-				SpawnParams);
-		}
-		if (FogActor)
-		{
-			if (UExponentialHeightFogComponent* FogComp = FogActor->GetComponent())
-			{
-				FogComp->SetFogDensity(0.008f);
-				FogComp->SetFogHeightFalloff(0.25f);
-				FogComp->SetStartDistance(1800.0f);
-				FogComp->SetFogInscatteringColor(FLinearColor(0.26f, 0.34f, 0.52f));
-			}
+			Atmosphere->ApplyTimeOfDay(AAethervaleAtmosphereActor::DefaultTwilightHour);
 		}
 	}
 }

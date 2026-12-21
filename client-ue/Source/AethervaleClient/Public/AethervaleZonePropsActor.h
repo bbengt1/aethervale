@@ -23,7 +23,8 @@ enum class EAethervalePropKind : uint8
 	OakTree,
 	Boulder,
 	Shrub,
-	CampLandmark
+	CampLandmark,
+	GrassClump
 };
 
 /// Grounding record for each deterministically placed prop (used by QA automation tests).
@@ -36,14 +37,59 @@ struct AETHERVALECLIENT_API FAethervalePlacedPropRecord
 	FVector WorldBaseLocation = FVector::ZeroVector;
 };
 
+/// Resolution audit record for each ADR-0012 /Game/Props/SM_* override slot.
+struct AETHERVALECLIENT_API FAethervalePropSlotStatus
+{
+	FName SlotName = NAME_None;
+	FString OverrideAssetPath;
+	FString FallbackAssetPath;
+	bool bUsingOverride = false;
+	bool bResolvedNonNull = false;
+};
+
+/// Per-HISM cull distance and instance telemetry (used by Phase 11B automation tests).
+struct AETHERVALECLIENT_API FAethervaleHismCullConfig
+{
+	FName CategoryName = NAME_None;
+	int32 StartCullDistanceCm = 0;
+	int32 EndCullDistanceCm = 0;
+	int32 InstanceCount = 0;
+	bool bUsingOverride = false;
+};
+
 /// Deterministic, heightmap-grounded Zone 1 environment dressing actor using
-/// UHierarchicalInstancedStaticMeshComponent for trees, boulders, shrubs, and starter camp props.
+/// UHierarchicalInstancedStaticMeshComponent for trees, boulders, shrubs, grass clumps,
+/// and starter camp props with ADR-0012 soft override slots, LOD-ready meshes, and cull distances.
 UCLASS()
 class AETHERVALECLIENT_API AAethervaleZonePropsActor : public AActor
 {
 	GENERATED_BODY()
 
 public:
+	// ADR-0012 Section 2.1 canonical /Game/Props/SM_* override slots
+	static constexpr const TCHAR* SlotPathTreeTrunk = TEXT("/Game/Props/SM_TreeTrunk.SM_TreeTrunk");
+	static constexpr const TCHAR* SlotPathPineCanopy = TEXT("/Game/Props/SM_PineCanopy.SM_PineCanopy");
+	static constexpr const TCHAR* SlotPathFoliageCluster = TEXT("/Game/Props/SM_FoliageCluster.SM_FoliageCluster");
+	static constexpr const TCHAR* SlotPathBoulder = TEXT("/Game/Props/SM_Boulder.SM_Boulder");
+	static constexpr const TCHAR* SlotPathWoodCrate = TEXT("/Game/Props/SM_WoodCrate.SM_WoodCrate");
+	static constexpr const TCHAR* SlotPathGrassClump = TEXT("/Game/Props/SM_GrassClump.SM_GrassClump");
+	static constexpr const TCHAR* SlotPathTent = TEXT("/Game/Props/SM_Tent.SM_Tent");
+	static constexpr const TCHAR* SlotPathSignpost = TEXT("/Game/Props/SM_Signpost.SM_Signpost");
+	static constexpr const TCHAR* SlotPathCampfire = TEXT("/Game/Props/SM_Campfire.SM_Campfire");
+	static constexpr const TCHAR* SlotPathCampfireLogs = TEXT("/Game/Props/SM_CampfireLogs.SM_CampfireLogs");
+
+	// ADR-0012 Section 2.2 per-category HISM cull distances (UE cm)
+	static constexpr int32 TreeCullStartCm = 15000;     // 150 m
+	static constexpr int32 TreeCullEndCm = 18000;       // 180 m
+	static constexpr int32 BoulderCullStartCm = 12500;  // 125 m
+	static constexpr int32 BoulderCullEndCm = 15000;    // 150 m
+	static constexpr int32 CampPropCullStartCm = 10000; // 100 m
+	static constexpr int32 CampPropCullEndCm = 12000;   // 120 m
+	static constexpr int32 ShrubCullStartCm = 8500;     //  85 m
+	static constexpr int32 ShrubCullEndCm = 11000;      // 110 m
+	static constexpr int32 GrassCullStartCm = 3000;     //  30 m
+	static constexpr int32 GrassCullEndCm = 4500;       //  45 m (ADR-0012: 35-50 m)
+
 	AAethervaleZonePropsActor();
 
 	virtual void OnConstruction(const FTransform& Transform) override;
@@ -56,15 +102,41 @@ public:
 	const TArray<FAethervalePlacedPropRecord>& GetPlacedProps() const { return PlacedProps; }
 	int32 GetPropCountByKind(EAethervalePropKind Kind) const;
 
+	const TArray<FAethervalePropSlotStatus>& GetPropSlotStatuses() const { return PropSlotStatuses; }
+	TArray<FAethervaleHismCullConfig> GetHismCullConfigs() const;
+
+	UHierarchicalInstancedStaticMeshComponent* GetPineTrunkHism() const { return PineTrunkHism; }
+	UHierarchicalInstancedStaticMeshComponent* GetBoulderHism() const { return BoulderHism; }
+	UHierarchicalInstancedStaticMeshComponent* GetGrassClumpHism() const { return GrassClumpHism; }
+	UHierarchicalInstancedStaticMeshComponent* GetCampCrateHism() const { return CampCrateHism; }
+	UHierarchicalInstancedStaticMeshComponent* GetCampTentHism() const { return CampTentHism; }
+	UHierarchicalInstancedStaticMeshComponent* GetCampSignpostHism() const { return CampSignpostHism; }
+	UHierarchicalInstancedStaticMeshComponent* GetCampfireLogsHism() const { return CampfireLogsHism; }
+	UStaticMeshComponent* GetCampfireFlameMesh() const { return CampfireFlameMesh; }
+
 private:
+	UStaticMesh* ResolvePropSlot(
+		FName SlotName,
+		const TCHAR* OverridePath,
+		const TCHAR* FallbackPath,
+		bool& bOutUsingOverride);
+
 	UHierarchicalInstancedStaticMeshComponent* CreateHism(
 		const TCHAR* Name,
 		UStaticMesh* Mesh,
+		bool bUsingOverride,
 		const FLinearColor& TintColor,
-		bool bCastShadow);
+		bool bCastShadow,
+		int32 StartCullDistanceCm,
+		int32 EndCullDistanceCm);
 
 	void BuildStarterCamp(
-		const aethervale::FHeightmapSampler& Sampler);
+		const aethervale::FHeightmapSampler& Sampler,
+		UStaticMesh* CampfireMesh,
+		bool bCampfireUsingOverride,
+		bool bCampfireLogsUsingOverride,
+		bool bSignpostUsingOverride,
+		bool bTentUsingOverride);
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> PropsRoot;
@@ -91,13 +163,25 @@ private:
 	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> ShrubHism;
 
 	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> GrassClumpHism;
+
+	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampWoodHism;
+
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampCrateHism;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampStoneHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampCanvasHism;
+	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampTentHism;
+
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampSignpostHism;
+
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampfireLogsHism;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UStaticMeshComponent> CampfireFlameMesh;
@@ -109,7 +193,15 @@ private:
 	TObjectPtr<UMaterialInterface> BaseShapeMat;
 
 	TArray<FAethervalePlacedPropRecord> PlacedProps;
+	TArray<FAethervalePropSlotStatus> PropSlotStatuses;
 	FVector CampfireBaseScale = FVector(0.45f, 0.45f, 0.72f);
 	float FlickerTime = 0.0f;
 	bool bPropsBuilt = false;
+	bool bPineTrunkOverride = false;
+	bool bBoulderOverride = false;
+	bool bGrassOverride = false;
+	bool bCampCrateOverride = false;
+	bool bCampTentOverride = false;
+	bool bCampSignpostOverride = false;
+	bool bCampfireLogsOverride = false;
 };

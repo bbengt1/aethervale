@@ -8,7 +8,15 @@
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
+#include "AethervaleAtmosphereActor.h"
 #include "AethervaleZonePropsActor.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Components/HierarchicalInstancedStaticMeshComponent.h"
+#include "Components/PostProcessComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "Components/VolumetricCloudComponent.h"
 #include "HeightmapSampler.h"
 #include "Misc/Paths.h"
 #include "ProceduralMeshComponent.h"
@@ -882,6 +890,198 @@ bool FAethervalePhase11APbrTerrainAndWaterTest::RunTest(const FString& Parameter
 			TestNearlyEqual(TEXT("Water tangent is unit length"), static_cast<double>(WV.Tangent.TangentX.Size()), 1.0, 1e-3);
 		}
 		TestTrue(TEXT("Water ripple displacement is non-zero and bounded (<= 1.5 cm)"), MaxAbsDz > 0.1 && MaxAbsDz <= 1.5);
+	}
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase11BPropsLodsAndAtmosphereTest,
+	"Aethervale.Client.Phase11BPropsLodsAndAtmosphere",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervalePhase11BPropsLodsAndAtmosphereTest::RunTest(const FString& Parameters)
+{
+	// 1. Verify all 10 canonical ADR-0012 /Game/Props/SM_* override slots & null-safe primitive fallbacks.
+	AAethervaleZonePropsActor* Props = NewObject<AAethervaleZonePropsActor>(GetTransientPackage());
+	TestNotNull(TEXT("ZonePropsActor constructed headlessly"), Props);
+	if (!Props)
+	{
+		return false;
+	}
+
+	TestTrue(TEXT("ZonePropsActor builds all Phase 11B props cleanly"), Props->BuildZoneProps());
+
+	const TArray<FAethervalePropSlotStatus>& Slots = Props->GetPropSlotStatuses();
+	TestEqual(TEXT("All 10 canonical ADR-0012 prop override slots audited"), Slots.Num(), 10);
+	for (const FAethervalePropSlotStatus& Slot : Slots)
+	{
+		TestTrue(
+			FString::Printf(TEXT("Slot %s override path starts with /Game/Props/SM_"), *Slot.SlotName.ToString()),
+			Slot.OverrideAssetPath.StartsWith(TEXT("/Game/Props/SM_"))
+		);
+		TestTrue(
+			FString::Printf(TEXT("Slot %s resolves non-null mesh (override or primitive fallback)"), *Slot.SlotName.ToString()),
+			Slot.bResolvedNonNull
+		);
+	}
+
+	// 2. Verify per-category HISM cull distances match ADR-0012 Section 2.2 budgets.
+	//    Trees ~180 m, Boulders ~150 m, Camp props ~120 m, Grass clumps 35-50 m.
+	const TArray<FAethervaleHismCullConfig> CullConfigs = Props->GetHismCullConfigs();
+	TestTrue(TEXT("HISM cull configs populated"), CullConfigs.Num() >= 9);
+
+	bool bSawTrees = false;
+	bool bSawBoulders = false;
+	bool bSawCamp = false;
+	bool bSawGrass = false;
+	for (const FAethervaleHismCullConfig& Cfg : CullConfigs)
+	{
+		TestTrue(
+			FString::Printf(TEXT("%s StartCull < EndCull"), *Cfg.CategoryName.ToString()),
+			Cfg.StartCullDistanceCm > 0 && Cfg.StartCullDistanceCm < Cfg.EndCullDistanceCm
+		);
+		TestTrue(
+			FString::Printf(TEXT("%s has placed instances"), *Cfg.CategoryName.ToString()),
+			Cfg.InstanceCount > 0
+		);
+
+		const FString Name = Cfg.CategoryName.ToString();
+		if (Name.StartsWith(TEXT("Trees.")))
+		{
+			bSawTrees = true;
+			TestEqual(TEXT("Trees HISM cull end == 18000 cm (180 m)"), Cfg.EndCullDistanceCm, 18000);
+		}
+		else if (Name == TEXT("Boulders"))
+		{
+			bSawBoulders = true;
+			TestEqual(TEXT("Boulders HISM cull end == 15000 cm (150 m)"), Cfg.EndCullDistanceCm, 15000);
+		}
+		else if (Name.StartsWith(TEXT("Camp.")))
+		{
+			bSawCamp = true;
+			TestEqual(TEXT("Camp props HISM cull end == 12000 cm (120 m)"), Cfg.EndCullDistanceCm, 12000);
+		}
+		else if (Name == TEXT("GrassClumps"))
+		{
+			bSawGrass = true;
+			TestTrue(
+				TEXT("Grass clumps HISM cull end in ADR-0012 35-50 m range (3500-5000 cm)"),
+				Cfg.EndCullDistanceCm >= 3500 && Cfg.EndCullDistanceCm <= 5000
+			);
+		}
+	}
+	TestTrue(TEXT("Verified tree HISM cull"), bSawTrees);
+	TestTrue(TEXT("Verified boulder HISM cull"), bSawBoulders);
+	TestTrue(TEXT("Verified camp prop HISM cull"), bSawCamp);
+	TestTrue(TEXT("Verified grass clump HISM cull"), bSawGrass);
+
+	// 3. Verify deterministic seeded placement (including new GrassClump scatter), unobstructed (0,0) clearing & dirt paths, and heightmap grounding.
+	TestTrue(TEXT("Placed >= 150 grass clumps"), Props->GetPropCountByKind(EAethervalePropKind::GrassClump) >= 150);
+
+	AAethervaleZonePropsActor* PropsRepeat = NewObject<AAethervaleZonePropsActor>(GetTransientPackage());
+	TestNotNull(TEXT("Second ZonePropsActor constructed for determinism check"), PropsRepeat);
+	if (PropsRepeat)
+	{
+		TestTrue(TEXT("Second ZonePropsActor builds cleanly"), PropsRepeat->BuildZoneProps());
+		TestEqual(
+			TEXT("Deterministic placement produces identical prop counts"),
+			PropsRepeat->GetPlacedProps().Num(),
+			Props->GetPlacedProps().Num()
+		);
+		if (PropsRepeat->GetPlacedProps().Num() == Props->GetPlacedProps().Num())
+		{
+			for (int32 i = 0; i < Props->GetPlacedProps().Num(); ++i)
+			{
+				const FAethervalePlacedPropRecord& A = Props->GetPlacedProps()[i];
+				const FAethervalePlacedPropRecord& B = PropsRepeat->GetPlacedProps()[i];
+				TestTrue(
+					TEXT("Deterministic placement matches coordinates"),
+					A.Kind == B.Kind && FMath::IsNearlyEqual(A.WireX, B.WireX, 1e-6) && FMath::IsNearlyEqual(A.WireZ, B.WireZ, 1e-6)
+				);
+			}
+		}
+	}
+
+	const FString R16Path = FPaths::ConvertRelativePathToFull(
+		FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.r16")));
+	const FTCHARToUTF8 R16Utf8(*R16Path);
+	aethervale::FHeightmapSampler Sampler;
+	TestTrue(TEXT("HeightmapSampler loads zone_1_heightmap.r16"), Sampler.LoadFromR16File(std::string(R16Utf8.Get(), R16Utf8.Length())));
+
+	double WaterLevel = -0.35;
+	const TArray<FAethervaleTerrainPath> Paths = AAethervaleTerrainActor::LoadZone1Paths(&WaterLevel);
+	double MaxGroundErrM = 0.0;
+	int32 SpawnViolations = 0;
+	int32 PathViolations = 0;
+
+	for (const FAethervalePlacedPropRecord& Rec : Props->GetPlacedProps())
+	{
+		const double ExpectedY = Sampler.HeightAtWireMeters(Rec.WireX, Rec.WireZ);
+		const double ActualY = static_cast<double>(Rec.WorldBaseLocation.Z) / 100.0;
+		MaxGroundErrM = FMath::Max(MaxGroundErrM, FMath::Abs(ActualY - ExpectedY));
+
+		if (Rec.Kind != EAethervalePropKind::CampLandmark)
+		{
+			const double DistOrigin = FMath::Sqrt(Rec.WireX * Rec.WireX + Rec.WireZ * Rec.WireZ);
+			if (DistOrigin < 8.5)
+			{
+				++SpawnViolations;
+			}
+			double HalfW = 1.5;
+			const double DistPath = AAethervaleTerrainActor::ComputeMinDistanceToPathsMeters(
+				Rec.WireX, Rec.WireZ, Paths, &HalfW);
+			if (DistPath < HalfW + 1.0)
+			{
+				++PathViolations;
+			}
+		}
+	}
+	TestTrue(TEXT("Zero floating/sunken props including grass clumps (<= 0.002 m)"), MaxGroundErrM <= 0.002);
+	TestEqual(TEXT("Zero spawn clearing violations"), SpawnViolations, 0);
+	TestEqual(TEXT("Zero dirt path violations"), PathViolations, 0);
+
+	// 4. Verify AAethervaleAtmosphereActor volumetric clouds, volumetric height fog, and parameterized twilight Lumen lighting.
+	AAethervaleAtmosphereActor* Atmo = NewObject<AAethervaleAtmosphereActor>(GetTransientPackage());
+	TestNotNull(TEXT("AtmosphereActor constructed headlessly"), Atmo);
+	if (Atmo)
+	{
+		TestNotNull(TEXT("SunLight component exists"), Atmo->GetSunLight());
+		TestNotNull(TEXT("SkyLight component exists"), Atmo->GetSkyLight());
+		TestNotNull(TEXT("SkyAtmosphere component exists"), Atmo->GetSkyAtmosphere());
+		TestNotNull(TEXT("HeightFog component exists"), Atmo->GetHeightFog());
+		TestNotNull(TEXT("VolumetricCloud component exists"), Atmo->GetVolumetricCloud());
+		TestNotNull(TEXT("PostProcess component exists"), Atmo->GetPostProcess());
+
+		TestNearlyEqual(TEXT("Default time of day is twilight 18.5h"), static_cast<double>(Atmo->GetTimeOfDayHours()), 18.5, 1e-3);
+		if (UExponentialHeightFogComponent* Fog = Atmo->GetHeightFog())
+		{
+			TestTrue(TEXT("Volumetric fog is enabled"), Fog->bEnableVolumetricFog);
+			TestTrue(TEXT("Fog density is positive"), Fog->FogDensity > 0.0f);
+		}
+		if (UVolumetricCloudComponent* Cloud = Atmo->GetVolumetricCloud())
+		{
+			TestTrue(TEXT("Volumetric cloud layer height > 0"), Cloud->LayerHeight > 0.0f);
+		}
+		if (UPostProcessComponent* PP = Atmo->GetPostProcess())
+		{
+			TestTrue(TEXT("PostProcess is unbound"), PP->bUnbound);
+			TestEqual(TEXT("Lumen GI enabled"), PP->Settings.DynamicGlobalIlluminationMethod, EDynamicGlobalIlluminationMethod::Lumen);
+			TestEqual(TEXT("Lumen reflections enabled"), PP->Settings.ReflectionMethod, EReflectionMethod::Lumen);
+		}
+
+		// Verify time-of-day parameterization drives sun intensity, fog density, and cloud coverage cleanly.
+		const FAethervaleTimeOfDayPreset NoonPreset = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(12.0f);
+		const FAethervaleTimeOfDayPreset NightPreset = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(23.5f);
+		TestTrue(TEXT("Noon sun is brighter than night"), NoonPreset.SunIntensity > NightPreset.SunIntensity);
+		TestTrue(TEXT("Night fog is denser than noon"), NightPreset.FogDensity > NoonPreset.FogDensity);
+
+		Atmo->ApplyTimeOfDay(12.0f);
+		TestNearlyEqual(TEXT("ApplyTimeOfDay updates active hour to 12.0h"), static_cast<double>(Atmo->GetTimeOfDayHours()), 12.0, 1e-3);
+		Atmo->ApplyTimeOfDay(AAethervaleAtmosphereActor::DefaultTwilightHour);
+		TestNearlyEqual(TEXT("ApplyTimeOfDay restores twilight 18.5h"), static_cast<double>(Atmo->GetTimeOfDayHours()), 18.5, 1e-3);
 	}
 
 	return true;
