@@ -1,12 +1,97 @@
 #include "AethervaleTerrainActor.h"
 
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/App.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ProceduralMeshComponent.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+#if WITH_EDITOR
+#include "Materials/Material.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionVertexColor.h"
+#endif
 
 #include "AethervaleCoords.h"
 #include "HeightmapSampler.h"
+
+namespace
+{
+	double DistancePointToSegment2D(double Px, double Pz, double Ax, double Az, double Bx, double Bz)
+	{
+		const double Abx = Bx - Ax;
+		const double Abz = Bz - Az;
+		const double LenSq = Abx * Abx + Abz * Abz;
+		if (LenSq <= 1e-9)
+		{
+			return FMath::Sqrt((Px - Ax) * (Px - Ax) + (Pz - Az) * (Pz - Az));
+		}
+		const double T = FMath::Clamp(((Px - Ax) * Abx + (Pz - Az) * Abz) / LenSq, 0.0, 1.0);
+		const double Cx = Ax + T * Abx;
+		const double Cz = Az + T * Abz;
+		return FMath::Sqrt((Px - Cx) * (Px - Cx) + (Pz - Cz) * (Pz - Cz));
+	}
+
+	double SmoothStep01(double Edge0, double Edge1, double X)
+	{
+		if (FMath::IsNearlyEqual(Edge0, Edge1))
+		{
+			return (X >= Edge1) ? 1.0 : 0.0;
+		}
+		const double T = FMath::Clamp((X - Edge0) / (Edge1 - Edge0), 0.0, 1.0);
+		return T * T * (3.0 - 2.0 * T);
+	}
+
+	/// Deterministic continuous micro-variation in [-1, 1] for natural grass/dirt/rock color breakup.
+	double TerrainMicroNoise(double WireX, double WireZ)
+	{
+		const double N1 = FMath::Sin(WireX * 0.27 + WireZ * 0.19) * FMath::Cos(WireZ * 0.31 - WireX * 0.13);
+		const double N2 = FMath::Sin(WireX * 0.73 - WireZ * 0.61) * 0.5;
+		const double N3 = FMath::Cos(WireX * 1.37 + WireZ * 1.11) * 0.25;
+		return FMath::Clamp((N1 + N2 + N3) / 1.75, -1.0, 1.0);
+	}
+
+	TArray<FAethervaleTerrainPath> BuildFallbackZone1Paths()
+	{
+		TArray<FAethervaleTerrainPath> Paths;
+
+		{
+			FAethervaleTerrainPath P;
+			P.Name = TEXT("camp_to_wolves_ne");
+			P.WidthMeters = 3.4;
+			P.PointsWireXZ = {FVector2D(0.0, 0.0), FVector2D(10.0, -10.0), FVector2D(20.0, -20.0), FVector2D(32.0, -30.0)};
+			Paths.Add(MoveTemp(P));
+		}
+		{
+			FAethervaleTerrainPath P;
+			P.Name = TEXT("camp_to_wolves_nw");
+			P.WidthMeters = 3.2;
+			P.PointsWireXZ = {FVector2D(0.0, 0.0), FVector2D(-12.0, -9.0), FVector2D(-22.0, -18.0)};
+			Paths.Add(MoveTemp(P));
+		}
+		{
+			FAethervaleTerrainPath P;
+			P.Name = TEXT("camp_to_pond_and_boars");
+			P.WidthMeters = 3.0;
+			P.PointsWireXZ = {FVector2D(0.0, 0.0), FVector2D(-10.0, 5.0), FVector2D(-16.0, 14.0), FVector2D(-28.0, 22.0)};
+			Paths.Add(MoveTemp(P));
+		}
+		{
+			FAethervaleTerrainPath P;
+			P.Name = TEXT("camp_to_south_glade");
+			P.WidthMeters = 3.0;
+			P.PointsWireXZ = {FVector2D(0.0, 0.0), FVector2D(8.0, 12.0), FVector2D(15.0, 24.0)};
+			Paths.Add(MoveTemp(P));
+		}
+
+		return Paths;
+	}
+}
 
 AAethervaleTerrainActor::AAethervaleTerrainActor()
 {
@@ -35,6 +120,273 @@ void AAethervaleTerrainActor::BeginPlay()
 	}
 }
 
+TArray<FAethervaleTerrainPath> AAethervaleTerrainActor::LoadZone1Paths(double* OutWaterLevelMeters)
+{
+	if (OutWaterLevelMeters)
+	{
+		*OutWaterLevelMeters = -0.35;
+	}
+
+	const FString RelativeJson = FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.json"));
+	const FString FullJson = FPaths::ConvertRelativePathToFull(RelativeJson);
+
+	FString RawJson;
+	if (!FFileHelper::LoadFileToString(RawJson, *FullJson))
+	{
+		return BuildFallbackZone1Paths();
+	}
+
+	TSharedPtr<FJsonObject> Root;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(RawJson);
+	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+	{
+		return BuildFallbackZone1Paths();
+	}
+
+	double ParsedWater = -0.35;
+	if (Root->TryGetNumberField(TEXT("water_level"), ParsedWater) && OutWaterLevelMeters)
+	{
+		*OutWaterLevelMeters = ParsedWater;
+	}
+
+	const TArray<TSharedPtr<FJsonValue>>* PathsArray = nullptr;
+	if (!Root->TryGetArrayField(TEXT("paths"), PathsArray) || !PathsArray || PathsArray->Num() == 0)
+	{
+		return BuildFallbackZone1Paths();
+	}
+
+	TArray<FAethervaleTerrainPath> Result;
+	Result.Reserve(PathsArray->Num());
+	for (const TSharedPtr<FJsonValue>& EntryVal : *PathsArray)
+	{
+		const TSharedPtr<FJsonObject>* EntryObj = nullptr;
+		if (!EntryVal.IsValid() || !EntryVal->TryGetObject(EntryObj) || !EntryObj || !EntryObj->IsValid())
+		{
+			continue;
+		}
+
+		FAethervaleTerrainPath Path;
+		(*EntryObj)->TryGetStringField(TEXT("name"), Path.Name);
+		(*EntryObj)->TryGetNumberField(TEXT("width"), Path.WidthMeters);
+
+		const TArray<TSharedPtr<FJsonValue>>* PtsArray = nullptr;
+		if ((*EntryObj)->TryGetArrayField(TEXT("points"), PtsArray) && PtsArray)
+		{
+			for (const TSharedPtr<FJsonValue>& PtVal : *PtsArray)
+			{
+				const TArray<TSharedPtr<FJsonValue>>* Pair = nullptr;
+				if (PtVal.IsValid() && PtVal->TryGetArray(Pair) && Pair && Pair->Num() >= 2)
+				{
+					double Px = 0.0;
+					double Pz = 0.0;
+					if ((*Pair)[0]->TryGetNumber(Px) && (*Pair)[1]->TryGetNumber(Pz))
+					{
+						Path.PointsWireXZ.Add(FVector2D(Px, Pz));
+					}
+				}
+			}
+		}
+
+		if (Path.PointsWireXZ.Num() >= 2)
+		{
+			Result.Add(MoveTemp(Path));
+		}
+	}
+
+	return Result.Num() > 0 ? Result : BuildFallbackZone1Paths();
+}
+
+double AAethervaleTerrainActor::ComputeMinDistanceToPathsMeters(
+	double WireX,
+	double WireZ,
+	const TArray<FAethervaleTerrainPath>& Paths,
+	double* OutNearestHalfWidthMeters)
+{
+	double BestDist = 1e9;
+	double BestHalfWidth = 1.5;
+
+	for (const FAethervaleTerrainPath& Path : Paths)
+	{
+		const double HalfWidth = FMath::Max(0.5, Path.WidthMeters * 0.5);
+		for (int32 i = 0; i + 1 < Path.PointsWireXZ.Num(); ++i)
+		{
+			const FVector2D& A = Path.PointsWireXZ[i];
+			const FVector2D& B = Path.PointsWireXZ[i + 1];
+			const double Dist = DistancePointToSegment2D(WireX, WireZ, A.X, A.Y, B.X, B.Y);
+			if (Dist < BestDist)
+			{
+				BestDist = Dist;
+				BestHalfWidth = HalfWidth;
+			}
+		}
+	}
+
+	if (OutNearestHalfWidthMeters)
+	{
+		*OutNearestHalfWidthMeters = BestHalfWidth;
+	}
+	return BestDist;
+}
+
+FAethervaleTerrainLayerWeights AAethervaleTerrainActor::EvaluateTerrainLayers(
+	double WireX,
+	double WireZ,
+	double WireY,
+	double NormalZ,
+	double InWaterLevelMeters,
+	const TArray<FAethervaleTerrainPath>& Paths)
+{
+	FAethervaleTerrainLayerWeights Out;
+
+	// 1. Shoreline / Pond Bed: below water_level + 0.40 m, fading softly up to water_level + 0.95 m.
+	const double ShoreWeight = 1.0 - SmoothStep01(InWaterLevelMeters + 0.25, InWaterLevelMeters + 0.90, WireY);
+
+	// 2. Dirt Paths: worn earth along the 4 polylines in zone_1_heightmap.json + starter camp hub clearing.
+	double PathHalfWidth = 1.5;
+	const double DistToPath = ComputeMinDistanceToPathsMeters(WireX, WireZ, Paths, &PathHalfWidth);
+	double PathWeight = 1.0 - SmoothStep01(PathHalfWidth * 0.65, PathHalfWidth * 1.45, DistToPath);
+
+	// Subtle worn earth around the (0, 0) starter camp hub (radius ~4.5 m)
+	const double DistToCamp = FMath::Sqrt(WireX * WireX + WireZ * WireZ);
+	const double CampDirtWeight = (1.0 - SmoothStep01(2.2, 5.2, DistToCamp)) * 0.65;
+	PathWeight = FMath::Max(PathWeight, CampDirtWeight);
+
+	// Suppress dirt path under deep water so pond bed stays shoreline sand.
+	PathWeight *= (1.0 - ShoreWeight * 0.85);
+
+	// 3. Highland Cliff Rock: exposed stone on steep slopes (Normal.Z < 0.78) and high valley rim peaks (> 14 m).
+	const double SlopeRock = 1.0 - SmoothStep01(0.68, 0.84, NormalZ);
+	const double RimRock = SmoothStep01(11.5, 19.5, WireY) * 0.55;
+	const double CliffWeight = FMath::Clamp(FMath::Max(SlopeRock, RimRock) * (1.0 - PathWeight * 0.65), 0.0, 1.0);
+
+	// 4. Valley Meadow Grass fills the remainder.
+	double WShore = FMath::Clamp(ShoreWeight, 0.0, 1.0);
+	double WDirt = FMath::Clamp(PathWeight * (1.0 - CliffWeight * 0.5), 0.0, 1.0);
+	double WCliff = FMath::Clamp(CliffWeight * (1.0 - WShore * 0.5), 0.0, 1.0);
+	double WMeadow = FMath::Max(0.0, 1.0 - FMath::Clamp(WShore + WDirt + WCliff, 0.0, 1.0));
+
+	const double Sum = WShore + WDirt + WCliff + WMeadow;
+	if (Sum > 1e-6)
+	{
+		WShore /= Sum;
+		WDirt /= Sum;
+		WCliff /= Sum;
+		WMeadow /= Sum;
+	}
+	else
+	{
+		WMeadow = 1.0;
+	}
+
+	Out.Shoreline = static_cast<float>(WShore);
+	Out.DirtPath = static_cast<float>(WDirt);
+	Out.CliffRock = static_cast<float>(WCliff);
+	Out.Meadow = static_cast<float>(WMeadow);
+
+	// Rich twilight fantasy PBR layer palettes with deterministic micro-variation.
+	const double Noise = TerrainMicroNoise(WireX, WireZ);
+	const float Var = static_cast<float>(Noise * 0.045);
+
+	// Wet dark pebble-sand below water, warmer dry sand near the waterline.
+	const float Wetness = static_cast<float>(1.0 - SmoothStep01(InWaterLevelMeters - 0.35, InWaterLevelMeters + 0.30, WireY));
+	const FLinearColor ShoreColor(
+		FMath::Clamp(FMath::Lerp(0.46f, 0.24f, Wetness) + Var * 0.6f, 0.04f, 0.95f),
+		FMath::Clamp(FMath::Lerp(0.40f, 0.21f, Wetness) + Var * 0.5f, 0.04f, 0.95f),
+		FMath::Clamp(FMath::Lerp(0.28f, 0.16f, Wetness) + Var * 0.4f, 0.04f, 0.95f),
+		1.0f);
+
+	const FLinearColor DirtColor(
+		FMath::Clamp(0.36f + Var * 0.8f, 0.05f, 0.95f),
+		FMath::Clamp(0.25f + Var * 0.6f, 0.05f, 0.95f),
+		FMath::Clamp(0.15f + Var * 0.4f, 0.05f, 0.95f),
+		1.0f);
+
+	// Meadow transitions subtly from lush valley emerald to slightly cooler highland sage.
+	const float HighlandTint = static_cast<float>(SmoothStep01(2.0, 10.0, WireY));
+	const FLinearColor MeadowColor(
+		FMath::Clamp(FMath::Lerp(0.16f, 0.22f, HighlandTint) + Var * 0.7f, 0.04f, 0.95f),
+		FMath::Clamp(FMath::Lerp(0.33f, 0.30f, HighlandTint) + Var * 1.0f, 0.06f, 0.95f),
+		FMath::Clamp(FMath::Lerp(0.11f, 0.14f, HighlandTint) + Var * 0.5f, 0.04f, 0.95f),
+		1.0f);
+
+	const FLinearColor CliffColor(
+		FMath::Clamp(0.26f + Var * 0.9f, 0.06f, 0.95f),
+		FMath::Clamp(0.27f + Var * 0.9f, 0.06f, 0.95f),
+		FMath::Clamp(0.29f + Var * 1.0f, 0.06f, 0.95f),
+		1.0f);
+
+	const float R = ShoreColor.R * Out.Shoreline + DirtColor.R * Out.DirtPath + MeadowColor.R * Out.Meadow + CliffColor.R * Out.CliffRock;
+	const float G = ShoreColor.G * Out.Shoreline + DirtColor.G * Out.DirtPath + MeadowColor.G * Out.Meadow + CliffColor.G * Out.CliffRock;
+	const float B = ShoreColor.B * Out.Shoreline + DirtColor.B * Out.DirtPath + MeadowColor.B * Out.Meadow + CliffColor.B * Out.CliffRock;
+
+	// Per-vertex PBR roughness stored in VertexColor.A (wet shoreline is glossier; grass/dirt/rock are matte).
+	const float ShoreRough = FMath::Lerp(0.76f, 0.35f, Wetness);
+	const float Rough = FMath::Clamp(
+		ShoreRough * Out.Shoreline + 0.88f * Out.DirtPath + 0.84f * Out.Meadow + 0.92f * Out.CliffRock,
+		0.25f,
+		0.98f);
+
+	Out.Roughness = Rough;
+	Out.BlendedAlbedo = FLinearColor(R, G, B, Rough);
+	return Out;
+}
+
+UMaterialInterface* AAethervaleTerrainActor::ResolveTerrainMaterial()
+{
+	if (CachedTerrainMaterial)
+	{
+		return CachedTerrainMaterial;
+	}
+
+	// 1. Prefer an authored PBR terrain material asset if present in /Game/Materials/.
+	if (UMaterialInterface* AuthoredMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Zone1_Terrain.M_Zone1_Terrain")))
+	{
+		CachedTerrainMaterial = AuthoredMat;
+		return CachedTerrainMaterial;
+	}
+
+#if WITH_EDITOR
+	// 2. Build a lit PBR VertexColor material at runtime in Editor/PIE when rendering is available.
+	//    Skip shader compilation under headless -NullRHI commandlets so CI stays fast and deterministic.
+	if (FApp::CanEverRender() && !IsRunningCommandlet())
+	{
+		if (UMaterial* DynamicPbrMat = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient))
+		{
+			UMaterialExpressionVertexColor* VertexColorNode = NewObject<UMaterialExpressionVertexColor>(DynamicPbrMat);
+			UMaterialExpressionConstant* SpecularNode = NewObject<UMaterialExpressionConstant>(DynamicPbrMat);
+			SpecularNode->R = 0.35f;
+
+			DynamicPbrMat->GetExpressionCollection().AddExpression(VertexColorNode);
+			DynamicPbrMat->GetExpressionCollection().AddExpression(SpecularNode);
+
+			// VertexColor output 0 = RGB (blended 4-layer albedo), output 4 = Alpha (PBR roughness).
+			DynamicPbrMat->GetEditorOnlyData()->BaseColor.Connect(0, VertexColorNode);
+			DynamicPbrMat->GetEditorOnlyData()->Roughness.Connect(4, VertexColorNode);
+			DynamicPbrMat->GetEditorOnlyData()->Specular.Connect(0, SpecularNode);
+
+			DynamicPbrMat->PreEditChange(nullptr);
+			DynamicPbrMat->PostEditChange();
+
+			CachedTerrainMaterial = DynamicPbrMat;
+			return CachedTerrainMaterial;
+		}
+	}
+#endif
+
+	// 3. Null-safe fallback for headless Linux CI or non-editor builds without cooked M_Zone1_Terrain.
+	if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+	{
+		if (UMaterialInstanceDynamic* DynMat = UMaterialInstanceDynamic::Create(BaseMat, this))
+		{
+			DynMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.20f, 0.35f, 0.14f, 1.0f));
+			CachedTerrainMaterial = DynMat;
+			return CachedTerrainMaterial;
+		}
+	}
+
+	return nullptr;
+}
+
 bool AAethervaleTerrainActor::BuildTerrainMesh()
 {
 	if (!TerrainMesh)
@@ -60,6 +412,8 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 		return false;
 	}
 
+	TerrainPaths = LoadZone1Paths(&WaterLevelMeters);
+
 	const int32 VertexCount = Width * Height;
 	const int32 IndexCount = (Width - 1) * (Height - 1) * 6;
 
@@ -69,13 +423,16 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 	TArray<FVector2D> UVs;
 	TArray<FLinearColor> VertexColors;
 	TArray<FProcMeshTangent> Tangents;
+	TArray<double> WireHeights;
 
 	Vertices.SetNumUninitialized(VertexCount);
 	Normals.SetNumUninitialized(VertexCount);
 	UVs.SetNumUninitialized(VertexCount);
 	VertexColors.SetNumUninitialized(VertexCount);
+	WireHeights.SetNumUninitialized(VertexCount);
 	Triangles.Reserve(IndexCount);
 
+	// Pass 1: exact heightfield vertices + UVs (<= 0.002 m parity with server).
 	for (int32 Gz = 0; Gz < Height; ++Gz)
 	{
 		const double Wz = Cfg.origin_z + static_cast<double>(Gz) * Cfg.vertex_spacing;
@@ -87,36 +444,27 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 
 			const int32 Idx = Gz * Width + Gx;
 			Vertices[Idx] = FVector(UePos.x, UePos.y, UePos.z);
+			WireHeights[Idx] = Wy;
 			UVs[Idx] = FVector2D(
 				static_cast<double>(Gx) / static_cast<double>(Width - 1),
 				static_cast<double>(Gz) / static_cast<double>(Height - 1)
 			);
-
-			// Elevation-based tint (pond bed -> meadow -> highland)
-			if (Wy < Cfg.water_level)
-			{
-				VertexColors[Idx] = FLinearColor(0.42f, 0.36f, 0.24f, 1.0f);
-			}
-			else if (Wy < 3.5)
-			{
-				VertexColors[Idx] = FLinearColor(0.22f, 0.42f, 0.18f, 1.0f);
-			}
-			else
-			{
-				VertexColors[Idx] = FLinearColor(0.32f, 0.35f, 0.28f, 1.0f);
-			}
 		}
 	}
 
-	// Central-difference surface normals pointing upward (+Z) in UE left-handed coordinates
+	// Pass 2: central-difference surface normals pointing upward (+Z) in UE left-handed coordinates,
+	// followed by multi-layer PBR shading using (WireX, WireZ, WireY, Normal.Z, TerrainPaths).
 	for (int32 Gz = 0; Gz < Height; ++Gz)
 	{
 		const int32 GzPrev = FMath::Max(0, Gz - 1);
 		const int32 GzNext = FMath::Min(Height - 1, Gz + 1);
+		const double Wz = Cfg.origin_z + static_cast<double>(Gz) * Cfg.vertex_spacing;
+
 		for (int32 Gx = 0; Gx < Width; ++Gx)
 		{
 			const int32 GxPrev = FMath::Max(0, Gx - 1);
 			const int32 GxNext = FMath::Min(Width - 1, Gx + 1);
+			const double Wx = Cfg.origin_x + static_cast<double>(Gx) * Cfg.vertex_spacing;
 
 			const FVector& Left = Vertices[Gz * Width + GxPrev];
 			const FVector& Right = Vertices[Gz * Width + GxNext];
@@ -128,13 +476,22 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 			const double DzDy = (FMath::Abs(Dy) > 1e-3) ? ((Right.Z - Left.Z) / Dy) : 0.0;
 			const double DzDx = (FMath::Abs(Dx) > 1e-3) ? ((North.Z - South.Z) / Dx) : 0.0;
 
-			Normals[Gz * Width + Gx] = FVector(-DzDx, -DzDy, 1.0).GetSafeNormal();
+			const FVector Normal = FVector(-DzDx, -DzDy, 1.0).GetSafeNormal();
+			const int32 Idx = Gz * Width + Gx;
+			Normals[Idx] = Normal;
+
+			const FAethervaleTerrainLayerWeights Layers = EvaluateTerrainLayers(
+				Wx,
+				Wz,
+				WireHeights[Idx],
+				Normal.Z,
+				WaterLevelMeters,
+				TerrainPaths);
+			VertexColors[Idx] = Layers.BlendedAlbedo;
 		}
 	}
 
-	// Front-facing upward (+Z) winding in UE left-handed coordinates:
-	// Gx increases along +Y and Gz increases along -X, so (I00, I11, I10) and
-	// (I00, I01, I11) produce upward-facing triangles visible from above (+Z).
+	// Pass 3: upward-facing (+Z) triangle winding in UE left-handed coordinates.
 	for (int32 Gz = 0; Gz < Height - 1; ++Gz)
 	{
 		for (int32 Gx = 0; Gx < Width - 1; ++Gx)
@@ -157,15 +514,12 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 	TerrainMesh->ClearAllMeshSections();
 	TerrainMesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, UVs, VertexColors, Tangents, false);
 
-	if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+	if (UMaterialInterface* TerrainMat = ResolveTerrainMaterial())
 	{
-		if (UMaterialInstanceDynamic* DynMat = UMaterialInstanceDynamic::Create(BaseMat, this))
-		{
-			DynMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.24f, 0.42f, 0.19f, 1.0f));
-			TerrainMesh->SetMaterial(0, DynMat);
-		}
+		TerrainMesh->SetMaterial(0, TerrainMat);
 	}
 
+	BuiltVertexCount = VertexCount;
 	bTerrainBuilt = true;
 	return true;
 }
