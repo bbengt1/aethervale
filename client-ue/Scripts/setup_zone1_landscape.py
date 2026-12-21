@@ -171,7 +171,7 @@ def build_level_in_unreal(ue_samples: list[int], xf: dict[str, float]) -> None:
     sun = actor_sub.spawn_actor_from_class(
         unreal.DirectionalLight,
         unreal.Vector(0.0, 0.0, 5000.0),
-        unreal.Rotator(-28.0, -35.0, 0.0),
+        unreal.Rotator(-22.0, -38.0, 0.0),
     )
     if sun:
         sun.set_actor_label("Zone1_TwilightSun")
@@ -180,25 +180,26 @@ def build_level_in_unreal(ue_samples: list[int], xf: dict[str, float]) -> None:
     actor_sub.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0.0, 0.0, 2000.0))
     actor_sub.spawn_actor_from_class(unreal.ExponentialHeightFog, unreal.Vector(0.0, 0.0, 0.0))
 
-    # Water plane at Z = water_z_cm (-35.0 cm) covering the pond area (-22m, 8m -> UE -800, -2200)
-    water = actor_sub.spawn_actor_from_class(
-        unreal.StaticMeshActor,
-        unreal.Vector(-800.0, -2200.0, xf["water_z_cm"]),
-    )
-    if water:
-        water.set_actor_label("Zone1_PondWater")
-        plane_mesh = unreal.EditorAssetLibrary.load_asset("/Engine/BasicShapes/Plane")
-        if plane_mesh:
-            water.static_mesh_component.set_static_mesh(plane_mesh)
-        water.set_actor_scale3d(unreal.Vector(32.0, 32.0, 1.0))
-
-    # Spawn AAethervaleTerrainActor so the full 256x256 heightfield mesh renders immediately
-    # with 0.0 mm server parity (no manual Landscape .r16 import step required).
+    # Spawn AAethervaleTerrainActor (multi-layer PBR heightfield mesh with 0.0 mm server parity)
     terrain_class = unreal.load_class(None, "/Script/AethervaleClient.AethervaleTerrainActor")
     if terrain_class:
         terrain = actor_sub.spawn_actor_from_class(terrain_class, unreal.Vector(0.0, 0.0, 0.0))
         if terrain:
             terrain.set_actor_label("Zone1_Terrain")
+
+    # Spawn AAethervaleWaterActor (animated translucent pond water at water_level = -0.35 m)
+    water_class = unreal.load_class(None, "/Script/AethervaleClient.AethervaleWaterActor")
+    if water_class:
+        water = actor_sub.spawn_actor_from_class(water_class, unreal.Vector(-800.0, -2200.0, xf["water_z_cm"]))
+        if water:
+            water.set_actor_label("Zone1_PondWater")
+
+    # Spawn AAethervaleZonePropsActor (deterministic heightmap-grounded HISM trees, rocks, camp)
+    props_class = unreal.load_class(None, "/Script/AethervaleClient.AethervaleZonePropsActor")
+    if props_class:
+        props = actor_sub.spawn_actor_from_class(props_class, unreal.Vector(0.0, 0.0, 0.0))
+        if props:
+            props.set_actor_label("Zone1_Props")
 
     # Set World Settings GameMode override to AAethervaleGameMode
     world = unreal.UnrealEditorSubsystem().get_editor_world()

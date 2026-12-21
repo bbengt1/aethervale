@@ -4,6 +4,11 @@
 #include "AethervaleCoords.h"
 #include "AethervaleNetSubsystem.h"
 #include "AethervaleCharacterRigComponent.h"
+#include "AethervaleTerrainActor.h"
+#include "AethervaleWaterActor.h"
+#include "AethervaleZonePropsActor.h"
+#include "HeightmapSampler.h"
+#include "Misc/Paths.h"
 #include "ItemCatalog.h"
 #include "MovementSim.h"
 #include "ProtocolV5.h"
@@ -423,6 +428,125 @@ bool FAethervaleCharacterRigVisualsTest::RunTest(const FString& Parameters)
 	Rig->SetDead(false);
 	Rig->UpdateAnimation(0.05f, 0.0f);
 	TestEqual(TEXT("Respawn resets to Idle"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Idle));
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleZone1TerrainAndEnvironmentTest,
+	"Aethervale.Client.Zone1TerrainAndEnvironment",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleZone1TerrainAndEnvironmentTest::RunTest(const FString& Parameters)
+{
+	// 1. Load Zone 1 paths & water_level from protocol/terrain/zone_1_heightmap.json
+	double WaterLevel = 0.0;
+	const TArray<FAethervaleTerrainPath> Paths = AAethervaleTerrainActor::LoadZone1Paths(&WaterLevel);
+	TestEqual(TEXT("Loaded all 4 Zone 1 dirt paths"), Paths.Num(), 4);
+	TestNearlyEqual(TEXT("Water level is -0.35 m"), WaterLevel, -0.35, 1e-4);
+
+	// 2. Verify multi-layer PBR blending (Dirt Paths, Shoreline, Meadow, Cliff Rock)
+	const FAethervaleTerrainLayerWeights OnNePath =
+		AAethervaleTerrainActor::EvaluateTerrainLayers(10.0, -10.0, 2.0, 0.98, WaterLevel, Paths);
+	TestTrue(TEXT("NE path sample blends strongly to DirtPath"), OnNePath.DirtPath > 0.75f);
+
+	const FAethervaleTerrainLayerWeights OnNwPath =
+		AAethervaleTerrainActor::EvaluateTerrainLayers(-12.0, -9.0, 1.5, 0.98, WaterLevel, Paths);
+	TestTrue(TEXT("NW path sample blends strongly to DirtPath"), OnNwPath.DirtPath > 0.75f);
+
+	const FAethervaleTerrainLayerWeights OnPondPath =
+		AAethervaleTerrainActor::EvaluateTerrainLayers(-10.0, 5.0, 0.8, 0.98, WaterLevel, Paths);
+	TestTrue(TEXT("Pond/Boars path sample blends strongly to DirtPath"), OnPondPath.DirtPath > 0.75f);
+
+	const FAethervaleTerrainLayerWeights OnSouthPath =
+		AAethervaleTerrainActor::EvaluateTerrainLayers(8.0, 12.0, 1.2, 0.98, WaterLevel, Paths);
+	TestTrue(TEXT("South Glade path sample blends strongly to DirtPath"), OnSouthPath.DirtPath > 0.75f);
+
+	const FAethervaleTerrainLayerWeights InPond =
+		AAethervaleTerrainActor::EvaluateTerrainLayers(-22.0, 8.0, -1.28, 0.99, WaterLevel, Paths);
+	TestTrue(TEXT("Pond center blends strongly to Shoreline"), InPond.Shoreline > 0.85f);
+
+	const FAethervaleTerrainLayerWeights InMeadow =
+		AAethervaleTerrainActor::EvaluateTerrainLayers(14.0, 4.0, 1.2, 0.98, WaterLevel, Paths);
+	TestTrue(TEXT("Open valley meadow blends strongly to Meadow"), InMeadow.Meadow > 0.75f);
+
+	const FAethervaleTerrainLayerWeights OnCliff =
+		AAethervaleTerrainActor::EvaluateTerrainLayers(50.0, -50.0, 12.0, 0.62, WaterLevel, Paths);
+	TestTrue(TEXT("Steep slope (Normal.Z < 0.78) blends strongly to CliffRock"), OnCliff.CliffRock > 0.70f);
+
+	// 3. Build AAethervaleTerrainActor headlessly
+	AAethervaleTerrainActor* Terrain = NewObject<AAethervaleTerrainActor>(GetTransientPackage());
+	TestNotNull(TEXT("TerrainActor constructed headlessly"), Terrain);
+	if (Terrain)
+	{
+		TestTrue(TEXT("TerrainActor builds 256x256 mesh cleanly"), Terrain->BuildTerrainMesh());
+		TestEqual(TEXT("TerrainActor has 65536 vertices"), Terrain->GetVertexCount(), 256 * 256);
+	}
+
+	// 4. Verify AAethervaleWaterActor placement at water_level = -0.35 m (Z = -35.0 cm)
+	AAethervaleWaterActor* Water = NewObject<AAethervaleWaterActor>(GetTransientPackage());
+	TestNotNull(TEXT("WaterActor constructed headlessly"), Water);
+	if (Water)
+	{
+		TestTrue(TEXT("WaterActor builds water surface cleanly"), Water->BuildWaterSurface());
+		const FVector WaterLoc = Water->GetActorLocation();
+		TestNearlyEqual(TEXT("Water plane X at pond center (-800 cm)"), static_cast<double>(WaterLoc.X), -800.0, 0.1);
+		TestNearlyEqual(TEXT("Water plane Y at pond center (-2200 cm)"), static_cast<double>(WaterLoc.Y), -2200.0, 0.1);
+		TestNearlyEqual(TEXT("Water plane Z at -35.0 cm"), static_cast<double>(WaterLoc.Z), -35.0, 0.1);
+	}
+
+	// 5. Verify AAethervaleZonePropsActor deterministic placement, zero floating props, and path/spawn clearance
+	const FString R16Path = FPaths::ConvertRelativePathToFull(
+		FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.r16")));
+	const FTCHARToUTF8 R16Utf8(*R16Path);
+	aethervale::FHeightmapSampler Sampler;
+	TestTrue(TEXT("Loaded zone_1_heightmap.r16 for prop grounding check"),
+		Sampler.LoadFromR16File(std::string(R16Utf8.Get(), R16Utf8.Length())));
+
+	AAethervaleZonePropsActor* Props = NewObject<AAethervaleZonePropsActor>(GetTransientPackage());
+	TestNotNull(TEXT("ZonePropsActor constructed headlessly"), Props);
+	if (Props)
+	{
+		TestTrue(TEXT("ZonePropsActor builds deterministic props cleanly"), Props->BuildZoneProps());
+		TestTrue(TEXT("Placed pine trees"), Props->GetPropCountByKind(EAethervalePropKind::PineTree) >= 30);
+		TestTrue(TEXT("Placed oak trees"), Props->GetPropCountByKind(EAethervalePropKind::OakTree) >= 15);
+		TestTrue(TEXT("Placed boulders"), Props->GetPropCountByKind(EAethervalePropKind::Boulder) >= 20);
+		TestTrue(TEXT("Placed shrubs"), Props->GetPropCountByKind(EAethervalePropKind::Shrub) >= 30);
+		TestTrue(TEXT("Placed starter camp landmarks"), Props->GetPropCountByKind(EAethervalePropKind::CampLandmark) >= 4);
+
+		double MaxGroundErrM = 0.0;
+		int32 PathViolations = 0;
+		int32 SpawnViolations = 0;
+
+		for (const FAethervalePlacedPropRecord& Rec : Props->GetPlacedProps())
+		{
+			const double ExpectedY = Sampler.HeightAtWireMeters(Rec.WireX, Rec.WireZ);
+			const double ActualY = static_cast<double>(Rec.WorldBaseLocation.Z) / 100.0;
+			MaxGroundErrM = FMath::Max(MaxGroundErrM, FMath::Abs(ActualY - ExpectedY));
+
+			if (Rec.Kind != EAethervalePropKind::CampLandmark)
+			{
+				const double DistOrigin = FMath::Sqrt(Rec.WireX * Rec.WireX + Rec.WireZ * Rec.WireZ);
+				if (DistOrigin < 8.5)
+				{
+					++SpawnViolations;
+				}
+				double HalfW = 1.5;
+				const double DistPath = AAethervaleTerrainActor::ComputeMinDistanceToPathsMeters(
+					Rec.WireX, Rec.WireZ, Paths, &HalfW);
+				if (DistPath < HalfW + 1.0)
+				{
+					++PathViolations;
+				}
+			}
+		}
+
+		TestTrue(TEXT("Zero floating or sunken props (max err <= 0.002 m)"), MaxGroundErrM <= 0.002);
+		TestEqual(TEXT("Zero scattered props blocking (0,0) spawn clearing"), SpawnViolations, 0);
+		TestEqual(TEXT("Zero scattered props blocking dirt paths"), PathViolations, 0);
+	}
 
 	return true;
 }
