@@ -5,6 +5,7 @@
 #include "AethervaleNetSubsystem.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "AethervaleCombatVfxActor.h"
+#include "AethervaleRemoteCharacter.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleZonePropsActor.h"
@@ -35,7 +36,7 @@ bool FAethervaleCoreBridgeTest::RunTest(const FString& Parameters)
 	TestNearlyEqual(TEXT("Wire X roundtrip"), RoundTrip.x, WirePos.x, 1e-6);
 	TestNearlyEqual(TEXT("Wire Y roundtrip"), RoundTrip.y, WirePos.y, 1e-6);
 	TestNearlyEqual(TEXT("Wire Z roundtrip"), RoundTrip.z, WirePos.z, 1e-6);
-	TestEqual(TEXT("Protocol v0.5 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(5));
+	TestEqual(TEXT("Protocol v0.6 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(6));
 	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 13);
 
 	return true;
@@ -128,13 +129,13 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("HelloAck parses"), Net->ProcessServerPayload(
 		TEXT("{\"type\":\"HelloAck\",\"protocol_version\":5,\"server_tick_rate\":20}")
 	));
-	TestEqual(TEXT("HelloAck protocol_version == 5"), GotProto, 5);
+	TestEqual(TEXT("HelloAck protocol_version == 6"), GotProto, 6);
 	TestEqual(TEXT("HelloAck server_tick_rate == 20Hz"), GotTickInfo, TEXT("20Hz"));
 
 	FString GotAuthErr;
 	Net->OnAuthError.AddLambda([&GotAuthErr](const FString& Err) { GotAuthErr = Err; });
 	TestTrue(TEXT("HelloReject parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"HelloReject\",\"reason\":\"unsupported_protocol_version\",\"supported_version\":5}")
+		TEXT("{\"type\":\"HelloReject\",\"reason\":\"unsupported_protocol_version\",\"supported_version\":6}")
 	));
 	TestTrue(TEXT("HelloReject reports reason"), GotAuthErr.Contains(TEXT("unsupported_protocol_version")));
 
@@ -638,6 +639,105 @@ bool FAethervaleCombatVfxAndFctTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("FCT still rising at 0.40s"), Fct->IsFinished());
 		Fct->Tick(1.00f);
 		TestTrue(TEXT("FCT finishes after lifetime"), Fct->IsFinished());
+	}
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleQuestsAndVendorsM10Test,
+	"Aethervale.Client.QuestsAndVendorsM10",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleQuestsAndVendorsM10Test::RunTest(const FString& Parameters)
+{
+	// 1. Friendly NPC archetype resolution & articulated rig build
+	TestEqual(TEXT("quest_giver resolves to NpcQuestGiver"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("npc"), TEXT("quest_giver"), TEXT(""), TEXT("Captain Aldric"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::NpcQuestGiver));
+	TestEqual(TEXT("vendor resolves to NpcVendor"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("npc"), TEXT("vendor"), TEXT(""), TEXT("Merchant Mara"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::NpcVendor));
+
+	UAethervaleCharacterRigComponent* GuardRig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	TestNotNull(TEXT("GuardRig created"), GuardRig);
+	if (GuardRig)
+	{
+		GuardRig->ConfigureVisual(EAethervaleVisualArchetype::NpcQuestGiver, 0, 3);
+		TestTrue(TEXT("Captain Aldric rig built parts"), GuardRig->GetBuiltPartCount() >= 10);
+	}
+	UAethervaleCharacterRigComponent* VendorRig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	TestNotNull(TEXT("VendorRig created"), VendorRig);
+	if (VendorRig)
+	{
+		VendorRig->ConfigureVisual(EAethervaleVisualArchetype::NpcVendor, 2, 3);
+		TestTrue(TEXT("Merchant Mara rig built parts"), VendorRig->GetBuiltPartCount() >= 10);
+	}
+
+	// 2. Overhead Quest Marker priority (gold ? > gold ! > silver ? > none)
+	FString Symbol;
+	FColor Color;
+
+	TArray<FAethervaleQuestEntry> Quests;
+	TestFalse(TEXT("Empty quest list hides marker"), AAethervaleRemoteCharacter::ResolveQuestMarker(Quests, Symbol, Color));
+
+	FAethervaleQuestEntry Q1;
+	Q1.QuestId = TEXT("training_grounds");
+	Q1.Status = TEXT("in_progress");
+	Quests.Add(Q1);
+	TestTrue(TEXT("In-progress quest shows silver ?"), AAethervaleRemoteCharacter::ResolveQuestMarker(Quests, Symbol, Color));
+	TestEqual(TEXT("In-progress symbol is ?"), Symbol, TEXT("?"));
+	TestTrue(TEXT("In-progress color is silver"), Color.B > 200);
+
+	FAethervaleQuestEntry Q2;
+	Q2.QuestId = TEXT("cull_the_pack");
+	Q2.Status = TEXT("available");
+	Quests.Add(Q2);
+	TestTrue(TEXT("Available beats in_progress -> gold !"), AAethervaleRemoteCharacter::ResolveQuestMarker(Quests, Symbol, Color));
+	TestEqual(TEXT("Available symbol is !"), Symbol, TEXT("!"));
+	TestTrue(TEXT("Available color is gold"), Color.R > 240 && Color.G > 200 && Color.B < 80);
+
+	FAethervaleQuestEntry Q3;
+	Q3.QuestId = TEXT("tusk_trouble");
+	Q3.Status = TEXT("ready");
+	Quests.Add(Q3);
+	TestTrue(TEXT("Ready beats available -> gold ?"), AAethervaleRemoteCharacter::ResolveQuestMarker(Quests, Symbol, Color));
+	TestEqual(TEXT("Ready symbol is ?"), Symbol, TEXT("?"));
+	TestTrue(TEXT("Ready color is gold"), Color.R > 240 && Color.G > 200 && Color.B < 80);
+
+	// 3. S->C QuestSync & VendorCatalog JSON decoding through UAethervaleNetSubsystem
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(GetTransientPackage());
+	TestNotNull(TEXT("NetSubsystem created"), Net);
+	if (Net)
+	{
+		TArray<FAethervaleQuestEntry> ReceivedQuests;
+		FAethervaleVendorCatalogData ReceivedCatalog;
+		Net->OnQuestSync.AddLambda([&](const TArray<FAethervaleQuestEntry>& InQ) { ReceivedQuests = InQ; });
+		Net->OnVendorCatalog.AddLambda([&](const FAethervaleVendorCatalogData& InCat) { ReceivedCatalog = InCat; });
+
+		const FString QuestSyncJson = TEXT("{"type":"QuestSync","quests":[{"quest_id":"training_grounds","title":"Training Grounds","description":"Hit dummy 3 times.","giver_archetype":"quest_giver","status":"in_progress","objective_text":"Hit Training Dummy","progress":2,"required":3,"reward_xp":40,"reward_gold":10,"reward_items":[{"item_id":"minor_healing_potion","quantity":2}]}]}");
+		TestTrue(TEXT("ProcessServerPayload QuestSync"), Net->ProcessServerPayload(QuestSyncJson));
+		TestEqual(TEXT("Decoded 1 quest"), ReceivedQuests.Num(), 1);
+		if (ReceivedQuests.Num() == 1)
+		{
+			TestEqual(TEXT("QuestId decoded"), ReceivedQuests[0].QuestId, TEXT("training_grounds"));
+			TestEqual(TEXT("Progress decoded"), ReceivedQuests[0].Progress, 2);
+			TestEqual(TEXT("RewardGold decoded"), ReceivedQuests[0].RewardGold, 10);
+			TestEqual(TEXT("RewardItems count"), ReceivedQuests[0].RewardItems.Num(), 1);
+		}
+
+		const FString VendorJson = TEXT("{"type":"VendorCatalog","npc_entity_id":1000007,"npc_name":"Merchant Mara","items":[{"item_id":"minor_healing_potion","buy_price":8,"sell_price":3},{"item_id":"wolfhide_jerkin","buy_price":36,"sell_price":15}]}");
+		TestTrue(TEXT("ProcessServerPayload VendorCatalog"), Net->ProcessServerPayload(VendorJson));
+		TestEqual(TEXT("Vendor entity id decoded"), ReceivedCatalog.NpcEntityId, static_cast<int64>(1000007));
+		TestEqual(TEXT("Vendor name decoded"), ReceivedCatalog.NpcName, TEXT("Merchant Mara"));
+		TestEqual(TEXT("Vendor items decoded"), ReceivedCatalog.Items.Num(), 2);
+		if (ReceivedCatalog.Items.Num() == 2)
+		{
+			TestEqual(TEXT("First vendor item buy_price"), ReceivedCatalog.Items[0].BuyPrice, 8);
+			TestEqual(TEXT("Second vendor item id"), ReceivedCatalog.Items[1].ItemId, TEXT("wolfhide_jerkin"));
+		}
 	}
 
 	return true;

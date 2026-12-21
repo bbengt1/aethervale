@@ -110,6 +110,8 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnInventorySync.AddUObject(this, &AAethervalePlayerController::OnNetInventorySync);
 	Net->OnLootSpawn.AddUObject(this, &AAethervalePlayerController::OnNetLootSpawn);
 	Net->OnLootDespawn.AddUObject(this, &AAethervalePlayerController::OnNetLootDespawn);
+	Net->OnQuestSync.AddUObject(this, &AAethervalePlayerController::OnNetQuestSync);
+	Net->OnVendorCatalog.AddUObject(this, &AAethervalePlayerController::OnNetVendorCatalog);
 }
 
 void AAethervalePlayerController::ClearActiveWidget()
@@ -172,7 +174,12 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			.OnItemEquipClicked_UObject(this, &AAethervalePlayerController::HandleItemEquip)
 			.OnItemUnequipClicked_UObject(this, &AAethervalePlayerController::HandleItemUnequip)
 			.OnItemUseClicked_UObject(this, &AAethervalePlayerController::HandleItemUse)
-			.OnItemDropClicked_UObject(this, &AAethervalePlayerController::HandleItemDrop);
+			.OnItemDropClicked_UObject(this, &AAethervalePlayerController::HandleItemDrop)
+			.OnQuestAcceptClicked_UObject(this, &AAethervalePlayerController::HandleQuestAccept)
+			.OnQuestAbandonClicked_UObject(this, &AAethervalePlayerController::HandleQuestAbandon)
+			.OnQuestTurnInClicked_UObject(this, &AAethervalePlayerController::HandleQuestTurnIn)
+			.OnVendorBuyClicked_UObject(this, &AAethervalePlayerController::HandleVendorBuy)
+			.OnVendorSellClicked_UObject(this, &AAethervalePlayerController::HandleVendorSell);
 		ActiveViewportWidget = ZoneChatWidget;
 		FInputModeGameAndUI Mode;
 		Mode.SetHideCursorDuringCapture(false);
@@ -357,6 +364,13 @@ void AAethervalePlayerController::RefreshInWorldHud()
 				ZoneChatWidget->SetNearbyLoot(true, FString::Printf(TEXT("Loot #%lld: %dg, %d item(s)"), Drop.LootId, Drop.Gold, Drop.Items.Num()));
 			}
 		}
+	}
+	else if (AAethervaleRemoteCharacter* FriendlyNpc = FindNearestFriendlyNpc(5.0))
+	{
+		const FString ActionText = FriendlyNpc->IsVendor()
+			? FString::Printf(TEXT("Browse %s (Vendor)"), *FriendlyNpc->GetDisplayName())
+			: FString::Printf(TEXT("Talk to %s (Quests)"), *FriendlyNpc->GetDisplayName());
+		ZoneChatWidget->SetNearbyLoot(true, ActionText);
 	}
 	else
 	{
@@ -624,6 +638,19 @@ void AAethervalePlayerController::HandleClickTarget()
 
 void AAethervalePlayerController::HandleClearTarget()
 {
+	if (ZoneChatWidget.IsValid())
+	{
+		if (ZoneChatWidget->IsQuestDialogOpen())
+		{
+			ZoneChatWidget->CloseQuestDialog();
+			return;
+		}
+		if (ZoneChatWidget->IsVendorPanelOpen())
+		{
+			ZoneChatWidget->CloseVendorPanel();
+			return;
+		}
+	}
 	if (CurrentTargetId == 0)
 	{
 		return;
@@ -653,15 +680,37 @@ void AAethervalePlayerController::HandleUseAbilitySlot(int32 SlotIndex)
 void AAethervalePlayerController::HandleLootNearby()
 {
 	const int64 LootId = FindNearestLootDropId(6.0);
-	if (LootId <= 0)
+	if (LootId > 0)
 	{
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+			{
+				Net->SendLootPickup(LootId);
+			}
+		}
 		return;
 	}
-	if (UGameInstance* GI = GetGameInstance())
+
+	if (AAethervaleRemoteCharacter* FriendlyNpc = FindNearestFriendlyNpc(5.0))
 	{
-		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		if (FriendlyNpc->IsQuestGiver())
 		{
-			Net->SendLootPickup(LootId);
+			if (ZoneChatWidget.IsValid())
+			{
+				ZoneChatWidget->SetQuests(CachedQuests);
+				ZoneChatWidget->OpenQuestDialog(FriendlyNpc->GetEntityId(), FriendlyNpc->GetDisplayName());
+			}
+		}
+		else if (FriendlyNpc->IsVendor())
+		{
+			if (UGameInstance* GI = GetGameInstance())
+			{
+				if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+				{
+					Net->SendVendorCatalogRequest(FriendlyNpc->GetEntityId());
+				}
+			}
 		}
 	}
 }
@@ -1119,7 +1168,127 @@ void AAethervalePlayerController::UpsertRemoteEntity(const FAethervaleEntityStat
 			SpawnParams))
 		{
 			Spawned->InitEntity(State);
-			RemoteEntities.Add(State.EntityId, Spawned);
+			Spawned->UpdateQuestMarker(CachedQuests);
+		RemoteEntities.Add(State.EntityId, Spawned);
 		}
+	}
+}
+
+AAethervaleRemoteCharacter* AAethervalePlayerController::FindNearestFriendlyNpc(double MaxRangeMeters) const
+{
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (!LocalChar)
+	{
+		return nullptr;
+	}
+	const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
+	const double MaxDistSq = MaxRangeMeters * MaxRangeMeters;
+	double BestDistSq = MaxDistSq + 1.0;
+	AAethervaleRemoteCharacter* BestNpc = nullptr;
+
+	for (const auto& Pair : RemoteEntities)
+	{
+		AAethervaleRemoteCharacter* Actor = Pair.Value.Get();
+		if (!Actor || !Actor->IsFriendlyNpc())
+		{
+			continue;
+		}
+		const FVector NpcPos = Actor->GetLatestWirePosition();
+		const double Dx = NpcPos.X - PlayerPos.X;
+		const double Dz = NpcPos.Z - PlayerPos.Z;
+		const double DistSq = Dx * Dx + Dz * Dz;
+		if (DistSq <= MaxDistSq && DistSq < BestDistSq)
+		{
+			BestDistSq = DistSq;
+			BestNpc = Actor;
+		}
+	}
+	return BestNpc;
+}
+
+void AAethervalePlayerController::RefreshFriendlyNpcQuestMarkers()
+{
+	for (const auto& Pair : RemoteEntities)
+	{
+		if (AAethervaleRemoteCharacter* Actor = Pair.Value.Get())
+		{
+			if (Actor->IsQuestGiver())
+			{
+				Actor->UpdateQuestMarker(CachedQuests);
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleQuestAccept(int64 NpcEntityId, const FString& QuestId)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendQuestAccept(NpcEntityId, QuestId);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleQuestAbandon(const FString& QuestId)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendQuestAbandon(QuestId);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleQuestTurnIn(int64 NpcEntityId, const FString& QuestId)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendQuestTurnIn(NpcEntityId, QuestId);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendVendorBuy(NpcEntityId, ItemId, Quantity);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendVendorSell(NpcEntityId, BagSlot, Quantity);
+		}
+	}
+}
+
+void AAethervalePlayerController::OnNetQuestSync(const TArray<FAethervaleQuestEntry>& Quests)
+{
+	CachedQuests = Quests;
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->SetQuests(CachedQuests);
+	}
+	RefreshFriendlyNpcQuestMarkers();
+}
+
+void AAethervalePlayerController::OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog)
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->OpenVendorPanel(Catalog);
 	}
 }

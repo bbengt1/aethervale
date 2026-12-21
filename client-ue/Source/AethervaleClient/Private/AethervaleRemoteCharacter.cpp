@@ -25,6 +25,13 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 	NameplateText->SetHorizontalAlignment(EHTA_Center);
 	NameplateText->SetWorldSize(24.0f);
 
+	QuestMarkerText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("QuestMarkerText"));
+	QuestMarkerText->SetupAttachment(RootComponent);
+	QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, 178.0f));
+	QuestMarkerText->SetHorizontalAlignment(EHTA_Center);
+	QuestMarkerText->SetWorldSize(52.0f);
+	QuestMarkerText->SetVisibility(false);
+
 	CharacterRig = CreateDefaultSubobject<UAethervaleCharacterRigComponent>(TEXT("CharacterRig"));
 	CharacterRig->SetupAttachment(RootComponent);
 }
@@ -160,6 +167,10 @@ void AAethervaleRemoteCharacter::RefreshNameplate()
 	{
 		NameplateText->SetTextRenderColor(FColor(145, 145, 155));
 	}
+	else if (IsFriendlyNpc())
+	{
+		NameplateText->SetTextRenderColor(FColor(75, 225, 115));
+	}
 	else if (IsHostileNpc())
 	{
 		NameplateText->SetTextRenderColor(FColor(235, 95, 85));
@@ -212,9 +223,89 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 						FaceRot.Pitch = 0.0f;
 						FaceRot.Roll = 0.0f;
 						NameplateText->SetWorldRotation(FaceRot);
+						if (QuestMarkerText && QuestMarkerText->IsVisible())
+						{
+							QuestMarkerText->SetWorldRotation(FaceRot);
+							const float BobZ = 178.0f + FMath::Sin(static_cast<float>(FPlatformTime::Seconds()) * 3.0f) * 6.0f;
+							QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, BobZ));
+						}
 					}
 				}
 			}
 		}
+	}
+}
+
+bool AAethervaleRemoteCharacter::ResolveQuestMarker(
+	const TArray<FAethervaleQuestEntry>& Quests,
+	FString& OutSymbol,
+	FColor& OutColor)
+{
+	bool bHasReady = false;
+	bool bHasAvailable = false;
+	bool bHasInProgress = false;
+
+	for (const FAethervaleQuestEntry& Q : Quests)
+	{
+		if (Q.Status == TEXT("ready"))
+		{
+			bHasReady = true;
+		}
+		else if (Q.Status == TEXT("available"))
+		{
+			bHasAvailable = true;
+		}
+		else if (Q.Status == TEXT("in_progress"))
+		{
+			bHasInProgress = true;
+		}
+	}
+
+	if (bHasReady)
+	{
+		OutSymbol = TEXT("?");
+		OutColor = FColor(255, 215, 40); // Gold ? (turn-in ready)
+		return true;
+	}
+	if (bHasAvailable)
+	{
+		OutSymbol = TEXT("!");
+		OutColor = FColor(255, 215, 40); // Gold ! (quest available)
+		return true;
+	}
+	if (bHasInProgress)
+	{
+		OutSymbol = TEXT("?");
+		OutColor = FColor(195, 208, 224); // Silver ? (in progress)
+		return true;
+	}
+
+	OutSymbol.Reset();
+	return false;
+}
+
+void AAethervaleRemoteCharacter::UpdateQuestMarker(const TArray<FAethervaleQuestEntry>& Quests)
+{
+	if (!QuestMarkerText)
+	{
+		return;
+	}
+	if (!IsQuestGiver())
+	{
+		QuestMarkerText->SetVisibility(false);
+		return;
+	}
+
+	FString Symbol;
+	FColor MarkerColor;
+	if (ResolveQuestMarker(Quests, Symbol, MarkerColor))
+	{
+		QuestMarkerText->SetText(FText::FromString(Symbol));
+		QuestMarkerText->SetTextRenderColor(MarkerColor);
+		QuestMarkerText->SetVisibility(true);
+	}
+	else
+	{
+		QuestMarkerText->SetVisibility(false);
 	}
 }

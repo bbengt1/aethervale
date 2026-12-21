@@ -18,8 +18,8 @@ struct FFrameDecodeResult {
 /// Pure C++20 implementation of Aethervale protocol/messages.md v0.5 framing & C->S builders.
 class AETHERVALECORE_API FProtocolV5 {
 public:
-	static constexpr uint32_t PROTOCOL_VERSION = 5;
-	static constexpr std::string_view CLIENT_VERSION = "0.8.0-ue";
+	static constexpr uint32_t PROTOCOL_VERSION = 6;
+	static constexpr std::string_view CLIENT_VERSION = "0.10.0-ue";
 	static constexpr uint32_t MAX_FRAME_BYTES = 65536;
 
 	/// Encodes a UTF-8 JSON payload into a big-endian u32 length-prefixed TCP frame.
@@ -67,6 +67,14 @@ public:
 	static std::string MakeItemUnequip(std::string_view equip_slot);
 	static std::string MakeItemUse(uint32_t bag_slot);
 	static std::string MakeItemDrop(uint32_t bag_slot);
+
+	// --- Canonical C -> S v0.6 Quest & Vendor JSON builders ---
+	static std::string MakeQuestAccept(uint64_t npc_entity_id, std::string_view quest_id);
+	static std::string MakeQuestAbandon(std::string_view quest_id);
+	static std::string MakeQuestTurnIn(uint64_t npc_entity_id, std::string_view quest_id);
+	static std::string MakeVendorCatalogRequest(uint64_t npc_entity_id);
+	static std::string MakeVendorBuy(uint64_t npc_entity_id, std::string_view item_id, uint32_t quantity);
+	static std::string MakeVendorSell(uint64_t npc_entity_id, uint32_t bag_slot, uint32_t quantity);
 };
 
 } // namespace aethervale

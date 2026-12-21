@@ -326,6 +326,87 @@ struct AETHERVALECLIENT_API FAethervaleLootDropData
 	TArray<FAethervaleLootItem> Items;
 };
 
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleQuestRewardItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ItemId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Quantity = 1;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleQuestEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString QuestId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Title;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Description;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString GiverArchetype = TEXT("quest_giver");
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Status = TEXT("available");
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ObjectiveText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Progress = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Required = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 RewardXp = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 RewardGold = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleQuestRewardItem> RewardItems;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleVendorItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ItemId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 BuyPrice = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 SellPrice = 0;
+};
+
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleVendorCatalogData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 NpcEntityId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString NpcName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleVendorItem> Items;
+};
+
 namespace AethervalePalettes
 {
 	inline FLinearColor GetPaletteColor(int32 PaletteIndex)

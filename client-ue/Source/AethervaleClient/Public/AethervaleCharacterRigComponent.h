@@ -18,7 +18,9 @@ enum class EAethervaleVisualArchetype : uint8
 	PlayerCleric,
 	NpcTrainingDummy,
 	NpcTimberWolf,
-	NpcWildBoar
+	NpcWildBoar,
+	NpcQuestGiver,
+	NpcVendor
 };
 
 UENUM(BlueprintType)
