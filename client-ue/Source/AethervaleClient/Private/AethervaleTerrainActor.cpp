@@ -19,6 +19,7 @@
 
 #include "AethervaleCoords.h"
 #include "HeightmapSampler.h"
+#include "TileManifest.h"
 
 namespace
 {
@@ -393,6 +394,22 @@ UMaterialInterface* AAethervaleTerrainActor::ResolveTerrainMaterial()
 	return nullptr;
 }
 
+FIntPoint AAethervaleTerrainActor::ComputeStreamingCellCoord(
+	double WireX,
+	double WireZ,
+	double OriginX,
+	double OriginZ,
+	double CellSizeMeters)
+{
+	if (CellSizeMeters <= 0.0)
+	{
+		return FIntPoint(0, 0);
+	}
+	const int32 Cx = FMath::FloorToInt((WireX - OriginX) / CellSizeMeters);
+	const int32 Cz = FMath::FloorToInt((WireZ - OriginZ) / CellSizeMeters);
+	return FIntPoint(Cx, Cz);
+}
+
 bool AAethervaleTerrainActor::BuildTerrainMesh()
 {
 	if (!TerrainMesh)
@@ -400,142 +417,193 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 		return false;
 	}
 
-	const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.r16"));
-	const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
-	const FTCHARToUTF8 PathUtf8(*FullPath);
+	const FString ManifestRelPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_tiles.json"));
+	const FString ManifestFullPath = FPaths::ConvertRelativePathToFull(ManifestRelPath);
+	const FTCHARToUTF8 ManifestUtf8(*ManifestFullPath);
 
-	aethervale::FHeightmapSampler Sampler;
-	if (!Sampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length())))
-	{
-		return false;
-	}
+	aethervale::FTiledHeightmap TiledHeightmap;
+	std::string ManifestErr;
+	const bool bHasTileManifest = TiledHeightmap.LoadFromManifestFile(
+		std::string(ManifestUtf8.Get(), ManifestUtf8.Length()),
+		&ManifestErr);
 
-	const aethervale::HeightmapConfig& Cfg = Sampler.Config();
-	const int32 Width = static_cast<int32>(Cfg.width);
-	const int32 Height = static_cast<int32>(Cfg.height);
-	if (Width < 2 || Height < 2)
+	aethervale::FHeightmapSampler FallbackSampler;
+	if (!bHasTileManifest)
 	{
-		return false;
+		const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.r16"));
+		const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
+		const FTCHARToUTF8 PathUtf8(*FullPath);
+		if (!FallbackSampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length())))
+		{
+			return false;
+		}
 	}
 
 	TerrainPaths = LoadZone1Paths(&WaterLevelMeters);
-
-	const int32 VertexCount = Width * Height;
-	const int32 IndexCount = (Width - 1) * (Height - 1) * 6;
-
-	TArray<FVector> Vertices;
-	TArray<int32> Triangles;
-	TArray<FVector> Normals;
-	TArray<FVector2D> UVs;
-	TArray<FVector2D> UV1; // L0 Meadow (X), L1 DirtPath (Y)
-	TArray<FVector2D> UV2; // L2 Shoreline Sand (X), L3 CliffRock (Y)
-	TArray<FVector2D> UV3;
-	TArray<FLinearColor> VertexColors;
-	TArray<FProcMeshTangent> Tangents;
-	TArray<double> WireHeights;
-
-	Vertices.SetNumUninitialized(VertexCount);
-	Normals.SetNumUninitialized(VertexCount);
-	UVs.SetNumUninitialized(VertexCount);
-	UV1.SetNumUninitialized(VertexCount);
-	UV2.SetNumUninitialized(VertexCount);
-	VertexColors.SetNumUninitialized(VertexCount);
-	Tangents.SetNumUninitialized(VertexCount);
-	WireHeights.SetNumUninitialized(VertexCount);
-	Triangles.Reserve(IndexCount);
-
-	// Pass 1: exact heightfield vertices + UVs (<= 0.002 m parity with server).
-	for (int32 Gz = 0; Gz < Height; ++Gz)
-	{
-		const double Wz = Cfg.origin_z + static_cast<double>(Gz) * Cfg.vertex_spacing;
-		for (int32 Gx = 0; Gx < Width; ++Gx)
-		{
-			const double Wx = Cfg.origin_x + static_cast<double>(Gx) * Cfg.vertex_spacing;
-			const double Wy = Sampler.HeightAtWireMeters(Wx, Wz);
-			const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos({Wx, Wy, Wz});
-
-			const int32 Idx = Gz * Width + Gx;
-			Vertices[Idx] = FVector(UePos.x, UePos.y, UePos.z);
-			WireHeights[Idx] = Wy;
-			UVs[Idx] = FVector2D(
-				static_cast<double>(Gx) / static_cast<double>(Width - 1),
-				static_cast<double>(Gz) / static_cast<double>(Height - 1)
-			);
-		}
-	}
-
-	// Pass 2: central-difference surface normals pointing upward (+Z) in UE left-handed coordinates,
-	// followed by multi-layer PBR shading using (WireX, WireZ, WireY, Normal.Z, TerrainPaths).
-	for (int32 Gz = 0; Gz < Height; ++Gz)
-	{
-		const int32 GzPrev = FMath::Max(0, Gz - 1);
-		const int32 GzNext = FMath::Min(Height - 1, Gz + 1);
-		const double Wz = Cfg.origin_z + static_cast<double>(Gz) * Cfg.vertex_spacing;
-
-		for (int32 Gx = 0; Gx < Width; ++Gx)
-		{
-			const int32 GxPrev = FMath::Max(0, Gx - 1);
-			const int32 GxNext = FMath::Min(Width - 1, Gx + 1);
-			const double Wx = Cfg.origin_x + static_cast<double>(Gx) * Cfg.vertex_spacing;
-
-			const FVector& Left = Vertices[Gz * Width + GxPrev];
-			const FVector& Right = Vertices[Gz * Width + GxNext];
-			const FVector& North = Vertices[GzPrev * Width + Gx];
-			const FVector& South = Vertices[GzNext * Width + Gx];
-
-			const double Dy = Right.Y - Left.Y;
-			const double Dx = North.X - South.X;
-			const double DzDy = (FMath::Abs(Dy) > 1e-3) ? ((Right.Z - Left.Z) / Dy) : 0.0;
-			const double DzDx = (FMath::Abs(Dx) > 1e-3) ? ((North.Z - South.Z) / Dx) : 0.0;
-
-			const FVector Normal = FVector(-DzDx, -DzDy, 1.0).GetSafeNormal();
-			const FVector TangentDir = FVector(1.0, 0.0, DzDx).GetSafeNormal();
-			const int32 Idx = Gz * Width + Gx;
-			Normals[Idx] = Normal;
-			Tangents[Idx] = FProcMeshTangent(TangentDir, false);
-
-			const FAethervaleTerrainLayerWeights Layers = EvaluateTerrainLayers(
-				Wx,
-				Wz,
-				WireHeights[Idx],
-				Normal.Z,
-				WaterLevelMeters,
-				TerrainPaths);
-			VertexColors[Idx] = Layers.BlendedAlbedo;
-			UV1[Idx] = FVector2D(Layers.Meadow, Layers.DirtPath);
-			UV2[Idx] = FVector2D(Layers.Shoreline, Layers.CliffRock);
-		}
-	}
-
-	// Pass 3: upward-facing (+Z) triangle winding in UE left-handed coordinates.
-	for (int32 Gz = 0; Gz < Height - 1; ++Gz)
-	{
-		for (int32 Gx = 0; Gx < Width - 1; ++Gx)
-		{
-			const int32 I00 = Gz * Width + Gx;
-			const int32 I10 = Gz * Width + (Gx + 1);
-			const int32 I01 = (Gz + 1) * Width + Gx;
-			const int32 I11 = (Gz + 1) * Width + (Gx + 1);
-
-			Triangles.Add(I00);
-			Triangles.Add(I11);
-			Triangles.Add(I10);
-
-			Triangles.Add(I00);
-			Triangles.Add(I01);
-			Triangles.Add(I11);
-		}
-	}
-
 	TerrainMesh->ClearAllMeshSections();
-	TerrainMesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, UVs, UV1, UV2, UV3, VertexColors, Tangents, false);
+	LoadedCellCoords.Reset();
+	BuiltVertexCount = 0;
+	LoadedTileCount = 0;
+	bLoadedFromTileManifest = bHasTileManifest;
 
-	if (UMaterialInterface* TerrainMat = ResolveTerrainMaterial())
+	UMaterialInterface* TerrainMat = ResolveTerrainMaterial();
+
+	auto BuildSectionFromSampler = [&](int32 SectionIndex, const aethervale::FHeightmapSampler& Sampler, FIntPoint CellCoord) -> bool
 	{
-		TerrainMesh->SetMaterial(0, TerrainMat);
+		const aethervale::HeightmapConfig& Cfg = Sampler.Config();
+		const int32 Width = static_cast<int32>(Cfg.width);
+		const int32 Height = static_cast<int32>(Cfg.height);
+		if (Width < 2 || Height < 2)
+		{
+			return false;
+		}
+
+		const int32 VertexCount = Width * Height;
+		const int32 IndexCount = (Width - 1) * (Height - 1) * 6;
+
+		TArray<FVector> Vertices;
+		TArray<int32> Triangles;
+		TArray<FVector> Normals;
+		TArray<FVector2D> UVs;
+		TArray<FVector2D> UV1; // L0 Meadow (X), L1 DirtPath (Y)
+		TArray<FVector2D> UV2; // L2 Shoreline Sand (X), L3 CliffRock (Y)
+		TArray<FVector2D> UV3;
+		TArray<FLinearColor> VertexColors;
+		TArray<FProcMeshTangent> Tangents;
+		TArray<double> WireHeights;
+
+		Vertices.SetNumUninitialized(VertexCount);
+		Normals.SetNumUninitialized(VertexCount);
+		UVs.SetNumUninitialized(VertexCount);
+		UV1.SetNumUninitialized(VertexCount);
+		UV2.SetNumUninitialized(VertexCount);
+		VertexColors.SetNumUninitialized(VertexCount);
+		Tangents.SetNumUninitialized(VertexCount);
+		WireHeights.SetNumUninitialized(VertexCount);
+		Triangles.Reserve(IndexCount);
+
+		// Pass 1: exact heightfield vertices + UVs (<= 0.002 m parity with server).
+		for (int32 Gz = 0; Gz < Height; ++Gz)
+		{
+			const double Wz = Cfg.origin_z + static_cast<double>(Gz) * Cfg.vertex_spacing;
+			for (int32 Gx = 0; Gx < Width; ++Gx)
+			{
+				const double Wx = Cfg.origin_x + static_cast<double>(Gx) * Cfg.vertex_spacing;
+				const double Wy = Sampler.HeightAtWireMeters(Wx, Wz);
+				const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos({Wx, Wy, Wz});
+
+				const int32 Idx = Gz * Width + Gx;
+				Vertices[Idx] = FVector(UePos.x, UePos.y, UePos.z);
+				WireHeights[Idx] = Wy;
+				UVs[Idx] = FVector2D(
+					static_cast<double>(Gx) / static_cast<double>(Width - 1),
+					static_cast<double>(Gz) / static_cast<double>(Height - 1)
+				);
+			}
+		}
+
+		// Pass 2: central-difference surface normals pointing upward (+Z) in UE left-handed coordinates,
+		// followed by multi-layer PBR shading using (WireX, WireZ, WireY, Normal.Z, TerrainPaths).
+		for (int32 Gz = 0; Gz < Height; ++Gz)
+		{
+			const int32 GzPrev = FMath::Max(0, Gz - 1);
+			const int32 GzNext = FMath::Min(Height - 1, Gz + 1);
+			const double Wz = Cfg.origin_z + static_cast<double>(Gz) * Cfg.vertex_spacing;
+
+			for (int32 Gx = 0; Gx < Width; ++Gx)
+			{
+				const int32 GxPrev = FMath::Max(0, Gx - 1);
+				const int32 GxNext = FMath::Min(Width - 1, Gx + 1);
+				const double Wx = Cfg.origin_x + static_cast<double>(Gx) * Cfg.vertex_spacing;
+
+				const FVector& Left = Vertices[Gz * Width + GxPrev];
+				const FVector& Right = Vertices[Gz * Width + GxNext];
+				const FVector& North = Vertices[GzPrev * Width + Gx];
+				const FVector& South = Vertices[GzNext * Width + Gx];
+
+				const double Dy = Right.Y - Left.Y;
+				const double Dx = North.X - South.X;
+				const double DzDy = (FMath::Abs(Dy) > 1e-3) ? ((Right.Z - Left.Z) / Dy) : 0.0;
+				const double DzDx = (FMath::Abs(Dx) > 1e-3) ? ((North.Z - South.Z) / Dx) : 0.0;
+
+				const FVector Normal = FVector(-DzDx, -DzDy, 1.0).GetSafeNormal();
+				const FVector TangentDir = FVector(1.0, 0.0, DzDx).GetSafeNormal();
+				const int32 Idx = Gz * Width + Gx;
+				Normals[Idx] = Normal;
+				Tangents[Idx] = FProcMeshTangent(TangentDir, false);
+
+				const FAethervaleTerrainLayerWeights Layers = EvaluateTerrainLayers(
+					Wx,
+					Wz,
+					WireHeights[Idx],
+					Normal.Z,
+					WaterLevelMeters,
+					TerrainPaths);
+				VertexColors[Idx] = Layers.BlendedAlbedo;
+				UV1[Idx] = FVector2D(Layers.Meadow, Layers.DirtPath);
+				UV2[Idx] = FVector2D(Layers.Shoreline, Layers.CliffRock);
+			}
+		}
+
+		// Pass 3: upward-facing (+Z) triangle winding in UE left-handed coordinates.
+		for (int32 Gz = 0; Gz < Height - 1; ++Gz)
+		{
+			for (int32 Gx = 0; Gx < Width - 1; ++Gx)
+			{
+				const int32 I00 = Gz * Width + Gx;
+				const int32 I10 = Gz * Width + (Gx + 1);
+				const int32 I01 = (Gz + 1) * Width + Gx;
+				const int32 I11 = (Gz + 1) * Width + (Gx + 1);
+
+				Triangles.Add(I00);
+				Triangles.Add(I11);
+				Triangles.Add(I10);
+
+				Triangles.Add(I00);
+				Triangles.Add(I01);
+				Triangles.Add(I11);
+			}
+		}
+
+		TerrainMesh->CreateMeshSection_LinearColor(SectionIndex, Vertices, Triangles, Normals, UVs, UV1, UV2, UV3, VertexColors, Tangents, false);
+		if (TerrainMat)
+		{
+			TerrainMesh->SetMaterial(SectionIndex, TerrainMat);
+		}
+
+		BuiltVertexCount += VertexCount;
+		LoadedCellCoords.Add(CellCoord);
+		++LoadedTileCount;
+		return true;
+	};
+
+	if (bHasTileManifest)
+	{
+		const aethervale::TerrainTileManifest& Manifest = TiledHeightmap.Manifest();
+		StreamingCellSizeMeters = Manifest.world_partition.cell_size_meters;
+		StreamingLoadingRangeMeters = Manifest.world_partition.loading_range_meters;
+		StreamingHlodRangeMeters = Manifest.world_partition.hlod_range_meters;
+
+		int32 SectionIdx = 0;
+		for (const aethervale::FTiledHeightmap::LoadedTile& Tile : TiledHeightmap.Tiles())
+		{
+			if (!BuildSectionFromSampler(SectionIdx++, Tile.sampler, FIntPoint(Tile.cx, Tile.cz)))
+			{
+				return false;
+			}
+		}
+	}
+	else
+	{
+		StreamingCellSizeMeters = static_cast<double>(FallbackSampler.Config().width - 1) * FallbackSampler.Config().vertex_spacing;
+		StreamingLoadingRangeMeters = 384.0;
+		StreamingHlodRangeMeters = 768.0;
+		if (!BuildSectionFromSampler(0, FallbackSampler, FIntPoint(0, 0)))
+		{
+			return false;
+		}
 	}
 
-	BuiltVertexCount = VertexCount;
-	bTerrainBuilt = true;
-	return true;
+	bTerrainBuilt = (LoadedTileCount > 0);
+	return bTerrainBuilt;
 }

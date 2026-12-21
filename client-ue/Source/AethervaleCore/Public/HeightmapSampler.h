@@ -28,6 +28,11 @@ public:
 
 	bool IsLoaded() const noexcept { return !samples_.empty(); }
 	const HeightmapConfig& Config() const noexcept { return config_; }
+	uint16_t RawSampleAt(uint32_t gx, uint32_t gz) const noexcept {
+		const uint32_t cx = (gx < config_.width) ? gx : (config_.width - 1);
+		const uint32_t cz = (gz < config_.height) ? gz : (config_.height - 1);
+		return samples_[static_cast<size_t>(cz) * config_.width + cx];
+	}
 
 	/// Sample height (wire Y in meters) at wire coordinates (x, z) in meters.
 	double HeightAtWireMeters(double wx, double wz) const noexcept;

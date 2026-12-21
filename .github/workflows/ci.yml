@@ -128,6 +128,7 @@ jobs:
             client-ue/Source/AethervaleCore/Private/MovementSim.cpp \
             client-ue/Source/AethervaleCore/Private/ProtocolV5.cpp \
             client-ue/Source/AethervaleCore/Private/RemoteInterpolator.cpp \
+            client-ue/Source/AethervaleCore/Private/TileManifest.cpp \
             client-ue/Source/AethervaleCore/tests/test_aethervale_core.cpp \
             -o /tmp/test_aethervale_core
           /tmp/test_aethervale_core protocol/terrain/zone_1_heightmap.r16
@@ -135,8 +136,13 @@ jobs:
       - name: Validate UE Editor Python scripts & Zone 1 heightmap parity
         run: |
           set -euo pipefail
-          python3 -m py_compile client-ue/Scripts/*.py
+          python3 -m py_compile scripts/*.py protocol/terrain/*.py client-ue/Scripts/*.py
           python3 client-ue/Scripts/validate_heightmap_for_ue.py
           python3 client-ue/Scripts/setup_zone1_landscape.py --dry-run
           python3 client-ue/Scripts/build_zone1_pbr_materials.py --dry-run
           python3 client-ue/Scripts/build_zone1_props_and_lods.py --dry-run
+          python3 client-ue/Scripts/setup_zone1_world_partition.py --dry-run
+          python3 scripts/fetch_assets.py --ci-skip
+          python3 -m unittest scripts/test_fetch_assets.py -v
+          python3 protocol/terrain/validate_tile_manifest.py
+          python3 -m unittest protocol/terrain/test_tile_manifest.py -v

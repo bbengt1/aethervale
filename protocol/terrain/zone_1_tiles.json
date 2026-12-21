@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "zone_id": 1,
+  "name": "Aethervale Starter Valley",
+  "tile_samples": 256,
+  "vertex_spacing": 1,
+  "format": "u16_le",
+  "min_height": -10,
+  "height_scale": 0.001,
+  "water_level": -0.35,
+  "origin_x": -128,
+  "origin_z": -128,
+  "world_partition": {
+    "cell_size_meters": 255,
+    "loading_range_meters": 384,
+    "hlod_range_meters": 768
+  },
+  "tiles": [
+    {
+      "cx": 0,
+      "cz": 0,
+      "file": "zone_1_heightmap.r16",
+      "sha256": "de0e14525c7bf8537de53f0e1f80c844975b84c8a16418b1b874c0dc5fa26571"
+    }
+  ]
+}
