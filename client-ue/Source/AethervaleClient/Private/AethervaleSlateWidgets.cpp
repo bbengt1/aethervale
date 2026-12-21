@@ -1,5 +1,6 @@
 #include "AethervaleSlateWidgets.h"
 #include "ItemCatalog.h"
+#include <string>
 
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -1095,7 +1096,7 @@ void SAethervaleZoneChatWidget::RebuildQuestDialogRows()
 		for (const FAethervaleQuestRewardItem& RI : Q.RewardItems)
 		{
 			const aethervale::FItemDef* Def = aethervale::FItemCatalog::Lookup(TCHAR_TO_UTF8(*RI.ItemId));
-			const FString ItemLabel = Def ? UTF8_TO_TCHAR(Def->name.c_str()) : RI.ItemId;
+			const FString ItemLabel = Def ? UTF8_TO_TCHAR(std::string(Def->name).c_str()) : RI.ItemId;
 			RewardStr += FString::Printf(TEXT(", %dx %s"), RI.Quantity, *ItemLabel);
 		}
 
@@ -1209,7 +1210,7 @@ void SAethervaleZoneChatWidget::RebuildVendorRows()
 		{
 			const FString ItemIdCopy = Stock.ItemId;
 			const aethervale::FItemDef* Def = aethervale::FItemCatalog::Lookup(TCHAR_TO_UTF8(*Stock.ItemId));
-			const FString ItemLabel = Def ? UTF8_TO_TCHAR(Def->name.c_str()) : Stock.ItemId;
+			const FString ItemLabel = Def ? UTF8_TO_TCHAR(std::string(Def->name).c_str()) : Stock.ItemId;
 
 			VendorStockListBox->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
 			[
@@ -1251,7 +1252,7 @@ void SAethervaleZoneChatWidget::RebuildVendorRows()
 			const int32 BagSlotIdx = SlotData.Slot;
 			const int32 QtyCopy = SlotData.Quantity;
 			const aethervale::FItemDef* Def = aethervale::FItemCatalog::Lookup(TCHAR_TO_UTF8(*SlotData.ItemId));
-			const FString ItemLabel = Def ? UTF8_TO_TCHAR(Def->name.c_str()) : SlotData.ItemId;
+			const FString ItemLabel = Def ? UTF8_TO_TCHAR(std::string(Def->name).c_str()) : SlotData.ItemId;
 			const int32 UnitSell = Def ? static_cast<int32>(Def->sell_value) : 0;
 
 			VendorSellListBox->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
