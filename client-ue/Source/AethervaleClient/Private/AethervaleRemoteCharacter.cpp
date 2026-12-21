@@ -1,6 +1,10 @@
 #include "AethervaleRemoteCharacter.h"
 
 #include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "Components/TextRenderComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 
@@ -21,6 +25,18 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 	NameplateText->SetRelativeLocation(FVector(0.0f, 0.0f, 125.0f));
 	NameplateText->SetHorizontalAlignment(EHTA_Center);
 	NameplateText->SetWorldSize(24.0f);
+
+	BodyMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BodyMesh"));
+	BodyMesh->SetupAttachment(RootComponent);
+	BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -20.0f));
+	BodyMesh->SetRelativeScale3D(FVector(0.65f, 0.65f, 1.30f));
+	BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	HeadMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HeadMesh"));
+	HeadMesh->SetupAttachment(RootComponent);
+	HeadMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 64.0f));
+	HeadMesh->SetRelativeScale3D(FVector(0.46f, 0.46f, 0.46f));
+	HeadMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
 
 void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& InitialState)
@@ -39,6 +55,8 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 	LatestWirePosition = InitialState.WirePosition;
 	ActiveEffects = InitialState.Effects;
 
+	EnsurePlaceholderVisuals();
+	RefreshBodyColor();
 	RefreshNameplate();
 
 	Interpolator.Clear();
@@ -70,7 +88,73 @@ void AAethervaleRemoteCharacter::UpdateVitals(int32 NewHp, int32 NewMaxHp, const
 		EntityState = NewState;
 	}
 	ActiveEffects = NewEffects;
+	RefreshBodyColor();
 	RefreshNameplate();
+}
+
+void AAethervaleRemoteCharacter::EnsurePlaceholderVisuals()
+{
+	if (BodyMesh && !BodyMesh->GetStaticMesh())
+	{
+		if (UStaticMesh* CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
+		{
+			BodyMesh->SetStaticMesh(CylinderMesh);
+		}
+	}
+	if (HeadMesh && !HeadMesh->GetStaticMesh())
+	{
+		if (UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
+		{
+			HeadMesh->SetStaticMesh(SphereMesh);
+		}
+	}
+	if (!BodyMaterial)
+	{
+		if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+		{
+			if (BodyMesh)
+			{
+				BodyMaterial = UMaterialInstanceDynamic::Create(BaseMat, this);
+				if (BodyMaterial)
+				{
+					BodyMesh->SetMaterial(0, BodyMaterial);
+				}
+			}
+			if (HeadMesh)
+			{
+				if (UMaterialInstanceDynamic* HeadMat = UMaterialInstanceDynamic::Create(BaseMat, this))
+				{
+					const FLinearColor HeadTint = IsHostileNpc()
+						? FLinearColor(0.68f, 0.25f, 0.20f, 1.0f)
+						: FLinearColor(0.90f, 0.78f, 0.62f, 1.0f);
+					HeadMat->SetVectorParameterValue(TEXT("Color"), HeadTint);
+					HeadMesh->SetMaterial(0, HeadMat);
+				}
+			}
+		}
+	}
+}
+
+void AAethervaleRemoteCharacter::RefreshBodyColor()
+{
+	if (!BodyMaterial)
+	{
+		return;
+	}
+	FLinearColor Tint;
+	if (!IsAlive())
+	{
+		Tint = FLinearColor(0.38f, 0.38f, 0.42f, 1.0f);
+	}
+	else if (IsHostileNpc())
+	{
+		Tint = FLinearColor(0.82f, 0.22f, 0.18f, 1.0f);
+	}
+	else
+	{
+		Tint = AethervalePalettes::GetPaletteColor(PrimaryColor);
+	}
+	BodyMaterial->SetVectorParameterValue(TEXT("Color"), Tint);
 }
 
 void AAethervaleRemoteCharacter::RefreshNameplate()

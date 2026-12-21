@@ -6,7 +6,9 @@
 #include "RemoteInterpolator.h"
 #include "AethervaleRemoteCharacter.generated.h"
 
+class UStaticMeshComponent;
 class UTextRenderComponent;
+class UMaterialInstanceDynamic;
 
 /**
  * Remote player or NPC actor smoothly interpolated from authoritative server snapshots.
@@ -41,8 +43,16 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
 	TObjectPtr<UTextRenderComponent> NameplateText;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
+	TObjectPtr<UStaticMeshComponent> BodyMesh;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
+	TObjectPtr<UStaticMeshComponent> HeadMesh;
+
 private:
 	void RefreshNameplate();
+	void EnsurePlaceholderVisuals();
+	void RefreshBodyColor();
 
 	int64 EntityId = 0;
 	FString DisplayName;
@@ -55,5 +65,8 @@ private:
 	FString EntityState = TEXT("alive");
 	FVector LatestWirePosition = FVector::ZeroVector;
 	TArray<FAethervaleStatusEffect> ActiveEffects;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> BodyMaterial;
+
 	aethervale::FRemoteInterpolator Interpolator;
 };

@@ -155,6 +155,18 @@ def build_level_in_unreal(ue_samples: list[int], xf: dict[str, float]) -> None:
     actor_sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     level_sub.new_level(TARGET_MAP_PATH)
 
+    # Remove default template Floor and duplicate lighting before spawning Zone 1 lighting
+    for existing in list(actor_sub.get_all_level_actors()):
+        label = existing.get_actor_label()
+        cls_name = existing.get_class().get_name()
+        if label == "Floor" or cls_name in (
+            "DirectionalLight",
+            "SkyAtmosphere",
+            "SkyLight",
+            "ExponentialHeightFog",
+        ):
+            actor_sub.destroy_actor(existing)
+
     # Twilight DirectionalLight, SkyAtmosphere, SkyLight, and ExponentialHeightFog
     sun = actor_sub.spawn_actor_from_class(
         unreal.DirectionalLight,

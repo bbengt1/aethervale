@@ -132,7 +132,9 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 		}
 	}
 
-	// Clockwise winding when viewed from +Z (above) in UE left-handed coordinates
+	// Front-facing upward (+Z) winding in UE left-handed coordinates:
+	// Gx increases along +Y and Gz increases along -X, so (I00, I11, I10) and
+	// (I00, I01, I11) produce upward-facing triangles visible from above (+Z).
 	for (int32 Gz = 0; Gz < Height - 1; ++Gz)
 	{
 		for (int32 Gx = 0; Gx < Width - 1; ++Gx)
@@ -143,12 +145,12 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 			const int32 I11 = (Gz + 1) * Width + (Gx + 1);
 
 			Triangles.Add(I00);
-			Triangles.Add(I10);
 			Triangles.Add(I11);
+			Triangles.Add(I10);
 
 			Triangles.Add(I00);
-			Triangles.Add(I11);
 			Triangles.Add(I01);
+			Triangles.Add(I11);
 		}
 	}
 

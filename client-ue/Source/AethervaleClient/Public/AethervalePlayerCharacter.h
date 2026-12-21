@@ -8,6 +8,7 @@
 
 class USpringArmComponent;
 class UCameraComponent;
+class UStaticMeshComponent;
 
 DECLARE_DELEGATE_SixParams(
 	FAethervaleMoveInputDelegate,
@@ -32,6 +33,7 @@ class AETHERVALECLIENT_API AAethervalePlayerCharacter : public ACharacter
 public:
 	AAethervalePlayerCharacter();
 
+	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	void SetHeightmapSampler(const aethervale::FHeightmapSampler* InSampler);
@@ -50,6 +52,12 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
 	TObjectPtr<UCameraComponent> FollowCamera;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
+	TObjectPtr<UStaticMeshComponent> BodyMesh;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
+	TObjectPtr<UStaticMeshComponent> HeadMesh;
 
 private:
 	void UpdateWoWCamera(float DeltaSeconds);
