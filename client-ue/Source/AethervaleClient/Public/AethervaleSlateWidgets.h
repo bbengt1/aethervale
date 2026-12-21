@@ -6,6 +6,7 @@
 
 class SBorder;
 class SEditableTextBox;
+class SProgressBar;
 class SScrollBox;
 class STextBlock;
 class SVerticalBox;
@@ -94,7 +95,7 @@ public:
 	void AppendChatMessage(const FString& Line);
 	void SetHudStatus(const FString& StatusLine);
 	void SetPlayerVitals(const FAethervaleEntityState& SelfState);
-	void SetTargetVitals(bool bHasTarget, const FString& TargetLine);
+	void SetTargetVitals(bool bHasTarget, const FString& TargetLine, float TargetHpFraction = 1.0f);
 	void SetHotbarLabels(const TArray<FString>& Labels);
 	void SetNearbyLoot(bool bHasLoot, const FString& LootSummary);
 	void SetInventory(const FAethervaleInventoryData& Inventory);
@@ -118,6 +119,9 @@ private:
 	TSharedPtr<SScrollBox> ChatScrollBox;
 	TSharedPtr<SEditableTextBox> ChatInputBox;
 	TSharedPtr<STextBlock> HudStatusBlock;
+	TSharedPtr<SProgressBar> PlayerHpBar;
+	TSharedPtr<SProgressBar> PlayerResourceBar;
+	TSharedPtr<SProgressBar> TargetHpBar;
 	TSharedPtr<STextBlock> PlayerVitalsBlock;
 	TSharedPtr<SBorder> TargetFrameContainer;
 	TSharedPtr<STextBlock> TargetVitalsBlock;

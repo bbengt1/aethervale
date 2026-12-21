@@ -7,6 +7,7 @@
 #include "InputCoreTypes.h"
 #include "Misc/Paths.h"
 
+#include "AethervaleCombatVfxActor.h"
 #include "AethervaleLootActor.h"
 #include "AethervaleNetSubsystem.h"
 #include "AethervalePlayerCharacter.h"
@@ -295,7 +296,8 @@ void AAethervalePlayerController::RefreshInWorldHud()
 					Target->GetMaxHp(),
 					*Target->GetEntityState().ToUpper()
 				);
-				ZoneChatWidget->SetTargetVitals(true, TargetLine);
+				const float TargetHpPct = (Target->GetMaxHp() > 0) ? (static_cast<float>(Target->GetHp()) / static_cast<float>(Target->GetMaxHp())) : 0.0f;
+				ZoneChatWidget->SetTargetVitals(true, TargetLine, TargetHpPct);
 			}
 			else
 			{
@@ -932,6 +934,83 @@ void AAethervalePlayerController::OnNetCombatEvent(const FAethervaleCombatEventD
 			if (AAethervaleRemoteCharacter* DstActor = DstFound->Get())
 			{
 				DstActor->TriggerHitReact();
+			}
+		}
+	}
+
+	// Spawn 3D combat VFX & Floating Combat Text (ADR-0010 Phase 9C)
+	if (UWorld* World = GetWorld())
+	{
+		auto FindEntityWorldLocation = [this](int64 EntityId, FVector& OutLoc) -> bool
+		{
+			if (EntityId <= 0)
+			{
+				return false;
+			}
+			if (EntityId == LocalEntityId)
+			{
+				if (APawn* LocalPawn = GetPawn())
+				{
+					OutLoc = LocalPawn->GetActorLocation();
+					return true;
+				}
+				return false;
+			}
+			if (const TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(EntityId))
+			{
+				if (const AAethervaleRemoteCharacter* Actor = Found->Get())
+				{
+					OutLoc = Actor->GetActorLocation();
+					return true;
+				}
+			}
+			return false;
+		};
+
+		FVector SourceLoc = FVector::ZeroVector;
+		FVector TargetLoc = FVector::ZeroVector;
+		const bool bHasSource = FindEntityWorldLocation(Event.SourceId, SourceLoc);
+		const bool bHasTarget = FindEntityWorldLocation(Event.TargetId, TargetLoc);
+
+		const bool bShouldSpawnVfx = (Event.Kind == TEXT("damage")
+			|| Event.Kind == TEXT("heal")
+			|| Event.Kind == TEXT("buff")
+			|| Event.Kind == TEXT("dot_tick")
+			|| Event.Kind == TEXT("hot_tick"));
+
+		if (bShouldSpawnVfx && (bHasSource || bHasTarget))
+		{
+			const FVector EffectiveStart = bHasSource ? SourceLoc : TargetLoc;
+			const FVector EffectiveTarget = bHasTarget ? TargetLoc : SourceLoc;
+
+			FActorSpawnParameters VfxSpawn;
+			VfxSpawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			if (AAethervaleCombatVfxActor* Vfx = World->SpawnActor<AAethervaleCombatVfxActor>(
+				AAethervaleCombatVfxActor::StaticClass(),
+				EffectiveStart,
+				FRotator::ZeroRotator,
+				VfxSpawn))
+			{
+				Vfx->InitializeEffect(Event.AbilityId, Event.Kind, EffectiveStart, EffectiveTarget);
+			}
+		}
+
+		const bool bShouldSpawnFct = Event.Amount > 0 && (Event.Kind == TEXT("damage")
+			|| Event.Kind == TEXT("heal")
+			|| Event.Kind == TEXT("dot_tick")
+			|| Event.Kind == TEXT("hot_tick"));
+
+		if (bShouldSpawnFct && bHasTarget)
+		{
+			FActorSpawnParameters FctSpawn;
+			FctSpawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			if (AAethervaleFloatingCombatTextActor* Fct = World->SpawnActor<AAethervaleFloatingCombatTextActor>(
+				AAethervaleFloatingCombatTextActor::StaticClass(),
+				TargetLoc,
+				FRotator::ZeroRotator,
+				FctSpawn))
+			{
+				Fct->InitializeCombatText(Event.Kind, Event.Amount, Event.TargetId == LocalEntityId, TargetLoc);
 			}
 		}
 	}

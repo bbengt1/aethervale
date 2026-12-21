@@ -4,6 +4,7 @@
 #include "AethervaleCoords.h"
 #include "AethervaleNetSubsystem.h"
 #include "AethervaleCharacterRigComponent.h"
+#include "AethervaleCombatVfxActor.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleZonePropsActor.h"
@@ -546,6 +547,97 @@ bool FAethervaleZone1TerrainAndEnvironmentTest::RunTest(const FString& Parameter
 		TestTrue(TEXT("Zero floating or sunken props (max err <= 0.002 m)"), MaxGroundErrM <= 0.002);
 		TestEqual(TEXT("Zero scattered props blocking (0,0) spawn clearing"), SpawnViolations, 0);
 		TestEqual(TEXT("Zero scattered props blocking dirt paths"), PathViolations, 0);
+	}
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleCombatVfxAndFctTest,
+	"Aethervale.Client.CombatVfxAndFct",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleCombatVfxAndFctTest::RunTest(const FString& Parameters)
+{
+	FLinearColor Color = FLinearColor::White;
+
+	// 1. VFX style resolution across all 3 classes + NPCs
+	TestEqual(TEXT("Fireball resolves to Projectile"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("fireball"), TEXT("damage"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::Projectile));
+	TestEqual(TEXT("Arcane Barrage resolves to Projectile"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("arcane_barrage"), TEXT("damage"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::Projectile));
+	TestEqual(TEXT("Smite resolves to Projectile"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("smite"), TEXT("damage"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::Projectile));
+	TestEqual(TEXT("Frost Nova resolves to AoERing"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("frost_nova"), TEXT("damage"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::AoERing));
+	TestEqual(TEXT("Flash Heal resolves to HealAura"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("flash_heal"), TEXT("heal"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::HealAura));
+	TestEqual(TEXT("Renew resolves to HealAura"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("renew"), TEXT("hot_tick"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::HealAura));
+	TestEqual(TEXT("Arcane Barrier resolves to HealAura"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("arcane_barrier"), TEXT("buff"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::HealAura));
+	TestEqual(TEXT("Battle Shout resolves to HealAura"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("battle_shout"), TEXT("buff"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::HealAura));
+	TestEqual(TEXT("Heroic Strike resolves to MeleeImpact"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("heroic_strike"), TEXT("damage"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::MeleeImpact));
+	TestEqual(TEXT("Shield Slam resolves to MeleeImpact"),
+		static_cast<uint8>(AAethervaleCombatVfxActor::ResolveVfxStyle(TEXT("shield_slam"), TEXT("damage"), Color)),
+		static_cast<uint8>(EAethervaleVfxStyle::MeleeImpact));
+
+	// 2. Floating Combat Text formatting & color differentiation
+	FString OutText;
+	FColor OutColor;
+	AAethervaleFloatingCombatTextActor::FormatCombatText(TEXT("damage"), 24, false, OutText, OutColor);
+	TestEqual(TEXT("Outgoing damage text"), OutText, TEXT("-24"));
+	TestTrue(TEXT("Outgoing damage is gold-yellow"), OutColor.R > 200 && OutColor.G > 200 && OutColor.B < 100);
+
+	AAethervaleFloatingCombatTextActor::FormatCombatText(TEXT("damage"), 12, true, OutText, OutColor);
+	TestEqual(TEXT("Incoming damage text"), OutText, TEXT("-12"));
+	TestTrue(TEXT("Incoming damage is crimson red"), OutColor.R > 200 && OutColor.G < 100);
+
+	AAethervaleFloatingCombatTextActor::FormatCombatText(TEXT("heal"), 30, true, OutText, OutColor);
+	TestEqual(TEXT("Heal text"), OutText, TEXT("+30"));
+	TestTrue(TEXT("Heal is emerald green"), OutColor.G > 200 && OutColor.R < 100);
+
+	AAethervaleFloatingCombatTextActor::FormatCombatText(TEXT("dot_tick"), 6, false, OutText, OutColor);
+	TestEqual(TEXT("DoT tick text"), OutText, TEXT("-6"));
+
+	AAethervaleFloatingCombatTextActor::FormatCombatText(TEXT("hot_tick"), 8, true, OutText, OutColor);
+	TestEqual(TEXT("HoT tick text"), OutText, TEXT("+8"));
+
+	// 3. Headless actor initialization & tick lifecycle (zero crashes without a live UWorld)
+	AAethervaleCombatVfxActor* Vfx = NewObject<AAethervaleCombatVfxActor>(GetTransientPackage());
+	TestNotNull(TEXT("CombatVfxActor constructed headlessly"), Vfx);
+	if (Vfx)
+	{
+		Vfx->InitializeEffect(TEXT("fireball"), TEXT("damage"), FVector(0.0, 0.0, 100.0), FVector(500.0, 0.0, 100.0));
+		Vfx->Tick(0.20f);
+		TestFalse(TEXT("Projectile VFX still active mid-flight"), Vfx->IsFinished());
+		Vfx->Tick(0.50f);
+		TestTrue(TEXT("Projectile VFX finishes after lifetime"), Vfx->IsFinished());
+	}
+
+	AAethervaleFloatingCombatTextActor* Fct = NewObject<AAethervaleFloatingCombatTextActor>(GetTransientPackage());
+	TestNotNull(TEXT("FloatingCombatTextActor constructed headlessly"), Fct);
+	if (Fct)
+	{
+		Fct->InitializeCombatText(TEXT("damage"), 42, false, FVector(100.0, 200.0, 100.0));
+		TestEqual(TEXT("FCT initialized display text"), Fct->GetDisplayText(), TEXT("-42"));
+		Fct->Tick(0.40f);
+		TestFalse(TEXT("FCT still rising at 0.40s"), Fct->IsFinished());
+		Fct->Tick(1.00f);
+		TestTrue(TEXT("FCT finishes after lifetime"), Fct->IsFinished());
 	}
 
 	return true;
