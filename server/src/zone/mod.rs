@@ -11,19 +11,24 @@ use crate::persistence::{CharacterRecord, CharacterStore};
 use crate::protocol::{
     normalize_yaw, xp_to_next, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterStats,
     CombatEventKind, DespawnReason, EntityKind, EntitySnapshot, EntityState, EquipSlot,
-    EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem, MoveInputData, ResourceType,
-    ServerMessage, StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE, ABILITY_ARCANE_BARRIER,
-    ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL, ABILITY_FLASH_HEAL, ABILITY_FROST_NOVA,
-    ABILITY_HEROIC_STRIKE, ABILITY_HOLY_BURN, ABILITY_NPC_ATTACK, ABILITY_SECOND_WIND,
-    ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND, ARCHETYPE_PLAYER, ARCHETYPE_TIMBER_WOLF,
-    ARCHETYPE_TRAINING_DUMMY, ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED,
-    BAG_CAPACITY, CONSUMABLE_COOLDOWN_TICKS, EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING,
-    EFFECT_FROZEN, EFFECT_SHIELD_WALL, GCD_MS, GCD_TICKS, LOOT_DESPAWN_TICKS, LOOT_ID_BASE,
-    LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_RESOURCE, NPC_AGGRO_RADIUS,
-    NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED, NPC_MELEE_RANGE,
-    OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, REGEN_INTERVAL_TICKS, RUN_SPEED,
-    SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS, TRAINING_DUMMY_REGEN_DELAY_TICKS,
-    WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem, MoveInputData, QuestStatus,
+    ResourceType, ServerMessage, StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE,
+    ABILITY_ARCANE_BARRIER, ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL, ABILITY_FLASH_HEAL,
+    ABILITY_FROST_NOVA, ABILITY_HEROIC_STRIKE, ABILITY_HOLY_BURN, ABILITY_NPC_ATTACK,
+    ABILITY_SECOND_WIND, ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND, ARCHETYPE_PLAYER,
+    ARCHETYPE_QUEST_GIVER, ARCHETYPE_TIMBER_WOLF, ARCHETYPE_TRAINING_DUMMY, ARCHETYPE_VENDOR,
+    ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED, BAG_CAPACITY,
+    CONSUMABLE_COOLDOWN_TICKS, EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING,
+    EFFECT_FROZEN, EFFECT_SHIELD_WALL, GCD_MS, GCD_TICKS, INTERACT_RANGE, LOOT_DESPAWN_TICKS,
+    LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_RESOURCE,
+    MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED,
+    NPC_MELEE_RANGE, OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, REGEN_INTERVAL_TICKS,
+    RUN_SPEED, SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS,
+    TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+};
+use crate::quests::{
+    build_quest_sync_entries, build_vendor_catalog_items, lookup_quest, lookup_vendor_item,
+    PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
 };
 use crate::terrain::{FlatTerrain, TerrainSampler};
 use std::collections::{BTreeMap, HashMap};
@@ -77,6 +82,36 @@ pub enum ZoneCommand {
     ItemDrop {
         entity_id: u64,
         bag_slot: u8,
+    },
+    QuestAccept {
+        entity_id: u64,
+        npc_entity_id: u64,
+        quest_id: String,
+    },
+    QuestAbandon {
+        entity_id: u64,
+        quest_id: String,
+    },
+    QuestTurnIn {
+        entity_id: u64,
+        npc_entity_id: u64,
+        quest_id: String,
+    },
+    VendorCatalogRequest {
+        entity_id: u64,
+        npc_entity_id: u64,
+    },
+    VendorBuy {
+        entity_id: u64,
+        npc_entity_id: u64,
+        item_id: String,
+        quantity: u32,
+    },
+    VendorSell {
+        entity_id: u64,
+        npc_entity_id: u64,
+        bag_slot: u8,
+        quantity: u32,
     },
     Chat {
         entity_id: u64,
@@ -241,6 +276,111 @@ impl ZoneHandle {
         }
     }
 
+    pub async fn send_quest_accept(&self, entity_id: u64, npc_entity_id: u64, quest_id: String) {
+        if self
+            .tx
+            .send(ZoneCommand::QuestAccept {
+                entity_id,
+                npc_entity_id,
+                quest_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward QuestAccept: zone closed");
+        }
+    }
+
+    pub async fn send_quest_abandon(&self, entity_id: u64, quest_id: String) {
+        if self
+            .tx
+            .send(ZoneCommand::QuestAbandon {
+                entity_id,
+                quest_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward QuestAbandon: zone closed");
+        }
+    }
+
+    pub async fn send_quest_turn_in(&self, entity_id: u64, npc_entity_id: u64, quest_id: String) {
+        if self
+            .tx
+            .send(ZoneCommand::QuestTurnIn {
+                entity_id,
+                npc_entity_id,
+                quest_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward QuestTurnIn: zone closed");
+        }
+    }
+
+    pub async fn send_vendor_catalog_request(&self, entity_id: u64, npc_entity_id: u64) {
+        if self
+            .tx
+            .send(ZoneCommand::VendorCatalogRequest {
+                entity_id,
+                npc_entity_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(
+                entity_id,
+                "failed to forward VendorCatalogRequest: zone closed"
+            );
+        }
+    }
+
+    pub async fn send_vendor_buy(
+        &self,
+        entity_id: u64,
+        npc_entity_id: u64,
+        item_id: String,
+        quantity: u32,
+    ) {
+        if self
+            .tx
+            .send(ZoneCommand::VendorBuy {
+                entity_id,
+                npc_entity_id,
+                item_id,
+                quantity,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward VendorBuy: zone closed");
+        }
+    }
+
+    pub async fn send_vendor_sell(
+        &self,
+        entity_id: u64,
+        npc_entity_id: u64,
+        bag_slot: u8,
+        quantity: u32,
+    ) {
+        if self
+            .tx
+            .send(ZoneCommand::VendorSell {
+                entity_id,
+                npc_entity_id,
+                bag_slot,
+                quantity,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward VendorSell: zone closed");
+        }
+    }
+
     pub async fn send_chat(&self, entity_id: u64, text: String) {
         if self
             .tx
@@ -375,6 +515,7 @@ struct ZonePlayer {
     gold: u32,
     bag: [Option<BagSlot>; BAG_CAPACITY],
     equipment: EquipmentLoadout,
+    quests: BTreeMap<String, PersistedQuestState>,
     bonus_hp: u32,
     bonus_power: u32,
     bonus_armor: u32,
@@ -428,6 +569,59 @@ impl ZonePlayer {
             equipment: self.equipment.clone(),
             stats: self.stats(),
         });
+    }
+
+    fn send_quest_sync(&self) {
+        let _ = self.outbound.try_send(ServerMessage::QuestSync {
+            quests: build_quest_sync_entries(&self.quests),
+        });
+    }
+
+    /// Atomic dry-run check verifying whether all `(item_id, quantity)` pairs fit
+    /// into the player's bag without mutating `self.bag`.
+    fn can_fit_items(&self, items: &[(&str, u32)]) -> bool {
+        let mut simulated = self.bag.clone();
+        for &(item_id, mut quantity) in items {
+            if quantity == 0 {
+                continue;
+            }
+            let Some(def) = lookup_item(item_id) else {
+                return false;
+            };
+            let max_stack = def.max_stack.max(1);
+            if max_stack > 1 {
+                for slot in &mut simulated {
+                    if quantity == 0 {
+                        break;
+                    }
+                    if let Some(existing) = slot.as_mut() {
+                        if existing.item_id == def.id && existing.quantity < max_stack {
+                            let space = max_stack - existing.quantity;
+                            let add = quantity.min(space);
+                            existing.quantity += add;
+                            quantity -= add;
+                        }
+                    }
+                }
+            }
+            for slot in &mut simulated {
+                if quantity == 0 {
+                    break;
+                }
+                if slot.is_none() {
+                    let add = quantity.min(max_stack);
+                    *slot = Some(BagSlot {
+                        item_id: def.id.to_string(),
+                        quantity: add,
+                    });
+                    quantity -= add;
+                }
+            }
+            if quantity > 0 {
+                return false;
+            }
+        }
+        true
     }
 
     /// Adds `quantity` of `item_id` into the player's bag (stacking onto existing
@@ -493,6 +687,7 @@ impl ZonePlayer {
             gold: self.gold,
             bag: self.bag_entries(),
             equipment: self.equipment.clone(),
+            quests: self.quests.clone(),
         }
     }
 
@@ -572,6 +767,10 @@ struct ZoneNpc {
 }
 
 impl ZoneNpc {
+    fn is_friendly(&self) -> bool {
+        self.archetype == ARCHETYPE_QUEST_GIVER || self.archetype == ARCHETYPE_VENDOR
+    }
+
     fn has_effect(&self, id: &str) -> bool {
         self.effects.iter().any(|e| e.id == id)
     }
@@ -959,6 +1158,56 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             respawn_at_tick: 0,
             effects: Vec::new(),
         },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 6,
+            archetype: ARCHETYPE_QUEST_GIVER,
+            name: "Captain Aldric",
+            home_position: at(-4.5, -3.5),
+            position: at(-4.5, -3.5),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 7,
+            archetype: ARCHETYPE_VENDOR,
+            name: "Merchant Mara",
+            home_position: at(4.5, -3.5),
+            position: at(4.5, -3.5),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
     ];
 
     specs.into_iter().map(|n| (n.entity_id, n)).collect()
@@ -1187,6 +1436,11 @@ impl WorldState {
             stats,
         });
 
+        // 1c. Immediately send QuestSync to the joining player (protocol v0.6).
+        let _ = outbound.try_send(ServerMessage::QuestSync {
+            quests: build_quest_sync_entries(&record.quests),
+        });
+
         // 2. Send Spawn for every existing player to the newcomer.
         for existing in self.players.values() {
             let _ = outbound.try_send(ServerMessage::Spawn {
@@ -1268,6 +1522,7 @@ impl WorldState {
                 gold,
                 bag,
                 equipment,
+                quests: record.quests,
                 bonus_hp: stats.bonus_hp,
                 bonus_power: stats.bonus_power,
                 bonus_armor: stats.bonus_armor,
@@ -1351,11 +1606,11 @@ impl WorldState {
         let mut killed_xp = 0u32;
         let mut killed_loot_info: Option<(&'static str, Vec3)> = None;
         let mut npc_died = false;
-        let (target_hp, target_max_hp) = {
+        let (npc_archetype, target_hp, target_max_hp) = {
             let Some(npc) = self.npcs.get_mut(&npc_id) else {
                 return false;
             };
-            if npc.state != EntityState::Alive {
+            if npc.state != EntityState::Alive || npc.is_friendly() {
                 return false;
             }
             npc.last_hit_tick = self.tick;
@@ -1379,7 +1634,7 @@ impl WorldState {
                     npc.target_id = Some(source_id);
                 }
             }
-            (npc.hp, npc.max_hp)
+            (npc.archetype, npc.hp, npc.max_hp)
         };
 
         self.broadcast(&ServerMessage::CombatEvent {
@@ -1392,6 +1647,10 @@ impl WorldState {
             target_hp,
             target_max_hp,
         });
+
+        if kind == CombatEventKind::Damage {
+            self.advance_quests(source_id, QuestObjectiveKind::HitNpc, npc_archetype);
+        }
 
         if npc_died {
             self.broadcast(&ServerMessage::CombatEvent {
@@ -1411,6 +1670,7 @@ impl WorldState {
             if let Some((archetype, position)) = killed_loot_info {
                 self.spawn_loot_for_npc(archetype, position, source_id, npc_id);
             }
+            self.advance_quests(source_id, QuestObjectiveKind::KillNpc, npc_archetype);
         }
 
         npc_died
@@ -1689,6 +1949,7 @@ impl WorldState {
                     .values()
                     .filter(|npc| {
                         npc.state == EntityState::Alive
+                            && !npc.is_friendly()
                             && caster_pos.planar_distance(npc.position) <= spec.range
                     })
                     .map(|npc| npc.entity_id)
@@ -1743,6 +2004,16 @@ impl WorldState {
                 if npc.state != EntityState::Alive {
                     let _ = self.players.get(&entity_id).unwrap().outbound.try_send(
                         ServerMessage::error(ErrorCode::InvalidTarget, "target NPC is dead"),
+                    );
+                    return;
+                }
+
+                if npc.is_friendly() {
+                    let _ = self.players.get(&entity_id).unwrap().outbound.try_send(
+                        ServerMessage::error(
+                            ErrorCode::InvalidTarget,
+                            "cannot attack friendly NPCs",
+                        ),
                     );
                     return;
                 }
@@ -2357,6 +2628,419 @@ impl WorldState {
         player.send_inventory_sync();
     }
 
+    /// Advances any active (`in_progress`) quests matching `(kind, target_archetype)` for `entity_id`.
+    fn advance_quests(&mut self, entity_id: u64, kind: QuestObjectiveKind, target_archetype: &str) {
+        let mut save_record = None;
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            let mut changed = false;
+            for def in QUEST_CATALOG {
+                if def.objective_kind != kind || def.target_archetype != target_archetype {
+                    continue;
+                }
+                if let Some(state) = player.quests.get_mut(def.id) {
+                    if state.status == QuestStatus::InProgress && state.progress < def.required {
+                        state.progress = (state.progress + 1).min(def.required);
+                        if state.progress >= def.required {
+                            state.status = QuestStatus::Ready;
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                player.send_quest_sync();
+                save_record = Some(player.to_character_record(self.zone_id));
+                player.dirty = false;
+            }
+        }
+        if let Some(rec) = save_record {
+            self.spawn_save(rec);
+        }
+    }
+
+    /// Validates alive player, matching friendly NPC archetype, and `5.0 m` planar range (`dx² + dz² <= 25.0`).
+    fn validate_npc_interaction(
+        &self,
+        entity_id: u64,
+        npc_entity_id: u64,
+        expected_archetype: &'static str,
+    ) -> Result<&'static str, ()> {
+        let Some(player) = self.players.get(&entity_id) else {
+            return Err(());
+        };
+        if player.state != EntityState::Alive {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::CasterDead,
+                "cannot interact with NPCs while dead",
+            ));
+            return Err(());
+        }
+        let Some(npc) = self.npcs.get(&npc_entity_id) else {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::InvalidTarget,
+                "NPC not found",
+            ));
+            return Err(());
+        };
+        if npc.state != EntityState::Alive || npc.archetype != expected_archetype {
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::InvalidTarget,
+                format!("target NPC is not a {expected_archetype}"),
+            ));
+            return Err(());
+        }
+        let dx = player.position.x - npc.position.x;
+        let dz = player.position.z - npc.position.z;
+        if dx * dx + dz * dz > INTERACT_RANGE * INTERACT_RANGE {
+            let dist = (dx * dx + dz * dz).sqrt();
+            let _ = player.outbound.try_send(ServerMessage::error(
+                ErrorCode::OutOfRange,
+                format!("NPC is out of range ({dist:.2} m > {INTERACT_RANGE:.2} m)"),
+            ));
+            return Err(());
+        }
+        Ok(npc.name)
+    }
+
+    /// Handles `QuestAccept` (`protocol/messages.md` v0.6):
+    /// `caster_dead` -> `invalid_target` -> `out_of_range` -> `quest_not_found` -> `quest_not_available`.
+    fn handle_quest_accept(&mut self, entity_id: u64, npc_entity_id: u64, quest_id: String) {
+        if self
+            .validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_QUEST_GIVER)
+            .is_err()
+        {
+            return;
+        }
+        let Some(def) = lookup_quest(&quest_id) else {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::QuestNotFound,
+                    format!("unknown quest: {quest_id}"),
+                ));
+            }
+            return;
+        };
+
+        let mut save_record = None;
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            if player.quests.contains_key(def.id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::QuestNotAvailable,
+                    format!("quest '{}' is already active or completed", def.id),
+                ));
+                return;
+            }
+            player.quests.insert(
+                def.id.to_string(),
+                PersistedQuestState {
+                    quest_id: def.id.to_string(),
+                    status: QuestStatus::InProgress,
+                    progress: 0,
+                },
+            );
+            player.send_quest_sync();
+            save_record = Some(player.to_character_record(self.zone_id));
+            player.dirty = false;
+        }
+        if let Some(rec) = save_record {
+            self.spawn_save(rec);
+        }
+    }
+
+    /// Handles `QuestAbandon` (`protocol/messages.md` v0.6):
+    /// `caster_dead` -> `quest_not_found` -> `quest_not_active`.
+    fn handle_quest_abandon(&mut self, entity_id: u64, quest_id: String) {
+        let mut save_record = None;
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            if player.state != EntityState::Alive {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::CasterDead,
+                    "cannot abandon quests while dead",
+                ));
+                return;
+            }
+            let Some(def) = lookup_quest(&quest_id) else {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::QuestNotFound,
+                    format!("unknown quest: {quest_id}"),
+                ));
+                return;
+            };
+            let is_active = player
+                .quests
+                .get(def.id)
+                .is_some_and(|s| matches!(s.status, QuestStatus::InProgress | QuestStatus::Ready));
+            if !is_active {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::QuestNotActive,
+                    format!("quest '{}' is not active", def.id),
+                ));
+                return;
+            }
+            player.quests.remove(def.id);
+            player.send_quest_sync();
+            save_record = Some(player.to_character_record(self.zone_id));
+            player.dirty = false;
+        }
+        if let Some(rec) = save_record {
+            self.spawn_save(rec);
+        }
+    }
+
+    /// Handles `QuestTurnIn` (`protocol/messages.md` v0.6):
+    /// `caster_dead` -> `invalid_target` -> `out_of_range` -> `quest_not_found` -> `quest_not_ready` -> `inventory_full`.
+    fn handle_quest_turn_in(&mut self, entity_id: u64, npc_entity_id: u64, quest_id: String) {
+        if self
+            .validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_QUEST_GIVER)
+            .is_err()
+        {
+            return;
+        }
+        let Some(def) = lookup_quest(&quest_id) else {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::QuestNotFound,
+                    format!("unknown quest: {quest_id}"),
+                ));
+            }
+            return;
+        };
+
+        // Atomic validation before mutating quest status, XP, gold, or bag.
+        {
+            let Some(player) = self.players.get(&entity_id) else {
+                return;
+            };
+            let is_ready = player
+                .quests
+                .get(def.id)
+                .is_some_and(|s| s.status == QuestStatus::Ready);
+            if !is_ready {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::QuestNotReady,
+                    format!("quest '{}' is not ready for turn-in", def.id),
+                ));
+                return;
+            }
+            if !player.can_fit_items(def.reward_items) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::InventoryFull,
+                    "not enough bag space for quest rewards",
+                ));
+                return;
+            }
+        }
+
+        // Apply quest completion, gold, items, and XP atomically.
+        let mut save_record = None;
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.quests.insert(
+                def.id.to_string(),
+                PersistedQuestState {
+                    quest_id: def.id.to_string(),
+                    status: QuestStatus::Completed,
+                    progress: def.required,
+                },
+            );
+            for &(item_id, qty) in def.reward_items {
+                let rem = player.try_add_item(item_id, qty);
+                debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
+            }
+            player.gold = player.gold.saturating_add(def.reward_gold);
+
+            // Award XP inline so ProgressionUpdate -> InventorySync -> QuestSync arrive in spec order.
+            player.xp = player.xp.saturating_add(def.reward_xp);
+            let mut leveled_up = false;
+            while player.xp >= xp_to_next(player.level) {
+                player.xp -= xp_to_next(player.level);
+                player.level += 1;
+                player.recompute_stats();
+                player.hp = player.max_hp;
+                if player.class_id.resource_type() == ResourceType::Mana {
+                    player.resource = player.max_resource;
+                }
+                leveled_up = true;
+            }
+            let _ = player.outbound.try_send(ServerMessage::ProgressionUpdate {
+                entity_id: player.entity_id,
+                level: player.level,
+                xp: player.xp,
+                xp_to_next: xp_to_next(player.level),
+                max_hp: player.max_hp,
+                leveled_up,
+            });
+            player.send_inventory_sync();
+            player.send_quest_sync();
+            save_record = Some(player.to_character_record(self.zone_id));
+            player.dirty = false;
+        }
+        if let Some(rec) = save_record {
+            self.spawn_save(rec);
+        }
+    }
+
+    /// Handles `VendorCatalogRequest` (`protocol/messages.md` v0.6):
+    /// `caster_dead` -> `invalid_target` -> `out_of_range`.
+    fn handle_vendor_catalog_request(&self, entity_id: u64, npc_entity_id: u64) {
+        let Ok(npc_name) =
+            self.validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_VENDOR)
+        else {
+            return;
+        };
+        if let Some(player) = self.players.get(&entity_id) {
+            let _ = player.outbound.try_send(ServerMessage::VendorCatalog {
+                npc_entity_id,
+                npc_name: npc_name.to_string(),
+                items: build_vendor_catalog_items(),
+            });
+        }
+    }
+
+    /// Handles `VendorBuy` (`protocol/messages.md` v0.6):
+    /// `caster_dead` -> `invalid_target` -> `out_of_range` -> `bad_message` -> `unknown_item` -> `insufficient_gold` -> `inventory_full`.
+    fn handle_vendor_buy(
+        &mut self,
+        entity_id: u64,
+        npc_entity_id: u64,
+        item_id: String,
+        quantity: u32,
+    ) {
+        if self
+            .validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_VENDOR)
+            .is_err()
+        {
+            return;
+        }
+
+        if quantity == 0 || quantity > MAX_VENDOR_QUANTITY {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    format!("quantity must be 1..={MAX_VENDOR_QUANTITY}"),
+                ));
+            }
+            return;
+        }
+
+        let Some(stock) = lookup_vendor_item(&item_id) else {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::UnknownItem,
+                    format!("vendor does not sell '{item_id}'"),
+                ));
+            }
+            return;
+        };
+
+        let Some(item_def) = lookup_item(stock.item_id) else {
+            return;
+        };
+        if quantity > item_def.max_stack {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    format!(
+                        "quantity {quantity} exceeds max stack {} for '{}'",
+                        item_def.max_stack, stock.item_id
+                    ),
+                ));
+            }
+            return;
+        }
+
+        let total_cost = (stock.buy_price as u64).saturating_mul(quantity as u64);
+        let mut save_record = None;
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            if (player.gold as u64) < total_cost {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::InsufficientGold,
+                    format!("need {total_cost} gold, have {}", player.gold),
+                ));
+                return;
+            }
+            if !player.can_fit_items(&[(stock.item_id, quantity)]) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::InventoryFull,
+                    "not enough bag space for vendor purchase",
+                ));
+                return;
+            }
+            player.gold -= total_cost as u32;
+            let rem = player.try_add_item(stock.item_id, quantity);
+            debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
+            player.send_inventory_sync();
+            save_record = Some(player.to_character_record(self.zone_id));
+            player.dirty = false;
+        }
+        if let Some(rec) = save_record {
+            self.spawn_save(rec);
+        }
+    }
+
+    /// Handles `VendorSell` (`protocol/messages.md` v0.6):
+    /// `caster_dead` -> `invalid_target` -> `out_of_range` -> `bad_message` -> `empty_slot` -> `bad_message`.
+    fn handle_vendor_sell(
+        &mut self,
+        entity_id: u64,
+        npc_entity_id: u64,
+        bag_slot: u8,
+        quantity: u32,
+    ) {
+        if self
+            .validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_VENDOR)
+            .is_err()
+        {
+            return;
+        }
+
+        let idx = bag_slot as usize;
+        if idx >= BAG_CAPACITY || quantity == 0 || quantity > MAX_VENDOR_QUANTITY {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    "invalid bag_slot or quantity for VendorSell",
+                ));
+            }
+            return;
+        }
+
+        let mut save_record = None;
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            let Some(slot) = player.bag[idx].as_mut() else {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::EmptySlot,
+                    format!("bag slot {bag_slot} is empty"),
+                ));
+                return;
+            };
+            if quantity > slot.quantity {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    format!(
+                        "cannot sell {quantity} from bag slot {bag_slot} (only {} present)",
+                        slot.quantity
+                    ),
+                ));
+                return;
+            }
+            let sell_value = lookup_item(&slot.item_id)
+                .map(|d| d.sell_value)
+                .unwrap_or(0);
+            let credit = sell_value.saturating_mul(quantity);
+            slot.quantity -= quantity;
+            if slot.quantity == 0 {
+                player.bag[idx] = None;
+            }
+            player.gold = player.gold.saturating_add(credit);
+            player.send_inventory_sync();
+            save_record = Some(player.to_character_record(self.zone_id));
+            player.dirty = false;
+        }
+        if let Some(rec) = save_record {
+            self.spawn_save(rec);
+        }
+    }
+
     fn handle_chat(&self, entity_id: u64, text: String) {
         let Some(sender) = self.players.get(&entity_id) else {
             return;
@@ -2827,6 +3511,48 @@ pub fn spawn_zone(
                         ZoneCommand::ItemDrop { entity_id, bag_slot } => {
                             world.handle_item_drop(entity_id, bag_slot);
                         }
+                        ZoneCommand::QuestAccept {
+                            entity_id,
+                            npc_entity_id,
+                            quest_id,
+                        } => {
+                            world.handle_quest_accept(entity_id, npc_entity_id, quest_id);
+                        }
+                        ZoneCommand::QuestAbandon {
+                            entity_id,
+                            quest_id,
+                        } => {
+                            world.handle_quest_abandon(entity_id, quest_id);
+                        }
+                        ZoneCommand::QuestTurnIn {
+                            entity_id,
+                            npc_entity_id,
+                            quest_id,
+                        } => {
+                            world.handle_quest_turn_in(entity_id, npc_entity_id, quest_id);
+                        }
+                        ZoneCommand::VendorCatalogRequest {
+                            entity_id,
+                            npc_entity_id,
+                        } => {
+                            world.handle_vendor_catalog_request(entity_id, npc_entity_id);
+                        }
+                        ZoneCommand::VendorBuy {
+                            entity_id,
+                            npc_entity_id,
+                            item_id,
+                            quantity,
+                        } => {
+                            world.handle_vendor_buy(entity_id, npc_entity_id, item_id, quantity);
+                        }
+                        ZoneCommand::VendorSell {
+                            entity_id,
+                            npc_entity_id,
+                            bag_slot,
+                            quantity,
+                        } => {
+                            world.handle_vendor_sell(entity_id, npc_entity_id, bag_slot, quantity);
+                        }
                         ZoneCommand::Chat { entity_id, text } => {
                             world.handle_chat(entity_id, text);
                         }
@@ -2996,13 +3722,19 @@ mod tests {
     fn starter_npc_roster_is_deterministic() {
         let terrain = crate::terrain::HeightmapTerrain::from_zone_1_spec();
         let npcs = build_starter_npcs(1.0, &terrain);
-        assert_eq!(npcs.len(), 6);
+        assert_eq!(npcs.len(), 8);
         assert_eq!(npcs[&1_000_000].archetype, ARCHETYPE_TRAINING_DUMMY);
         assert_eq!(npcs[&1_000_001].archetype, ARCHETYPE_TIMBER_WOLF);
         assert_eq!(npcs[&1_000_002].archetype, ARCHETYPE_TIMBER_WOLF);
         assert_eq!(npcs[&1_000_003].archetype, ARCHETYPE_TIMBER_WOLF);
         assert_eq!(npcs[&1_000_004].archetype, ARCHETYPE_WILD_BOAR);
         assert_eq!(npcs[&1_000_005].archetype, ARCHETYPE_WILD_BOAR);
+        assert_eq!(npcs[&1_000_006].archetype, ARCHETYPE_QUEST_GIVER);
+        assert_eq!(npcs[&1_000_006].name, "Captain Aldric");
+        assert!(npcs[&1_000_006].is_friendly());
+        assert_eq!(npcs[&1_000_007].archetype, ARCHETYPE_VENDOR);
+        assert_eq!(npcs[&1_000_007].name, "Merchant Mara");
+        assert!(npcs[&1_000_007].is_friendly());
     }
 
     #[tokio::test]
@@ -3582,5 +4314,345 @@ mod tests {
         world.handle_item_unequip(1, "chest".to_string());
         assert_eq!(world.players[&1].max_hp, 140);
         assert_eq!(world.players[&1].hp, 140);
+    }
+
+    #[tokio::test]
+    async fn m10_friendly_npcs_are_invulnerable_and_enforce_interact_range() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "AldricTest".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        // Stand right next to Captain Aldric (-4.5, -3.5)
+        rec.pos_x = -4.0;
+        rec.pos_z = -3.5;
+        world.handle_join(1, "AldricTest".to_string(), rec, false, tx);
+
+        // Drain join messages and verify QuestSync is sent right after InventorySync.
+        let mut saw_inv = false;
+        let mut saw_quest_sync = false;
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                ServerMessage::InventorySync { .. } => saw_inv = true,
+                ServerMessage::QuestSync { quests } => {
+                    assert!(saw_inv, "QuestSync must arrive after InventorySync");
+                    assert_eq!(quests.len(), 3);
+                    assert!(quests.iter().all(|q| q.status == QuestStatus::Available));
+                    saw_quest_sync = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_quest_sync, "expected initial QuestSync on LoginOk");
+
+        // Hostile single-target ability against Captain Aldric -> invalid_target.
+        world.handle_ability_use(1, ABILITY_HEROIC_STRIKE.to_string(), Some(1_000_006));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InvalidTarget,
+                ..
+            }
+        ));
+        assert_eq!(world.npcs[&1_000_006].hp, 500);
+
+        // Hostile AoE (Whirlwind) next to Captain Aldric must skip friendly NPCs.
+        world.players.get_mut(&1).unwrap().resource = 100;
+        world.handle_ability_use(1, ABILITY_WHIRLWIND.to_string(), None);
+        assert_eq!(world.npcs[&1_000_006].hp, 500);
+        while rx.try_recv().is_ok() {}
+
+        // Merchant Mara is at (4.5, -3.5) -> 8.5 m away (> 5.0 m) -> out_of_range.
+        world.handle_vendor_catalog_request(1, 1_000_007);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::OutOfRange,
+                ..
+            }
+        ));
+
+        // Wrong NPC archetype (QuestAccept targeting Merchant Mara at close range) -> invalid_target.
+        world.players.get_mut(&1).unwrap().position = Vec3::new(4.5, 0.0, -3.5);
+        world.handle_quest_accept(1, 1_000_007, "training_grounds".to_string());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InvalidTarget,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn m10_quest_lifecycle_inventory_full_guard_and_abandon() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+
+        let (tx, mut rx) = mpsc::channel(128);
+        let mut rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "QuestHero".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        rec.pos_x = -4.5;
+        rec.pos_z = -3.5; // At Captain Aldric
+        world.handle_join(1, "QuestHero".to_string(), rec, false, tx);
+        while rx.try_recv().is_ok() {}
+
+        // Accept training_grounds -> QuestSync with status in_progress, progress 0/3.
+        world.handle_quest_accept(1, 1_000_006, "training_grounds".to_string());
+        let msg = rx.try_recv().unwrap();
+        match msg {
+            ServerMessage::QuestSync { quests } => {
+                let q = quests
+                    .iter()
+                    .find(|q| q.quest_id == "training_grounds")
+                    .unwrap();
+                assert_eq!(q.status, QuestStatus::InProgress);
+                assert_eq!(q.progress, 0);
+            }
+            other => panic!("expected QuestSync, got {other:?}"),
+        }
+
+        // Duplicate accept -> quest_not_available.
+        world.handle_quest_accept(1, 1_000_006, "training_grounds".to_string());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::QuestNotAvailable,
+                ..
+            }
+        ));
+
+        // Move next to Training Dummy (8, -8) and land 3 Heroic Strikes.
+        world.players.get_mut(&1).unwrap().position = Vec3::new(8.0, 0.0, -6.5);
+        for hit in 1..=3 {
+            world.tick += 40; // clear cooldown + GCD
+            world.handle_ability_use(1, ABILITY_HEROIC_STRIKE.to_string(), Some(1_000_000));
+            let mut saw_progress = None;
+            while let Ok(m) = rx.try_recv() {
+                if let ServerMessage::QuestSync { quests } = m {
+                    let q = quests
+                        .iter()
+                        .find(|q| q.quest_id == "training_grounds")
+                        .unwrap();
+                    saw_progress = Some((q.status, q.progress));
+                }
+            }
+            let expected_status = if hit == 3 {
+                QuestStatus::Ready
+            } else {
+                QuestStatus::InProgress
+            };
+            assert_eq!(saw_progress, Some((expected_status, hit)));
+        }
+
+        // Return to Captain Aldric with a completely full bag of unstackable items -> inventory_full!
+        {
+            let p = world.players.get_mut(&1).unwrap();
+            p.position = Vec3::new(-4.5, 0.0, -3.5);
+            for slot in &mut p.bag {
+                *slot = Some(BagSlot {
+                    item_id: "iron_broadsword".to_string(),
+                    quantity: 1,
+                });
+            }
+        }
+        world.handle_quest_turn_in(1, 1_000_006, "training_grounds".to_string());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InventoryFull,
+                ..
+            }
+        ));
+        // Quest must remain ready, gold and XP untouched.
+        assert_eq!(
+            world.players[&1].quests["training_grounds"].status,
+            QuestStatus::Ready
+        );
+        assert_eq!(world.players[&1].gold, 0);
+        assert_eq!(world.players[&1].xp, 0);
+
+        // Free one bag slot and turn in -> ProgressionUpdate, InventorySync, QuestSync(completed).
+        world.players.get_mut(&1).unwrap().bag[0] = None;
+        world.handle_quest_turn_in(1, 1_000_006, "training_grounds".to_string());
+        let m1 = rx.try_recv().unwrap();
+        let m2 = rx.try_recv().unwrap();
+        let m3 = rx.try_recv().unwrap();
+        assert!(matches!(
+            m1,
+            ServerMessage::ProgressionUpdate { xp: 40, .. }
+        ));
+        assert!(matches!(m2, ServerMessage::InventorySync { gold: 10, .. }));
+        match m3 {
+            ServerMessage::QuestSync { quests } => {
+                let q = quests
+                    .iter()
+                    .find(|q| q.quest_id == "training_grounds")
+                    .unwrap();
+                assert_eq!(q.status, QuestStatus::Completed);
+            }
+            other => panic!("expected QuestSync, got {other:?}"),
+        }
+        assert_eq!(
+            world.players[&1].bag[0].as_ref().unwrap().item_id,
+            "minor_healing_potion"
+        );
+        assert_eq!(world.players[&1].bag[0].as_ref().unwrap().quantity, 2);
+
+        // Duplicate turn-in -> quest_not_ready; re-accept -> quest_not_available.
+        world.handle_quest_turn_in(1, 1_000_006, "training_grounds".to_string());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::QuestNotReady,
+                ..
+            }
+        ));
+
+        // Accept cull_the_pack, then abandon -> resets to available.
+        world.handle_quest_accept(1, 1_000_006, "cull_the_pack".to_string());
+        let _ = rx.try_recv().unwrap();
+        world.handle_quest_abandon(1, "cull_the_pack".to_string());
+        match rx.try_recv().unwrap() {
+            ServerMessage::QuestSync { quests } => {
+                let q = quests
+                    .iter()
+                    .find(|q| q.quest_id == "cull_the_pack")
+                    .unwrap();
+                assert_eq!(q.status, QuestStatus::Available);
+                assert_eq!(q.progress, 0);
+            }
+            other => panic!("expected QuestSync, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn m10_vendor_catalog_buy_sell_and_bounds() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "MerchantTest".to_string(),
+            CharacterClass::Mage,
+            CharacterAppearance::default(),
+        );
+        rec.pos_x = 4.5;
+        rec.pos_z = -3.5; // At Merchant Mara
+        rec.gold = 20;
+        rec.bag = vec![BagSlotEntry {
+            slot: 0,
+            item_id: "wolf_pelt".to_string(),
+            quantity: 3,
+        }];
+        world.handle_join(1, "MerchantTest".to_string(), rec, false, tx);
+        while rx.try_recv().is_ok() {}
+
+        // Catalog request returns 6 items.
+        world.handle_vendor_catalog_request(1, 1_000_007);
+        match rx.try_recv().unwrap() {
+            ServerMessage::VendorCatalog {
+                npc_entity_id,
+                npc_name,
+                items,
+            } => {
+                assert_eq!(npc_entity_id, 1_000_007);
+                assert_eq!(npc_name, "Merchant Mara");
+                assert_eq!(items.len(), 6);
+            }
+            other => panic!("expected VendorCatalog, got {other:?}"),
+        }
+
+        // Sell 2 of 3 wolf_pelts (4g each = +8g -> 28g).
+        world.handle_vendor_sell(1, 1_000_007, 0, 2);
+        match rx.try_recv().unwrap() {
+            ServerMessage::InventorySync { gold, bag, .. } => {
+                assert_eq!(gold, 28);
+                assert_eq!(bag.len(), 1);
+                assert_eq!(bag[0].quantity, 1);
+            }
+            other => panic!("expected InventorySync, got {other:?}"),
+        }
+
+        // Over-selling slot 0 (qty 2 > 1 remaining) -> bad_message.
+        world.handle_vendor_sell(1, 1_000_007, 0, 2);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::BadMessage,
+                ..
+            }
+        ));
+
+        // Selling empty slot 5 -> empty_slot.
+        world.handle_vendor_sell(1, 1_000_007, 5, 1);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::EmptySlot,
+                ..
+            }
+        ));
+
+        // Buy 2 minor_healing_potion (8g each = 16g -> 12g remaining).
+        world.handle_vendor_buy(1, 1_000_007, "minor_healing_potion".to_string(), 2);
+        match rx.try_recv().unwrap() {
+            ServerMessage::InventorySync { gold, bag, .. } => {
+                assert_eq!(gold, 12);
+                assert_eq!(bag.len(), 2);
+                assert_eq!(bag[1].item_id, "minor_healing_potion");
+                assert_eq!(bag[1].quantity, 2);
+            }
+            other => panic!("expected InventorySync, got {other:?}"),
+        }
+
+        // Buy iron_broadsword (30g > 12g) -> insufficient_gold.
+        world.handle_vendor_buy(1, 1_000_007, "iron_broadsword".to_string(), 1);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InsufficientGold,
+                ..
+            }
+        ));
+
+        // Buy unknown item -> unknown_item.
+        world.handle_vendor_buy(1, 1_000_007, "wolf_pelt".to_string(), 1);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::UnknownItem,
+                ..
+            }
+        ));
+
+        // Buy 2 iron_broadsword (max_stack 1) -> bad_message.
+        world.handle_vendor_buy(1, 1_000_007, "iron_broadsword".to_string(), 2);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::BadMessage,
+                ..
+            }
+        ));
     }
 }

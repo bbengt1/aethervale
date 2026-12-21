@@ -8,11 +8,13 @@
 use crate::items::{compute_character_stats, lookup_item};
 use crate::protocol::{
     normalize_yaw, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterSummary, EquipSlot,
-    EquipmentLoadout, BAG_CAPACITY, MAX_CHARACTERS_PER_ACCOUNT, PLAYER_START_LEVEL,
+    EquipmentLoadout, QuestStatus, BAG_CAPACITY, MAX_CHARACTERS_PER_ACCOUNT, PLAYER_START_LEVEL,
     STARTER_ZONE_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
+use crate::quests::{lookup_quest, PersistedQuestState};
 use crate::terrain::{HeightmapTerrain, TerrainSampler};
 use rusqlite::{params, Connection, ErrorCode as SqliteErrorCode, OptionalExtension};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -50,6 +52,7 @@ pub struct CharacterRecord {
     pub gold: u32,
     pub bag: Vec<BagSlotEntry>,
     pub equipment: EquipmentLoadout,
+    pub quests: BTreeMap<String, PersistedQuestState>,
 }
 
 impl CharacterRecord {
@@ -80,6 +83,7 @@ impl CharacterRecord {
             gold: 0,
             bag: Vec::new(),
             equipment: EquipmentLoadout::default(),
+            quests: BTreeMap::new(),
         }
     }
 
@@ -154,6 +158,31 @@ impl CharacterRecord {
                 }
             }
         }
+
+        // Defensively validate persisted quest states against the canonical quest catalog.
+        let mut clean_quests = BTreeMap::new();
+        for (quest_id, mut state) in std::mem::take(&mut self.quests) {
+            if state.status == QuestStatus::Available {
+                continue;
+            }
+            let Some(def) = lookup_quest(&quest_id) else {
+                tracing::warn!(
+                    character_id = self.id,
+                    quest_id = %quest_id,
+                    "skipping unknown quest_id in persisted quests"
+                );
+                continue;
+            };
+            state.quest_id = def.id.to_string();
+            state.progress = state.progress.min(def.required);
+            if state.status == QuestStatus::InProgress && state.progress >= def.required {
+                state.status = QuestStatus::Ready;
+            } else if state.status == QuestStatus::Completed {
+                state.progress = def.required;
+            }
+            clean_quests.insert(def.id.to_string(), state);
+        }
+        self.quests = clean_quests;
 
         let stats = compute_character_stats(self.class_id, self.level, &self.equipment);
         self.max_hp = stats.max_hp;
@@ -447,6 +476,25 @@ impl SqliteStore {
                 PRAGMA user_version = 3;",
             )?;
             tx.commit()?;
+            user_version = 3;
+        }
+
+        if user_version < 4 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS character_quests (
+                    character_id INTEGER NOT NULL,
+                    quest_id     TEXT    NOT NULL,
+                    status       TEXT    NOT NULL,
+                    progress     INTEGER NOT NULL DEFAULT 0,
+                    updated_at   TEXT    NOT NULL,
+                    PRIMARY KEY (character_id, quest_id),
+                    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
+                );
+
+                PRAGMA user_version = 4;",
+            )?;
+            tx.commit()?;
         }
 
         Ok(())
@@ -696,6 +744,7 @@ impl CharacterStore for SqliteStore {
                                 gold: row.get::<_, i64>(15)?.max(0) as u32,
                                 bag: Vec::new(),
                                 equipment: EquipmentLoadout::default(),
+                                quests: BTreeMap::new(),
                             })
                         },
                     )
@@ -732,6 +781,33 @@ impl CharacterStore for SqliteStore {
                         let (slot_str, item_id) = row?;
                         if let Some(slot) = EquipSlot::parse(&slot_str) {
                             rec.equipment.set(slot, Some(item_id));
+                        }
+                    }
+                    drop(eq_stmt);
+
+                    let mut quest_stmt = guard.prepare(
+                        "SELECT quest_id, status, progress
+                         FROM character_quests
+                         WHERE character_id = ?1",
+                    )?;
+                    let quest_rows = quest_stmt.query_map(params![rec.id], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?.max(0) as u32,
+                        ))
+                    })?;
+                    for row in quest_rows {
+                        let (quest_id, status_str, progress) = row?;
+                        if let Some(status) = QuestStatus::parse(&status_str) {
+                            rec.quests.insert(
+                                quest_id.clone(),
+                                PersistedQuestState {
+                                    quest_id,
+                                    status,
+                                    progress,
+                                },
+                            );
                         }
                     }
                 }
@@ -816,6 +892,25 @@ impl CharacterStore for SqliteStore {
                                 "INSERT INTO character_equipment (character_id, equip_slot, item_id)
                                  VALUES (?1, ?2, ?3)",
                                 params![record.id, slot.as_str(), item_id],
+                            )?;
+                        }
+                    }
+
+                    tx.execute(
+                        "DELETE FROM character_quests WHERE character_id = ?1",
+                        params![record.id],
+                    )?;
+                    for state in record.quests.values() {
+                        if state.status != QuestStatus::Available {
+                            tx.execute(
+                                "INSERT INTO character_quests (character_id, quest_id, status, progress, updated_at)
+                                 VALUES (?1, ?2, ?3, ?4, datetime('now'))",
+                                params![
+                                    record.id,
+                                    state.quest_id,
+                                    state.status.as_str(),
+                                    state.progress as i64,
+                                ],
                             )?;
                         }
                     }
@@ -1015,7 +1110,7 @@ mod tests {
             let ver: i32 = conn
                 .query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 3);
+            assert_eq!(ver, 4);
             let legacy_level: u32 = conn
                 .query_row(
                     "SELECT level FROM legacy_characters WHERE name_lower = 'brent'",
@@ -1129,7 +1224,7 @@ mod tests {
             conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!(ver, 3);
+        assert_eq!(ver, 4);
         assert_eq!(loaded.gold, 0);
         assert!(loaded.bag.is_empty());
         assert_eq!(loaded.equipment, EquipmentLoadout::default());
@@ -1248,6 +1343,142 @@ mod tests {
                 .unwrap();
             assert_eq!(inv_count, 0);
             assert_eq!(eq_count, 0);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn migrates_v3_database_to_v4_and_persists_quests_and_cascade_deletes() {
+        let dir = std::env::temp_dir().join(format!(
+            "aethervale_m10_v3_v4_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("world.db");
+
+        // Seed an M7-M9 (user_version = 3) database without character_quests.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys = ON;
+                CREATE TABLE accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT NOT NULL,
+                    email_lower TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+                );
+                CREATE TABLE characters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                    name_lower TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    class_id TEXT NOT NULL DEFAULT 'warrior',
+                    zone_id INTEGER NOT NULL DEFAULT 1,
+                    pos_x REAL NOT NULL DEFAULT 0.0,
+                    pos_y REAL NOT NULL DEFAULT 0.0,
+                    pos_z REAL NOT NULL DEFAULT 0.0,
+                    yaw REAL NOT NULL DEFAULT 0.0,
+                    hp INTEGER NOT NULL DEFAULT 130,
+                    max_hp INTEGER NOT NULL DEFAULT 130,
+                    level INTEGER NOT NULL DEFAULT 1,
+                    xp INTEGER NOT NULL DEFAULT 0,
+                    primary_color INTEGER NOT NULL DEFAULT 0,
+                    accent_color INTEGER NOT NULL DEFAULT 3,
+                    gold INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+                );
+                CREATE TABLE character_inventory (
+                    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    slot INTEGER NOT NULL,
+                    item_id TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    PRIMARY KEY (character_id, slot)
+                );
+                CREATE TABLE character_equipment (
+                    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    equip_slot TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    PRIMARY KEY (character_id, equip_slot)
+                );
+                INSERT INTO accounts (email, email_lower, password_hash)
+                    VALUES ('m9@example.com', 'm9@example.com', 'hash');
+                INSERT INTO characters (account_id, name_lower, name, class_id, hp, max_hp, level, xp, gold)
+                    VALUES (1, 'aldricfan', 'AldricFan', 'mage', 85, 85, 1, 20, 45);
+                INSERT INTO character_inventory (character_id, slot, item_id, quantity)
+                    VALUES (1, 0, 'wolf_pelt', 3);
+                PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+
+        let store =
+            SqliteStore::open(db_path.to_str().unwrap()).expect("v3 -> v4 migration succeeds");
+        let ver: i32 = {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(ver, 4);
+
+        let mut loaded = store
+            .load_owned_character(1, 1)
+            .await
+            .unwrap()
+            .expect("v3 character preserved");
+        assert_eq!(loaded.gold, 45);
+        assert_eq!(loaded.bag.len(), 1);
+        assert!(loaded.quests.is_empty());
+
+        loaded.quests.insert(
+            "training_grounds".to_string(),
+            PersistedQuestState {
+                quest_id: "training_grounds".to_string(),
+                status: QuestStatus::InProgress,
+                progress: 2,
+            },
+        );
+        loaded.quests.insert(
+            "cull_the_pack".to_string(),
+            PersistedQuestState {
+                quest_id: "cull_the_pack".to_string(),
+                status: QuestStatus::Completed,
+                progress: 3,
+            },
+        );
+        store.save(loaded.clone()).await.unwrap();
+
+        let reloaded = store
+            .load_owned_character(1, 1)
+            .await
+            .unwrap()
+            .expect("reloaded character");
+        assert_eq!(reloaded.quests.len(), 2);
+        assert_eq!(
+            reloaded.quests["training_grounds"].status,
+            QuestStatus::InProgress
+        );
+        assert_eq!(reloaded.quests["training_grounds"].progress, 2);
+        assert_eq!(
+            reloaded.quests["cull_the_pack"].status,
+            QuestStatus::Completed
+        );
+        assert_eq!(reloaded.quests["cull_the_pack"].progress, 3);
+
+        // Deleting the character cascades to character_quests.
+        assert!(store.delete_character(1, 1).await.unwrap());
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let quest_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM character_quests", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(quest_count, 0);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

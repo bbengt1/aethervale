@@ -7,8 +7,8 @@
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Locked v0.5 protocol version (Milestone 7: Loot, Inventory & Equipment).
-pub const PROTOCOL_VERSION: u32 = 5;
+/// Locked v0.6 protocol version (Milestone 10: Quests, Friendly NPCs, Vendors & Gold Economy).
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Maximum number of characters allowed per account (ADR-0005).
 pub const MAX_CHARACTERS_PER_ACCOUNT: usize = 5;
@@ -160,6 +160,14 @@ pub const ARCHETYPE_PLAYER: &str = "player";
 pub const ARCHETYPE_TRAINING_DUMMY: &str = "training_dummy";
 pub const ARCHETYPE_TIMBER_WOLF: &str = "timber_wolf";
 pub const ARCHETYPE_WILD_BOAR: &str = "wild_boar";
+pub const ARCHETYPE_QUEST_GIVER: &str = "quest_giver";
+pub const ARCHETYPE_VENDOR: &str = "vendor";
+
+/// Friendly NPC interaction range in meters (`ADR-0011`, `protocol/messages.md` v0.6).
+pub const INTERACT_RANGE: f32 = 5.0;
+
+/// Maximum quantity allowed per single vendor buy/sell message (`ADR-0011`).
+pub const MAX_VENDOR_QUANTITY: u32 = 20;
 
 /// XP required to advance from `level` to `level + 1`.
 pub fn xp_to_next(level: u32) -> u32 {
@@ -402,6 +410,12 @@ pub enum ErrorCode {
     EmptySlot,
     CannotEquip,
     CannotUseItem,
+    QuestNotFound,
+    QuestNotAvailable,
+    QuestNotActive,
+    QuestNotReady,
+    InsufficientGold,
+    UnknownItem,
 }
 
 /// Canonical equipment slot (`ADR-0008`).
@@ -496,6 +510,61 @@ pub enum LootDespawnReason {
     Expired,
 }
 
+/// Authoritative quest status per character (`ADR-0011`, `protocol/messages.md` v0.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestStatus {
+    Available,
+    InProgress,
+    Ready,
+    Completed,
+}
+
+impl QuestStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::InProgress => "in_progress",
+            Self::Ready => "ready",
+            Self::Completed => "completed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "available" => Some(Self::Available),
+            "in_progress" => Some(Self::InProgress),
+            "ready" => Some(Self::Ready),
+            "completed" => Some(Self::Completed),
+            _ => None,
+        }
+    }
+}
+
+/// One quest entry inside `QuestSync` (`protocol/messages.md` v0.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestEntry {
+    pub quest_id: String,
+    pub title: String,
+    pub description: String,
+    pub giver_archetype: String,
+    pub status: QuestStatus,
+    pub objective_text: String,
+    pub progress: u32,
+    pub required: u32,
+    pub reward_xp: u32,
+    pub reward_gold: u32,
+    pub reward_items: Vec<LootItem>,
+}
+
+/// One vendor stock item inside `VendorCatalog` (`protocol/messages.md` v0.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VendorCatalogItem {
+    pub item_id: String,
+    pub buy_price: u32,
+    pub sell_price: u32,
+}
+
 /// Entity transform & combat snapshot inside `WorldSnapshot`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntitySnapshot {
@@ -582,6 +651,30 @@ pub enum ClientMessage {
     },
     ItemDrop {
         bag_slot: u8,
+    },
+    QuestAccept {
+        npc_entity_id: u64,
+        quest_id: String,
+    },
+    QuestAbandon {
+        quest_id: String,
+    },
+    QuestTurnIn {
+        npc_entity_id: u64,
+        quest_id: String,
+    },
+    VendorCatalogRequest {
+        npc_entity_id: u64,
+    },
+    VendorBuy {
+        npc_entity_id: u64,
+        item_id: String,
+        quantity: u32,
+    },
+    VendorSell {
+        npc_entity_id: u64,
+        bag_slot: u8,
+        quantity: u32,
     },
     ChatSend {
         channel: String,
@@ -725,6 +818,14 @@ pub enum ServerMessage {
     LootDespawn {
         loot_id: u64,
         reason: LootDespawnReason,
+    },
+    QuestSync {
+        quests: Vec<QuestEntry>,
+    },
+    VendorCatalog {
+        npc_entity_id: u64,
+        npc_name: String,
+        items: Vec<VendorCatalogItem>,
     },
     ChatBroadcast {
         channel: String,
@@ -1180,5 +1281,71 @@ mod tests {
         let encoded = encode_frame(&pickup).unwrap();
         let decoded = decode_client_payload(&encoded[4..]).unwrap();
         assert_eq!(decoded, pickup);
+    }
+
+    #[test]
+    fn roundtrip_v06_quest_and_vendor_messages() {
+        let qsync = ServerMessage::QuestSync {
+            quests: vec![QuestEntry {
+                quest_id: "training_grounds".to_string(),
+                title: "Training Grounds".to_string(),
+                description: "Hit the dummy.".to_string(),
+                giver_archetype: ARCHETYPE_QUEST_GIVER.to_string(),
+                status: QuestStatus::InProgress,
+                objective_text: "Hit Training Dummy".to_string(),
+                progress: 1,
+                required: 3,
+                reward_xp: 40,
+                reward_gold: 10,
+                reward_items: vec![LootItem {
+                    item_id: "minor_healing_potion".to_string(),
+                    quantity: 2,
+                }],
+            }],
+        };
+        let encoded = encode_frame(&qsync).unwrap();
+        assert_eq!(decode_server_payload(&encoded[4..]).unwrap(), qsync);
+
+        let catalog = ServerMessage::VendorCatalog {
+            npc_entity_id: 1_000_007,
+            npc_name: "Merchant Mara".to_string(),
+            items: vec![VendorCatalogItem {
+                item_id: "minor_healing_potion".to_string(),
+                buy_price: 8,
+                sell_price: 3,
+            }],
+        };
+        let encoded = encode_frame(&catalog).unwrap();
+        assert_eq!(decode_server_payload(&encoded[4..]).unwrap(), catalog);
+
+        for cmsg in [
+            ClientMessage::QuestAccept {
+                npc_entity_id: 1_000_006,
+                quest_id: "training_grounds".to_string(),
+            },
+            ClientMessage::QuestAbandon {
+                quest_id: "training_grounds".to_string(),
+            },
+            ClientMessage::QuestTurnIn {
+                npc_entity_id: 1_000_006,
+                quest_id: "training_grounds".to_string(),
+            },
+            ClientMessage::VendorCatalogRequest {
+                npc_entity_id: 1_000_007,
+            },
+            ClientMessage::VendorBuy {
+                npc_entity_id: 1_000_007,
+                item_id: "minor_healing_potion".to_string(),
+                quantity: 2,
+            },
+            ClientMessage::VendorSell {
+                npc_entity_id: 1_000_007,
+                bag_slot: 0,
+                quantity: 2,
+            },
+        ] {
+            let encoded = encode_frame(&cmsg).unwrap();
+            assert_eq!(decode_client_payload(&encoded[4..]).unwrap(), cmsg);
+        }
     }
 }

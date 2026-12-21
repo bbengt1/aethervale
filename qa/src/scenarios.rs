@@ -661,6 +661,8 @@ fn verify_starter_npc_roster(npcs: &[NpcSpawn]) -> Result<(), String> {
     let mut dummies = 0;
     let mut wolves = 0;
     let mut boars = 0;
+    let mut quest_givers = 0;
+    let mut vendors = 0;
     for npc in npcs {
         if npc.entity_id < NPC_ENTITY_ID_START {
             return Err(format!(
@@ -699,12 +701,24 @@ fn verify_starter_npc_roster(npcs: &[NpcSpawn]) -> Result<(), String> {
                 }
                 boars += 1;
             }
+            "quest_giver" => {
+                if npc.max_hp != 500 || npc.level != 10 {
+                    return Err(format!("unexpected Quest Giver stats: {npc:?}"));
+                }
+                quest_givers += 1;
+            }
+            "vendor" => {
+                if npc.max_hp != 500 || npc.level != 10 {
+                    return Err(format!("unexpected Vendor stats: {npc:?}"));
+                }
+                vendors += 1;
+            }
             other => return Err(format!("unexpected NPC archetype '{other}'")),
         }
     }
-    if dummies != 1 || wolves != 3 || boars != 2 {
+    if dummies != 1 || wolves != 3 || boars != 2 || quest_givers != 1 || vendors != 1 {
         return Err(format!(
-            "unexpected starter NPC roster counts: dummies={dummies}, wolves={wolves}, boars={boars}"
+            "unexpected starter NPC roster counts: dummies={dummies}, wolves={wolves}, boars={boars}, quest_givers={quest_givers}, vendors={vendors}"
         ));
     }
     Ok(())
