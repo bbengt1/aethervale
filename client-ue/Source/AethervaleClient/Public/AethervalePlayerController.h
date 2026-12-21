@@ -44,6 +44,8 @@ private:
 	void PollInWorldHotkeys();
 	void RefreshInWorldHud();
 	int64 FindNearestLootDropId(double MaxRangeMeters) const;
+	AAethervaleRemoteCharacter* FindNearestFriendlyNpc(double MaxRangeMeters) const;
+	void RefreshFriendlyNpcQuestMarkers();
 	FString ResolveEntityDisplayName(int64 EntityId) const;
 
 	// --- UI & Hotkey actions ---
@@ -64,6 +66,11 @@ private:
 	void HandleItemUnequip(const FString& EquipSlot);
 	void HandleItemUse(int32 BagSlot);
 	void HandleItemDrop(int32 BagSlot);
+	void HandleQuestAccept(int64 NpcEntityId, const FString& QuestId);
+	void HandleQuestAbandon(const FString& QuestId);
+	void HandleQuestTurnIn(int64 NpcEntityId, const FString& QuestId);
+	void HandleVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity);
+	void HandleVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity);
 
 	// --- Net callbacks ---
 	void OnNetWelcome(int32 ProtocolVersion, const FString& ServerVersion);
@@ -83,6 +90,8 @@ private:
 	void OnNetInventorySync(const FAethervaleInventoryData& Inventory);
 	void OnNetLootSpawn(const FAethervaleLootDropData& Drop);
 	void OnNetLootDespawn(int64 LootId, const FString& Reason);
+	void OnNetQuestSync(const TArray<FAethervaleQuestEntry>& Quests);
+	void OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog);
 
 	void UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds);
 
@@ -93,6 +102,7 @@ private:
 	FVector2D LmbPressScreenPos = FVector2D::ZeroVector;
 	bool bLmbTrackingClick = false;
 	FAethervaleEntityState LocalSelfState;
+	TArray<FAethervaleQuestEntry> CachedQuests;
 
 	FString PendingAuthEmail;
 	FString PendingAuthPassword;

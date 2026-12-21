@@ -34,8 +34,17 @@ EAethervaleVisualArchetype UAethervaleCharacterRigComponent::ResolveVisualArchet
 	const FString NameLower = DisplayName.ToLower();
 
 	const bool bIsNpc = (KindLower == TEXT("npc") || KindLower == TEXT("mob"));
-	if (bIsNpc || ArchLower == TEXT("training_dummy") || ArchLower == TEXT("timber_wolf") || ArchLower == TEXT("wild_boar"))
+	if (bIsNpc || ArchLower == TEXT("training_dummy") || ArchLower == TEXT("timber_wolf") || ArchLower == TEXT("wild_boar")
+		|| ArchLower == TEXT("quest_giver") || ArchLower == TEXT("vendor"))
 	{
+		if (ArchLower == TEXT("quest_giver") || NameLower.Contains(TEXT("aldric")) || NameLower.Contains(TEXT("captain")))
+		{
+			return EAethervaleVisualArchetype::NpcQuestGiver;
+		}
+		if (ArchLower == TEXT("vendor") || NameLower.Contains(TEXT("mara")) || NameLower.Contains(TEXT("merchant")))
+		{
+			return EAethervaleVisualArchetype::NpcVendor;
+		}
 		if (ArchLower.Contains(TEXT("dummy")) || NameLower.Contains(TEXT("dummy")))
 		{
 			return EAethervaleVisualArchetype::NpcTrainingDummy;
@@ -72,6 +81,8 @@ FString UAethervaleCharacterRigComponent::GetOptionalSkeletalMeshAssetPath(EAeth
 	case EAethervaleVisualArchetype::NpcTrainingDummy: return TEXT("/Game/Characters/SK_TrainingDummy.SK_TrainingDummy");
 	case EAethervaleVisualArchetype::NpcTimberWolf: return TEXT("/Game/Characters/SK_TimberWolf.SK_TimberWolf");
 	case EAethervaleVisualArchetype::NpcWildBoar: return TEXT("/Game/Characters/SK_WildBoar.SK_WildBoar");
+	case EAethervaleVisualArchetype::NpcQuestGiver: return TEXT("/Game/Characters/SK_QuestGiver.SK_QuestGiver");
+	case EAethervaleVisualArchetype::NpcVendor: return TEXT("/Game/Characters/SK_Vendor.SK_Vendor");
 	default: return FString();
 	}
 }
@@ -266,6 +277,8 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 	case EAethervaleVisualArchetype::PlayerWarrior:
 	case EAethervaleVisualArchetype::PlayerMage:
 	case EAethervaleVisualArchetype::PlayerCleric:
+	case EAethervaleVisualArchetype::NpcQuestGiver:
+	case EAethervaleVisualArchetype::NpcVendor:
 		BuildHumanoidRig(InArchetype);
 		break;
 	case EAethervaleVisualArchetype::NpcTrainingDummy:
@@ -286,18 +299,26 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 
 void UAethervaleCharacterRigComponent::BuildHumanoidRig(EAethervaleVisualArchetype InArchetype)
 {
-	const FLinearColor Primary = AethervalePalettes::GetPaletteColor(PrimaryColorIndex);
-	const FLinearColor Accent = AethervalePalettes::GetPaletteColor(AccentColorIndex);
+	const bool bQuestGiver = (InArchetype == EAethervaleVisualArchetype::NpcQuestGiver);
+	const bool bVendor = (InArchetype == EAethervaleVisualArchetype::NpcVendor);
+	const bool bWarrior = (InArchetype == EAethervaleVisualArchetype::PlayerWarrior) || bQuestGiver;
+	const bool bMage = (InArchetype == EAethervaleVisualArchetype::PlayerMage);
+	const bool bCleric = (InArchetype == EAethervaleVisualArchetype::PlayerCleric);
+
+	const FLinearColor Primary = bQuestGiver
+		? FLinearColor(0.14f, 0.28f, 0.64f, 1.0f) // Captain Aldric royal blue armor
+		: (bVendor ? FLinearColor(0.16f, 0.46f, 0.30f, 1.0f) // Merchant Mara emerald cloak
+		           : AethervalePalettes::GetPaletteColor(PrimaryColorIndex));
+	const FLinearColor Accent = bQuestGiver
+		? FLinearColor(0.94f, 0.76f, 0.20f, 1.0f) // Gold crest & trim
+		: (bVendor ? FLinearColor(0.84f, 0.56f, 0.20f, 1.0f) // Warm amber pack & trim
+		           : AethervalePalettes::GetPaletteColor(AccentColorIndex));
 	const FLinearColor SkinColor(0.90f, 0.76f, 0.62f, 1.0f);
 	const FLinearColor SteelColor(0.66f, 0.70f, 0.75f, 1.0f);
 	const FLinearColor GoldColor(0.92f, 0.76f, 0.28f, 1.0f);
 	const FLinearColor LeatherColor(0.24f, 0.16f, 0.10f, 1.0f);
 	const FLinearColor DarkTrouserColor(0.16f, 0.17f, 0.22f, 1.0f);
 	const FLinearColor EyeColor(0.10f, 0.12f, 0.16f, 1.0f);
-
-	const bool bWarrior = (InArchetype == EAethervaleVisualArchetype::PlayerWarrior);
-	const bool bMage = (InArchetype == EAethervaleVisualArchetype::PlayerMage);
-	const bool bCleric = (InArchetype == EAethervaleVisualArchetype::PlayerCleric);
 
 	PelvisRestLoc = FVector(0.0f, 0.0f, 90.0f);
 	PelvisPivot = CreateJoint(TEXT("PelvisPivot"), this, PelvisRestLoc);
@@ -345,6 +366,11 @@ void UAethervaleCharacterRigComponent::BuildHumanoidRig(EAethervaleVisualArchety
 		FVector(0.03f, bWarrior ? 0.40f : 0.34f, bMage ? 0.58f : 0.74f),
 		Accent
 	);
+	if (bVendor)
+	{
+		AddPart(TEXT("VendorPack"), TorsoPivot, CubeMesh, FVector(-22.0f, 0.0f, 24.0f), FRotator::ZeroRotator, FVector(0.22f, 0.32f, 0.38f), LeatherColor);
+		AddPart(TEXT("VendorBedroll"), TorsoPivot, CylinderMesh, FVector(-22.0f, 0.0f, 46.0f), FRotator(0.0f, 0.0f, 90.0f), FVector(0.12f, 0.12f, 0.36f), Accent);
+	}
 
 	// Head & Class Headgear
 	HeadPivot = CreateJoint(TEXT("HeadPivot"), TorsoPivot, FVector(0.0f, 0.0f, 50.0f));

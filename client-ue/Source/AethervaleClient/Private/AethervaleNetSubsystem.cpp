@@ -316,6 +316,52 @@ bool UAethervaleNetSubsystem::SendItemDrop(int32 BagSlot)
 	return SendJsonPayload(aethervale::FProtocolV5::MakeItemDrop(static_cast<uint32_t>(FMath::Max(0, BagSlot))));
 }
 
+bool UAethervaleNetSubsystem::SendQuestAccept(int64 NpcEntityId, const FString& QuestId)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeQuestAccept(
+		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
+		TCHAR_TO_UTF8(*QuestId)
+	));
+}
+
+bool UAethervaleNetSubsystem::SendQuestAbandon(const FString& QuestId)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeQuestAbandon(TCHAR_TO_UTF8(*QuestId)));
+}
+
+bool UAethervaleNetSubsystem::SendQuestTurnIn(int64 NpcEntityId, const FString& QuestId)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeQuestTurnIn(
+		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
+		TCHAR_TO_UTF8(*QuestId)
+	));
+}
+
+bool UAethervaleNetSubsystem::SendVendorCatalogRequest(int64 NpcEntityId)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeVendorCatalogRequest(
+		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId))
+	));
+}
+
+bool UAethervaleNetSubsystem::SendVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeVendorBuy(
+		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
+		TCHAR_TO_UTF8(*ItemId),
+		static_cast<uint32_t>(FMath::Max(1, Quantity))
+	));
+}
+
+bool UAethervaleNetSubsystem::SendVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeVendorSell(
+		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
+		static_cast<uint32_t>(FMath::Max(0, BagSlot)),
+		static_cast<uint32_t>(FMath::Max(1, Quantity))
+	));
+}
+
 bool UAethervaleNetSubsystem::SendChatSend(const FString& Text, const FString& Channel)
 {
 	const FTCHARToUTF8 TextUtf8(*Text);
@@ -755,6 +801,75 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetNumberField(TEXT("loot_id"), LootId);
 		Root->TryGetStringField(TEXT("reason"), Reason);
 		OnLootDespawn.Broadcast(static_cast<int64>(LootId), Reason);
+		return true;
+	}
+
+	if (MsgType == TEXT("QuestSync"))
+	{
+		TArray<FAethervaleQuestEntry> Quests;
+		const TArray<TSharedPtr<FJsonValue>>* QuestsArr = nullptr;
+		if (Root->TryGetArrayField(TEXT("quests"), QuestsArr) && QuestsArr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *QuestsArr)
+			{
+				const TSharedPtr<FJsonObject> QObj = Val.IsValid() ? Val->AsObject() : nullptr;
+				if (!QObj.IsValid())
+				{
+					continue;
+				}
+				FAethervaleQuestEntry Entry;
+				double Num = 0.0;
+				QObj->TryGetStringField(TEXT("quest_id"), Entry.QuestId);
+				QObj->TryGetStringField(TEXT("title"), Entry.Title);
+				QObj->TryGetStringField(TEXT("description"), Entry.Description);
+				QObj->TryGetStringField(TEXT("giver_archetype"), Entry.GiverArchetype);
+				QObj->TryGetStringField(TEXT("status"), Entry.Status);
+				QObj->TryGetStringField(TEXT("objective_text"), Entry.ObjectiveText);
+				if (QObj->TryGetNumberField(TEXT("progress"), Num)) { Entry.Progress = static_cast<int32>(Num); }
+				if (QObj->TryGetNumberField(TEXT("required"), Num)) { Entry.Required = static_cast<int32>(Num); }
+				if (QObj->TryGetNumberField(TEXT("reward_xp"), Num)) { Entry.RewardXp = static_cast<int32>(Num); }
+				if (QObj->TryGetNumberField(TEXT("reward_gold"), Num)) { Entry.RewardGold = static_cast<int32>(Num); }
+				const TArray<TSharedPtr<FJsonValue>>* RewardArr = nullptr;
+				if (QObj->TryGetArrayField(TEXT("reward_items"), RewardArr) && RewardArr)
+				{
+					for (const TSharedPtr<FJsonValue>& RVal : *RewardArr)
+					{
+						const TSharedPtr<FJsonObject> RObj = RVal.IsValid() ? RVal->AsObject() : nullptr;
+						if (!RObj.IsValid()) { continue; }
+						FAethervaleQuestRewardItem RewardItem;
+						RObj->TryGetStringField(TEXT("item_id"), RewardItem.ItemId);
+						if (RObj->TryGetNumberField(TEXT("quantity"), Num)) { RewardItem.Quantity = static_cast<int32>(Num); }
+						Entry.RewardItems.Add(RewardItem);
+					}
+				}
+				Quests.Add(Entry);
+			}
+		}
+		OnQuestSync.Broadcast(Quests);
+		return true;
+	}
+
+	if (MsgType == TEXT("VendorCatalog"))
+	{
+		FAethervaleVendorCatalogData Catalog;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("npc_entity_id"), Num)) { Catalog.NpcEntityId = static_cast<int64>(Num); }
+		Root->TryGetStringField(TEXT("npc_name"), Catalog.NpcName);
+		const TArray<TSharedPtr<FJsonValue>>* ItemsArr = nullptr;
+		if (Root->TryGetArrayField(TEXT("items"), ItemsArr) && ItemsArr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *ItemsArr)
+			{
+				const TSharedPtr<FJsonObject> IObj = Val.IsValid() ? Val->AsObject() : nullptr;
+				if (!IObj.IsValid()) { continue; }
+				FAethervaleVendorItem Item;
+				IObj->TryGetStringField(TEXT("item_id"), Item.ItemId);
+				if (IObj->TryGetNumberField(TEXT("buy_price"), Num)) { Item.BuyPrice = static_cast<int32>(Num); }
+				if (IObj->TryGetNumberField(TEXT("sell_price"), Num)) { Item.SellPrice = static_cast<int32>(Num); }
+				Catalog.Items.Add(Item);
+			}
+		}
+		OnVendorCatalog.Broadcast(Catalog);
 		return true;
 	}
 

@@ -1,4 +1,6 @@
 #include "AethervaleSlateWidgets.h"
+#include "ItemCatalog.h"
+#include <string>
 
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -331,6 +333,11 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 	OnItemUnequipClicked = InArgs._OnItemUnequipClicked;
 	OnItemUseClicked = InArgs._OnItemUseClicked;
 	OnItemDropClicked = InArgs._OnItemDropClicked;
+	OnQuestAcceptClicked = InArgs._OnQuestAcceptClicked;
+	OnQuestAbandonClicked = InArgs._OnQuestAbandonClicked;
+	OnQuestTurnInClicked = InArgs._OnQuestTurnInClicked;
+	OnVendorBuyClicked = InArgs._OnVendorBuyClicked;
+	OnVendorSellClicked = InArgs._OnVendorSellClicked;
 
 	HotbarSlotLabels.SetNum(4);
 
@@ -434,6 +441,149 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 				]
 			]
 		]
+		// Top-right Compact Quest Tracker Overlay (ADR-0011)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Right)
+		.VAlign(VAlign_Top)
+		.Padding(FMargin(16.0f, 64.0f, 16.0f, 16.0f))
+		[
+			SAssignNew(QuestTrackerContainer, SBorder)
+			.Visibility(EVisibility::Collapsed)
+			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(FLinearColor(0.05f, 0.08f, 0.13f, 0.84f))
+			.Padding(FMargin(10.0f))
+			[
+				SNew(SBox)
+				.WidthOverride(280.0f)
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(TEXT("Quests")))
+						.ColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.82f, 0.30f, 1.0f)))
+					]
+					+ SVerticalBox::Slot().AutoHeight()
+					[
+						SAssignNew(QuestTrackerListBox, SVerticalBox)
+					]
+				]
+			]
+		]
+		// Center-left Quest Dialog Modal (Captain Aldric)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(16.0f))
+		[
+			SAssignNew(QuestDialogContainer, SBorder)
+			.Visibility(EVisibility::Collapsed)
+			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(FLinearColor(0.06f, 0.08f, 0.14f, 0.94f))
+			.Padding(FMargin(14.0f))
+			[
+				SNew(SBox)
+				.WidthOverride(420.0f)
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+						[
+							SAssignNew(QuestDialogHeaderBlock, STextBlock)
+							.Text(FText::FromString(TEXT("Captain Aldric — Quests")))
+							.ColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.82f, 0.30f, 1.0f)))
+						]
+						+ SHorizontalBox::Slot().AutoWidth()
+						[
+							SNew(SButton)
+							.OnClicked_Lambda([this]() { CloseQuestDialog(); return FReply::Handled(); })
+							[ SNew(STextBlock).Text(FText::FromString(TEXT("Close"))) ]
+						]
+					]
+					+ SVerticalBox::Slot().AutoHeight()
+					[
+						SNew(SBox)
+						.MaxDesiredHeight(320.0f)
+						[
+							SNew(SScrollBox)
+							+ SScrollBox::Slot()
+							[
+								SAssignNew(QuestDialogListBox, SVerticalBox)
+							]
+						]
+					]
+				]
+			]
+		]
+		// Center-left Vendor Buy/Sell Panel (Merchant Mara)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(16.0f))
+		[
+			SAssignNew(VendorContainer, SBorder)
+			.Visibility(EVisibility::Collapsed)
+			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(FLinearColor(0.06f, 0.10f, 0.10f, 0.94f))
+			.Padding(FMargin(14.0f))
+			[
+				SNew(SBox)
+				.WidthOverride(440.0f)
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+						[
+							SAssignNew(VendorHeaderBlock, STextBlock)
+							.Text(FText::FromString(TEXT("Merchant Mara | Your Gold: 0g")))
+							.ColorAndOpacity(FSlateColor(FLinearColor(0.45f, 0.92f, 0.58f, 1.0f)))
+						]
+						+ SHorizontalBox::Slot().AutoWidth()
+						[
+							SNew(SButton)
+							.OnClicked_Lambda([this]() { CloseVendorPanel(); return FReply::Handled(); })
+							[ SNew(STextBlock).Text(FText::FromString(TEXT("Close"))) ]
+						]
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
+					[
+						SNew(STextBlock).Text(FText::FromString(TEXT("Buy Stock:")))
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)
+					[
+						SNew(SBox)
+						.MaxDesiredHeight(180.0f)
+						[
+							SNew(SScrollBox)
+							+ SScrollBox::Slot()
+							[
+								SAssignNew(VendorStockListBox, SVerticalBox)
+							]
+						]
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f, 0.0f, 4.0f)
+					[
+						SNew(STextBlock).Text(FText::FromString(TEXT("Sell From Bag:")))
+					]
+					+ SVerticalBox::Slot().AutoHeight()
+					[
+						SNew(SBox)
+						.MaxDesiredHeight(140.0f)
+						[
+							SNew(SScrollBox)
+							+ SScrollBox::Slot()
+							[
+								SAssignNew(VendorSellListBox, SVerticalBox)
+							]
+						]
+					]
+				]
+			]
+		]
 		// Right-side Toggleable Inventory & Equipment Drawer
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Right)
@@ -507,7 +657,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					[
 						SNew(SButton)
 						.OnClicked_Lambda([this]() { OnLootNearbyClicked.ExecuteIfBound(); return FReply::Handled(); })
-						[ SNew(STextBlock).Text(FText::FromString(TEXT("[E] Loot"))) ]
+						[ SNew(STextBlock).Text(FText::FromString(TEXT("[E] Interact"))) ]
 					]
 				]
 			]
@@ -714,6 +864,10 @@ void SAethervaleZoneChatWidget::SetInventory(const FAethervaleInventoryData& Inv
 		)));
 	}
 	RebuildInventoryRows();
+	if (bVendorPanelOpen)
+	{
+		RebuildVendorRows();
+	}
 }
 
 void SAethervaleZoneChatWidget::ToggleInventory()
@@ -822,5 +976,317 @@ void SAethervaleZoneChatWidget::HandleChatCommitted(const FText& Text, ETextComm
 	if (ChatInputBox.IsValid())
 	{
 		ChatInputBox->SetText(FText::GetEmpty());
+	}
+}
+
+void SAethervaleZoneChatWidget::SetQuests(const TArray<FAethervaleQuestEntry>& Quests)
+{
+	CachedQuests = Quests;
+	RebuildQuestTracker();
+	if (bQuestDialogOpen)
+	{
+		RebuildQuestDialogRows();
+	}
+}
+
+void SAethervaleZoneChatWidget::OpenQuestDialog(int64 NpcEntityId, const FString& NpcName)
+{
+	CloseVendorPanel();
+	ActiveQuestNpcId = NpcEntityId;
+	ActiveQuestNpcName = NpcName.IsEmpty() ? TEXT("Captain Aldric") : NpcName;
+	bQuestDialogOpen = true;
+	if (QuestDialogHeaderBlock.IsValid())
+	{
+		QuestDialogHeaderBlock->SetText(FText::FromString(FString::Printf(TEXT("%s — Quests"), *ActiveQuestNpcName)));
+	}
+	if (QuestDialogContainer.IsValid())
+	{
+		QuestDialogContainer->SetVisibility(EVisibility::Visible);
+	}
+	RebuildQuestDialogRows();
+}
+
+void SAethervaleZoneChatWidget::CloseQuestDialog()
+{
+	bQuestDialogOpen = false;
+	if (QuestDialogContainer.IsValid())
+	{
+		QuestDialogContainer->SetVisibility(EVisibility::Collapsed);
+	}
+}
+
+void SAethervaleZoneChatWidget::OpenVendorPanel(const FAethervaleVendorCatalogData& Catalog)
+{
+	CloseQuestDialog();
+	CachedVendorCatalog = Catalog;
+	bVendorPanelOpen = true;
+	if (VendorContainer.IsValid())
+	{
+		VendorContainer->SetVisibility(EVisibility::Visible);
+	}
+	RebuildVendorRows();
+}
+
+void SAethervaleZoneChatWidget::CloseVendorPanel()
+{
+	bVendorPanelOpen = false;
+	if (VendorContainer.IsValid())
+	{
+		VendorContainer->SetVisibility(EVisibility::Collapsed);
+	}
+}
+
+void SAethervaleZoneChatWidget::RebuildQuestTracker()
+{
+	if (!QuestTrackerListBox.IsValid() || !QuestTrackerContainer.IsValid())
+	{
+		return;
+	}
+	QuestTrackerListBox->ClearChildren();
+
+	int32 ActiveCount = 0;
+	for (const FAethervaleQuestEntry& Q : CachedQuests)
+	{
+		if (Q.Status != TEXT("in_progress") && Q.Status != TEXT("ready"))
+		{
+			continue;
+		}
+		++ActiveCount;
+		const bool bReady = (Q.Status == TEXT("ready"));
+		const FString Line = bReady
+			? FString::Printf(TEXT("[READY] %s — Return to Captain Aldric"), *Q.Title)
+			: FString::Printf(TEXT("%s: %s (%d/%d)"), *Q.Title, *Q.ObjectiveText, Q.Progress, Q.Required);
+		QuestTrackerListBox->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(Line))
+			.AutoWrapText(true)
+			.ColorAndOpacity(FSlateColor(bReady
+				? FLinearColor(0.45f, 0.96f, 0.55f, 1.0f)
+				: FLinearColor(0.92f, 0.94f, 0.98f, 1.0f)))
+		];
+	}
+
+	QuestTrackerContainer->SetVisibility(ActiveCount > 0 ? EVisibility::Visible : EVisibility::Collapsed);
+}
+
+void SAethervaleZoneChatWidget::RebuildQuestDialogRows()
+{
+	if (!QuestDialogListBox.IsValid())
+	{
+		return;
+	}
+	QuestDialogListBox->ClearChildren();
+
+	if (CachedQuests.Num() == 0)
+	{
+		QuestDialogListBox->AddSlot().AutoHeight()
+		[
+			SNew(STextBlock).Text(FText::FromString(TEXT("No quests available right now.")))
+		];
+		return;
+	}
+
+	for (const FAethervaleQuestEntry& Q : CachedQuests)
+	{
+		const FString QuestIdCopy = Q.QuestId;
+		const int64 NpcIdCopy = ActiveQuestNpcId;
+
+		FString RewardStr = FString::Printf(TEXT("Rewards: %d XP, %dg"), Q.RewardXp, Q.RewardGold);
+		for (const FAethervaleQuestRewardItem& RI : Q.RewardItems)
+		{
+			const aethervale::FItemDef* Def = aethervale::FItemCatalog::Lookup(TCHAR_TO_UTF8(*RI.ItemId));
+			const FString ItemLabel = Def ? UTF8_TO_TCHAR(std::string(Def->name).c_str()) : RI.ItemId;
+			RewardStr += FString::Printf(TEXT(", %dx %s"), RI.Quantity, *ItemLabel);
+		}
+
+		const FString StatusTag = Q.Status.ToUpper();
+		const FString HeaderLine = FString::Printf(
+			TEXT("[%s] %s (%d/%d)"),
+			*StatusTag,
+			*Q.Title,
+			Q.Progress,
+			Q.Required
+		);
+
+		TSharedRef<SHorizontalBox> ActionRow = SNew(SHorizontalBox);
+		if (Q.Status == TEXT("available"))
+		{
+			ActionRow->AddSlot().AutoWidth().Padding(0.0f, 4.0f, 6.0f, 0.0f)
+			[
+				SNew(SButton)
+				.OnClicked_Lambda([this, NpcIdCopy, QuestIdCopy]()
+				{
+					OnQuestAcceptClicked.ExecuteIfBound(NpcIdCopy, QuestIdCopy);
+					return FReply::Handled();
+				})
+				[ SNew(STextBlock).Text(FText::FromString(TEXT("Accept"))) ]
+			];
+		}
+		else if (Q.Status == TEXT("ready"))
+		{
+			ActionRow->AddSlot().AutoWidth().Padding(0.0f, 4.0f, 6.0f, 0.0f)
+			[
+				SNew(SButton)
+				.OnClicked_Lambda([this, NpcIdCopy, QuestIdCopy]()
+				{
+					OnQuestTurnInClicked.ExecuteIfBound(NpcIdCopy, QuestIdCopy);
+					return FReply::Handled();
+				})
+				[ SNew(STextBlock).Text(FText::FromString(TEXT("Turn In"))) ]
+			];
+		}
+		else if (Q.Status == TEXT("in_progress"))
+		{
+			ActionRow->AddSlot().AutoWidth().Padding(0.0f, 4.0f, 6.0f, 0.0f)
+			[
+				SNew(SButton)
+				.OnClicked_Lambda([this, QuestIdCopy]()
+				{
+					OnQuestAbandonClicked.ExecuteIfBound(QuestIdCopy);
+					return FReply::Handled();
+				})
+				[ SNew(STextBlock).Text(FText::FromString(TEXT("Abandon"))) ]
+			];
+		}
+
+		QuestDialogListBox->AddSlot().AutoHeight().Padding(0.0f, 4.0f)
+		[
+			SNew(SBorder)
+			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(FLinearColor(0.10f, 0.13f, 0.20f, 0.85f))
+			.Padding(FMargin(8.0f))
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(HeaderLine))
+					.ColorAndOpacity(FSlateColor(Q.Status == TEXT("ready")
+						? FLinearColor(0.45f, 0.96f, 0.55f, 1.0f)
+						: FLinearColor(0.96f, 0.88f, 0.55f, 1.0f)))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f)
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(Q.Description))
+					.AutoWrapText(true)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f)
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(RewardStr))
+					.AutoWrapText(true)
+					.ColorAndOpacity(FSlateColor(FLinearColor(0.75f, 0.86f, 0.98f, 1.0f)))
+				]
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					ActionRow
+				]
+			]
+		];
+	}
+}
+
+void SAethervaleZoneChatWidget::RebuildVendorRows()
+{
+	if (VendorHeaderBlock.IsValid())
+	{
+		const FString VendorTitle = CachedVendorCatalog.NpcName.IsEmpty()
+			? TEXT("Merchant Mara")
+			: CachedVendorCatalog.NpcName;
+		VendorHeaderBlock->SetText(FText::FromString(FString::Printf(
+			TEXT("%s | Your Gold: %dg"),
+			*VendorTitle,
+			CachedInventory.Gold
+		)));
+	}
+
+	if (VendorStockListBox.IsValid())
+	{
+		VendorStockListBox->ClearChildren();
+		const int64 NpcIdCopy = CachedVendorCatalog.NpcEntityId;
+		for (const FAethervaleVendorItem& Stock : CachedVendorCatalog.Items)
+		{
+			const FString ItemIdCopy = Stock.ItemId;
+			const aethervale::FItemDef* Def = aethervale::FItemCatalog::Lookup(TCHAR_TO_UTF8(*Stock.ItemId));
+			const FString ItemLabel = Def ? UTF8_TO_TCHAR(std::string(Def->name).c_str()) : Stock.ItemId;
+
+			VendorStockListBox->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock).Text(FText::FromString(FString::Printf(
+						TEXT("%s — %dg"),
+						*ItemLabel,
+						Stock.BuyPrice
+					)))
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(4.0f, 0.0f)
+				[
+					SNew(SButton)
+					.OnClicked_Lambda([this, NpcIdCopy, ItemIdCopy]()
+					{
+						OnVendorBuyClicked.ExecuteIfBound(NpcIdCopy, ItemIdCopy, 1);
+						return FReply::Handled();
+					})
+					[ SNew(STextBlock).Text(FText::FromString(TEXT("Buy"))) ]
+				]
+			];
+		}
+	}
+
+	if (VendorSellListBox.IsValid())
+	{
+		VendorSellListBox->ClearChildren();
+		const int64 NpcIdCopy = CachedVendorCatalog.NpcEntityId;
+		int32 OccupiedCount = 0;
+		for (const FAethervaleBagSlot& SlotData : CachedInventory.Bag)
+		{
+			if (SlotData.ItemId.IsEmpty() || SlotData.Quantity <= 0)
+			{
+				continue;
+			}
+			++OccupiedCount;
+			const int32 BagSlotIdx = SlotData.Slot;
+			const int32 QtyCopy = SlotData.Quantity;
+			const aethervale::FItemDef* Def = aethervale::FItemCatalog::Lookup(TCHAR_TO_UTF8(*SlotData.ItemId));
+			const FString ItemLabel = Def ? UTF8_TO_TCHAR(std::string(Def->name).c_str()) : SlotData.ItemId;
+			const int32 UnitSell = Def ? static_cast<int32>(Def->sell_value) : 0;
+
+			VendorSellListBox->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock).Text(FText::FromString(FString::Printf(
+						TEXT("[%d] %s x%d (%dg ea)"),
+						BagSlotIdx,
+						*ItemLabel,
+						QtyCopy,
+						UnitSell
+					)))
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(4.0f, 0.0f)
+				[
+					SNew(SButton)
+					.OnClicked_Lambda([this, NpcIdCopy, BagSlotIdx, QtyCopy]()
+					{
+						OnVendorSellClicked.ExecuteIfBound(NpcIdCopy, BagSlotIdx, QtyCopy);
+						return FReply::Handled();
+					})
+					[ SNew(STextBlock).Text(FText::FromString(QtyCopy > 1 ? TEXT("Sell All") : TEXT("Sell"))) ]
+				]
+			];
+		}
+
+		if (OccupiedCount == 0)
+		{
+			VendorSellListBox->AddSlot().AutoHeight()
+			[
+				SNew(STextBlock).Text(FText::FromString(TEXT("(No items in bag to sell)")))
+			];
+		}
 	}
 }

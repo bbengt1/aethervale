@@ -17,6 +17,9 @@ DECLARE_DELEGATE_OneParam(FAethervaleCharIdAction, int64 /*CharacterId*/);
 DECLARE_DELEGATE_OneParam(FAethervaleChatSubmit, const FString& /*Text*/);
 DECLARE_DELEGATE_OneParam(FAethervaleIntAction, int32 /*IndexOrSlot*/);
 DECLARE_DELEGATE_OneParam(FAethervaleStringAction, const FString& /*SlotOrId*/);
+DECLARE_DELEGATE_TwoParams(FAethervaleQuestNpcAction, int64 /*NpcEntityId*/, const FString& /*QuestId*/);
+DECLARE_DELEGATE_ThreeParams(FAethervaleVendorBuyAction, int64 /*NpcEntityId*/, const FString& /*ItemId*/, int32 /*Quantity*/);
+DECLARE_DELEGATE_ThreeParams(FAethervaleVendorSellAction, int64 /*NpcEntityId*/, int32 /*BagSlot*/, int32 /*Quantity*/);
 DECLARE_DELEGATE(FAethervaleSimpleAction);
 
 class AETHERVALECLIENT_API SAethervaleLoginWidget : public SCompoundWidget
@@ -89,6 +92,11 @@ public:
 		SLATE_EVENT(FAethervaleStringAction, OnItemUnequipClicked)
 		SLATE_EVENT(FAethervaleIntAction, OnItemUseClicked)
 		SLATE_EVENT(FAethervaleIntAction, OnItemDropClicked)
+		SLATE_EVENT(FAethervaleQuestNpcAction, OnQuestAcceptClicked)
+		SLATE_EVENT(FAethervaleStringAction, OnQuestAbandonClicked)
+		SLATE_EVENT(FAethervaleQuestNpcAction, OnQuestTurnInClicked)
+		SLATE_EVENT(FAethervaleVendorBuyAction, OnVendorBuyClicked)
+		SLATE_EVENT(FAethervaleVendorSellAction, OnVendorSellClicked)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -100,11 +108,21 @@ public:
 	void SetNearbyLoot(bool bHasLoot, const FString& LootSummary);
 	void SetInventory(const FAethervaleInventoryData& Inventory);
 	void ToggleInventory();
+	void SetQuests(const TArray<FAethervaleQuestEntry>& Quests);
+	void OpenQuestDialog(int64 NpcEntityId, const FString& NpcName);
+	void CloseQuestDialog();
+	bool IsQuestDialogOpen() const { return bQuestDialogOpen; }
+	void OpenVendorPanel(const FAethervaleVendorCatalogData& Catalog);
+	void CloseVendorPanel();
+	bool IsVendorPanelOpen() const { return bVendorPanelOpen; }
 	bool IsChatInputFocused() const;
 
 private:
 	void HandleChatCommitted(const FText& Text, ETextCommit::Type CommitType);
 	void RebuildInventoryRows();
+	void RebuildQuestTracker();
+	void RebuildQuestDialogRows();
+	void RebuildVendorRows();
 
 	FAethervaleChatSubmit OnChatSubmitted;
 	FAethervaleSimpleAction OnReturnToCharSelect;
@@ -115,6 +133,11 @@ private:
 	FAethervaleStringAction OnItemUnequipClicked;
 	FAethervaleIntAction OnItemUseClicked;
 	FAethervaleIntAction OnItemDropClicked;
+	FAethervaleQuestNpcAction OnQuestAcceptClicked;
+	FAethervaleStringAction OnQuestAbandonClicked;
+	FAethervaleQuestNpcAction OnQuestTurnInClicked;
+	FAethervaleVendorBuyAction OnVendorBuyClicked;
+	FAethervaleVendorSellAction OnVendorSellClicked;
 
 	TSharedPtr<SScrollBox> ChatScrollBox;
 	TSharedPtr<SEditableTextBox> ChatInputBox;
@@ -135,4 +158,21 @@ private:
 
 	FAethervaleInventoryData CachedInventory;
 	bool bInventoryOpen = false;
+
+	TSharedPtr<SBorder> QuestTrackerContainer;
+	TSharedPtr<SVerticalBox> QuestTrackerListBox;
+	TSharedPtr<SBorder> QuestDialogContainer;
+	TSharedPtr<STextBlock> QuestDialogHeaderBlock;
+	TSharedPtr<SVerticalBox> QuestDialogListBox;
+	TSharedPtr<SBorder> VendorContainer;
+	TSharedPtr<STextBlock> VendorHeaderBlock;
+	TSharedPtr<SVerticalBox> VendorStockListBox;
+	TSharedPtr<SVerticalBox> VendorSellListBox;
+
+	TArray<FAethervaleQuestEntry> CachedQuests;
+	FAethervaleVendorCatalogData CachedVendorCatalog;
+	int64 ActiveQuestNpcId = 0;
+	FString ActiveQuestNpcName;
+	bool bQuestDialogOpen = false;
+	bool bVendorPanelOpen = false;
 };

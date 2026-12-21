@@ -27,6 +27,8 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleProgressionEvent, const FAetherva
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleInventorySyncEvent, const FAethervaleInventoryData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleLootSpawnEvent, const FAethervaleLootDropData&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FAethervaleLootDespawnEvent, int64 /*LootId*/, const FString& /*Reason*/);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleQuestSyncEvent, const TArray<FAethervaleQuestEntry>&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleVendorCatalogEvent, const FAethervaleVendorCatalogData&);
 
 /**
  * Non-blocking TCP framed transport wired to AethervaleCore::FProtocolV5.
@@ -65,6 +67,12 @@ public:
 	bool SendItemUnequip(const FString& EquipSlot);
 	bool SendItemUse(int32 BagSlot);
 	bool SendItemDrop(int32 BagSlot);
+	bool SendQuestAccept(int64 NpcEntityId, const FString& QuestId);
+	bool SendQuestAbandon(const FString& QuestId);
+	bool SendQuestTurnIn(int64 NpcEntityId, const FString& QuestId);
+	bool SendVendorCatalogRequest(int64 NpcEntityId);
+	bool SendVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity);
+	bool SendVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity);
 	bool SendChatSend(const FString& Text, const FString& Channel = TEXT("zone"));
 	bool SendPing();
 
@@ -91,6 +99,8 @@ public:
 	FAethervaleInventorySyncEvent OnInventorySync;
 	FAethervaleLootSpawnEvent OnLootSpawn;
 	FAethervaleLootDespawnEvent OnLootDespawn;
+	FAethervaleQuestSyncEvent OnQuestSync;
+	FAethervaleVendorCatalogEvent OnVendorCatalog;
 
 	double GetLastRttMs() const { return LastRttMs; }
 

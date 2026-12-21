@@ -29,10 +29,15 @@ public:
 	void SetTargeted(bool bInTargeted);
 	void TriggerCombatAnimation(bool bIsSpellCast);
 	void TriggerHitReact();
+	void UpdateQuestMarker(const TArray<FAethervaleQuestEntry>& Quests);
+
+	/** Resolves overhead quest marker symbol and color (priority: gold ? > gold ! > silver ?). */
+	static bool ResolveQuestMarker(const TArray<FAethervaleQuestEntry>& Quests, FString& OutSymbol, FColor& OutColor);
 
 	int64 GetEntityId() const { return EntityId; }
 	const FString& GetDisplayName() const { return DisplayName; }
 	const FString& GetEntityKind() const { return EntityKind; }
+	const FString& GetArchetype() const { return Archetype; }
 	FVector GetLatestWirePosition() const { return LatestWirePosition; }
 	int32 GetHp() const { return Hp; }
 	int32 GetMaxHp() const { return MaxHp; }
@@ -40,11 +45,17 @@ public:
 	const FString& GetEntityState() const { return EntityState; }
 	const TArray<FAethervaleStatusEffect>& GetEffects() const { return ActiveEffects; }
 	bool IsAlive() const { return EntityState != TEXT("dead") && Hp > 0; }
-	bool IsHostileNpc() const { return EntityKind == TEXT("npc") || EntityKind == TEXT("mob"); }
+	bool IsFriendlyNpc() const { return Archetype == TEXT("quest_giver") || Archetype == TEXT("vendor"); }
+	bool IsQuestGiver() const { return Archetype == TEXT("quest_giver"); }
+	bool IsVendor() const { return Archetype == TEXT("vendor"); }
+	bool IsHostileNpc() const { return (EntityKind == TEXT("npc") || EntityKind == TEXT("mob")) && !IsFriendlyNpc(); }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
 	TObjectPtr<UTextRenderComponent> NameplateText;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
+	TObjectPtr<UTextRenderComponent> QuestMarkerText;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
 	TObjectPtr<UAethervaleCharacterRigComponent> CharacterRig;
