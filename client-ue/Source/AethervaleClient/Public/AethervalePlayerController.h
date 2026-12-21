@@ -54,6 +54,8 @@ private:
 	void HandleLogout();
 	void HandleReturnToCharSelect();
 	void HandleChatSubmit(const FString& Text);
+	void SelectTargetById(int64 NewTargetId);
+	void HandleClickTarget();
 	void HandleCycleTarget();
 	void HandleClearTarget();
 	void HandleUseAbilitySlot(int32 SlotIndex);
@@ -88,6 +90,8 @@ private:
 	int64 LocalEntityId = 0;
 	int64 CurrentServerTick = 0;
 	int64 CurrentTargetId = 0;
+	FVector2D LmbPressScreenPos = FVector2D::ZeroVector;
+	bool bLmbTrackingClick = false;
 	FAethervaleEntityState LocalSelfState;
 
 	FString PendingAuthEmail;
