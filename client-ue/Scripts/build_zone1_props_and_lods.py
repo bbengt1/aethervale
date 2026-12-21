@@ -116,29 +116,12 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
         slot_name="SM_TreeTrunk",
         ue_asset_path="/Game/Props/SM_TreeTrunk.SM_TreeTrunk",
         category="trees",
-        license_id="CC0-1.0",
+        license_id="MIT",
         lod0_max_tris=6000,
         lod3_max_tris=300,
-        lod_percents=(1.00, 0.50, 0.20, 0.05),
+        lod_percents=(1.00, 0.55, 0.25, 0.08),
         nanite_eligible=False,
-        external=ExternalModelSource(
-            polyhaven_id="dead_tree_trunk",
-            polyhaven_url="https://polyhaven.com/a/dead_tree_trunk",
-            authors="Rob Tuytel",
-            url="https://dl.polyhaven.org/file/ph-assets/Models/fbx/1k/dead_tree_trunk/dead_tree_trunk_1k.fbx",
-            md5="18c5c7086ddbb1f50799aa22abaf6970",
-            size_bytes=7165036,
-            filename="SM_TreeTrunk.fbx",
-            textures=(
-                ExternalTextureSource(
-                    map_kind="BC",
-                    url="https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/dead_tree_trunk/dead_tree_trunk_diff_1k.jpg",
-                    md5="fe92c64532d4684d3239f6edc7733192",
-                    size_bytes=713480,
-                    filename="T_Prop_TreeTrunk_BC.jpg",
-                ),
-            ),
-        ),
+        procedural_kind="tree_trunk",
     ),
     PropSlotSpec(
         slot_name="SM_PineCanopy",
@@ -389,7 +372,41 @@ def generate_procedural_obj(kind: str, out_path: pathlib.Path) -> int:
     uvs: List[Tuple[float, float]] = []
     faces: List[Tuple[int, int, int]] = []
 
-    if kind == "pine_canopy":
+    if kind == "tree_trunk":
+        # Vertical 260 cm standing tree trunk with flared buttress roots tapering cleanly into the crown.
+        segs = 10
+        rings = [
+            (0.0, 32.0, 1.18),
+            (38.0, 22.0, 1.04),
+            (115.0, 18.0, 1.00),
+            (195.0, 15.0, 1.00),
+            (260.0, 11.0, 1.00),
+        ]
+        ring_starts = []
+        for z, rad, flare in rings:
+            start = len(verts) + 1
+            ring_starts.append(start)
+            for i in range(segs):
+                ang = (2.0 * math.pi * i) / segs
+                flute = 1.0 + (flare - 1.0) * (0.5 + 0.5 * math.cos(5.0 * ang))
+                r = rad * flute
+                verts.append((math.cos(ang) * r, math.sin(ang) * r, z))
+                uvs.append((i / segs, z / 260.0))
+        for r_idx in range(len(ring_starts) - 1):
+            a0 = ring_starts[r_idx]
+            b0 = ring_starts[r_idx + 1]
+            for i in range(segs):
+                nxt = (i + 1) % segs
+                faces.append((a0 + i, a0 + nxt, b0 + nxt))
+                faces.append((a0 + i, b0 + nxt, b0 + i))
+        top_center = len(verts) + 1
+        verts.append((0.0, 0.0, 260.0))
+        uvs.append((0.5, 1.0))
+        top_start = ring_starts[-1]
+        for i in range(segs):
+            nxt = (i + 1) % segs
+            faces.append((top_start + i, top_start + nxt, top_center))
+    elif kind == "pine_canopy":
         # 3 tiered conifer bough cones (12 segments each -> 72 tris, crisp silhouette)
         tiers = [(0.0, 120.0, 110.0), (85.0, 95.0, 95.0), (155.0, 65.0, 80.0)]
         segs = 12
@@ -669,10 +686,25 @@ def import_into_unreal(prepared: Dict[str, pathlib.Path], enable_nanite: bool) -
                     imported_tex[tex.map_kind] = t_obj
 
             if "BC" in imported_tex:
-                bc_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -380, -120)
+                bc_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -520, -120)
                 bc_node.set_editor_property("texture", imported_tex["BC"])
                 bc_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
-                mel.connect_material_property(bc_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
+                slot_tints = {
+                    "SM_FoliageCluster": (0.48, 1.15, 0.36),
+                    "SM_GrassClump": (0.45, 1.18, 0.34),
+                    "SM_Boulder": (0.82, 0.85, 0.90),
+                    "SM_WoodCrate": (1.05, 0.92, 0.76),
+                }
+                if spec.slot_name in slot_tints:
+                    rgb = slot_tints[spec.slot_name]
+                    tint_node = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -520, 60)
+                    tint_node.set_editor_property("constant", unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0))
+                    mul_node = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -260, -60)
+                    mel.connect_material_expressions(bc_node, "", mul_node, "A")
+                    mel.connect_material_expressions(tint_node, "", mul_node, "B")
+                    mel.connect_material_property(mul_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
+                else:
+                    mel.connect_material_property(bc_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
             if "Alpha" in imported_tex:
                 mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
                 mat.set_editor_property("two_sided", True)
@@ -685,9 +717,10 @@ def import_into_unreal(prepared: Dict[str, pathlib.Path], enable_nanite: bool) -
             mel.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
         else:
             procedural_palettes = {
-                "pine_canopy": ((0.06, 0.22, 0.08), 0.86, True, None),
-                "camp_signpost": ((0.26, 0.16, 0.09), 0.82, False, None),
-                "camp_tent": ((0.58, 0.50, 0.36), 0.88, True, None),
+                "tree_trunk": ((0.24, 0.13, 0.07), 0.88, False, None),
+                "pine_canopy": ((0.09, 0.36, 0.11), 0.78, True, None),
+                "camp_signpost": ((0.30, 0.19, 0.10), 0.82, False, None),
+                "camp_tent": ((0.64, 0.56, 0.42), 0.86, True, None),
                 "campfire_flame": ((1.0, 0.42, 0.06), 0.35, True, (4.5, 1.6, 0.18)),
             }
             rgb, r_val, two_sided, emissive = procedural_palettes[spec.procedural_kind or "camp_signpost"]

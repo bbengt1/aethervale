@@ -431,10 +431,15 @@ void UAethervaleCharacterRigComponent::BuildHumanoidRig(EAethervaleVisualArchety
 		// Arcane Focus Orb in Left Hand
 		AddPart(TEXT("ArcaneFocus"), LeftShoulderPivot, SphereMesh, FVector(14.0f, -3.0f, -46.0f), FRotator::ZeroRotator, FVector(0.14f, 0.14f, 0.14f), FLinearColor(0.28f, 0.84f, 1.0f, 1.0f));
 
-		// Tall Arcane Staff in Right Hand
-		AddPart(TEXT("StaffShaft"), RightShoulderPivot, CylinderMesh, FVector(14.0f, 4.0f, -20.0f), FRotator(14.0f, 0.0f, 0.0f), FVector(0.05f, 0.05f, 1.56f), LeatherColor);
-		AddPart(TEXT("StaffCradle"), RightShoulderPivot, ConeMesh, FVector(32.0f, 4.0f, 52.0f), FRotator(194.0f, 0.0f, 0.0f), FVector(0.14f, 0.14f, 0.14f), GoldColor);
-		AddPart(TEXT("StaffCrystal"), RightShoulderPivot, SphereMesh, FVector(34.0f, 4.0f, 62.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.22f), FLinearColor(0.32f, 0.90f, 1.0f, 1.0f));
+		// Tall Arcane Staff in Right Hand — derive cradle and crystal from the rotated shaft tip
+		// so the arcane orb always sits flush on top of the staff (negative pitch leans forward +X in UE).
+		const FVector StaffCenter(14.0f, 4.0f, -20.0f);
+		const FRotator StaffRot(-10.0f, 0.0f, 0.0f);
+		const FVector StaffAxis = StaffRot.RotateVector(FVector::UpVector);
+		const FVector StaffTip = StaffCenter + StaffAxis * 78.0f; // 100 cm cylinder * 1.56 Z / 2
+		AddPart(TEXT("StaffShaft"), RightShoulderPivot, CylinderMesh, StaffCenter, StaffRot, FVector(0.05f, 0.05f, 1.56f), LeatherColor);
+		AddPart(TEXT("StaffCradle"), RightShoulderPivot, ConeMesh, StaffTip + StaffAxis * 4.0f, FRotator(180.0f + StaffRot.Pitch, 0.0f, 0.0f), FVector(0.14f, 0.14f, 0.14f), GoldColor);
+		AddPart(TEXT("StaffCrystal"), RightShoulderPivot, SphereMesh, StaffTip + StaffAxis * 14.0f, FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.22f), FLinearColor(0.32f, 0.90f, 1.0f, 1.0f));
 	}
 	else if (bCleric)
 	{
