@@ -174,6 +174,28 @@ pub struct LootItem {
     pub quantity: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestEntry {
+    pub quest_id: String,
+    pub title: String,
+    pub description: String,
+    pub giver_archetype: String,
+    pub status: String,
+    pub objective_text: String,
+    pub progress: u32,
+    pub required: u32,
+    pub reward_xp: u32,
+    pub reward_gold: u32,
+    pub reward_items: Vec<LootItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VendorCatalogItem {
+    pub item_id: String,
+    pub buy_price: u32,
+    pub sell_price: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
@@ -232,6 +254,30 @@ pub enum ClientMessage {
     },
     ItemDrop {
         bag_slot: u8,
+    },
+    QuestAccept {
+        npc_entity_id: u64,
+        quest_id: String,
+    },
+    QuestAbandon {
+        quest_id: String,
+    },
+    QuestTurnIn {
+        npc_entity_id: u64,
+        quest_id: String,
+    },
+    VendorCatalogRequest {
+        npc_entity_id: u64,
+    },
+    VendorBuy {
+        npc_entity_id: u64,
+        item_id: String,
+        quantity: u32,
+    },
+    VendorSell {
+        npc_entity_id: u64,
+        bag_slot: u8,
+        quantity: u32,
     },
     ChatSend {
         channel: String,
@@ -395,12 +441,12 @@ pub enum ServerMessage {
         reason: String,
     },
     QuestSync {
-        quests: Vec<serde_json::Value>,
+        quests: Vec<QuestEntry>,
     },
     VendorCatalog {
         npc_entity_id: u64,
         npc_name: String,
-        items: Vec<serde_json::Value>,
+        items: Vec<VendorCatalogItem>,
     },
     ChatBroadcast {
         channel: String,
@@ -682,6 +728,82 @@ mod tests {
         for raw in samples {
             let parsed: ServerMessage = serde_json::from_str(raw)
                 .unwrap_or_else(|e| panic!("failed to parse v0.5 sample {raw}: {e}"));
+            let _ = parsed;
+        }
+    }
+
+    #[test]
+    fn client_v06_quest_and_vendor_messages_roundtrip() {
+        let msgs = [
+            ClientMessage::QuestAccept {
+                npc_entity_id: 1_000_006,
+                quest_id: "training_grounds".into(),
+            },
+            ClientMessage::QuestAbandon {
+                quest_id: "training_grounds".into(),
+            },
+            ClientMessage::QuestTurnIn {
+                npc_entity_id: 1_000_006,
+                quest_id: "training_grounds".into(),
+            },
+            ClientMessage::VendorCatalogRequest {
+                npc_entity_id: 1_000_007,
+            },
+            ClientMessage::VendorBuy {
+                npc_entity_id: 1_000_007,
+                item_id: "minor_healing_potion".into(),
+                quantity: 2,
+            },
+            ClientMessage::VendorSell {
+                npc_entity_id: 1_000_007,
+                bag_slot: 0,
+                quantity: 1,
+            },
+        ];
+        for msg in &msgs {
+            let frame = encode_client_message(msg).expect("encode v0.6 client msg");
+            let decoded: ClientMessage =
+                serde_json::from_slice(&frame[4..]).expect("decode v0.6 client msg");
+            assert_eq!(&decoded, msg);
+        }
+    }
+
+    #[test]
+    fn server_v06_quest_sync_and_vendor_catalog_deserialize() {
+        let samples = [
+            r#"{
+                "type": "QuestSync",
+                "quests": [
+                    {
+                        "quest_id": "training_grounds",
+                        "title": "Training Grounds",
+                        "description": "Strike the Training Dummy three times.",
+                        "giver_archetype": "quest_giver",
+                        "status": "in_progress",
+                        "objective_text": "Hit the Training Dummy 3 times",
+                        "progress": 1,
+                        "required": 3,
+                        "reward_xp": 40,
+                        "reward_gold": 10,
+                        "reward_items": [{ "item_id": "minor_healing_potion", "quantity": 2 }]
+                    }
+                ]
+            }"#,
+            r#"{
+                "type": "VendorCatalog",
+                "npc_entity_id": 1000007,
+                "npc_name": "Merchant Mara",
+                "items": [
+                    { "item_id": "minor_healing_potion", "buy_price": 8, "sell_price": 3 },
+                    { "item_id": "iron_broadsword", "buy_price": 30, "sell_price": 10 }
+                ]
+            }"#,
+            r#"{ "type": "Error", "code": "quest_not_ready", "message": "quest not ready" }"#,
+            r#"{ "type": "Error", "code": "insufficient_gold", "message": "not enough gold" }"#,
+        ];
+        for raw in samples {
+            let parsed: ServerMessage = serde_json::from_str(raw)
+                .unwrap_or_else(|e| panic!("failed to parse v0.6 sample {raw}: {e}"));
             let _ = parsed;
         }
     }

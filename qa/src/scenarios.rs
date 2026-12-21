@@ -2663,6 +2663,543 @@ pub async fn loot_inventory_and_equipment(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Scenario 18 (Milestone 10): Friendly NPCs (Captain Aldric & Merchant Mara) are
+/// invulnerable to hostile abilities (`invalid_target`), reject wrong-role actions
+/// (`invalid_target`), and enforce the 5.0 m planar interact range (`out_of_range`).
+pub async fn friendly_npcs_invulnerable_and_range(addr: &str) -> Result<(), String> {
+    let suffix = unique_suffix();
+    let name = format!("M10Rng{suffix}");
+    let (mut client, info) = HeadlessClient::connect_and_login_as(addr, &name, "mage").await?;
+
+    let npcs = client.collect_npc_spawns(8, Duration::from_secs(3)).await?;
+    let aldric = npcs
+        .iter()
+        .find(|n| n.archetype == "quest_giver")
+        .ok_or_else(|| "quest_giver (Captain Aldric) missing from starter spawns".to_string())?;
+    let mara = npcs
+        .iter()
+        .find(|n| n.archetype == "vendor")
+        .ok_or_else(|| "vendor (Merchant Mara) missing from starter spawns".to_string())?;
+
+    if aldric.hp != 500 || aldric.state != "alive" {
+        return Err(format!(
+            "Captain Aldric expected hp=500 alive, got hp={} state={}",
+            aldric.hp, aldric.state
+        ));
+    }
+    if mara.hp != 500 || mara.state != "alive" {
+        return Err(format!(
+            "Merchant Mara expected hp=500 alive, got hp={} state={}",
+            mara.hp, mara.state
+        ));
+    }
+
+    // At default spawn (0, 0), both (-4.5, -3.5) and (4.5, -3.5) are 5.70 m away (> 5.0 m).
+    client
+        .quest_accept(aldric.entity_id, "training_grounds")
+        .await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected out_of_range for QuestAccept from spawn: {e}"))?;
+
+    client.vendor_catalog_request(mara.entity_id).await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected out_of_range for VendorCatalogRequest from spawn: {e}"))?;
+
+    // Walk within 3.0 m of Captain Aldric -> hostile ability rejected with invalid_target,
+    // and VendorCatalogRequest on a quest_giver rejected with invalid_target.
+    client
+        .walk_within_range(info.entity_id, aldric.position, 3.0, 120)
+        .await?;
+    client
+        .use_ability("fireball", Some(aldric.entity_id))
+        .await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected invalid_target attacking Captain Aldric: {e}"))?;
+
+    client.vendor_catalog_request(aldric.entity_id).await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| {
+            format!("expected invalid_target requesting vendor catalog from Aldric: {e}")
+        })?;
+
+    // Walk within 3.0 m of Merchant Mara -> hostile ability rejected with invalid_target,
+    // and QuestAccept on a vendor rejected with invalid_target.
+    client
+        .walk_within_range(info.entity_id, mara.position, 3.0, 160)
+        .await?;
+    client.use_ability("fireball", Some(mara.entity_id)).await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected invalid_target attacking Merchant Mara: {e}"))?;
+
+    client
+        .quest_accept(mara.entity_id, "training_grounds")
+        .await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "invalid_target" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected invalid_target accepting quest from Mara: {e}"))?;
+
+    Ok(())
+}
+
+/// Scenario 19 (Milestone 10): Full quest lifecycle (`available` -> `in_progress` ->
+/// `QuestAbandon` reset -> re-accept -> `ready`), persistence across reconnect,
+/// reward delivery (`40 XP`, `10 gold`, `2x minor_healing_potion`), and duplicate
+/// turn-in / re-accept rejection.
+pub async fn quest_lifecycle_abandon_and_persistence(addr: &str) -> Result<(), String> {
+    let suffix = unique_suffix();
+    let name = format!("M10Qst{suffix}");
+    let (mut client, info) = HeadlessClient::connect_and_login_as(addr, &name, "mage").await?;
+
+    // Initial QuestSync arrives right after LoginOk + InventorySync.
+    let initial_quests = client.expect_quest_sync(Duration::from_secs(3)).await?;
+    if initial_quests.len() != 3 {
+        return Err(format!(
+            "expected 3 starter quests in initial QuestSync, got {}",
+            initial_quests.len()
+        ));
+    }
+    for qid in ["training_grounds", "cull_the_pack", "tusk_trouble"] {
+        let q = initial_quests
+            .iter()
+            .find(|q| q.quest_id == qid)
+            .ok_or_else(|| format!("missing starter quest '{qid}'"))?;
+        if q.status != "available" || q.progress != 0 {
+            return Err(format!(
+                "quest '{qid}' expected available 0/N, got {} {}/{}",
+                q.status, q.progress, q.required
+            ));
+        }
+    }
+
+    let npcs = client.collect_npc_spawns(8, Duration::from_secs(3)).await?;
+    let aldric = npcs
+        .iter()
+        .find(|n| n.archetype == "quest_giver")
+        .ok_or_else(|| "Captain Aldric missing".to_string())?;
+    let dummy = npcs
+        .iter()
+        .find(|n| n.archetype == "training_dummy")
+        .ok_or_else(|| "Training Dummy missing".to_string())?;
+
+    // Walk within 3.0 m of Captain Aldric and test unknown quest rejection.
+    client
+        .walk_within_range(info.entity_id, aldric.position, 3.0, 120)
+        .await?;
+    client
+        .quest_accept(aldric.entity_id, "nonexistent_quest")
+        .await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "quest_not_found" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected quest_not_found for bogus quest_id: {e}"))?;
+
+    // Accept training_grounds -> in_progress 0/3.
+    client
+        .quest_accept(aldric.entity_id, "training_grounds")
+        .await?;
+    let qs = client.expect_quest_sync(Duration::from_secs(2)).await?;
+    let tg = qs
+        .iter()
+        .find(|q| q.quest_id == "training_grounds")
+        .ok_or_else(|| "training_grounds missing after accept".to_string())?;
+    if tg.status != "in_progress" || tg.progress != 0 || tg.required != 3 {
+        return Err(format!(
+            "after accept expected in_progress 0/3, got {} {}/{}",
+            tg.status, tg.progress, tg.required
+        ));
+    }
+
+    // Cast 1 Fireball on Training Dummy (~13.3 m from Aldric, well inside 22 m range) -> 1/3.
+    client
+        .use_ability("fireball", Some(dummy.entity_id))
+        .await?;
+    let qs = client.expect_quest_sync(Duration::from_secs(2)).await?;
+    let tg = qs
+        .iter()
+        .find(|q| q.quest_id == "training_grounds")
+        .ok_or_else(|| "training_grounds missing after 1st hit".to_string())?;
+    if tg.status != "in_progress" || tg.progress != 1 {
+        return Err(format!(
+            "after 1st hit expected in_progress 1/3, got {} {}/{}",
+            tg.status, tg.progress, tg.required
+        ));
+    }
+
+    // Abandon quest -> resets to available 0/3.
+    client.quest_abandon("training_grounds").await?;
+    let qs = client.expect_quest_sync(Duration::from_secs(2)).await?;
+    let tg = qs
+        .iter()
+        .find(|q| q.quest_id == "training_grounds")
+        .ok_or_else(|| "training_grounds missing after abandon".to_string())?;
+    if tg.status != "available" || tg.progress != 0 {
+        return Err(format!(
+            "after abandon expected available 0/3, got {} {}/{}",
+            tg.status, tg.progress, tg.required
+        ));
+    }
+
+    // Re-accept and hit Training Dummy 3 times -> ready 3/3.
+    client
+        .quest_accept(aldric.entity_id, "training_grounds")
+        .await?;
+    let _ = client.expect_quest_sync(Duration::from_secs(2)).await?;
+
+    for expected_progress in 1..=3u32 {
+        tokio::time::sleep(Duration::from_millis(2_150)).await;
+        client
+            .use_ability("fireball", Some(dummy.entity_id))
+            .await?;
+        let qs = client.expect_quest_sync(Duration::from_secs(2)).await?;
+        let tg = qs
+            .iter()
+            .find(|q| q.quest_id == "training_grounds")
+            .ok_or_else(|| "training_grounds missing during progress".to_string())?;
+        let expected_status = if expected_progress == 3 {
+            "ready"
+        } else {
+            "in_progress"
+        };
+        if tg.status != expected_status || tg.progress != expected_progress {
+            return Err(format!(
+                "hit {expected_progress}: expected {expected_status} {expected_progress}/3, got {} {}/{}",
+                tg.status, tg.progress, tg.required
+            ));
+        }
+    }
+
+    // Disconnect and reconnect to verify SQLite v4 persistence of `ready` state.
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let (mut client, info) = HeadlessClient::connect_and_login_as(addr, &name, "mage").await?;
+    let qs = client.expect_quest_sync(Duration::from_secs(3)).await?;
+    let tg = qs
+        .iter()
+        .find(|q| q.quest_id == "training_grounds")
+        .ok_or_else(|| "training_grounds missing after reconnect".to_string())?;
+    if tg.status != "ready" || tg.progress != 3 {
+        return Err(format!(
+            "after reconnect expected ready 3/3, got {} {}/{}",
+            tg.status, tg.progress, tg.required
+        ));
+    }
+
+    // Walk back within 3.0 m of Captain Aldric (persisted pos is already right beside him) and turn in.
+    client
+        .walk_within_range(info.entity_id, aldric.position, 3.0, 120)
+        .await?;
+    client
+        .quest_turn_in(aldric.entity_id, "training_grounds")
+        .await?;
+
+    let mut saw_xp = false;
+    let mut saw_inv = false;
+    let mut saw_completed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !(saw_xp && saw_inv && saw_completed) && tokio::time::Instant::now() < deadline {
+        let Some(msg) = client.recv(Duration::from_secs(1)).await? else {
+            return Err("server closed during QuestTurnIn".to_string());
+        };
+        match msg {
+            ServerMessage::ProgressionUpdate { entity_id, xp, .. }
+                if entity_id == info.entity_id =>
+            {
+                if xp < 40 {
+                    return Err(format!("expected xp >= 40 on turn-in, got {xp}"));
+                }
+                saw_xp = true;
+            }
+            ServerMessage::InventorySync { gold, bag, .. } => {
+                let potion_qty: u32 = bag
+                    .iter()
+                    .filter(|s| s.item_id == "minor_healing_potion")
+                    .map(|s| s.quantity)
+                    .sum();
+                if gold != 10 || potion_qty != 2 {
+                    return Err(format!(
+                        "expected gold=10 and 2x minor_healing_potion on turn-in, got gold={gold}, potions={potion_qty}"
+                    ));
+                }
+                saw_inv = true;
+            }
+            ServerMessage::QuestSync { quests } => {
+                if let Some(tg) = quests.iter().find(|q| q.quest_id == "training_grounds") {
+                    if tg.status == "completed" {
+                        saw_completed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !(saw_xp && saw_inv && saw_completed) {
+        return Err(format!(
+            "incomplete turn-in updates: saw_xp={saw_xp} saw_inv={saw_inv} saw_completed={saw_completed}"
+        ));
+    }
+
+    // Duplicate turn-in -> quest_not_ready; re-accept -> quest_not_available.
+    client
+        .quest_turn_in(aldric.entity_id, "training_grounds")
+        .await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "quest_not_ready" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected quest_not_ready on duplicate turn-in: {e}"))?;
+
+    client
+        .quest_accept(aldric.entity_id, "training_grounds")
+        .await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "quest_not_available" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected quest_not_available on completed re-accept: {e}"))?;
+
+    // Reconnect once more and confirm `completed` + gold/potions persisted.
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (mut client, _info) = HeadlessClient::connect_and_login_as(addr, &name, "mage").await?;
+    let inv = client.expect_inventory_sync(Duration::from_secs(3)).await?;
+    let qs = client.expect_quest_sync(Duration::from_secs(3)).await?;
+    if inv.gold != 10 {
+        return Err(format!(
+            "expected persisted gold=10 after turn-in reconnect, got {}",
+            inv.gold
+        ));
+    }
+    let tg = qs
+        .iter()
+        .find(|q| q.quest_id == "training_grounds")
+        .ok_or_else(|| "training_grounds missing after final reconnect".to_string())?;
+    if tg.status != "completed" {
+        return Err(format!(
+            "expected persisted status=completed, got {}",
+            tg.status
+        ));
+    }
+
+    Ok(())
+}
+
+/// Scenario 20 (Milestone 10): Merchant Mara's `VendorCatalog` (6 items, anti-arbitrage
+/// `buy_price > 2 * sell_price`), negative buy/sell bounds (`insufficient_gold`,
+/// `unknown_item`, invalid quantity), `VendorSell`, `VendorBuy`, and persistence across
+/// reconnect.
+pub async fn vendor_catalog_buy_sell_and_persistence(addr: &str) -> Result<(), String> {
+    let suffix = unique_suffix();
+    let name = format!("M10Vnd{suffix}");
+    let (mut client, info) = HeadlessClient::connect_and_login_as(addr, &name, "mage").await?;
+
+    let npcs = client.collect_npc_spawns(8, Duration::from_secs(3)).await?;
+    let aldric = npcs
+        .iter()
+        .find(|n| n.archetype == "quest_giver")
+        .ok_or_else(|| "Captain Aldric missing".to_string())?;
+    let mara = npcs
+        .iter()
+        .find(|n| n.archetype == "vendor")
+        .ok_or_else(|| "Merchant Mara missing".to_string())?;
+    let dummy = npcs
+        .iter()
+        .find(|n| n.archetype == "training_dummy")
+        .ok_or_else(|| "Training Dummy missing".to_string())?;
+
+    // Earn deterministic starting capital (10 gold + 2x minor_healing_potion) via training_grounds.
+    client
+        .walk_within_range(info.entity_id, aldric.position, 3.0, 120)
+        .await?;
+    client
+        .quest_accept(aldric.entity_id, "training_grounds")
+        .await?;
+    let _ = client.expect_quest_sync(Duration::from_secs(2)).await?;
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_millis(2_150)).await;
+        client
+            .use_ability("fireball", Some(dummy.entity_id))
+            .await?;
+        let _ = client.expect_quest_sync(Duration::from_secs(2)).await?;
+    }
+    client
+        .quest_turn_in(aldric.entity_id, "training_grounds")
+        .await?;
+    let inv = client.expect_inventory_sync(Duration::from_secs(3)).await?;
+    let potion_slot = inv
+        .bag
+        .iter()
+        .find(|s| s.item_id == "minor_healing_potion")
+        .map(|s| s.slot)
+        .ok_or_else(|| "minor_healing_potion missing after quest turn-in".to_string())?;
+    if inv.gold != 10 {
+        return Err(format!(
+            "expected 10 gold before vendor trip, got {}",
+            inv.gold
+        ));
+    }
+
+    // Walk to Merchant Mara and fetch VendorCatalog.
+    client
+        .walk_within_range(info.entity_id, mara.position, 3.0, 160)
+        .await?;
+    client.vendor_catalog_request(mara.entity_id).await?;
+    let (npc_name, items) = client
+        .expect_vendor_catalog(mara.entity_id, Duration::from_secs(2))
+        .await?;
+    if npc_name != "Merchant Mara" {
+        return Err(format!(
+            "expected npc_name 'Merchant Mara', got '{npc_name}'"
+        ));
+    }
+    if items.len() != 6 {
+        return Err(format!(
+            "expected 6 vendor catalog items, got {}",
+            items.len()
+        ));
+    }
+    for item in &items {
+        if item.buy_price <= 2 * item.sell_price {
+            return Err(format!(
+                "anti-arbitrage violated on {}: buy_price={} <= 2 * sell_price={}",
+                item.item_id, item.buy_price, item.sell_price
+            ));
+        }
+    }
+
+    // Negative bounds: insufficient_gold, unknown_item, quantity 0 / 25 -> Error.
+    client
+        .vendor_buy(mara.entity_id, "iron_broadsword", 1)
+        .await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "insufficient_gold" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected insufficient_gold buying iron_broadsword with 10g: {e}"))?;
+
+    client
+        .vendor_buy(mara.entity_id, "not_a_real_item", 1)
+        .await?;
+    client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } if code == "unknown_item" => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected unknown_item for bogus vendor buy: {e}"))?;
+
+    for bad_qty in [0u32, 25u32] {
+        client
+            .vendor_buy(mara.entity_id, "minor_healing_potion", bad_qty)
+            .await?;
+        client
+            .recv_until(Duration::from_secs(2), |msg| match msg {
+                ServerMessage::Error { code, .. } if code == "bad_message" => Some(()),
+                _ => None,
+            })
+            .await
+            .map_err(|e| format!("expected bad_message for VendorBuy qty={bad_qty}: {e}"))?;
+    }
+
+    // Sell 1x minor_healing_potion (sell_price = 3g) -> gold becomes 13, potion qty becomes 1.
+    client.vendor_sell(mara.entity_id, potion_slot, 1).await?;
+    let inv = client.expect_inventory_sync(Duration::from_secs(2)).await?;
+    let potion_qty: u32 = inv
+        .bag
+        .iter()
+        .filter(|s| s.item_id == "minor_healing_potion")
+        .map(|s| s.quantity)
+        .sum();
+    if inv.gold != 13 || potion_qty != 1 {
+        return Err(format!(
+            "after VendorSell expected gold=13 potions=1, got gold={} potions={}",
+            inv.gold, potion_qty
+        ));
+    }
+
+    // Buy 1x minor_mana_draught (buy_price = 8g) -> gold becomes 5, draught in bag.
+    client
+        .vendor_buy(mara.entity_id, "minor_mana_draught", 1)
+        .await?;
+    let inv = client.expect_inventory_sync(Duration::from_secs(2)).await?;
+    let draught_qty: u32 = inv
+        .bag
+        .iter()
+        .filter(|s| s.item_id == "minor_mana_draught")
+        .map(|s| s.quantity)
+        .sum();
+    if inv.gold != 5 || draught_qty != 1 {
+        return Err(format!(
+            "after VendorBuy expected gold=5 draughts=1, got gold={} draughts={}",
+            inv.gold, draught_qty
+        ));
+    }
+
+    // Disconnect and reconnect -> verify gold=5, 1x minor_healing_potion, 1x minor_mana_draught persisted.
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (mut client, _info) = HeadlessClient::connect_and_login_as(addr, &name, "mage").await?;
+    let inv = client.expect_inventory_sync(Duration::from_secs(3)).await?;
+    let potion_qty: u32 = inv
+        .bag
+        .iter()
+        .filter(|s| s.item_id == "minor_healing_potion")
+        .map(|s| s.quantity)
+        .sum();
+    let draught_qty: u32 = inv
+        .bag
+        .iter()
+        .filter(|s| s.item_id == "minor_mana_draught")
+        .map(|s| s.quantity)
+        .sum();
+    if inv.gold != 5 || potion_qty != 1 || draught_qty != 1 {
+        return Err(format!(
+            "persisted vendor state mismatch: gold={} potions={} draughts={}",
+            inv.gold, potion_qty, draught_qty
+        ));
+    }
+
+    Ok(())
+}
+
 pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<ScenarioResult> {
     let mut results = Vec::new();
     let run_all = suite == "all";
@@ -2818,6 +3355,32 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = loot_inventory_and_equipment(addr).await;
         results.push(ScenarioResult {
             name: "loot_inventory_and_equipment",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "quests_vendors" {
+        let t = Instant::now();
+        let outcome = friendly_npcs_invulnerable_and_range(addr).await;
+        results.push(ScenarioResult {
+            name: "friendly_npcs_invulnerable_and_range",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+
+        let t = Instant::now();
+        let outcome = quest_lifecycle_abandon_and_persistence(addr).await;
+        results.push(ScenarioResult {
+            name: "quest_lifecycle_abandon_and_persistence",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+
+        let t = Instant::now();
+        let outcome = vendor_catalog_buy_sell_and_persistence(addr).await;
+        results.push(ScenarioResult {
+            name: "vendor_catalog_buy_sell_and_persistence",
             outcome,
             elapsed: t.elapsed(),
         });
