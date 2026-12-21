@@ -806,10 +806,10 @@ bool FAethervalePhase11APbrTerrainAndWaterTest::RunTest(const FString& Parameter
 		const int32 Width = static_cast<int32>(Cfg.width);
 		const int32 SampleIndices[] = {
 			128 * Width + 128, // Camp center (0, 0)
-			136 * Width + 106, // Pond basin (-22, 8)
-			118 * Width + 138, // NE dirt path (10, -10)
-			132 * Width + 142, // Meadow (14, 4)
-			40 * Width + 40    // Outer rim / highlands
+			136 * Width + 106, // Pond basin (-22, 8), y=-1.283 m
+			108 * Width + 148, // NE dirt path (20, -20), y=6.800 m
+			136 * Width + 152, // Valley meadow (24, 8), y=3.389 m
+			33 * Width + 223   // Highland rim (95, -95), y=23.479 m
 		};
 
 		for (int32 Idx : SampleIndices)
@@ -837,14 +837,16 @@ bool FAethervalePhase11APbrTerrainAndWaterTest::RunTest(const FString& Parameter
 			TestTrue(TEXT("Terrain VertexColor.A roughness in valid PBR range"), V.Color.A >= 60 && V.Color.A <= 255);
 		}
 
-		// Pond bed (-22, 8) should be shoreline-dominant and glossier than meadow (14, 4).
+		// Verify real heightmap landmarks: pond bed (-22, 8), meadow (24, 8), NE path (20, -20), highland rim (95, -95).
 		const FProcMeshVertex& PondV = TerrainSection->ProcVertexBuffer[136 * Width + 106];
-		const FProcMeshVertex& MeadowV = TerrainSection->ProcVertexBuffer[132 * Width + 142];
-		const FProcMeshVertex& PathV = TerrainSection->ProcVertexBuffer[118 * Width + 138];
+		const FProcMeshVertex& MeadowV = TerrainSection->ProcVertexBuffer[136 * Width + 152];
+		const FProcMeshVertex& PathV = TerrainSection->ProcVertexBuffer[108 * Width + 148];
+		const FProcMeshVertex& RimV = TerrainSection->ProcVertexBuffer[33 * Width + 223];
 		TestTrue(TEXT("Pond vertex UV2.X (Shoreline) > 0.7"), PondV.UV2.X > 0.7);
 		TestTrue(TEXT("Pond vertex VertexColor.A is glossier than meadow"), PondV.Color.A < MeadowV.Color.A);
 		TestTrue(TEXT("Meadow vertex UV1.X (Meadow) > 0.7"), MeadowV.UV1.X > 0.7);
 		TestTrue(TEXT("NE path vertex UV1.Y (DirtPath) > 0.5"), PathV.UV1.Y > 0.5);
+		TestTrue(TEXT("Highland rim vertex UV2.Y (CliffRock) > 0.2"), RimV.UV2.Y > 0.2);
 	}
 
 	// 3. Build AAethervaleWaterActor headlessly and verify water_level, tangents, ripple math, and fallback safety.
