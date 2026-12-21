@@ -249,4 +249,46 @@ std::string FProtocolV5::MakeItemDrop(uint32_t bag_slot) {
 	return oss.str();
 }
 
+std::string FProtocolV5::MakeQuestAccept(uint64_t npc_entity_id, std::string_view quest_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"QuestAccept\",\"npc_entity_id\":" << npc_entity_id
+		<< ",\"quest_id\":\"" << EscapeJsonString(quest_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeQuestAbandon(std::string_view quest_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"QuestAbandon\",\"quest_id\":\"" << EscapeJsonString(quest_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeQuestTurnIn(uint64_t npc_entity_id, std::string_view quest_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"QuestTurnIn\",\"npc_entity_id\":" << npc_entity_id
+		<< ",\"quest_id\":\"" << EscapeJsonString(quest_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeVendorCatalogRequest(uint64_t npc_entity_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"VendorCatalogRequest\",\"npc_entity_id\":" << npc_entity_id << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeVendorBuy(uint64_t npc_entity_id, std::string_view item_id, uint32_t quantity) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"VendorBuy\",\"npc_entity_id\":" << npc_entity_id
+		<< ",\"item_id\":\"" << EscapeJsonString(item_id)
+		<< "\",\"quantity\":" << quantity << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeVendorSell(uint64_t npc_entity_id, uint32_t bag_slot, uint32_t quantity) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"VendorSell\",\"npc_entity_id\":" << npc_entity_id
+		<< ",\"bag_slot\":" << bag_slot
+		<< ",\"quantity\":" << quantity << "}";
+	return oss.str();
+}
+
 } // namespace aethervale

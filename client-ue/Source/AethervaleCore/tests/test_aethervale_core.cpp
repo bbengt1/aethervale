@@ -299,6 +299,20 @@ int main(int argc, char** argv) {
 		std::cerr << "FAILED: " << g_failures << " assertion(s) failed.\n";
 		return 1;
 	}
+		// Protocol v0.6 Quest & Vendor C->S builders (ensures linkage & exact JSON wire shape)
+	Expect(aethervale::FProtocolV5::MakeQuestAccept(1000006, "training_grounds") ==
+		"{\"type\":\"QuestAccept\",\"npc_entity_id\":1000006,\"quest_id\":\"training_grounds\"}", "MakeQuestAccept");
+	Expect(aethervale::FProtocolV5::MakeQuestAbandon("training_grounds") ==
+		"{\"type\":\"QuestAbandon\",\"quest_id\":\"training_grounds\"}", "MakeQuestAbandon");
+	Expect(aethervale::FProtocolV5::MakeQuestTurnIn(1000006, "training_grounds") ==
+		"{\"type\":\"QuestTurnIn\",\"npc_entity_id\":1000006,\"quest_id\":\"training_grounds\"}", "MakeQuestTurnIn");
+	Expect(aethervale::FProtocolV5::MakeVendorCatalogRequest(1000007) ==
+		"{\"type\":\"VendorCatalogRequest\",\"npc_entity_id\":1000007}", "MakeVendorCatalogRequest");
+	Expect(aethervale::FProtocolV5::MakeVendorBuy(1000007, "minor_healing_potion", 2) ==
+		"{\"type\":\"VendorBuy\",\"npc_entity_id\":1000007,\"item_id\":\"minor_healing_potion\",\"quantity\":2}", "MakeVendorBuy");
+	Expect(aethervale::FProtocolV5::MakeVendorSell(1000007, 0, 1) ==
+		"{\"type\":\"VendorSell\",\"npc_entity_id\":1000007,\"bag_slot\":0,\"quantity\":1}", "MakeVendorSell");
+
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
 	return 0;
 }
