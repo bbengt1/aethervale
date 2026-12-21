@@ -17,3 +17,8 @@ Build/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# ADR-0012 fetched/generated raw PBR art assets and derived high-res texture uassets
+RawAssets/
+Content/Environment/Terrain/Textures/
+Content/Environment/Water/Textures/

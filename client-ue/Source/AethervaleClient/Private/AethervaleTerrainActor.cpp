@@ -93,6 +93,9 @@ namespace
 	}
 }
 
+const TCHAR* AAethervaleTerrainActor::AuthoredTerrainMaterialPath = TEXT("/Game/Materials/M_Zone1_Terrain.M_Zone1_Terrain");
+const TCHAR* AAethervaleTerrainActor::TerrainTextureBasePath = TEXT("/Game/Environment/Terrain/Textures");
+
 AAethervaleTerrainActor::AAethervaleTerrainActor()
 {
 	PrimaryActorTick.bCanEverTick = false;
@@ -339,9 +342,10 @@ UMaterialInterface* AAethervaleTerrainActor::ResolveTerrainMaterial()
 	}
 
 	// 1. Prefer an authored PBR terrain material asset if present in /Game/Materials/.
-	if (UMaterialInterface* AuthoredMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Zone1_Terrain.M_Zone1_Terrain")))
+	if (UMaterialInterface* AuthoredMat = LoadObject<UMaterialInterface>(nullptr, AuthoredTerrainMaterialPath))
 	{
 		CachedTerrainMaterial = AuthoredMat;
+		ActiveMaterialMode = EAethervaleTerrainMaterialMode::AuthoredPbr;
 		return CachedTerrainMaterial;
 	}
 
@@ -368,6 +372,7 @@ UMaterialInterface* AAethervaleTerrainActor::ResolveTerrainMaterial()
 			DynamicPbrMat->PostEditChange();
 
 			CachedTerrainMaterial = DynamicPbrMat;
+			ActiveMaterialMode = EAethervaleTerrainMaterialMode::TransientVertexColor;
 			return CachedTerrainMaterial;
 		}
 	}
@@ -380,6 +385,7 @@ UMaterialInterface* AAethervaleTerrainActor::ResolveTerrainMaterial()
 		{
 			DynMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.20f, 0.35f, 0.14f, 1.0f));
 			CachedTerrainMaterial = DynMat;
+			ActiveMaterialMode = EAethervaleTerrainMaterialMode::BasicShapeFallback;
 			return CachedTerrainMaterial;
 		}
 	}
@@ -421,6 +427,9 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 	TArray<int32> Triangles;
 	TArray<FVector> Normals;
 	TArray<FVector2D> UVs;
+	TArray<FVector2D> UV1; // L0 Meadow (X), L1 DirtPath (Y)
+	TArray<FVector2D> UV2; // L2 Shoreline Sand (X), L3 CliffRock (Y)
+	TArray<FVector2D> UV3;
 	TArray<FLinearColor> VertexColors;
 	TArray<FProcMeshTangent> Tangents;
 	TArray<double> WireHeights;
@@ -428,7 +437,10 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 	Vertices.SetNumUninitialized(VertexCount);
 	Normals.SetNumUninitialized(VertexCount);
 	UVs.SetNumUninitialized(VertexCount);
+	UV1.SetNumUninitialized(VertexCount);
+	UV2.SetNumUninitialized(VertexCount);
 	VertexColors.SetNumUninitialized(VertexCount);
+	Tangents.SetNumUninitialized(VertexCount);
 	WireHeights.SetNumUninitialized(VertexCount);
 	Triangles.Reserve(IndexCount);
 
@@ -477,8 +489,10 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 			const double DzDx = (FMath::Abs(Dx) > 1e-3) ? ((North.Z - South.Z) / Dx) : 0.0;
 
 			const FVector Normal = FVector(-DzDx, -DzDy, 1.0).GetSafeNormal();
+			const FVector TangentDir = FVector(1.0, 0.0, DzDx).GetSafeNormal();
 			const int32 Idx = Gz * Width + Gx;
 			Normals[Idx] = Normal;
+			Tangents[Idx] = FProcMeshTangent(TangentDir, false);
 
 			const FAethervaleTerrainLayerWeights Layers = EvaluateTerrainLayers(
 				Wx,
@@ -488,6 +502,8 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 				WaterLevelMeters,
 				TerrainPaths);
 			VertexColors[Idx] = Layers.BlendedAlbedo;
+			UV1[Idx] = FVector2D(Layers.Meadow, Layers.DirtPath);
+			UV2[Idx] = FVector2D(Layers.Shoreline, Layers.CliffRock);
 		}
 	}
 
@@ -512,7 +528,7 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 	}
 
 	TerrainMesh->ClearAllMeshSections();
-	TerrainMesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, UVs, VertexColors, Tangents, false);
+	TerrainMesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, UVs, UV1, UV2, UV3, VertexColors, Tangents, false);
 
 	if (UMaterialInterface* TerrainMat = ResolveTerrainMaterial())
 	{

@@ -7,6 +7,15 @@
 class UMaterialInterface;
 class UProceduralMeshComponent;
 
+/// Active material resolution tier for AAethervaleTerrainActor (ADR-0012 Phase 11A).
+enum class EAethervaleTerrainMaterialMode : uint8
+{
+	None,
+	AuthoredPbr,
+	TransientVertexColor,
+	BasicShapeFallback
+};
+
 /// One dirt path polyline loaded from protocol/terrain/zone_1_heightmap.json (wire meters: X, Z).
 struct AETHERVALECLIENT_API FAethervaleTerrainPath
 {
@@ -27,14 +36,19 @@ struct AETHERVALECLIENT_API FAethervaleTerrainLayerWeights
 };
 
 /// Runtime and editor procedural terrain actor built directly from protocol/terrain/zone_1_heightmap.r16
-/// using AethervaleCore::FHeightmapSampler and FAethervaleCoords (0.0 mm elevation parity with the server),
-/// shaded with multi-layer PBR vertex-blended Shoreline, Dirt Paths, Valley Meadow, and Highland Cliff Rock.
+/// using AethervaleCore::FHeightmapSampler and FAethervaleCoords (<= 0.002 m elevation parity with the server).
+/// Supplies per-vertex 4-layer weights in UV1 (Meadow, DirtPath) and UV2 (Shoreline, CliffRock), unit surface
+/// tangents for normal-mapped PBR shading in /Game/Materials/M_Zone1_Terrain, and Milestone 9 blended albedo
+/// + roughness in VertexColor (RGB = albedo, A = roughness) for null-safe fallback rendering.
 UCLASS()
 class AETHERVALECLIENT_API AAethervaleTerrainActor : public AActor
 {
 	GENERATED_BODY()
 
 public:
+	static const TCHAR* AuthoredTerrainMaterialPath;
+	static const TCHAR* TerrainTextureBasePath;
+
 	AAethervaleTerrainActor();
 
 	virtual void OnConstruction(const FTransform& Transform) override;
@@ -42,6 +56,10 @@ public:
 
 	bool BuildTerrainMesh();
 	bool IsTerrainBuilt() const { return bTerrainBuilt; }
+
+	UProceduralMeshComponent* GetTerrainMesh() const { return TerrainMesh.Get(); }
+	UMaterialInterface* GetActiveMaterial() const { return CachedTerrainMaterial.Get(); }
+	EAethervaleTerrainMaterialMode GetActiveMaterialMode() const { return ActiveMaterialMode; }
 
 	const TArray<FAethervaleTerrainPath>& GetTerrainPaths() const { return TerrainPaths; }
 	double GetWaterLevelMeters() const { return WaterLevelMeters; }
@@ -76,6 +94,7 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> CachedTerrainMaterial;
 
+	EAethervaleTerrainMaterialMode ActiveMaterialMode = EAethervaleTerrainMaterialMode::None;
 	TArray<FAethervaleTerrainPath> TerrainPaths;
 	double WaterLevelMeters = -0.35;
 	int32 BuiltVertexCount = 0;

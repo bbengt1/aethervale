@@ -16,11 +16,11 @@
 
 namespace
 {
-	constexpr int32 WaterGridRes = 17;          // 16x16 quads (289 vertices)
-	constexpr double WaterExtentCm = 3400.0;    // 34 m x 34 m covering western pond basin (-22, 8)
-	constexpr double PondCenterWireX = -22.0;
-	constexpr double PondCenterWireZ = 8.0;
+	constexpr int32 WaterGridRes = 17;
+	constexpr double PondHalfExtentCm = 1450.0; // 14.5 m half-size covers the full western pond basin
 }
+
+const TCHAR* AAethervaleWaterActor::AuthoredWaterMaterialPath = TEXT("/Game/Materials/M_Zone1_Water.M_Zone1_Water");
 
 AAethervaleWaterActor::AAethervaleWaterActor()
 {
@@ -52,9 +52,33 @@ void AAethervaleWaterActor::BeginPlay()
 
 FVector AAethervaleWaterActor::GetPondCenterWorldLocation() const
 {
-	const aethervale::UnrealVec3 CenterUe = aethervale::FAethervaleCoords::WireToUnrealPos(
-		{PondCenterWireX, WaterLevelMeters, PondCenterWireZ});
-	return FVector(CenterUe.x, CenterUe.y, CenterUe.z);
+	// Western pond basin in protocol/terrain/zone_1_heightmap.json: wire (-22, water_level, 8).
+	const aethervale::UnrealVec3 Center = aethervale::FAethervaleCoords::WireToUnrealPos({-22.0, WaterLevelMeters, 8.0});
+	return FVector(Center.x, Center.y, Center.z);
+}
+
+void AAethervaleWaterActor::EvaluateRippleAtLocalXY(
+	double LocalX,
+	double LocalY,
+	float TimeSeconds,
+	double& OutDeltaZCm,
+	FVector& OutNormal,
+	FVector& OutTangent)
+{
+	constexpr double K1 = 0.0045;
+	constexpr double K2 = 0.0062;
+	constexpr double Amp1 = 0.85;  // cm
+	constexpr double Amp2 = 0.55;  // cm
+
+	const double Phase1 = LocalX * K1 + LocalY * (K1 * 0.7) + static_cast<double>(TimeSeconds) * 1.45;
+	const double Phase2 = -LocalX * (K2 * 0.6) + LocalY * K2 + static_cast<double>(TimeSeconds) * 1.95;
+
+	OutDeltaZCm = FMath::Sin(Phase1) * Amp1 + FMath::Cos(Phase2) * Amp2;
+	const double DzdX = FMath::Cos(Phase1) * Amp1 * K1 + FMath::Sin(Phase2) * Amp2 * (K2 * 0.6);
+	const double DzdY = FMath::Cos(Phase1) * Amp1 * (K1 * 0.7) - FMath::Sin(Phase2) * Amp2 * K2;
+
+	OutNormal = FVector(-DzdX * 2.5, -DzdY * 2.5, 1.0).GetSafeNormal();
+	OutTangent = FVector(1.0, 0.0, DzdX).GetSafeNormal();
 }
 
 UMaterialInterface* AAethervaleWaterActor::ResolveWaterMaterial()
@@ -64,9 +88,10 @@ UMaterialInterface* AAethervaleWaterActor::ResolveWaterMaterial()
 		return CachedWaterMaterial;
 	}
 
-	if (UMaterialInterface* AuthoredMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_Zone1_Water.M_Zone1_Water")))
+	if (UMaterialInterface* AuthoredMat = LoadObject<UMaterialInterface>(nullptr, AuthoredWaterMaterialPath))
 	{
 		CachedWaterMaterial = AuthoredMat;
+		ActiveMaterialMode = EAethervaleWaterMaterialMode::AuthoredPbr;
 		return CachedWaterMaterial;
 	}
 
@@ -104,6 +129,7 @@ UMaterialInterface* AAethervaleWaterActor::ResolveWaterMaterial()
 			WaterMat->PostEditChange();
 
 			CachedWaterMaterial = WaterMat;
+			ActiveMaterialMode = EAethervaleWaterMaterialMode::TransientTranslucent;
 			return CachedWaterMaterial;
 		}
 	}
@@ -115,6 +141,7 @@ UMaterialInterface* AAethervaleWaterActor::ResolveWaterMaterial()
 		{
 			DynMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.06f, 0.20f, 0.28f, 1.0f));
 			CachedWaterMaterial = DynMat;
+			ActiveMaterialMode = EAethervaleWaterMaterialMode::BasicShapeFallback;
 			return CachedWaterMaterial;
 		}
 	}
@@ -132,31 +159,30 @@ bool AAethervaleWaterActor::BuildWaterSurface()
 	AAethervaleTerrainActor::LoadZone1Paths(&WaterLevelMeters);
 	SetActorLocation(GetPondCenterWorldLocation());
 
-	const int32 VertCount = WaterGridRes * WaterGridRes;
-	BaseVertices.SetNumUninitialized(VertCount);
-	AnimatedVertices.SetNumUninitialized(VertCount);
-	AnimatedNormals.SetNumUninitialized(VertCount);
-	UVs.SetNumUninitialized(VertCount);
-	VertexColors.SetNumUninitialized(VertCount);
-
-	const double HalfExtent = WaterExtentCm * 0.5;
-	const double Step = WaterExtentCm / static_cast<double>(WaterGridRes - 1);
+	const int32 VertexCount = WaterGridRes * WaterGridRes;
+	BaseVertices.SetNumUninitialized(VertexCount);
+	AnimatedVertices.SetNumUninitialized(VertexCount);
+	AnimatedNormals.SetNumUninitialized(VertexCount);
+	AnimatedTangents.SetNumUninitialized(VertexCount);
+	UVs.SetNumUninitialized(VertexCount);
+	VertexColors.SetNumUninitialized(VertexCount);
 
 	for (int32 Row = 0; Row < WaterGridRes; ++Row)
 	{
+		const double V = static_cast<double>(Row) / static_cast<double>(WaterGridRes - 1);
+		const double LocalY = FMath::Lerp(-PondHalfExtentCm, PondHalfExtentCm, V);
 		for (int32 Col = 0; Col < WaterGridRes; ++Col)
 		{
+			const double U = static_cast<double>(Col) / static_cast<double>(WaterGridRes - 1);
+			const double LocalX = FMath::Lerp(-PondHalfExtentCm, PondHalfExtentCm, U);
 			const int32 Idx = Row * WaterGridRes + Col;
-			const double LocalX = -HalfExtent + static_cast<double>(Col) * Step;
-			const double LocalY = -HalfExtent + static_cast<double>(Row) * Step;
 
 			BaseVertices[Idx] = FVector(LocalX, LocalY, 0.0);
 			AnimatedVertices[Idx] = BaseVertices[Idx];
 			AnimatedNormals[Idx] = FVector::UpVector;
-			UVs[Idx] = FVector2D(
-				static_cast<double>(Col) / static_cast<double>(WaterGridRes - 1),
-				static_cast<double>(Row) / static_cast<double>(WaterGridRes - 1));
-			VertexColors[Idx] = FLinearColor(0.06f, 0.18f, 0.25f, 0.72f);
+			AnimatedTangents[Idx] = FProcMeshTangent(FVector(1.0, 0.0, 0.0), false);
+			UVs[Idx] = FVector2D(U * 4.0, V * 4.0);
+			VertexColors[Idx] = FLinearColor(0.05f, 0.16f, 0.24f, 0.72f);
 		}
 	}
 
@@ -182,9 +208,8 @@ bool AAethervaleWaterActor::BuildWaterSurface()
 		}
 	}
 
-	TArray<FProcMeshTangent> Tangents;
 	WaterMesh->ClearAllMeshSections();
-	WaterMesh->CreateMeshSection_LinearColor(0, AnimatedVertices, Triangles, AnimatedNormals, UVs, VertexColors, Tangents, false);
+	WaterMesh->CreateMeshSection_LinearColor(0, AnimatedVertices, Triangles, AnimatedNormals, UVs, VertexColors, AnimatedTangents, false);
 
 	if (UMaterialInterface* Mat = ResolveWaterMaterial())
 	{
@@ -195,6 +220,12 @@ bool AAethervaleWaterActor::BuildWaterSurface()
 	return true;
 }
 
+void AAethervaleWaterActor::ApplyRippleAtTime(float TimeSeconds)
+{
+	RippleTime = TimeSeconds;
+	UpdateRippleVertices(TimeSeconds);
+}
+
 void AAethervaleWaterActor::UpdateRippleVertices(float TimeSeconds)
 {
 	if (!bWaterBuilt || !WaterMesh || BaseVertices.Num() == 0)
@@ -202,29 +233,22 @@ void AAethervaleWaterActor::UpdateRippleVertices(float TimeSeconds)
 		return;
 	}
 
-	constexpr double K1 = 0.0045;
-	constexpr double K2 = 0.0062;
-	constexpr double Amp1 = 0.85;  // cm
-	constexpr double Amp2 = 0.55;  // cm
-
 	for (int32 i = 0; i < BaseVertices.Num(); ++i)
 	{
 		const double X = BaseVertices[i].X;
 		const double Y = BaseVertices[i].Y;
 
-		const double Phase1 = X * K1 + Y * (K1 * 0.7) + static_cast<double>(TimeSeconds) * 1.45;
-		const double Phase2 = -X * (K2 * 0.6) + Y * K2 + static_cast<double>(TimeSeconds) * 1.95;
-
-		const double Dz = FMath::Sin(Phase1) * Amp1 + FMath::Cos(Phase2) * Amp2;
-		const double DzdX = FMath::Cos(Phase1) * Amp1 * K1 + FMath::Sin(Phase2) * Amp2 * (K2 * 0.6);
-		const double DzdY = FMath::Cos(Phase1) * Amp1 * (K1 * 0.7) - FMath::Sin(Phase2) * Amp2 * K2;
+		double Dz = 0.0;
+		FVector Normal = FVector::UpVector;
+		FVector Tangent = FVector(1.0, 0.0, 0.0);
+		EvaluateRippleAtLocalXY(X, Y, TimeSeconds, Dz, Normal, Tangent);
 
 		AnimatedVertices[i] = FVector(X, Y, Dz);
-		AnimatedNormals[i] = FVector(-DzdX * 2.5, -DzdY * 2.5, 1.0).GetSafeNormal();
+		AnimatedNormals[i] = Normal;
+		AnimatedTangents[i] = FProcMeshTangent(Tangent, false);
 	}
 
-	TArray<FProcMeshTangent> Tangents;
-	WaterMesh->UpdateMeshSection_LinearColor(0, AnimatedVertices, AnimatedNormals, UVs, VertexColors, Tangents);
+	WaterMesh->UpdateMeshSection_LinearColor(0, AnimatedVertices, AnimatedNormals, UVs, VertexColors, AnimatedTangents);
 }
 
 void AAethervaleWaterActor::Tick(float DeltaSeconds)
