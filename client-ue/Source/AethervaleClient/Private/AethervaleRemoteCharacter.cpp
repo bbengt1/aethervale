@@ -1,17 +1,13 @@
 #include "AethervaleRemoteCharacter.h"
 
-#include "Components/CapsuleComponent.h"
-#include "Components/StaticMeshComponent.h"
-#include "Engine/StaticMesh.h"
-#include "Materials/MaterialInstanceDynamic.h"
-#include "Materials/MaterialInterface.h"
-#include "Components/TextRenderComponent.h"
+#include "AethervaleCharacterRigComponent.h"
+#include "AethervaleCoords.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
-
-#include "AethervaleCoords.h"
 
 AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 {
@@ -25,21 +21,12 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 
 	NameplateText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("NameplateText"));
 	NameplateText->SetupAttachment(RootComponent);
-	NameplateText->SetRelativeLocation(FVector(0.0f, 0.0f, 125.0f));
+	NameplateText->SetRelativeLocation(FVector(0.0f, 0.0f, 130.0f));
 	NameplateText->SetHorizontalAlignment(EHTA_Center);
 	NameplateText->SetWorldSize(24.0f);
 
-	BodyMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BodyMesh"));
-	BodyMesh->SetupAttachment(RootComponent);
-	BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -20.0f));
-	BodyMesh->SetRelativeScale3D(FVector(0.65f, 0.65f, 1.30f));
-	BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-
-	HeadMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HeadMesh"));
-	HeadMesh->SetupAttachment(RootComponent);
-	HeadMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 64.0f));
-	HeadMesh->SetRelativeScale3D(FVector(0.46f, 0.46f, 0.46f));
-	HeadMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	CharacterRig = CreateDefaultSubobject<UAethervaleCharacterRigComponent>(TEXT("CharacterRig"));
+	CharacterRig->SetupAttachment(RootComponent);
 }
 
 void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& InitialState)
@@ -49,8 +36,10 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 		? FString::Printf(TEXT("Entity_%lld"), EntityId)
 		: InitialState.Name;
 	EntityKind = InitialState.EntityKind.IsEmpty() ? TEXT("player") : InitialState.EntityKind;
+	Archetype = InitialState.Archetype;
 	ClassId = InitialState.ClassId;
 	PrimaryColor = InitialState.PrimaryColor;
+	AccentColor = InitialState.AccentColor;
 	Hp = InitialState.Hp;
 	MaxHp = FMath::Max(1, InitialState.MaxHp);
 	Level = FMath::Max(1, InitialState.Level);
@@ -58,8 +47,28 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 	LatestWirePosition = InitialState.WirePosition;
 	ActiveEffects = InitialState.Effects;
 
-	EnsurePlaceholderVisuals();
-	RefreshBodyColor();
+	const float CapsuleHalfH = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
+	const EAethervaleVisualArchetype VisualArch = UAethervaleCharacterRigComponent::ResolveVisualArchetype(
+		EntityKind,
+		Archetype,
+		ClassId,
+		DisplayName
+	);
+
+	if (CharacterRig)
+	{
+		CharacterRig->ConfigureVisual(VisualArch, PrimaryColor, AccentColor, CapsuleHalfH);
+		CharacterRig->SetDead(!IsAlive());
+	}
+	if (NameplateText)
+	{
+		NameplateText->SetRelativeLocation(FVector(
+			0.0f,
+			0.0f,
+			UAethervaleCharacterRigComponent::GetRecommendedNameplateOffsetZ(VisualArch)
+		));
+	}
+
 	RefreshNameplate();
 
 	Interpolator.Clear();
@@ -68,9 +77,12 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 	const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos(
 		{InitialState.WirePosition.X, InitialState.WirePosition.Y, InitialState.WirePosition.Z}
 	);
-	const float CapsuleHalfH = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
 	const float UeYawDeg = static_cast<float>(aethervale::FAethervaleCoords::WireYawToUnrealDeg(InitialState.WireYawRad));
-	SetActorLocationAndRotation(FVector(UePos.x, UePos.y, UePos.z + CapsuleHalfH), FRotator(0.0f, UeYawDeg, 0.0f));
+	const FVector SpawnLoc(UePos.x, UePos.y, UePos.z + CapsuleHalfH);
+	SetActorLocationAndRotation(SpawnLoc, FRotator(0.0f, UeYawDeg, 0.0f));
+	LastWorldPos = SpawnLoc;
+	bHasLastWorldPos = true;
+	SmoothedHorizontalSpeedCm = 0.0f;
 }
 
 void AAethervaleRemoteCharacter::PushServerSnapshot(double NowSeconds, const FVector& WirePos, double WireYawRad)
@@ -91,73 +103,11 @@ void AAethervaleRemoteCharacter::UpdateVitals(int32 NewHp, int32 NewMaxHp, const
 		EntityState = NewState;
 	}
 	ActiveEffects = NewEffects;
-	RefreshBodyColor();
+	if (CharacterRig)
+	{
+		CharacterRig->SetDead(!IsAlive());
+	}
 	RefreshNameplate();
-}
-
-void AAethervaleRemoteCharacter::EnsurePlaceholderVisuals()
-{
-	if (BodyMesh && !BodyMesh->GetStaticMesh())
-	{
-		if (UStaticMesh* CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
-		{
-			BodyMesh->SetStaticMesh(CylinderMesh);
-		}
-	}
-	if (HeadMesh && !HeadMesh->GetStaticMesh())
-	{
-		if (UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
-		{
-			HeadMesh->SetStaticMesh(SphereMesh);
-		}
-	}
-	if (!BodyMaterial)
-	{
-		if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
-		{
-			if (BodyMesh)
-			{
-				BodyMaterial = UMaterialInstanceDynamic::Create(BaseMat, this);
-				if (BodyMaterial)
-				{
-					BodyMesh->SetMaterial(0, BodyMaterial);
-				}
-			}
-			if (HeadMesh)
-			{
-				if (UMaterialInstanceDynamic* HeadMat = UMaterialInstanceDynamic::Create(BaseMat, this))
-				{
-					const FLinearColor HeadTint = IsHostileNpc()
-						? FLinearColor(0.68f, 0.25f, 0.20f, 1.0f)
-						: FLinearColor(0.90f, 0.78f, 0.62f, 1.0f);
-					HeadMat->SetVectorParameterValue(TEXT("Color"), HeadTint);
-					HeadMesh->SetMaterial(0, HeadMat);
-				}
-			}
-		}
-	}
-}
-
-void AAethervaleRemoteCharacter::RefreshBodyColor()
-{
-	if (!BodyMaterial)
-	{
-		return;
-	}
-	FLinearColor Tint;
-	if (!IsAlive())
-	{
-		Tint = FLinearColor(0.38f, 0.38f, 0.42f, 1.0f);
-	}
-	else if (IsHostileNpc())
-	{
-		Tint = FLinearColor(0.82f, 0.22f, 0.18f, 1.0f);
-	}
-	else
-	{
-		Tint = AethervalePalettes::GetPaletteColor(PrimaryColor);
-	}
-	BodyMaterial->SetVectorParameterValue(TEXT("Color"), Tint);
 }
 
 void AAethervaleRemoteCharacter::SetTargeted(bool bInTargeted)
@@ -168,6 +118,22 @@ void AAethervaleRemoteCharacter::SetTargeted(bool bInTargeted)
 	}
 	bIsTargeted = bInTargeted;
 	RefreshNameplate();
+}
+
+void AAethervaleRemoteCharacter::TriggerCombatAnimation(bool bIsSpellCast)
+{
+	if (CharacterRig)
+	{
+		CharacterRig->TriggerCombatAction(bIsSpellCast);
+	}
+}
+
+void AAethervaleRemoteCharacter::TriggerHitReact()
+{
+	if (CharacterRig)
+	{
+		CharacterRig->TriggerHitReact();
+	}
 }
 
 void AAethervaleRemoteCharacter::RefreshNameplate()
@@ -214,6 +180,20 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 		const float CapsuleHalfH = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
 		const float UeYawDeg = static_cast<float>(aethervale::FAethervaleCoords::WireYawToUnrealDeg(Sample->yaw_rad));
 		SetActorLocationAndRotation(FVector(UePos.x, UePos.y, UePos.z + CapsuleHalfH), FRotator(0.0f, UeYawDeg, 0.0f));
+	}
+
+	if (CharacterRig && DeltaSeconds > KINDA_SMALL_NUMBER)
+	{
+		const FVector CurrentPos = GetActorLocation();
+		float InstantSpeed = 0.0f;
+		if (bHasLastWorldPos)
+		{
+			InstantSpeed = FVector::Dist2D(CurrentPos, LastWorldPos) / DeltaSeconds;
+		}
+		LastWorldPos = CurrentPos;
+		bHasLastWorldPos = true;
+		SmoothedHorizontalSpeedCm = FMath::FInterpTo(SmoothedHorizontalSpeedCm, InstantSpeed, DeltaSeconds, 10.0f);
+		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
 	}
 
 	// Keep floating nameplate facing the local player camera upright (UTextRenderComponent front is +X).

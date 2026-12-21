@@ -65,10 +65,16 @@ struct AETHERVALECLIENT_API FAethervaleEntityState
 	FString EntityKind = TEXT("player");
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Archetype;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	FString ClassId = TEXT("warrior");
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int32 PrimaryColor = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 AccentColor = 3;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	FVector WirePosition = FVector::ZeroVector;

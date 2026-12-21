@@ -784,6 +784,8 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
+		LocalChar->ApplyCharacterAppearance(SelfState.ClassId, SelfState.PrimaryColor, SelfState.AccentColor);
+		LocalChar->UpdateAliveState(SelfState.State != TEXT("dead") && SelfState.Hp > 0);
 		LocalChar->ResetAuthoritativeState(SelfState.WirePosition, SelfState.WireYawRad);
 	}
 	if (ZoneChatWidget.IsValid())
@@ -808,6 +810,7 @@ void AAethervalePlayerController::OnNetWorldSnapshot(const FAethervaleWorldSnaps
 			LocalSelfState.Effects = Ent.Effects;
 			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 			{
+				LocalChar->UpdateAliveState(Ent.State != TEXT("dead") && Ent.Hp > 0);
 				LocalChar->ReconcileFromSnapshot(static_cast<uint32>(Snapshot.AckSeq), Ent.WirePosition, Ent.WireYawRad);
 			}
 		}
@@ -884,6 +887,55 @@ void AAethervalePlayerController::OnNetCombatEvent(const FAethervaleCombatEventD
 	{
 		CurrentServerTick = Event.ServerTick;
 	}
+
+	// Drive Attack/Cast and HitReact animations on source & target rigs (ADR-0010 Phase 9A)
+	const bool bIsActiveAction = (Event.Kind == TEXT("damage") || Event.Kind == TEXT("heal") || Event.Kind == TEXT("buff"));
+	if (bIsActiveAction && Event.SourceId > 0)
+	{
+		const FString AbilityLower = Event.AbilityId.ToLower();
+		const bool bIsSpellCast = (Event.Kind == TEXT("heal"))
+			|| AbilityLower.Contains(TEXT("fireball"))
+			|| AbilityLower.Contains(TEXT("frost"))
+			|| AbilityLower.Contains(TEXT("arcane"))
+			|| AbilityLower.Contains(TEXT("smite"))
+			|| AbilityLower.Contains(TEXT("heal"))
+			|| AbilityLower.Contains(TEXT("renew"))
+			|| AbilityLower.Contains(TEXT("holy"));
+
+		if (Event.SourceId == LocalEntityId)
+		{
+			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+			{
+				LocalChar->TriggerCombatAnimation(bIsSpellCast);
+			}
+		}
+		else if (TWeakObjectPtr<AAethervaleRemoteCharacter>* SrcFound = RemoteEntities.Find(Event.SourceId))
+		{
+			if (AAethervaleRemoteCharacter* SrcActor = SrcFound->Get())
+			{
+				SrcActor->TriggerCombatAnimation(bIsSpellCast);
+			}
+		}
+	}
+
+	if ((Event.Kind == TEXT("damage") || Event.Kind == TEXT("dot_tick")) && Event.TargetId > 0)
+	{
+		if (Event.TargetId == LocalEntityId)
+		{
+			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+			{
+				LocalChar->TriggerHitReact();
+			}
+		}
+		else if (TWeakObjectPtr<AAethervaleRemoteCharacter>* DstFound = RemoteEntities.Find(Event.TargetId))
+		{
+			if (AAethervaleRemoteCharacter* DstActor = DstFound->Get())
+			{
+				DstActor->TriggerHitReact();
+			}
+		}
+	}
+
 	if (ZoneChatWidget.IsValid())
 	{
 		const FString Src = ResolveEntityDisplayName(Event.SourceId);

@@ -1,0 +1,865 @@
+#include "AethervaleCharacterRigComponent.h"
+
+#include "AethervaleClientTypes.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+
+namespace
+{
+	constexpr float WalkSpeedThresholdCm = 25.0f;
+	constexpr float RunSpeedThresholdCm = 420.0f;
+	constexpr float HitReactDurationSec = 0.42f;
+}
+
+UAethervaleCharacterRigComponent::UAethervaleCharacterRigComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+}
+
+EAethervaleVisualArchetype UAethervaleCharacterRigComponent::ResolveVisualArchetype(
+	const FString& EntityKind,
+	const FString& Archetype,
+	const FString& ClassId,
+	const FString& DisplayName)
+{
+	const FString KindLower = EntityKind.ToLower();
+	const FString ArchLower = Archetype.ToLower();
+	const FString ClassLower = ClassId.ToLower();
+	const FString NameLower = DisplayName.ToLower();
+
+	const bool bIsNpc = (KindLower == TEXT("npc") || KindLower == TEXT("mob"));
+	if (bIsNpc || ArchLower == TEXT("training_dummy") || ArchLower == TEXT("timber_wolf") || ArchLower == TEXT("wild_boar"))
+	{
+		if (ArchLower.Contains(TEXT("dummy")) || NameLower.Contains(TEXT("dummy")))
+		{
+			return EAethervaleVisualArchetype::NpcTrainingDummy;
+		}
+		if (ArchLower.Contains(TEXT("boar")) || NameLower.Contains(TEXT("boar")))
+		{
+			return EAethervaleVisualArchetype::NpcWildBoar;
+		}
+		if (ArchLower.Contains(TEXT("wolf")) || NameLower.Contains(TEXT("wolf")))
+		{
+			return EAethervaleVisualArchetype::NpcTimberWolf;
+		}
+		return EAethervaleVisualArchetype::NpcTimberWolf;
+	}
+
+	if (ClassLower == TEXT("mage"))
+	{
+		return EAethervaleVisualArchetype::PlayerMage;
+	}
+	if (ClassLower == TEXT("cleric"))
+	{
+		return EAethervaleVisualArchetype::PlayerCleric;
+	}
+	return EAethervaleVisualArchetype::PlayerWarrior;
+}
+
+FString UAethervaleCharacterRigComponent::GetOptionalSkeletalMeshAssetPath(EAethervaleVisualArchetype InArchetype)
+{
+	switch (InArchetype)
+	{
+	case EAethervaleVisualArchetype::PlayerWarrior: return TEXT("/Game/Characters/SK_Warrior.SK_Warrior");
+	case EAethervaleVisualArchetype::PlayerMage: return TEXT("/Game/Characters/SK_Mage.SK_Mage");
+	case EAethervaleVisualArchetype::PlayerCleric: return TEXT("/Game/Characters/SK_Cleric.SK_Cleric");
+	case EAethervaleVisualArchetype::NpcTrainingDummy: return TEXT("/Game/Characters/SK_TrainingDummy.SK_TrainingDummy");
+	case EAethervaleVisualArchetype::NpcTimberWolf: return TEXT("/Game/Characters/SK_TimberWolf.SK_TimberWolf");
+	case EAethervaleVisualArchetype::NpcWildBoar: return TEXT("/Game/Characters/SK_WildBoar.SK_WildBoar");
+	default: return FString();
+	}
+}
+
+float UAethervaleCharacterRigComponent::GetRecommendedNameplateOffsetZ(EAethervaleVisualArchetype InArchetype)
+{
+	switch (InArchetype)
+	{
+	case EAethervaleVisualArchetype::NpcTimberWolf: return 45.0f;
+	case EAethervaleVisualArchetype::NpcWildBoar: return 40.0f;
+	case EAethervaleVisualArchetype::NpcTrainingDummy: return 130.0f;
+	default: return 130.0f;
+	}
+}
+
+void UAethervaleCharacterRigComponent::CacheEngineAssets()
+{
+	if (!CubeMesh)
+	{
+		CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	}
+	if (!CylinderMesh)
+	{
+		CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	}
+	if (!SphereMesh)
+	{
+		SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	}
+	if (!ConeMesh)
+	{
+		ConeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
+	}
+	if (!BaseMaterial)
+	{
+		BaseMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	}
+}
+
+void UAethervaleCharacterRigComponent::ClearBuiltParts()
+{
+	for (TObjectPtr<USceneComponent>& Part : BuiltParts)
+	{
+		if (Part)
+		{
+			Part->DestroyComponent();
+		}
+	}
+	BuiltParts.Reset();
+	DynamicMaterials.Reset();
+	OriginalMaterialColors.Reset();
+
+	OptionalSkeletalMesh = nullptr;
+	PelvisPivot = nullptr;
+	TorsoPivot = nullptr;
+	HeadPivot = nullptr;
+	CapeOrTailPivot = nullptr;
+	LeftShoulderPivot = nullptr;
+	RightShoulderPivot = nullptr;
+	LeftHipPivot = nullptr;
+	RightHipPivot = nullptr;
+	FrontLeftLegPivot = nullptr;
+	FrontRightLegPivot = nullptr;
+	BackLeftLegPivot = nullptr;
+	BackRightLegPivot = nullptr;
+}
+
+USceneComponent* UAethervaleCharacterRigComponent::CreateJoint(const TCHAR* Name, USceneComponent* Parent, const FVector& RelLoc)
+{
+	UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
+	USceneComponent* Joint = NewObject<USceneComponent>(OuterObj, MakeUniqueObjectName(OuterObj, USceneComponent::StaticClass(), Name));
+	if (!Joint)
+	{
+		return nullptr;
+	}
+	Joint->SetupAttachment(Parent ? Parent : this);
+	Joint->SetRelativeLocation(RelLoc);
+	if (AActor* OwnerActor = GetOwner())
+	{
+		if (OwnerActor->GetWorld())
+		{
+			Joint->RegisterComponent();
+		}
+	}
+	BuiltParts.Add(Joint);
+	return Joint;
+}
+
+UStaticMeshComponent* UAethervaleCharacterRigComponent::AddPart(
+	const TCHAR* Name,
+	USceneComponent* Parent,
+	UStaticMesh* Mesh,
+	const FVector& RelLoc,
+	const FRotator& RelRot,
+	const FVector& RelScale,
+	const FLinearColor& Color,
+	bool bTrackAsPrimaryTint)
+{
+	(void)bTrackAsPrimaryTint;
+	UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
+	UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(OuterObj, MakeUniqueObjectName(OuterObj, UStaticMeshComponent::StaticClass(), Name));
+	if (!Comp)
+	{
+		return nullptr;
+	}
+	Comp->SetupAttachment(Parent ? Parent : this);
+	Comp->SetRelativeLocation(RelLoc);
+	Comp->SetRelativeRotation(RelRot);
+	Comp->SetRelativeScale3D(RelScale);
+	Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Comp->SetCastShadow(true);
+
+	if (Mesh)
+	{
+		Comp->SetStaticMesh(Mesh);
+	}
+	if (BaseMaterial)
+	{
+		if (UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(BaseMaterial, this))
+		{
+			Mid->SetVectorParameterValue(TEXT("Color"), Color);
+			Comp->SetMaterial(0, Mid);
+			DynamicMaterials.Add(Mid);
+			OriginalMaterialColors.Add(Color);
+		}
+	}
+
+	if (AActor* OwnerActor = GetOwner())
+	{
+		if (OwnerActor->GetWorld())
+		{
+			Comp->RegisterComponent();
+		}
+	}
+	BuiltParts.Add(Comp);
+	return Comp;
+}
+
+void UAethervaleCharacterRigComponent::ConfigureVisual(
+	EAethervaleVisualArchetype InArchetype,
+	int32 InPrimaryColor,
+	int32 InAccentColor,
+	float CapsuleHalfHeightCm)
+{
+	if (bBuiltOnce
+		&& VisualArchetype == InArchetype
+		&& PrimaryColorIndex == InPrimaryColor
+		&& AccentColorIndex == InAccentColor
+		&& FMath::IsNearlyEqual(GroundOffsetZ, -CapsuleHalfHeightCm))
+	{
+		return;
+	}
+
+	VisualArchetype = InArchetype;
+	PrimaryColorIndex = InPrimaryColor;
+	AccentColorIndex = InAccentColor;
+	GroundOffsetZ = -CapsuleHalfHeightCm;
+	SetRelativeLocation(FVector(0.0f, 0.0f, GroundOffsetZ));
+
+	ClearBuiltParts();
+	CacheEngineAssets();
+
+	// Soft-load optional cooked SkeletalMesh if one is installed in /Game/Characters/.
+	const FString OptionalPath = GetOptionalSkeletalMeshAssetPath(InArchetype);
+	if (!OptionalPath.IsEmpty())
+	{
+		if (USkeletalMesh* LoadedSkel = LoadObject<USkeletalMesh>(nullptr, *OptionalPath))
+		{
+			UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
+			OptionalSkeletalMesh = NewObject<USkeletalMeshComponent>(
+				OuterObj,
+				MakeUniqueObjectName(OuterObj, USkeletalMeshComponent::StaticClass(), TEXT("OptionalSkeletalMesh"))
+			);
+			if (OptionalSkeletalMesh)
+			{
+				OptionalSkeletalMesh->SetupAttachment(this);
+				OptionalSkeletalMesh->SetSkeletalMesh(LoadedSkel);
+				OptionalSkeletalMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				if (AActor* OwnerActor = GetOwner(); OwnerActor && OwnerActor->GetWorld())
+				{
+					OptionalSkeletalMesh->RegisterComponent();
+				}
+				BuiltParts.Add(OptionalSkeletalMesh);
+				bBuiltOnce = true;
+				return;
+			}
+		}
+	}
+
+	switch (InArchetype)
+	{
+	case EAethervaleVisualArchetype::PlayerWarrior:
+	case EAethervaleVisualArchetype::PlayerMage:
+	case EAethervaleVisualArchetype::PlayerCleric:
+		BuildHumanoidRig(InArchetype);
+		break;
+	case EAethervaleVisualArchetype::NpcTrainingDummy:
+		BuildTrainingDummyRig();
+		break;
+	case EAethervaleVisualArchetype::NpcTimberWolf:
+		BuildTimberWolfRig();
+		break;
+	case EAethervaleVisualArchetype::NpcWildBoar:
+		BuildWildBoarRig();
+		break;
+	}
+
+	bBuiltOnce = true;
+	RefreshDeathTint();
+	UpdateAnimation(0.0f, CurrentSpeedCmPerSec);
+}
+
+void UAethervaleCharacterRigComponent::BuildHumanoidRig(EAethervaleVisualArchetype InArchetype)
+{
+	const FLinearColor Primary = AethervalePalettes::GetPaletteColor(PrimaryColorIndex);
+	const FLinearColor Accent = AethervalePalettes::GetPaletteColor(AccentColorIndex);
+	const FLinearColor SkinColor(0.90f, 0.76f, 0.62f, 1.0f);
+	const FLinearColor SteelColor(0.66f, 0.70f, 0.75f, 1.0f);
+	const FLinearColor GoldColor(0.92f, 0.76f, 0.28f, 1.0f);
+	const FLinearColor LeatherColor(0.24f, 0.16f, 0.10f, 1.0f);
+	const FLinearColor DarkTrouserColor(0.16f, 0.17f, 0.22f, 1.0f);
+	const FLinearColor EyeColor(0.10f, 0.12f, 0.16f, 1.0f);
+
+	const bool bWarrior = (InArchetype == EAethervaleVisualArchetype::PlayerWarrior);
+	const bool bMage = (InArchetype == EAethervaleVisualArchetype::PlayerMage);
+	const bool bCleric = (InArchetype == EAethervaleVisualArchetype::PlayerCleric);
+
+	PelvisRestLoc = FVector(0.0f, 0.0f, 90.0f);
+	PelvisPivot = CreateJoint(TEXT("PelvisPivot"), this, PelvisRestLoc);
+
+	// Legs & Boots (grounded at Z = 0 inside RigRoot)
+	const float HipY = bWarrior ? 14.0f : 12.0f;
+	LeftHipPivot = CreateJoint(TEXT("LeftHipPivot"), PelvisPivot, FVector(0.0f, -HipY, 0.0f));
+	RightHipPivot = CreateJoint(TEXT("RightHipPivot"), PelvisPivot, FVector(0.0f, HipY, 0.0f));
+
+	const FLinearColor LegColor = bWarrior ? SteelColor : DarkTrouserColor;
+	const FLinearColor BootColor = bWarrior ? SteelColor * 0.85f : LeatherColor;
+
+	AddPart(TEXT("LeftThigh"), LeftHipPivot, CylinderMesh, FVector(0.0f, 0.0f, -22.0f), FRotator::ZeroRotator, FVector(0.17f, 0.17f, 0.44f), LegColor);
+	AddPart(TEXT("LeftShin"), LeftHipPivot, CylinderMesh, FVector(0.0f, 0.0f, -64.0f), FRotator::ZeroRotator, FVector(0.15f, 0.15f, 0.42f), BootColor);
+	AddPart(TEXT("LeftBoot"), LeftHipPivot, CubeMesh, FVector(6.0f, 0.0f, -85.0f), FRotator::ZeroRotator, FVector(0.24f, 0.14f, 0.10f), BootColor);
+
+	AddPart(TEXT("RightThigh"), RightHipPivot, CylinderMesh, FVector(0.0f, 0.0f, -22.0f), FRotator::ZeroRotator, FVector(0.17f, 0.17f, 0.44f), LegColor);
+	AddPart(TEXT("RightShin"), RightHipPivot, CylinderMesh, FVector(0.0f, 0.0f, -64.0f), FRotator::ZeroRotator, FVector(0.15f, 0.15f, 0.42f), BootColor);
+	AddPart(TEXT("RightBoot"), RightHipPivot, CubeMesh, FVector(6.0f, 0.0f, -85.0f), FRotator::ZeroRotator, FVector(0.24f, 0.14f, 0.10f), BootColor);
+
+	// Flowing robe / vestments lower skirt for Mage & Cleric
+	if (bMage || bCleric)
+	{
+		AddPart(TEXT("RobeSkirt"), PelvisPivot, CylinderMesh, FVector(0.0f, 0.0f, -34.0f), FRotator::ZeroRotator, FVector(0.36f, 0.40f, 0.72f), Primary);
+		AddPart(TEXT("RobeHem"), PelvisPivot, CylinderMesh, FVector(0.0f, 0.0f, -68.0f), FRotator::ZeroRotator, FVector(0.38f, 0.42f, 0.08f), Accent);
+	}
+
+	// Torso & Armor / Tunic
+	TorsoPivot = CreateJoint(TEXT("TorsoPivot"), PelvisPivot, FVector(0.0f, 0.0f, 6.0f));
+	const FVector ChestScale = bWarrior ? FVector(0.32f, 0.46f, 0.44f)
+		: (bMage ? FVector(0.25f, 0.36f, 0.42f) : FVector(0.28f, 0.40f, 0.43f));
+	AddPart(TEXT("Belt"), TorsoPivot, CubeMesh, FVector(0.0f, 0.0f, 2.0f), FRotator::ZeroRotator, FVector(ChestScale.X + 0.03f, ChestScale.Y - 0.04f, 0.11f), LeatherColor);
+	AddPart(TEXT("BeltBuckle"), TorsoPivot, CubeMesh, FVector((ChestScale.X * 50.0f) + 2.0f, 0.0f, 2.0f), FRotator::ZeroRotator, FVector(0.04f, 0.09f, 0.08f), GoldColor);
+	AddPart(TEXT("Chest"), TorsoPivot, CubeMesh, FVector(0.0f, 0.0f, 25.0f), FRotator::ZeroRotator, ChestScale, Primary, true);
+	AddPart(TEXT("FrontTabard"), TorsoPivot, CubeMesh, FVector((ChestScale.X * 50.0f) + 1.5f, 0.0f, 4.0f), FRotator::ZeroRotator, FVector(0.03f, 0.18f, 0.56f), Accent);
+
+	// Cape / Mantle on back
+	CapeOrTailPivot = CreateJoint(TEXT("CapePivot"), TorsoPivot, FVector(-(ChestScale.X * 50.0f) - 1.0f, 0.0f, 42.0f));
+	AddPart(
+		TEXT("CapeMesh"),
+		CapeOrTailPivot,
+		CubeMesh,
+		FVector(-4.0f, 0.0f, bMage ? -28.0f : -36.0f),
+		FRotator(8.0f, 0.0f, 0.0f),
+		FVector(0.03f, bWarrior ? 0.40f : 0.34f, bMage ? 0.58f : 0.74f),
+		Accent
+	);
+
+	// Head & Class Headgear
+	HeadPivot = CreateJoint(TEXT("HeadPivot"), TorsoPivot, FVector(0.0f, 0.0f, 50.0f));
+	AddPart(TEXT("Neck"), HeadPivot, CylinderMesh, FVector(0.0f, 0.0f, 2.0f), FRotator::ZeroRotator, FVector(0.12f, 0.12f, 0.10f), SkinColor);
+	AddPart(TEXT("Head"), HeadPivot, SphereMesh, FVector(0.0f, 0.0f, 15.0f), FRotator::ZeroRotator, FVector(0.25f, 0.23f, 0.27f), SkinColor);
+	AddPart(TEXT("LeftEye"), HeadPivot, SphereMesh, FVector(11.0f, -4.5f, 16.5f), FRotator::ZeroRotator, FVector(0.035f, 0.035f, 0.035f), EyeColor);
+	AddPart(TEXT("RightEye"), HeadPivot, SphereMesh, FVector(11.0f, 4.5f, 16.5f), FRotator::ZeroRotator, FVector(0.035f, 0.035f, 0.035f), EyeColor);
+
+	if (bWarrior)
+	{
+		AddPart(TEXT("HelmDome"), HeadPivot, SphereMesh, FVector(-1.0f, 0.0f, 19.0f), FRotator::ZeroRotator, FVector(0.28f, 0.26f, 0.22f), SteelColor);
+		AddPart(TEXT("HelmVisor"), HeadPivot, CubeMesh, FVector(8.0f, 0.0f, 20.0f), FRotator::ZeroRotator, FVector(0.16f, 0.26f, 0.06f), SteelColor * 0.85f);
+		AddPart(TEXT("HelmCrest"), HeadPivot, CubeMesh, FVector(-2.0f, 0.0f, 32.0f), FRotator::ZeroRotator, FVector(0.26f, 0.05f, 0.11f), Accent);
+	}
+	else if (bMage)
+	{
+		AddPart(TEXT("HatBrim"), HeadPivot, CylinderMesh, FVector(0.0f, 0.0f, 25.0f), FRotator::ZeroRotator, FVector(0.50f, 0.50f, 0.03f), Primary);
+		AddPart(TEXT("HatBand"), HeadPivot, CylinderMesh, FVector(0.0f, 0.0f, 27.5f), FRotator::ZeroRotator, FVector(0.27f, 0.27f, 0.05f), Accent);
+		AddPart(TEXT("HatSpire"), HeadPivot, ConeMesh, FVector(-3.0f, 0.0f, 45.0f), FRotator(-12.0f, 0.0f, 0.0f), FVector(0.26f, 0.26f, 0.36f), Primary);
+	}
+	else if (bCleric)
+	{
+		AddPart(TEXT("CowlHood"), HeadPivot, SphereMesh, FVector(-3.0f, 0.0f, 18.0f), FRotator::ZeroRotator, FVector(0.30f, 0.29f, 0.30f), Primary);
+		AddPart(TEXT("HolyCirclet"), HeadPivot, CylinderMesh, FVector(2.0f, 0.0f, 22.5f), FRotator::ZeroRotator, FVector(0.26f, 0.26f, 0.04f), GoldColor);
+	}
+
+	// Shoulders, Arms & Class Weapons/Offhands
+	const float ShoulderY = bWarrior ? 29.0f : (bMage ? 23.0f : 26.0f);
+	LeftShoulderPivot = CreateJoint(TEXT("LeftShoulderPivot"), TorsoPivot, FVector(0.0f, -ShoulderY, 41.0f));
+	RightShoulderPivot = CreateJoint(TEXT("RightShoulderPivot"), TorsoPivot, FVector(0.0f, ShoulderY, 41.0f));
+
+	const FVector PauldronScale = bWarrior ? FVector(0.24f, 0.24f, 0.20f) : FVector(0.18f, 0.18f, 0.14f);
+	const FLinearColor PauldronColor = bWarrior ? SteelColor : Accent;
+	const FLinearColor SleeveColor = bWarrior ? Primary : Primary * 0.92f;
+
+	AddPart(TEXT("LeftPauldron"), LeftShoulderPivot, SphereMesh, FVector(0.0f, -2.0f, 2.0f), FRotator::ZeroRotator, PauldronScale, PauldronColor);
+	AddPart(TEXT("LeftArm"), LeftShoulderPivot, CylinderMesh, FVector(0.0f, 0.0f, -24.0f), FRotator::ZeroRotator, FVector(0.13f, 0.13f, 0.46f), SleeveColor);
+	AddPart(TEXT("LeftHand"), LeftShoulderPivot, SphereMesh, FVector(0.0f, 0.0f, -50.0f), FRotator::ZeroRotator, FVector(0.12f, 0.12f, 0.12f), SkinColor);
+
+	AddPart(TEXT("RightPauldron"), RightShoulderPivot, SphereMesh, FVector(0.0f, 2.0f, 2.0f), FRotator::ZeroRotator, PauldronScale, PauldronColor);
+	AddPart(TEXT("RightArm"), RightShoulderPivot, CylinderMesh, FVector(0.0f, 0.0f, -24.0f), FRotator::ZeroRotator, FVector(0.13f, 0.13f, 0.46f), SleeveColor);
+	AddPart(TEXT("RightHand"), RightShoulderPivot, SphereMesh, FVector(0.0f, 0.0f, -50.0f), FRotator::ZeroRotator, FVector(0.12f, 0.12f, 0.12f), SkinColor);
+
+	if (bWarrior)
+	{
+		// Heater Shield in Left Hand
+		AddPart(TEXT("ShieldBody"), LeftShoulderPivot, CubeMesh, FVector(12.0f, -8.0f, -42.0f), FRotator::ZeroRotator, FVector(0.06f, 0.44f, 0.56f), Primary);
+		AddPart(TEXT("ShieldEmblem"), LeftShoulderPivot, CubeMesh, FVector(15.5f, -8.0f, -42.0f), FRotator::ZeroRotator, FVector(0.03f, 0.20f, 0.26f), Accent);
+		AddPart(TEXT("ShieldBoss"), LeftShoulderPivot, SphereMesh, FVector(17.0f, -8.0f, -42.0f), FRotator::ZeroRotator, FVector(0.08f, 0.12f, 0.12f), GoldColor);
+
+		// Broadsword in Right Hand
+		AddPart(TEXT("SwordHilt"), RightShoulderPivot, CylinderMesh, FVector(10.0f, 0.0f, -50.0f), FRotator(75.0f, 0.0f, 0.0f), FVector(0.04f, 0.04f, 0.22f), LeatherColor);
+		AddPart(TEXT("SwordGuard"), RightShoulderPivot, CubeMesh, FVector(20.0f, 0.0f, -47.0f), FRotator(75.0f, 0.0f, 0.0f), FVector(0.05f, 0.24f, 0.05f), GoldColor);
+		AddPart(TEXT("SwordBlade"), RightShoulderPivot, CubeMesh, FVector(56.0f, 0.0f, -37.0f), FRotator(75.0f, 0.0f, 0.0f), FVector(0.04f, 0.09f, 0.78f), SteelColor);
+	}
+	else if (bMage)
+	{
+		// Arcane Focus Orb in Left Hand
+		AddPart(TEXT("ArcaneFocus"), LeftShoulderPivot, SphereMesh, FVector(14.0f, -3.0f, -46.0f), FRotator::ZeroRotator, FVector(0.14f, 0.14f, 0.14f), FLinearColor(0.28f, 0.84f, 1.0f, 1.0f));
+
+		// Tall Arcane Staff in Right Hand
+		AddPart(TEXT("StaffShaft"), RightShoulderPivot, CylinderMesh, FVector(14.0f, 4.0f, -20.0f), FRotator(14.0f, 0.0f, 0.0f), FVector(0.05f, 0.05f, 1.56f), LeatherColor);
+		AddPart(TEXT("StaffCradle"), RightShoulderPivot, ConeMesh, FVector(32.0f, 4.0f, 52.0f), FRotator(194.0f, 0.0f, 0.0f), FVector(0.14f, 0.14f, 0.14f), GoldColor);
+		AddPart(TEXT("StaffCrystal"), RightShoulderPivot, SphereMesh, FVector(34.0f, 4.0f, 62.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.22f), FLinearColor(0.32f, 0.90f, 1.0f, 1.0f));
+	}
+	else if (bCleric)
+	{
+		// Holy Tome in Left Hand
+		AddPart(TEXT("HolyTome"), LeftShoulderPivot, CubeMesh, FVector(12.0f, -4.0f, -44.0f), FRotator(20.0f, 0.0f, 0.0f), FVector(0.18f, 0.24f, 0.06f), Accent);
+		AddPart(TEXT("TomeClasp"), LeftShoulderPivot, CubeMesh, FVector(14.0f, -4.0f, -43.0f), FRotator(20.0f, 0.0f, 0.0f), FVector(0.12f, 0.06f, 0.07f), GoldColor);
+
+		// War Mace in Right Hand
+		AddPart(TEXT("MaceShaft"), RightShoulderPivot, CylinderMesh, FVector(16.0f, 2.0f, -44.0f), FRotator(70.0f, 0.0f, 0.0f), FVector(0.05f, 0.05f, 0.56f), LeatherColor);
+		AddPart(TEXT("MaceHead"), RightShoulderPivot, SphereMesh, FVector(44.0f, 2.0f, -34.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.20f), GoldColor);
+		AddPart(TEXT("MaceFlange"), RightShoulderPivot, CubeMesh, FVector(44.0f, 2.0f, -34.0f), FRotator(45.0f, 0.0f, 45.0f), FVector(0.24f, 0.06f, 0.24f), SteelColor);
+	}
+}
+
+void UAethervaleCharacterRigComponent::BuildTrainingDummyRig()
+{
+	const FLinearColor WoodColor(0.36f, 0.23f, 0.12f, 1.0f);
+	const FLinearColor StrawColor(0.76f, 0.64f, 0.36f, 1.0f);
+	const FLinearColor RopeColor(0.26f, 0.19f, 0.11f, 1.0f);
+	const FLinearColor TargetRed(0.84f, 0.18f, 0.16f, 1.0f);
+	const FLinearColor TargetWhite(0.94f, 0.92f, 0.86f, 1.0f);
+
+	// Grounded crossed timber base (does not tilt during wobble)
+	AddPart(TEXT("BasePlankX"), this, CubeMesh, FVector(0.0f, 0.0f, 5.0f), FRotator::ZeroRotator, FVector(0.92f, 0.14f, 0.10f), WoodColor);
+	AddPart(TEXT("BasePlankY"), this, CubeMesh, FVector(0.0f, 0.0f, 5.0f), FRotator::ZeroRotator, FVector(0.14f, 0.92f, 0.10f), WoodColor);
+
+	// Pivoting post + straw torso + crossbar arms
+	PelvisRestLoc = FVector(0.0f, 0.0f, 10.0f);
+	PelvisPivot = CreateJoint(TEXT("DummyPivot"), this, PelvisRestLoc);
+
+	AddPart(TEXT("CenterPost"), PelvisPivot, CylinderMesh, FVector(0.0f, 0.0f, 82.0f), FRotator::ZeroRotator, FVector(0.14f, 0.14f, 1.64f), WoodColor);
+	AddPart(TEXT("StrawTorso"), PelvisPivot, CylinderMesh, FVector(0.0f, 0.0f, 106.0f), FRotator::ZeroRotator, FVector(0.48f, 0.36f, 0.68f), StrawColor);
+	AddPart(TEXT("RopeLower"), PelvisPivot, CylinderMesh, FVector(0.0f, 0.0f, 86.0f), FRotator::ZeroRotator, FVector(0.50f, 0.38f, 0.05f), RopeColor);
+	AddPart(TEXT("RopeUpper"), PelvisPivot, CylinderMesh, FVector(0.0f, 0.0f, 124.0f), FRotator::ZeroRotator, FVector(0.50f, 0.38f, 0.05f), RopeColor);
+
+	// Bullseye target on chest (+X)
+	AddPart(TEXT("BullseyeOuter"), PelvisPivot, CylinderMesh, FVector(24.5f, 0.0f, 106.0f), FRotator(90.0f, 0.0f, 0.0f), FVector(0.28f, 0.28f, 0.03f), TargetRed);
+	AddPart(TEXT("BullseyeMid"), PelvisPivot, CylinderMesh, FVector(26.0f, 0.0f, 106.0f), FRotator(90.0f, 0.0f, 0.0f), FVector(0.16f, 0.16f, 0.03f), TargetWhite);
+	AddPart(TEXT("BullseyeCore"), PelvisPivot, CylinderMesh, FVector(27.5f, 0.0f, 106.0f), FRotator(90.0f, 0.0f, 0.0f), FVector(0.07f, 0.07f, 0.03f), TargetRed);
+
+	// Crossbar arms + practice bucklers
+	AddPart(TEXT("Crossbar"), PelvisPivot, CubeMesh, FVector(0.0f, 0.0f, 126.0f), FRotator::ZeroRotator, FVector(0.10f, 1.36f, 0.10f), WoodColor);
+	AddPart(TEXT("LeftBuckler"), PelvisPivot, CylinderMesh, FVector(6.0f, -62.0f, 126.0f), FRotator(90.0f, 0.0f, 0.0f), FVector(0.28f, 0.28f, 0.06f), WoodColor * 1.25f);
+	AddPart(TEXT("RightBuckler"), PelvisPivot, CylinderMesh, FVector(6.0f, 62.0f, 126.0f), FRotator(90.0f, 0.0f, 0.0f), FVector(0.28f, 0.28f, 0.06f), WoodColor * 1.25f);
+
+	// Burlap sack head + straw tuft
+	AddPart(TEXT("SackHead"), PelvisPivot, SphereMesh, FVector(0.0f, 0.0f, 158.0f), FRotator::ZeroRotator, FVector(0.34f, 0.32f, 0.36f), StrawColor * 0.95f);
+	AddPart(TEXT("StrawTuft"), PelvisPivot, ConeMesh, FVector(0.0f, 0.0f, 178.0f), FRotator::ZeroRotator, FVector(0.14f, 0.14f, 0.16f), StrawColor * 1.1f);
+}
+
+void UAethervaleCharacterRigComponent::BuildTimberWolfRig()
+{
+	const FLinearColor FurMain(0.36f, 0.38f, 0.42f, 1.0f);
+	const FLinearColor FurRuff(0.56f, 0.57f, 0.60f, 1.0f);
+	const FLinearColor FurDark(0.20f, 0.21f, 0.24f, 1.0f);
+	const FLinearColor EyeAmber(0.96f, 0.68f, 0.14f, 1.0f);
+
+	PelvisRestLoc = FVector(0.0f, 0.0f, 62.0f);
+	PelvisPivot = CreateJoint(TEXT("WolfPelvis"), this, PelvisRestLoc);
+	TorsoPivot = CreateJoint(TEXT("WolfTorso"), PelvisPivot, FVector::ZeroVector);
+
+	AddPart(TEXT("WolfBody"), TorsoPivot, CubeMesh, FVector(0.0f, 0.0f, 0.0f), FRotator::ZeroRotator, FVector(0.92f, 0.34f, 0.36f), FurMain);
+	AddPart(TEXT("WolfRuff"), TorsoPivot, SphereMesh, FVector(34.0f, 0.0f, 4.0f), FRotator::ZeroRotator, FVector(0.44f, 0.42f, 0.44f), FurRuff);
+
+	HeadPivot = CreateJoint(TEXT("WolfHeadPivot"), TorsoPivot, FVector(46.0f, 0.0f, 14.0f));
+	AddPart(TEXT("WolfNeck"), HeadPivot, CylinderMesh, FVector(4.0f, 0.0f, 0.0f), FRotator(55.0f, 0.0f, 0.0f), FVector(0.20f, 0.20f, 0.28f), FurMain);
+	AddPart(TEXT("WolfSkull"), HeadPivot, SphereMesh, FVector(18.0f, 0.0f, 10.0f), FRotator::ZeroRotator, FVector(0.30f, 0.26f, 0.26f), FurMain);
+	AddPart(TEXT("WolfSnout"), HeadPivot, CubeMesh, FVector(36.0f, 0.0f, 6.0f), FRotator::ZeroRotator, FVector(0.26f, 0.14f, 0.14f), FurRuff);
+	AddPart(TEXT("WolfNose"), HeadPivot, SphereMesh, FVector(49.0f, 0.0f, 8.0f), FRotator::ZeroRotator, FVector(0.07f, 0.08f, 0.06f), FurDark);
+	AddPart(TEXT("WolfEarL"), HeadPivot, ConeMesh, FVector(12.0f, -10.0f, 25.0f), FRotator(-10.0f, 0.0f, -14.0f), FVector(0.09f, 0.07f, 0.18f), FurDark);
+	AddPart(TEXT("WolfEarR"), HeadPivot, ConeMesh, FVector(12.0f, 10.0f, 25.0f), FRotator(-10.0f, 0.0f, 14.0f), FVector(0.09f, 0.07f, 0.18f), FurDark);
+	AddPart(TEXT("WolfEyeL"), HeadPivot, SphereMesh, FVector(28.0f, -8.0f, 14.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 0.05f), EyeAmber);
+	AddPart(TEXT("WolfEyeR"), HeadPivot, SphereMesh, FVector(28.0f, 8.0f, 14.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 0.05f), EyeAmber);
+
+	CapeOrTailPivot = CreateJoint(TEXT("WolfTailPivot"), TorsoPivot, FVector(-44.0f, 0.0f, 8.0f));
+	AddPart(TEXT("WolfTail"), CapeOrTailPivot, ConeMesh, FVector(-20.0f, 0.0f, -6.0f), FRotator(-110.0f, 0.0f, 0.0f), FVector(0.14f, 0.14f, 0.52f), FurDark);
+
+	// 4 articulated canine legs (paws touch Z = 0)
+	FrontLeftLegPivot = CreateJoint(TEXT("WolfFL"), PelvisPivot, FVector(32.0f, -14.0f, -8.0f));
+	FrontRightLegPivot = CreateJoint(TEXT("WolfFR"), PelvisPivot, FVector(32.0f, 14.0f, -8.0f));
+	BackLeftLegPivot = CreateJoint(TEXT("WolfBL"), PelvisPivot, FVector(-32.0f, -14.0f, -8.0f));
+	BackRightLegPivot = CreateJoint(TEXT("WolfBR"), PelvisPivot, FVector(-32.0f, 14.0f, -8.0f));
+
+	auto BuildWolfLeg = [&](const TCHAR* Prefix, USceneComponent* Pivot)
+	{
+		AddPart(Prefix, Pivot, CylinderMesh, FVector(0.0f, 0.0f, -24.0f), FRotator::ZeroRotator, FVector(0.11f, 0.11f, 0.48f), FurMain);
+		AddPart(TEXT("WolfPaw"), Pivot, SphereMesh, FVector(3.0f, 0.0f, -50.0f), FRotator::ZeroRotator, FVector(0.13f, 0.11f, 0.08f), FurDark);
+	};
+	BuildWolfLeg(TEXT("LegFL"), FrontLeftLegPivot);
+	BuildWolfLeg(TEXT("LegFR"), FrontRightLegPivot);
+	BuildWolfLeg(TEXT("LegBL"), BackLeftLegPivot);
+	BuildWolfLeg(TEXT("LegBR"), BackRightLegPivot);
+}
+
+void UAethervaleCharacterRigComponent::BuildWildBoarRig()
+{
+	const FLinearColor HideBrown(0.32f, 0.20f, 0.13f, 1.0f);
+	const FLinearColor ManeDark(0.16f, 0.11f, 0.08f, 1.0f);
+	const FLinearColor SnoutTint(0.56f, 0.36f, 0.30f, 1.0f);
+	const FLinearColor IvoryTusk(0.95f, 0.92f, 0.82f, 1.0f);
+	const FLinearColor EyeDark(0.08f, 0.06f, 0.06f, 1.0f);
+
+	PelvisRestLoc = FVector(0.0f, 0.0f, 52.0f);
+	PelvisPivot = CreateJoint(TEXT("BoarPelvis"), this, PelvisRestLoc);
+	TorsoPivot = CreateJoint(TEXT("BoarTorso"), PelvisPivot, FVector::ZeroVector);
+
+	AddPart(TEXT("BoarBody"), TorsoPivot, SphereMesh, FVector(0.0f, 0.0f, 2.0f), FRotator::ZeroRotator, FVector(1.05f, 0.58f, 0.58f), HideBrown);
+	AddPart(TEXT("BoarMane"), TorsoPivot, CubeMesh, FVector(6.0f, 0.0f, 28.0f), FRotator::ZeroRotator, FVector(0.70f, 0.12f, 0.14f), ManeDark);
+
+	HeadPivot = CreateJoint(TEXT("BoarHeadPivot"), TorsoPivot, FVector(44.0f, 0.0f, 0.0f));
+	AddPart(TEXT("BoarSkull"), HeadPivot, SphereMesh, FVector(12.0f, 0.0f, -2.0f), FRotator::ZeroRotator, FVector(0.42f, 0.36f, 0.36f), HideBrown);
+	AddPart(TEXT("BoarSnout"), HeadPivot, CylinderMesh, FVector(32.0f, 0.0f, -6.0f), FRotator(90.0f, 0.0f, 0.0f), FVector(0.20f, 0.18f, 0.22f), SnoutTint);
+	AddPart(TEXT("BoarTuskL"), HeadPivot, ConeMesh, FVector(28.0f, -13.0f, -6.0f), FRotator(35.0f, -25.0f, 0.0f), FVector(0.06f, 0.06f, 0.24f), IvoryTusk);
+	AddPart(TEXT("BoarTuskR"), HeadPivot, ConeMesh, FVector(28.0f, 13.0f, -6.0f), FRotator(35.0f, 25.0f, 0.0f), FVector(0.06f, 0.06f, 0.24f), IvoryTusk);
+	AddPart(TEXT("BoarEarL"), HeadPivot, ConeMesh, FVector(6.0f, -16.0f, 14.0f), FRotator(-25.0f, 0.0f, -30.0f), FVector(0.09f, 0.07f, 0.16f), ManeDark);
+	AddPart(TEXT("BoarEarR"), HeadPivot, ConeMesh, FVector(6.0f, 16.0f, 14.0f), FRotator(-25.0f, 0.0f, 30.0f), FVector(0.09f, 0.07f, 0.16f), ManeDark);
+	AddPart(TEXT("BoarEyeL"), HeadPivot, SphereMesh, FVector(24.0f, -12.0f, 4.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 0.05f), EyeDark);
+	AddPart(TEXT("BoarEyeR"), HeadPivot, SphereMesh, FVector(24.0f, 12.0f, 4.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 0.05f), EyeDark);
+
+	CapeOrTailPivot = CreateJoint(TEXT("BoarTailPivot"), TorsoPivot, FVector(-48.0f, 0.0f, 6.0f));
+	AddPart(TEXT("BoarTail"), CapeOrTailPivot, CylinderMesh, FVector(-8.0f, 0.0f, -4.0f), FRotator(-125.0f, 0.0f, 0.0f), FVector(0.05f, 0.05f, 0.22f), ManeDark);
+
+	// 4 sturdy boar legs (hooves touch Z = 0)
+	FrontLeftLegPivot = CreateJoint(TEXT("BoarFL"), PelvisPivot, FVector(26.0f, -18.0f, -10.0f));
+	FrontRightLegPivot = CreateJoint(TEXT("BoarFR"), PelvisPivot, FVector(26.0f, 18.0f, -10.0f));
+	BackLeftLegPivot = CreateJoint(TEXT("BoarBL"), PelvisPivot, FVector(-26.0f, -18.0f, -10.0f));
+	BackRightLegPivot = CreateJoint(TEXT("BoarBR"), PelvisPivot, FVector(-26.0f, 18.0f, -10.0f));
+
+	auto BuildBoarLeg = [&](const TCHAR* Prefix, USceneComponent* Pivot)
+	{
+		AddPart(Prefix, Pivot, CylinderMesh, FVector(0.0f, 0.0f, -18.0f), FRotator::ZeroRotator, FVector(0.13f, 0.13f, 0.36f), HideBrown);
+		AddPart(TEXT("BoarHoof"), Pivot, CylinderMesh, FVector(0.0f, 0.0f, -38.0f), FRotator::ZeroRotator, FVector(0.14f, 0.14f, 0.08f), ManeDark);
+	};
+	BuildBoarLeg(TEXT("BoarLegFL"), FrontLeftLegPivot);
+	BuildBoarLeg(TEXT("BoarLegFR"), FrontRightLegPivot);
+	BuildBoarLeg(TEXT("BoarLegBL"), BackLeftLegPivot);
+	BuildBoarLeg(TEXT("BoarLegBR"), BackRightLegPivot);
+}
+
+void UAethervaleCharacterRigComponent::SetHorizontalSpeedCmPerSec(float SpeedCmPerSec)
+{
+	CurrentSpeedCmPerSec = FMath::Max(0.0f, SpeedCmPerSec);
+}
+
+void UAethervaleCharacterRigComponent::TriggerCombatAction(bool bIsSpellCast)
+{
+	if (bIsDead)
+	{
+		return;
+	}
+	bActionIsCast = bIsSpellCast;
+	ActionDurationSec = bIsSpellCast ? 0.55f : 0.45f;
+	ActionTimerSec = ActionDurationSec;
+	CurrentAnimState = bIsSpellCast ? EAethervaleAnimState::Cast : EAethervaleAnimState::Attack;
+}
+
+void UAethervaleCharacterRigComponent::TriggerHitReact()
+{
+	if (bIsDead)
+	{
+		return;
+	}
+	HitReactTimerSec = HitReactDurationSec;
+}
+
+void UAethervaleCharacterRigComponent::SetDead(bool bInDead)
+{
+	if (bIsDead == bInDead)
+	{
+		return;
+	}
+	bIsDead = bInDead;
+	if (bIsDead)
+	{
+		ActionTimerSec = 0.0f;
+		HitReactTimerSec = 0.0f;
+		CurrentAnimState = EAethervaleAnimState::Death;
+	}
+	else
+	{
+		DeathBlendAlpha = 0.0f;
+		CurrentAnimState = EAethervaleAnimState::Idle;
+	}
+	RefreshDeathTint();
+}
+
+void UAethervaleCharacterRigComponent::RefreshDeathTint()
+{
+	const int32 Count = FMath::Min(DynamicMaterials.Num(), OriginalMaterialColors.Num());
+	for (int32 i = 0; i < Count; ++i)
+	{
+		if (UMaterialInstanceDynamic* Mid = DynamicMaterials[i])
+		{
+			const FLinearColor& Base = OriginalMaterialColors[i];
+			if (bIsDead)
+			{
+				const float Gray = Base.R * 0.30f + Base.G * 0.59f + Base.B * 0.11f;
+				const FLinearColor DeadColor(Gray * 0.55f, Gray * 0.55f, Gray * 0.60f, 1.0f);
+				Mid->SetVectorParameterValue(TEXT("Color"), DeadColor);
+			}
+			else
+			{
+				Mid->SetVectorParameterValue(TEXT("Color"), Base);
+			}
+		}
+	}
+}
+
+void UAethervaleCharacterRigComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	UpdateAnimation(DeltaTime, CurrentSpeedCmPerSec);
+}
+
+void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float HorizontalSpeedCmPerSec)
+{
+	CurrentSpeedCmPerSec = FMath::Max(0.0f, HorizontalSpeedCmPerSec);
+	AnimTimeSec += FMath::Max(0.0f, DeltaSeconds);
+
+	if (HitReactTimerSec > 0.0f)
+	{
+		HitReactTimerSec = FMath::Max(0.0f, HitReactTimerSec - DeltaSeconds);
+	}
+
+	if (bIsDead)
+	{
+		CurrentAnimState = EAethervaleAnimState::Death;
+		DeathBlendAlpha = FMath::Clamp(DeathBlendAlpha + DeltaSeconds * 2.5f, 0.0f, 1.0f);
+	}
+	else
+	{
+		DeathBlendAlpha = 0.0f;
+		if (ActionTimerSec > 0.0f)
+		{
+			ActionTimerSec = FMath::Max(0.0f, ActionTimerSec - DeltaSeconds);
+			if (ActionTimerSec > 0.0f)
+			{
+				CurrentAnimState = bActionIsCast ? EAethervaleAnimState::Cast : EAethervaleAnimState::Attack;
+			}
+			else
+			{
+				CurrentAnimState = (CurrentSpeedCmPerSec >= RunSpeedThresholdCm)
+					? EAethervaleAnimState::Run
+					: ((CurrentSpeedCmPerSec >= WalkSpeedThresholdCm) ? EAethervaleAnimState::Walk : EAethervaleAnimState::Idle);
+			}
+		}
+		else
+		{
+			if (CurrentSpeedCmPerSec >= RunSpeedThresholdCm)
+			{
+				CurrentAnimState = EAethervaleAnimState::Run;
+			}
+			else if (CurrentSpeedCmPerSec >= WalkSpeedThresholdCm)
+			{
+				CurrentAnimState = EAethervaleAnimState::Walk;
+			}
+			else
+			{
+				CurrentAnimState = EAethervaleAnimState::Idle;
+			}
+		}
+	}
+
+	const float SpeedNorm = FMath::Clamp(CurrentSpeedCmPerSec / 700.0f, 0.0f, 1.25f);
+	if (VisualArchetype == EAethervaleVisualArchetype::NpcTrainingDummy)
+	{
+		ApplyTrainingDummyPose(AnimTimeSec);
+	}
+	else if (VisualArchetype == EAethervaleVisualArchetype::NpcTimberWolf || VisualArchetype == EAethervaleVisualArchetype::NpcWildBoar)
+	{
+		ApplyQuadrupedPose(AnimTimeSec, SpeedNorm);
+	}
+	else
+	{
+		ApplyHumanoidPose(AnimTimeSec, SpeedNorm);
+	}
+}
+
+void UAethervaleCharacterRigComponent::ApplyHumanoidPose(float TimeSec, float SpeedNorm)
+{
+	if (!PelvisPivot)
+	{
+		return;
+	}
+
+	if (bIsDead)
+	{
+		const float CollapseZ = FMath::Lerp(PelvisRestLoc.Z, 18.0f, DeathBlendAlpha);
+		PelvisPivot->SetRelativeLocation(FVector(0.0f, 0.0f, CollapseZ));
+		PelvisPivot->SetRelativeRotation(FRotator(-85.0f * DeathBlendAlpha, 0.0f, 15.0f * DeathBlendAlpha));
+		if (TorsoPivot) TorsoPivot->SetRelativeRotation(FRotator::ZeroRotator);
+		if (LeftHipPivot) LeftHipPivot->SetRelativeRotation(FRotator(0.0f, 0.0f, -8.0f * DeathBlendAlpha));
+		if (RightHipPivot) RightHipPivot->SetRelativeRotation(FRotator(0.0f, 0.0f, 8.0f * DeathBlendAlpha));
+		if (LeftShoulderPivot) LeftShoulderPivot->SetRelativeRotation(FRotator(-20.0f * DeathBlendAlpha, 0.0f, -35.0f * DeathBlendAlpha));
+		if (RightShoulderPivot) RightShoulderPivot->SetRelativeRotation(FRotator(-20.0f * DeathBlendAlpha, 0.0f, 35.0f * DeathBlendAlpha));
+		return;
+	}
+
+	const bool bMoving = (CurrentSpeedCmPerSec >= WalkSpeedThresholdCm);
+	const float StrideFreq = (CurrentAnimState == EAethervaleAnimState::Run) ? 10.5f : 6.8f;
+	const float StrideAmp = bMoving ? FMath::Lerp(18.0f, 38.0f, FMath::Clamp(SpeedNorm, 0.0f, 1.0f)) : 0.0f;
+	const float StrideWave = bMoving ? FMath::Sin(TimeSec * StrideFreq) : 0.0f;
+	const float BounceZ = bMoving ? FMath::Abs(FMath::Cos(TimeSec * StrideFreq)) * (4.5f * FMath::Clamp(SpeedNorm, 0.25f, 1.0f)) : (FMath::Sin(TimeSec * 2.2f) * 1.4f);
+
+	const float HitAlpha = HitReactTimerSec / HitReactDurationSec;
+	const float HitFlinchPitch = (HitAlpha > 0.0f) ? (-14.0f * FMath::Sin(HitAlpha * PI)) : 0.0f;
+
+	PelvisPivot->SetRelativeLocation(PelvisRestLoc + FVector(0.0f, 0.0f, BounceZ));
+	PelvisPivot->SetRelativeRotation(FRotator::ZeroRotator);
+
+	// Leg swing
+	if (LeftHipPivot)
+	{
+		LeftHipPivot->SetRelativeRotation(FRotator(StrideWave * StrideAmp, 0.0f, 0.0f));
+	}
+	if (RightHipPivot)
+	{
+		RightHipPivot->SetRelativeRotation(FRotator(-StrideWave * StrideAmp, 0.0f, 0.0f));
+	}
+
+	// Torso forward lean & combat action
+	float TorsoPitch = (bMoving ? (6.0f * FMath::Clamp(SpeedNorm, 0.0f, 1.0f)) : 0.0f) + HitFlinchPitch;
+	float TorsoYaw = bMoving ? (-StrideWave * 5.0f) : 0.0f;
+	float LeftArmPitch = bMoving ? (-StrideWave * StrideAmp * 0.75f) : (FMath::Sin(TimeSec * 2.2f) * 3.0f);
+	float RightArmPitch = bMoving ? (StrideWave * StrideAmp * 0.75f) : (-FMath::Sin(TimeSec * 2.2f) * 3.0f);
+	float LeftArmRoll = 0.0f;
+	float RightArmRoll = 0.0f;
+
+	if (ActionTimerSec > 0.0f)
+	{
+		const float Progress = 1.0f - (ActionTimerSec / FMath::Max(0.01f, ActionDurationSec));
+		if (bActionIsCast)
+		{
+			// Spell cast: lift both arms & lean forward smoothly
+			const float CastLift = FMath::Sin(Progress * PI);
+			LeftArmPitch = 78.0f * CastLift;
+			RightArmPitch = 84.0f * CastLift;
+			LeftArmRoll = -16.0f * CastLift;
+			RightArmRoll = 16.0f * CastLift;
+			TorsoPitch += 10.0f * CastLift;
+		}
+		else
+		{
+			// Melee slash: quick windup then forward downward cleave
+			const float Swing = (Progress < 0.30f)
+				? FMath::Lerp(0.0f, 95.0f, Progress / 0.30f)
+				: FMath::Lerp(95.0f, -38.0f, (Progress - 0.30f) / 0.70f);
+			RightArmPitch = Swing;
+			RightArmRoll = 18.0f * FMath::Sin(Progress * PI);
+			TorsoYaw += FMath::Lerp(-16.0f, 22.0f, Progress);
+			TorsoPitch += 12.0f * FMath::Sin(Progress * PI);
+		}
+	}
+
+	if (TorsoPivot)
+	{
+		TorsoPivot->SetRelativeRotation(FRotator(TorsoPitch, TorsoYaw, 0.0f));
+	}
+	if (LeftShoulderPivot)
+	{
+		LeftShoulderPivot->SetRelativeRotation(FRotator(LeftArmPitch, 0.0f, LeftArmRoll));
+	}
+	if (RightShoulderPivot)
+	{
+		RightShoulderPivot->SetRelativeRotation(FRotator(RightArmPitch, 0.0f, RightArmRoll));
+	}
+	if (HeadPivot)
+	{
+		HeadPivot->SetRelativeRotation(FRotator(0.0f, FMath::Sin(TimeSec * 0.9f) * 4.0f, 0.0f));
+	}
+	if (CapeOrTailPivot)
+	{
+		const float CapeBillow = bMoving ? (14.0f + 16.0f * FMath::Clamp(SpeedNorm, 0.0f, 1.0f) + FMath::Sin(TimeSec * 9.0f) * 5.0f) : (FMath::Sin(TimeSec * 1.8f) * 3.0f);
+		CapeOrTailPivot->SetRelativeRotation(FRotator(CapeBillow, 0.0f, 0.0f));
+	}
+}
+
+void UAethervaleCharacterRigComponent::ApplyQuadrupedPose(float TimeSec, float SpeedNorm)
+{
+	if (!PelvisPivot)
+	{
+		return;
+	}
+
+	if (bIsDead)
+	{
+		const float CollapseZ = FMath::Lerp(PelvisRestLoc.Z, 18.0f, DeathBlendAlpha);
+		PelvisPivot->SetRelativeLocation(FVector(0.0f, 0.0f, CollapseZ));
+		PelvisPivot->SetRelativeRotation(FRotator(0.0f, 0.0f, 88.0f * DeathBlendAlpha));
+		if (HeadPivot) HeadPivot->SetRelativeRotation(FRotator(-15.0f * DeathBlendAlpha, 0.0f, 0.0f));
+		return;
+	}
+
+	const bool bMoving = (CurrentSpeedCmPerSec >= WalkSpeedThresholdCm);
+	const float Freq = (CurrentAnimState == EAethervaleAnimState::Run) ? 12.0f : 7.5f;
+	const float Amp = bMoving ? FMath::Lerp(18.0f, 40.0f, FMath::Clamp(SpeedNorm, 0.0f, 1.0f)) : 0.0f;
+	const float WaveA = bMoving ? FMath::Sin(TimeSec * Freq) : 0.0f;
+	const float WaveB = bMoving ? FMath::Sin(TimeSec * Freq + PI) : 0.0f;
+	const float BounceZ = bMoving ? (FMath::Abs(FMath::Cos(TimeSec * Freq)) * 4.0f) : (FMath::Sin(TimeSec * 2.4f) * 1.2f);
+
+	float LungeX = 0.0f;
+	float HeadPitch = FMath::Sin(TimeSec * 1.6f) * 3.0f;
+	if (ActionTimerSec > 0.0f)
+	{
+		const float Progress = 1.0f - (ActionTimerSec / FMath::Max(0.01f, ActionDurationSec));
+		const float LungeWave = FMath::Sin(Progress * PI);
+		LungeX = 22.0f * LungeWave;
+		HeadPitch = -22.0f * LungeWave;
+	}
+
+	const float HitAlpha = HitReactTimerSec / HitReactDurationSec;
+	const float HitBackX = (HitAlpha > 0.0f) ? (-10.0f * FMath::Sin(HitAlpha * PI)) : 0.0f;
+
+	PelvisPivot->SetRelativeLocation(PelvisRestLoc + FVector(LungeX + HitBackX, 0.0f, BounceZ));
+	PelvisPivot->SetRelativeRotation(FRotator::ZeroRotator);
+
+	if (FrontLeftLegPivot) FrontLeftLegPivot->SetRelativeRotation(FRotator(WaveA * Amp, 0.0f, 0.0f));
+	if (FrontRightLegPivot) FrontRightLegPivot->SetRelativeRotation(FRotator(WaveB * Amp, 0.0f, 0.0f));
+	if (BackLeftLegPivot) BackLeftLegPivot->SetRelativeRotation(FRotator(WaveB * Amp, 0.0f, 0.0f));
+	if (BackRightLegPivot) BackRightLegPivot->SetRelativeRotation(FRotator(WaveA * Amp, 0.0f, 0.0f));
+
+	if (HeadPivot)
+	{
+		HeadPivot->SetRelativeRotation(FRotator(HeadPitch, FMath::Sin(TimeSec * 1.1f) * 4.0f, 0.0f));
+	}
+	if (CapeOrTailPivot)
+	{
+		const float TailWag = FMath::Sin(TimeSec * (bMoving ? 10.0f : 3.5f)) * (bMoving ? 18.0f : 10.0f);
+		CapeOrTailPivot->SetRelativeRotation(FRotator(0.0f, TailWag, 0.0f));
+	}
+}
+
+void UAethervaleCharacterRigComponent::ApplyTrainingDummyPose(float TimeSec)
+{
+	if (!PelvisPivot)
+	{
+		return;
+	}
+	PelvisPivot->SetRelativeLocation(PelvisRestLoc);
+
+	if (HitReactTimerSec > 0.0f)
+	{
+		// Damped spring wobble when struck!
+		const float Decay = HitReactTimerSec / HitReactDurationSec;
+		const float WobblePitch = -18.0f * Decay * FMath::Sin((1.0f - Decay) * 18.0f);
+		const float WobbleRoll = 8.0f * Decay * FMath::Cos((1.0f - Decay) * 14.0f);
+		PelvisPivot->SetRelativeRotation(FRotator(WobblePitch, 0.0f, WobbleRoll));
+	}
+	else
+	{
+		const float GentleCreak = FMath::Sin(TimeSec * 1.3f) * 0.8f;
+		PelvisPivot->SetRelativeRotation(FRotator(GentleCreak, 0.0f, 0.0f));
+	}
+}
