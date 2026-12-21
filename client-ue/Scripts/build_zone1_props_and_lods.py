@@ -6,7 +6,7 @@ Implements ADR-0012 Section 2:
   - Downloads and MD5-verifies 6 genuine CC0-1.0 3D prop models from Poly Haven
     into gitignored client-ue/RawAssets/Props/:
       * SM_TreeTrunk       <- dead_tree_trunk (Rob Tuytel, CC0-1.0)
-      * SM_FoliageCluster  <- shrub_01 (Rico Cilliers, CC0-1.0)
+      * SM_FoliageCluster  <- procedural multi-lobe oak canopy (MIT)
       * SM_Boulder         <- boulder_01 (Rico Cilliers, CC0-1.0)
       * SM_WoodCrate       <- wooden_crate_01 (James Ray Cock, CC0-1.0)
       * SM_GrassClump      <- grass_medium_01 (Rob Tuytel, Rico Cilliers, CC0-1.0)
@@ -138,36 +138,12 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
         slot_name="SM_FoliageCluster",
         ue_asset_path="/Game/Props/SM_FoliageCluster.SM_FoliageCluster",
         category="trees",
-        license_id="CC0-1.0",
+        license_id="MIT",
         lod0_max_tris=6000,
         lod3_max_tris=300,
-        lod_percents=(1.00, 0.50, 0.22, 0.05),
+        lod_percents=(1.00, 0.55, 0.28, 0.12),
         nanite_eligible=False,
-        external=ExternalModelSource(
-            polyhaven_id="shrub_01",
-            polyhaven_url="https://polyhaven.com/a/shrub_01",
-            authors="Rico Cilliers",
-            url="https://dl.polyhaven.org/file/ph-assets/Models/fbx/1k/shrub_01/shrub_01_1k.fbx",
-            md5="32364683dd1189c3f2710e6f12aa012d",
-            size_bytes=4655340,
-            filename="SM_FoliageCluster.fbx",
-            textures=(
-                ExternalTextureSource(
-                    map_kind="BC",
-                    url="https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/shrub_01/shrub_01_diff_1k.jpg",
-                    md5="c5ac2665a0e2b4f11fd20b3296d62fe2",
-                    size_bytes=502162,
-                    filename="T_Prop_FoliageCluster_BC.jpg",
-                ),
-                ExternalTextureSource(
-                    map_kind="Alpha",
-                    url="https://dl.polyhaven.org/file/ph-assets/Models/png/1k/shrub_01/shrub_01_alpha_1k.png",
-                    md5="5ed0301c1bf12c291f183563a2b8c370",
-                    size_bytes=132597,
-                    filename="T_Prop_FoliageCluster_Alpha.png",
-                ),
-            ),
-        ),
+        procedural_kind="oak_canopy",
     ),
     PropSlotSpec(
         slot_name="SM_Boulder",
@@ -465,6 +441,50 @@ def generate_procedural_obj(kind: str, out_path: pathlib.Path) -> int:
             for i in range(segs):
                 nxt = (i + 1) % segs
                 faces.append((apex_idx, ring_start + i, ring_start + nxt))
+    elif kind == "oak_canopy":
+        # Stylized multi-lobe broadleaf oak crown (5 overlapping organic lobes, ~240 cm wide x ~185 cm tall)
+        # Pivot at lower crown base (z=0) so it seats cleanly atop the 260 cm SM_TreeTrunk.
+        lobes = [
+            (0.0, 0.0, 92.0, 98.0, 92.0, 78.0),
+            (62.0, 36.0, 66.0, 72.0, 68.0, 58.0),
+            (-64.0, 28.0, 70.0, 74.0, 68.0, 60.0),
+            (18.0, -66.0, 64.0, 70.0, 68.0, 56.0),
+            (-26.0, -48.0, 118.0, 68.0, 64.0, 54.0),
+        ]
+        rings = 7
+        segs = 10
+        for cx, cy, cz, rx, ry, rz in lobes:
+            ring_starts = []
+            for r_idx in range(1, rings):
+                phi = math.pi * r_idx / rings
+                sin_p = math.sin(phi)
+                cos_p = math.cos(phi)
+                ring_starts.append(len(verts) + 1)
+                for s_idx in range(segs):
+                    theta = 2.0 * math.pi * s_idx / segs
+                    verts.append((
+                        cx + rx * sin_p * math.cos(theta),
+                        cy + ry * sin_p * math.sin(theta),
+                        cz + rz * cos_p,
+                    ))
+                    uvs.append((s_idx / float(segs), r_idx / float(rings)))
+            top_idx = len(verts) + 1
+            verts.append((cx, cy, cz + rz))
+            uvs.append((0.5, 0.0))
+            bot_idx = len(verts) + 1
+            verts.append((cx, cy, cz - rz))
+            uvs.append((0.5, 1.0))
+            for s_idx in range(segs):
+                nxt = (s_idx + 1) % segs
+                faces.append((top_idx, ring_starts[0] + s_idx, ring_starts[0] + nxt))
+                faces.append((bot_idx, ring_starts[-1] + nxt, ring_starts[-1] + s_idx))
+            for r_i in range(len(ring_starts) - 1):
+                r0 = ring_starts[r_i]
+                r1 = ring_starts[r_i + 1]
+                for s_idx in range(segs):
+                    nxt = (s_idx + 1) % segs
+                    faces.append((r0 + s_idx, r1 + s_idx, r1 + nxt))
+                    faces.append((r0 + s_idx, r1 + nxt, r0 + nxt))
     else:
         raise ValueError(f"Unknown procedural_kind: {kind}")
 
@@ -689,6 +709,7 @@ def import_into_unreal(prepared: Dict[str, pathlib.Path], enable_nanite: bool) -
                 bc_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -520, -120)
                 bc_node.set_editor_property("texture", imported_tex["BC"])
                 bc_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+                bc_node.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
                 slot_tints = {
                     "SM_FoliageCluster": (0.48, 1.15, 0.36),
                     "SM_GrassClump": (0.45, 1.18, 0.34),
@@ -711,6 +732,7 @@ def import_into_unreal(prepared: Dict[str, pathlib.Path], enable_nanite: bool) -
                 a_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -380, 140)
                 a_node.set_editor_property("texture", imported_tex["Alpha"])
                 a_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+                a_node.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
                 mel.connect_material_property(a_node, "R", unreal.MaterialProperty.MP_OPACITY_MASK)
             rough = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -220, 320)
             rough.set_editor_property("r", 0.85)
@@ -719,6 +741,7 @@ def import_into_unreal(prepared: Dict[str, pathlib.Path], enable_nanite: bool) -
             procedural_palettes = {
                 "tree_trunk": ((0.24, 0.13, 0.07), 0.88, False, None),
                 "pine_canopy": ((0.09, 0.36, 0.11), 0.78, True, None),
+                "oak_canopy": ((0.14, 0.44, 0.12), 0.80, False, None),
                 "camp_signpost": ((0.30, 0.19, 0.10), 0.82, False, None),
                 "camp_tent": ((0.64, 0.56, 0.42), 0.86, True, None),
                 "campfire_flame": ((1.0, 0.42, 0.06), 0.35, True, (4.5, 1.6, 0.18)),
