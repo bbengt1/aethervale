@@ -67,6 +67,7 @@ UE_TERRAIN_MAT_OBJECT = f"{UE_MATERIALS_PATH}/M_Zone1_Terrain.M_Zone1_Terrain"
 UE_WATER_MAT_OBJECT = f"{UE_MATERIALS_PATH}/M_Zone1_Water.M_Zone1_Water"
 
 # ADR-0012 Section 1 canonical parameters
+TERRAIN_ZONE_EXTENT_CM = 25600.0  # 256 m Zone 1 mesh extent (UV0 spans [0, 1] across the full zone)
 TERRAIN_PRIMARY_TILE_CM = 500.0        # 5.0 m per world-aligned repeat (clean meadow readability)
 TERRAIN_SECONDARY_SCALE = 0.37         # non-integer anti-tiling secondary UV scale
 TERRAIN_TRIPLANAR_TILE_CM = 350.0      # 3.5 m cliff rock triplanar repeat
@@ -446,6 +447,8 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
         elif kind == "ORM":
             tex_obj.set_editor_property("srgb", False)
             tex_obj.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_MASKS)
+        tex_obj.set_editor_property("address_x", unreal.TextureAddress.TA_WRAP)
+        tex_obj.set_editor_property("address_y", unreal.TextureAddress.TA_WRAP)
         unreal.EditorAssetLibrary.save_loaded_asset(tex_obj)
         imported[tex_obj.get_name()] = tex_obj
 
@@ -486,6 +489,7 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
     def _sample(mat: unreal.Material, tex: unreal.Texture2D, uv_node: unreal.MaterialExpression, kind: str, x: int, y: int) -> unreal.MaterialExpression:
         node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, x, y)
         node.set_editor_property("texture", tex)
+        node.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
         if kind == "N":
             node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
         elif kind == "ORM":
@@ -499,32 +503,42 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
     terrain_mat = _get_or_create_material("M_Zone1_Terrain")
     mel.delete_all_material_expressions(terrain_mat)
 
-    world_pos = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionWorldPosition, -2200, 0)
-    wp_xy = _mask(terrain_mat, world_pos, True, True, False, False, -1980, -200)
-    wp_xz = _mask(terrain_mat, world_pos, True, False, True, False, -1980, 600)
-    wp_yz = _mask(terrain_mat, world_pos, False, True, True, False, -1980, 800)
-
-    # World-aligned primary UV (3.0 m) + rotated/scaled 0.37x secondary UV for anti-tiling
-    uv_primary = _binop(terrain_mat, unreal.MaterialExpressionDivide, wp_xy, _const(terrain_mat, TERRAIN_PRIMARY_TILE_CM, -1980, -40), -1760, -200)
-    wp_yx = _mask(terrain_mat, world_pos, False, True, False, False, -1980, 120)
-    wp_x_only = _mask(terrain_mat, world_pos, True, False, False, False, -1980, 220)
-    wp_rot = _binop(terrain_mat, unreal.MaterialExpressionAppendVector, wp_yx, wp_x_only, -1800, 160)
+    # Always-positive UV0 tiling (5.0 m primary tile across 256 m zone -> 51.2 repeats)
+    # eliminates any sign-crossing seam at world origin (0, 0).
+    uv0 = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionTextureCoordinate, -2200, -200)
+    uv0.set_editor_property("coordinate_index", 0)
+    primary_repeats = TERRAIN_ZONE_EXTENT_CM / TERRAIN_PRIMARY_TILE_CM
+    uv_primary = _binop(terrain_mat, unreal.MaterialExpressionMultiply, uv0, _const(terrain_mat, primary_repeats, -1980, -80), -1760, -200)
+    uv0_v = _mask(terrain_mat, uv0, False, True, False, False, -1980, 100)
+    uv0_u = _mask(terrain_mat, uv0, True, False, False, False, -1980, 200)
+    uv0_rot = _binop(terrain_mat, unreal.MaterialExpressionAppendVector, uv0_v, uv0_u, -1800, 140)
     uv_secondary = _binop(
         terrain_mat,
         unreal.MaterialExpressionMultiply,
-        _binop(terrain_mat, unreal.MaterialExpressionDivide, wp_rot, _const(terrain_mat, TERRAIN_PRIMARY_TILE_CM, -1800, 280), -1620, 160),
-        _const(terrain_mat, TERRAIN_SECONDARY_SCALE, -1620, 280),
+        uv0_rot,
+        _const(terrain_mat, primary_repeats * TERRAIN_SECONDARY_SCALE, -1620, 240),
         -1440,
-        160,
+        140,
     )
 
-    # Low-frequency world-space macro noise for anti-tiling breakup
-    macro_noise = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionNoise, -1620, -420)
+    # Offset WorldPosition by +half-zone (+12800 cm) so triplanar cliff UVs stay positive everywhere in Zone 1
+    world_pos = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionWorldPosition, -2200, 620)
+    wp_offset = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionConstant3Vector, -2200, 760)
+    wp_offset.set_editor_property("constant", unreal.LinearColor(12800.0, 12800.0, 12800.0, 1.0))
+    wp_pos = _binop(terrain_mat, unreal.MaterialExpressionAdd, world_pos, wp_offset, -2020, 680)
+    wp_xy = _mask(terrain_mat, wp_pos, True, True, False, False, -1840, 520)
+    wp_xz = _mask(terrain_mat, wp_pos, True, False, True, False, -1840, 640)
+    wp_yz = _mask(terrain_mat, wp_pos, False, True, True, False, -1840, 760)
+
+    # Low-frequency world-space macro noise remapped from [-1, 1] -> [0, 1] via (noise * 0.5 + 0.5)
+    macro_noise = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionNoise, -1820, -420)
     macro_noise.set_editor_property("scale", 0.0012)
     macro_noise.set_editor_property("levels", 3)
-    mel.connect_material_expressions(world_pos, "", macro_noise, "Position")
-    macro_alpha = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionSaturate, -1420, -420)
-    mel.connect_material_expressions(macro_noise, "", macro_alpha, "")
+    mel.connect_material_expressions(wp_pos, "", macro_noise, "Position")
+    macro_scaled = _binop(terrain_mat, unreal.MaterialExpressionMultiply, macro_noise, _const(terrain_mat, 0.5, -1820, -300), -1620, -420)
+    macro_biased = _binop(terrain_mat, unreal.MaterialExpressionAdd, macro_scaled, _const(terrain_mat, 0.5, -1620, -300), -1460, -420)
+    macro_alpha = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionSaturate, -1300, -420)
+    mel.connect_material_expressions(macro_biased, "", macro_alpha, "")
 
     # Layer weights from UV1 (Meadow, DirtPath) and UV2 (Shoreline, CliffRock)
     uv1 = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionTextureCoordinate, -1200, -900)

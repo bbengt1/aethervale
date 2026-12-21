@@ -340,9 +340,18 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 		{
 			if (bCampCrateOverride)
 			{
+				double StackedZ = 34.0;
+				if (const UStaticMesh* CrateMesh = CampCrateHism->GetStaticMesh())
+				{
+					const double MeshHeight = CrateMesh->GetBoundingBox().GetSize().Z;
+					if (MeshHeight > 10.0)
+					{
+						StackedZ = MeshHeight - 3.0;
+					}
+				}
 				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 18.0, 0.0), CrateBase + FVector(0.0, 0.0, -2.0), FVector(1.0, 1.0, 1.0)));
 				CampCrateHism->AddInstance(FTransform(FRotator(0.0, -26.0, 0.0), CrateBase + FVector(96.0, -32.0, -2.0), FVector(0.82, 0.82, 0.82)));
-				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 7.0, 0.0), CrateBase + FVector(6.0, -4.0, 78.0), FVector(0.68, 0.68, 0.68)));
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 7.0, 0.0), CrateBase + FVector(6.0, -4.0, StackedZ), FVector(0.68, 0.68, 0.68)));
 			}
 			else
 			{
@@ -591,8 +600,8 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 			{
 				OakCanopyHism->AddInstance(FTransform(
 					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, 155.0 * Scale),
-					FVector(2.20 * Scale, 2.10 * Scale, 1.80 * Scale)));
+					BaseLoc + FVector(0.0, 0.0, 195.0 * Scale),
+					FVector(1.22 * Scale, 1.22 * Scale, 1.08 * Scale)));
 			}
 			else
 			{
