@@ -119,13 +119,10 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 		return;
 	}
 
-	if (Socket->GetConnectionState() == SCS_ConnectionError)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("AethervaleNet: socket reported SCS_ConnectionError"));
-		Disconnect();
-		return;
-	}
-
+	// Drain and process any pending bytes BEFORE checking for a connection error: the server may
+	// send a final frame (e.g. HelloReject / AuthReject) and then close the socket, and that data
+	// must be read and surfaced to the user instead of being dropped.
+	bool bRecvFailed = false;
 	uint32 PendingBytes = 0;
 	while (Socket && Socket->HasPendingData(PendingBytes) && PendingBytes > 0)
 	{
@@ -134,9 +131,10 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 		int32 BytesRead = 0;
 		if (!Socket->Recv(Chunk.GetData(), Chunk.Num(), BytesRead, ESocketReceiveFlags::None))
 		{
+			// Peer closed/reset: stop reading, but still decode whatever already arrived below.
 			UE_LOG(LogTemp, Warning, TEXT("AethervaleNet: Socket->Recv failed"));
-			Disconnect();
-			return;
+			bRecvFailed = true;
+			break;
 		}
 		if (BytesRead <= 0)
 		{
@@ -158,6 +156,22 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 		{
 			ProcessServerPayload(FString(UTF8_TO_TCHAR(Payload.c_str())));
 		}
+	}
+
+	if (!IsConnected() || !Socket)
+	{
+		// A processed frame may already have disconnected us.
+		return;
+	}
+
+	if (bRecvFailed || Socket->GetConnectionState() == SCS_ConnectionError)
+	{
+		ISocketSubsystem* SocketSub = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+		const int32 LastError = SocketSub ? static_cast<int32>(SocketSub->GetLastErrorCode()) : -1;
+		UE_LOG(LogTemp, Warning, TEXT("AethervaleNet: socket %s (last socket error %d)"),
+			bRecvFailed ? TEXT("Recv failed") : TEXT("reported SCS_ConnectionError"), LastError);
+		Disconnect();
+		return;
 	}
 
 	// Server enforces AETHERVALE_IDLE_TIMEOUT_MS (5000 ms); ping every 1.5 s to match the Godot client.

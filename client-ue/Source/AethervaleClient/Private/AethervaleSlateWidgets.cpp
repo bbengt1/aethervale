@@ -46,19 +46,20 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 						+ SHorizontalBox::Slot().FillWidth(0.72f).Padding(0.0f, 0.0f, 6.0f, 0.0f)
 						[
 							SAssignNew(HostBox, SEditableTextBox)
-							.Text(FText::FromString(TEXT("127.0.0.1")))
+							.Text(FText::FromString(InArgs._InitialHost.IsEmpty() ? TEXT("127.0.0.1") : InArgs._InitialHost))
 							.HintText(FText::FromString(TEXT("Server Host")))
 						]
 						+ SHorizontalBox::Slot().FillWidth(0.28f)
 						[
 							SAssignNew(PortBox, SEditableTextBox)
-							.Text(FText::FromString(TEXT("7777")))
+							.Text(FText::FromString(FString::FromInt(InArgs._InitialPort > 0 ? InArgs._InitialPort : 7777)))
 							.HintText(FText::FromString(TEXT("Port")))
 						]
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
 					[
 						SAssignNew(EmailBox, SEditableTextBox)
+						.Text(FText::FromString(InArgs._InitialEmail))
 						.HintText(FText::FromString(TEXT("Email")))
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
@@ -92,7 +93,7 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 0.0f)
 					[
 						SAssignNew(StatusBlock, STextBlock)
-						.Text(FText::FromString(TEXT("Ready to connect (protocol v0.5)")))
+						.Text(FText::FromString(TEXT("Ready to connect (protocol v0.6)")))
 						.AutoWrapText(true)
 					]
 				]
@@ -107,6 +108,11 @@ void SAethervaleLoginWidget::SetStatusText(const FString& Status)
 	{
 		StatusBlock->SetText(FText::FromString(Status));
 	}
+}
+
+FString SAethervaleLoginWidget::GetStatusText() const
+{
+	return StatusBlock.IsValid() ? StatusBlock->GetText().ToString() : FString();
 }
 
 FReply SAethervaleLoginWidget::HandleSubmit(bool bRegister)

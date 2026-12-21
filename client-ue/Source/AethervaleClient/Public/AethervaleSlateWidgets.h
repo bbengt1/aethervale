@@ -25,13 +25,21 @@ DECLARE_DELEGATE(FAethervaleSimpleAction);
 class AETHERVALECLIENT_API SAethervaleLoginWidget : public SCompoundWidget
 {
 public:
-	SLATE_BEGIN_ARGS(SAethervaleLoginWidget) {}
+	SLATE_BEGIN_ARGS(SAethervaleLoginWidget)
+		: _InitialHost(TEXT("127.0.0.1"))
+		, _InitialPort(7777)
+	{}
 		SLATE_EVENT(FAethervaleLoginSubmit, OnLoginSubmitted)
 		SLATE_EVENT(FAethervaleLoginSubmit, OnRegisterSubmitted)
+		/** Pre-filled connection details (e.g. restored after a disconnect). Password is never pre-filled. */
+		SLATE_ARGUMENT(FString, InitialHost)
+		SLATE_ARGUMENT(int32, InitialPort)
+		SLATE_ARGUMENT(FString, InitialEmail)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
 	void SetStatusText(const FString& Status);
+	FString GetStatusText() const;
 
 private:
 	FReply HandleSubmit(bool bRegister);

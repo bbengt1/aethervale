@@ -104,6 +104,13 @@ private:
 	FAethervaleEntityState LocalSelfState;
 	TArray<FAethervaleQuestEntry> CachedQuests;
 
+	/** Last submitted connection details, restored into the login widget when it is rebuilt (never the password). */
+	FString LastLoginHost = TEXT("127.0.0.1");
+	int32 LastLoginPort = 7777;
+	FString LastLoginEmail;
+	/** Set when the server sent an auth/hello/server error on the login screen; cleared on the next submit. */
+	bool bLoginErrorShown = false;
+
 	FString PendingAuthEmail;
 	FString PendingAuthPassword;
 	bool bPendingRegister = false;
