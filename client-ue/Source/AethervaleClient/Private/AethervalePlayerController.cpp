@@ -144,6 +144,9 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 	if (NewPhase == EAethervaleClientPhase::Login)
 	{
 		SAssignNew(LoginWidget, SAethervaleLoginWidget)
+			.InitialHost(LastLoginHost)
+			.InitialPort(LastLoginPort)
+			.InitialEmail(LastLoginEmail)
 			.OnLoginSubmitted_Lambda([this](const FString& Host, int32 Port, const FString& Email, const FString& Pass) {
 				HandleLoginSubmit(Host, Port, Email, Pass, false);
 			})
@@ -429,6 +432,10 @@ void AAethervalePlayerController::HandleLoginSubmit(const FString& Host, int32 P
 	PendingAuthEmail = Email;
 	PendingAuthPassword = Password;
 	bPendingRegister = bRegister;
+	LastLoginHost = Host.IsEmpty() ? TEXT("127.0.0.1") : Host;
+	LastLoginPort = Port > 0 ? Port : 7777;
+	LastLoginEmail = Email;
+	bLoginErrorShown = false;
 
 	if (LoginWidget.IsValid())
 	{
@@ -795,6 +802,7 @@ void AAethervalePlayerController::OnNetAuthError(const FString& Message)
 	if (LoginWidget.IsValid())
 	{
 		LoginWidget->SetStatusText(FString::Printf(TEXT("Auth error: %s"), *Message));
+		bLoginErrorShown = true;
 	}
 }
 
@@ -804,10 +812,27 @@ void AAethervalePlayerController::OnNetDisconnected(const FString& Reason)
 	CooldownTracker.Clear();
 	ClearRemoteEntities();
 	ClearLootActors();
-	ShowPhaseWidget(EAethervaleClientPhase::Login);
+
+	// If we are already on the login screen, keep the existing widget so the user's typed
+	// Host/Port/Email (and any edits) survive. Otherwise rebuild it pre-filled with the last
+	// submitted Host/Port/Email. The password is never restored.
+	const bool bAlreadyOnLogin = CurrentPhase == EAethervaleClientPhase::Login && LoginWidget.IsValid();
+	if (!bAlreadyOnLogin)
+	{
+		bLoginErrorShown = false;
+		ShowPhaseWidget(EAethervaleClientPhase::Login);
+	}
 	if (LoginWidget.IsValid())
 	{
-		LoginWidget->SetStatusText(Reason);
+		if (bAlreadyOnLogin && bLoginErrorShown)
+		{
+			// Keep a specific server rejection (e.g. HelloReject / AuthReject) visible and append the disconnect reason.
+			LoginWidget->SetStatusText(FString::Printf(TEXT("%s (%s)"), *LoginWidget->GetStatusText(), *Reason));
+		}
+		else
+		{
+			LoginWidget->SetStatusText(Reason);
+		}
 	}
 }
 
@@ -911,6 +936,7 @@ void AAethervalePlayerController::OnNetServerError(const FString& Message)
 	if (LoginWidget.IsValid())
 	{
 		LoginWidget->SetStatusText(FString::Printf(TEXT("Server error: %s"), *Message));
+		bLoginErrorShown = true;
 	}
 	else if (CharSelectWidget.IsValid())
 	{
