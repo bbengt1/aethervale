@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -41,7 +41,7 @@ pub const HOLY_BURN_COOLDOWN_MS: u32 = 6000;
 pub const FLASH_HEAL_COOLDOWN_MS: u32 = 3000;
 pub const BLESSING_OF_LIGHT_COOLDOWN_MS: u32 = 10000;
 
-pub const STARTER_NPC_COUNT: usize = 6;
+pub const STARTER_NPC_COUNT: usize = 8;
 pub const TIMBER_WOLF_XP: u32 = 35;
 
 // Account, character, and appearance constants (v0.3+)
@@ -394,6 +394,14 @@ pub enum ServerMessage {
         loot_id: u64,
         reason: String,
     },
+    QuestSync {
+        quests: Vec<serde_json::Value>,
+    },
+    VendorCatalog {
+        npc_entity_id: u64,
+        npc_name: String,
+        items: Vec<serde_json::Value>,
+    },
     ChatBroadcast {
         channel: String,
         from_entity_id: u64,
@@ -529,8 +537,8 @@ mod tests {
     #[test]
     fn server_messages_deserialize_from_v04_spec_examples() {
         let samples = [
-            r#"{ "type": "HelloAck", "protocol_version": 5, "server_tick_rate": 20 }"#,
-            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 5 }"#,
+            r#"{ "type": "HelloAck", "protocol_version": 6, "server_tick_rate": 20 }"#,
+            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 6 }"#,
             r#"{ "type": "AuthOk", "account_id": 1, "email": "brent@example.com", "max_characters": 5, "characters": [ { "character_id": 7, "name": "Brent", "class_id": "warrior", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } ] }"#,
             r#"{ "type": "AuthReject", "reason": "invalid_credentials" }"#,
             r#"{ "type": "AuthLoggedOut" }"#,

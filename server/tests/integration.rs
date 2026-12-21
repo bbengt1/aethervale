@@ -583,9 +583,9 @@ async fn starter_npcs_spawn_and_combat_rules_enforced() {
     let mut c1 = TestClient::connect(server.local_addr).await;
     let id1 = c1.hello_and_login("WarriorOne").await;
 
-    // Collect all 6 starter NPC Spawns (1_000_000..=1_000_005).
+    // Collect all 8 starter NPC Spawns (1_000_000..=1_000_007).
     let mut npc_ids = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..8 {
         let msg = c1
             .recv_matching(|m| {
                 matches!(
@@ -604,7 +604,7 @@ async fn starter_npcs_spawn_and_combat_rules_enforced() {
     npc_ids.sort();
     assert_eq!(
         npc_ids,
-        (NPC_ENTITY_ID_BASE..NPC_ENTITY_ID_BASE + 6).collect::<Vec<_>>()
+        (NPC_ENTITY_ID_BASE..NPC_ENTITY_ID_BASE + 8).collect::<Vec<_>>()
     );
 
     // Target Training Dummy (at (8, 0, -8) -> ~11.3 m from origin).
@@ -1056,7 +1056,7 @@ async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
                 .iter()
                 .filter(|e| e.entity_id >= 1_000_000)
                 .collect();
-            if npcs.len() == 6 {
+            if npcs.len() == 8 {
                 for npc in &npcs {
                     let expected = terrain.height_at(npc.position.x, npc.position.z);
                     assert!(
@@ -1074,7 +1074,7 @@ async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
             }
         }
     }
-    assert_eq!(checked_npcs, 6, "expected 6 starter NPCs in WorldSnapshot");
+    assert_eq!(checked_npcs, 8, "expected 8 starter NPCs in WorldSnapshot");
 
     // 3. Walk across the hill and confirm authoritative y tracks terrain height.
     for seq in 1..=10u32 {
@@ -1506,4 +1506,146 @@ async fn return_to_character_select_persists_and_switches_characters() {
 
     let _ = server.shutdown_tx.send(true);
     let _ = server.join_handle.await;
+}
+
+#[tokio::test]
+async fn m10_quests_vendor_and_persistence_across_reconnect() {
+    let dir = std::env::temp_dir().join(format!("aethervale_m10_integ_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("m10.sqlite");
+
+    let mut cfg = test_config();
+    cfg.db_path = db_path.to_str().unwrap().to_string();
+    let server = start_server(cfg).await.expect("start_server");
+
+    let mut c = TestClient::connect(server.local_addr).await;
+    c.hello().await;
+    c.send(&ClientMessage::AuthRegister {
+        email: "m10hero@example.com".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(c.recv().await, Some(ServerMessage::AuthOk { .. })));
+
+    c.send(&ClientMessage::CharacterCreate {
+        name: "M10Hero".into(),
+        class_id: "warrior".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    let char_id = match c.recv().await.expect("CharacterCreated") {
+        ServerMessage::CharacterCreated { character } => character.character_id,
+        other => panic!("expected CharacterCreated, got {other:?}"),
+    };
+
+    c.send(&ClientMessage::CharacterEnterWorld {
+        character_id: char_id,
+    })
+    .await;
+
+    let mut saw_quest_sync = false;
+    let mut saw_aldric = false;
+    let mut saw_mara = false;
+    for _ in 0..20 {
+        match c.recv().await.expect("initial join frame") {
+            ServerMessage::QuestSync { quests } => {
+                assert_eq!(quests.len(), 3);
+                assert!(quests
+                    .iter()
+                    .all(|q| q.status == aethervale_server::protocol::QuestStatus::Available));
+                saw_quest_sync = true;
+            }
+            ServerMessage::Spawn {
+                entity_id: 1_000_006,
+                archetype,
+                ..
+            } => {
+                assert_eq!(archetype, "quest_giver");
+                saw_aldric = true;
+            }
+            ServerMessage::Spawn {
+                entity_id: 1_000_007,
+                archetype,
+                ..
+            } => {
+                assert_eq!(archetype, "vendor");
+                saw_mara = true;
+            }
+            _ => {}
+        }
+        if saw_quest_sync && saw_aldric && saw_mara {
+            break;
+        }
+    }
+    assert!(saw_quest_sync && saw_aldric && saw_mara);
+
+    // Move toward Captain Aldric (-4.5, -3.5) for ~1s (yaw = 0 -> forward = -Z, strafe -1 = -X).
+    for seq in 1..=20u32 {
+        c.send(&ClientMessage::MoveInput {
+            seq,
+            forward: 1,
+            strafe: -1,
+            turn: 0,
+            yaw: 0.0,
+            run: true,
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    c.send(&ClientMessage::QuestAccept {
+        npc_entity_id: 1_000_006,
+        quest_id: "training_grounds".into(),
+    })
+    .await;
+    let accepted = c
+        .recv_matching(|m| {
+            matches!(
+                m,
+                ServerMessage::QuestSync { quests }
+                if quests.iter().any(|q| {
+                    q.quest_id == "training_grounds"
+                        && q.status == aethervale_server::protocol::QuestStatus::InProgress
+                })
+            )
+        })
+        .await;
+    assert!(matches!(accepted, ServerMessage::QuestSync { .. }));
+
+    // Disconnect and reconnect to verify SQLite v4 persistence.
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let mut c2 = TestClient::connect(server.local_addr).await;
+    c2.hello().await;
+    c2.send(&ClientMessage::AuthLogin {
+        email: "m10hero@example.com".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(
+        c2.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+
+    c2.send(&ClientMessage::CharacterEnterWorld {
+        character_id: char_id,
+    })
+    .await;
+    let persisted = c2
+        .recv_matching(|m| {
+            matches!(
+                m,
+                ServerMessage::QuestSync { quests }
+                if quests.iter().any(|q| {
+                    q.quest_id == "training_grounds"
+                        && q.status == aethervale_server::protocol::QuestStatus::InProgress
+                })
+            )
+        })
+        .await;
+    assert!(matches!(persisted, ServerMessage::QuestSync { .. }));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

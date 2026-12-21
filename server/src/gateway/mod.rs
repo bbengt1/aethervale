@@ -828,6 +828,12 @@ async fn handle_connection<S: SessionStore>(
                     | ClientMessage::ItemUnequip { .. }
                     | ClientMessage::ItemUse { .. }
                     | ClientMessage::ItemDrop { .. }
+                    | ClientMessage::QuestAccept { .. }
+                    | ClientMessage::QuestAbandon { .. }
+                    | ClientMessage::QuestTurnIn { .. }
+                    | ClientMessage::VendorCatalogRequest { .. }
+                    | ClientMessage::VendorBuy { .. }
+                    | ClientMessage::VendorSell { .. }
                     | ClientMessage::ChatSend { .. }
                     | ClientMessage::ReturnToCharacterSelect => {
                         let _ = outbound_tx
@@ -909,6 +915,43 @@ async fn handle_connection<S: SessionStore>(
                     }
                     ClientMessage::ItemDrop { bag_slot } => {
                         zone.send_item_drop(entity_id, bag_slot).await;
+                    }
+                    ClientMessage::QuestAccept {
+                        npc_entity_id,
+                        quest_id,
+                    } => {
+                        zone.send_quest_accept(entity_id, npc_entity_id, quest_id)
+                            .await;
+                    }
+                    ClientMessage::QuestAbandon { quest_id } => {
+                        zone.send_quest_abandon(entity_id, quest_id).await;
+                    }
+                    ClientMessage::QuestTurnIn {
+                        npc_entity_id,
+                        quest_id,
+                    } => {
+                        zone.send_quest_turn_in(entity_id, npc_entity_id, quest_id)
+                            .await;
+                    }
+                    ClientMessage::VendorCatalogRequest { npc_entity_id } => {
+                        zone.send_vendor_catalog_request(entity_id, npc_entity_id)
+                            .await;
+                    }
+                    ClientMessage::VendorBuy {
+                        npc_entity_id,
+                        item_id,
+                        quantity,
+                    } => {
+                        zone.send_vendor_buy(entity_id, npc_entity_id, item_id, quantity)
+                            .await;
+                    }
+                    ClientMessage::VendorSell {
+                        npc_entity_id,
+                        bag_slot,
+                        quantity,
+                    } => {
+                        zone.send_vendor_sell(entity_id, npc_entity_id, bag_slot, quantity)
+                            .await;
                     }
                     ClientMessage::ChatSend { channel, text } => {
                         match validate_chat(&channel, &text) {

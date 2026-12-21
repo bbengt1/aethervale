@@ -12,6 +12,7 @@ pub mod gateway;
 pub mod items;
 pub mod persistence;
 pub mod protocol;
+pub mod quests;
 pub mod session;
 pub mod terrain;
 pub mod zone;
