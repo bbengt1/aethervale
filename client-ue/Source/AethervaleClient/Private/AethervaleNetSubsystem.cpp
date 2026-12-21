@@ -348,6 +348,7 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 	}
 	Obj->TryGetStringField(TEXT("name"), State.Name);
 	Obj->TryGetStringField(TEXT("kind"), State.EntityKind);
+	Obj->TryGetStringField(TEXT("archetype"), State.Archetype);
 	Obj->TryGetStringField(TEXT("class_id"), State.ClassId);
 
 	const TSharedPtr<FJsonObject>* AppearanceObj = nullptr;
@@ -356,6 +357,10 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 		if ((*AppearanceObj)->TryGetNumberField(TEXT("primary_color"), NumVal))
 		{
 			State.PrimaryColor = static_cast<int32>(NumVal);
+		}
+		if ((*AppearanceObj)->TryGetNumberField(TEXT("accent_color"), NumVal))
+		{
+			State.AccentColor = static_cast<int32>(NumVal);
 		}
 	}
 

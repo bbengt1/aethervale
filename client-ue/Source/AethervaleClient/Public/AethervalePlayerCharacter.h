@@ -8,7 +8,7 @@
 
 class USpringArmComponent;
 class UCameraComponent;
-class UStaticMeshComponent;
+class UAethervaleCharacterRigComponent;
 
 DECLARE_DELEGATE_SixParams(
 	FAethervaleMoveInputDelegate,
@@ -22,8 +22,9 @@ DECLARE_DELEGATE_SixParams(
 
 /**
  * Local player character with WoW-style third-person spring-arm camera
- * (LMB orbit, RMB steer, scroll zoom), 20 Hz MoveInput prediction, and
- * authoritative server reconciliation via AethervaleCore::FMovementPredictor.
+ * (LMB orbit, RMB steer, scroll zoom), 20 Hz MoveInput prediction,
+ * authoritative server reconciliation via AethervaleCore::FMovementPredictor,
+ * and modular articulated fantasy rig/animations (ADR-0010 Phase 9A).
  */
 UCLASS()
 class AETHERVALECLIENT_API AAethervalePlayerCharacter : public ACharacter
@@ -38,6 +39,10 @@ public:
 
 	void SetHeightmapSampler(const aethervale::FHeightmapSampler* InSampler);
 	void SetInputActive(bool bActive);
+	void ApplyCharacterAppearance(const FString& ClassId, int32 PrimaryColor, int32 AccentColor);
+	void UpdateAliveState(bool bAlive);
+	void TriggerCombatAnimation(bool bIsSpellCast);
+	void TriggerHitReact();
 	void ResetAuthoritativeState(const FVector& WirePos, double WireYawRad);
 	void ReconcileFromSnapshot(uint32 AckSeq, const FVector& AuthWirePos, double AuthWireYawRad);
 
@@ -54,10 +59,7 @@ protected:
 	TObjectPtr<UCameraComponent> FollowCamera;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
-	TObjectPtr<UStaticMeshComponent> BodyMesh;
-
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
-	TObjectPtr<UStaticMeshComponent> HeadMesh;
+	TObjectPtr<UAethervaleCharacterRigComponent> CharacterRig;
 
 private:
 	void UpdateWoWCamera(float DeltaSeconds);
@@ -70,6 +72,10 @@ private:
 	bool bRunEnabled = true;
 	uint32 NextInputSeq = 0;
 	float MoveTickAccumulator = 0.0f;
+
+	FVector LastActorWorldPos = FVector::ZeroVector;
+	bool bHasLastActorWorldPos = false;
+	float SmoothedHorizontalSpeedCm = 0.0f;
 
 	double CharYawRad = 0.0;
 	float CameraYawOffsetDeg = 0.0f;

@@ -1,17 +1,13 @@
 #include "AethervalePlayerCharacter.h"
 
+#include "AethervaleCharacterRigComponent.h"
+#include "AethervaleCoords.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
-#include "Components/StaticMeshComponent.h"
-#include "Engine/StaticMesh.h"
-#include "Materials/MaterialInstanceDynamic.h"
-#include "Materials/MaterialInterface.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputCoreTypes.h"
-
-#include "AethervaleCoords.h"
 
 AAethervalePlayerCharacter::AAethervalePlayerCharacter()
 {
@@ -46,56 +42,21 @@ AAethervalePlayerCharacter::AAethervalePlayerCharacter()
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
-	BodyMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BodyMesh"));
-	BodyMesh->SetupAttachment(RootComponent);
-	BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -20.0f));
-	BodyMesh->SetRelativeScale3D(FVector(0.65f, 0.65f, 1.30f));
-	BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-
-	HeadMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HeadMesh"));
-	HeadMesh->SetupAttachment(RootComponent);
-	HeadMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 64.0f));
-	HeadMesh->SetRelativeScale3D(FVector(0.46f, 0.46f, 0.46f));
-	HeadMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	CharacterRig = CreateDefaultSubobject<UAethervaleCharacterRigComponent>(TEXT("CharacterRig"));
+	CharacterRig->SetupAttachment(RootComponent);
 }
 
 void AAethervalePlayerCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
-	if (UStaticMesh* CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
+	if (CharacterRig)
 	{
-		if (BodyMesh)
-		{
-			BodyMesh->SetStaticMesh(CylinderMesh);
-		}
+		const float CapsuleHalfH = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
+		CharacterRig->ConfigureVisual(EAethervaleVisualArchetype::PlayerWarrior, 0, 3, CapsuleHalfH);
 	}
-	if (UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
-	{
-		if (HeadMesh)
-		{
-			HeadMesh->SetStaticMesh(SphereMesh);
-		}
-	}
-	if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
-	{
-		if (BodyMesh)
-		{
-			if (UMaterialInstanceDynamic* BodyMat = UMaterialInstanceDynamic::Create(BaseMat, this))
-			{
-				BodyMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.20f, 0.46f, 0.88f, 1.0f));
-				BodyMesh->SetMaterial(0, BodyMat);
-			}
-		}
-		if (HeadMesh)
-		{
-			if (UMaterialInstanceDynamic* HeadMat = UMaterialInstanceDynamic::Create(BaseMat, this))
-			{
-				HeadMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.92f, 0.80f, 0.64f, 1.0f));
-				HeadMesh->SetMaterial(0, HeadMat);
-			}
-		}
-	}
+	LastActorWorldPos = GetActorLocation();
+	bHasLastActorWorldPos = true;
 }
 
 void AAethervalePlayerCharacter::SetHeightmapSampler(const aethervale::FHeightmapSampler* InSampler)
@@ -108,12 +69,59 @@ void AAethervalePlayerCharacter::SetInputActive(bool bActive)
 	bInputActive = bActive;
 }
 
+void AAethervalePlayerCharacter::ApplyCharacterAppearance(const FString& ClassId, int32 PrimaryColor, int32 AccentColor)
+{
+	if (!CharacterRig)
+	{
+		return;
+	}
+	const EAethervaleVisualArchetype Arch = UAethervaleCharacterRigComponent::ResolveVisualArchetype(
+		TEXT("player"),
+		TEXT("player"),
+		ClassId,
+		FString()
+	);
+	const float CapsuleHalfH = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
+	CharacterRig->ConfigureVisual(Arch, PrimaryColor, AccentColor, CapsuleHalfH);
+}
+
+void AAethervalePlayerCharacter::UpdateAliveState(bool bAlive)
+{
+	if (CharacterRig)
+	{
+		CharacterRig->SetDead(!bAlive);
+	}
+}
+
+void AAethervalePlayerCharacter::TriggerCombatAnimation(bool bIsSpellCast)
+{
+	if (CharacterRig)
+	{
+		CharacterRig->TriggerCombatAction(bIsSpellCast);
+	}
+}
+
+void AAethervalePlayerCharacter::TriggerHitReact()
+{
+	if (CharacterRig)
+	{
+		CharacterRig->TriggerHitReact();
+	}
+}
+
 void AAethervalePlayerCharacter::ResetAuthoritativeState(const FVector& WirePos, double WireYawRad)
 {
 	CharYawRad = aethervale::FAethervaleCoords::NormalizeRadians(WireYawRad);
 	Predictor.Reset({WirePos.X, WirePos.Y, WirePos.Z}, CharYawRad);
 	MoveTickAccumulator = 0.0f;
 	SyncActorToPredictedPose();
+	LastActorWorldPos = GetActorLocation();
+	bHasLastActorWorldPos = true;
+	SmoothedHorizontalSpeedCm = 0.0f;
+	if (CharacterRig)
+	{
+		CharacterRig->SetHorizontalSpeedCmPerSec(0.0f);
+	}
 }
 
 void AAethervalePlayerCharacter::ReconcileFromSnapshot(uint32 AckSeq, const FVector& AuthWirePos, double AuthWireYawRad)
@@ -195,6 +203,10 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (!PC || !bInputActive)
 	{
+		if (CharacterRig)
+		{
+			CharacterRig->SetHorizontalSpeedCmPerSec(0.0f);
+		}
 		return;
 	}
 
@@ -274,5 +286,26 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 				OnMoveInputReady.Execute(Cmd.seq, Cmd.forward, Cmd.strafe, Cmd.turn, Cmd.yaw_rad, Cmd.run);
 			}
 		}
+	}
+
+	// Drive Walk/Run animation smoothly from actual horizontal displacement
+	if (CharacterRig && DeltaSeconds > KINDA_SMALL_NUMBER)
+	{
+		const FVector CurrentPos = GetActorLocation();
+		float InstantSpeed = 0.0f;
+		if (bHasLastActorWorldPos)
+		{
+			InstantSpeed = FVector::Dist2D(CurrentPos, LastActorWorldPos) / DeltaSeconds;
+		}
+		LastActorWorldPos = CurrentPos;
+		bHasLastActorWorldPos = true;
+
+		// Also respect active movement keys so 20 Hz tick cadence stays smooth at 60+ fps
+		const float ExpectedKeySpeed = (Forward != 0 || Strafe != 0)
+			? (bRunEnabled ? 700.0f : 320.0f)
+			: 0.0f;
+		const float TargetSpeed = FMath::Max(InstantSpeed, ExpectedKeySpeed);
+		SmoothedHorizontalSpeedCm = FMath::FInterpTo(SmoothedHorizontalSpeedCm, TargetSpeed, DeltaSeconds, 12.0f);
+		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
 	}
 }

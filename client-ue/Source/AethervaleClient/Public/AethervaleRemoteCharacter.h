@@ -6,12 +6,12 @@
 #include "RemoteInterpolator.h"
 #include "AethervaleRemoteCharacter.generated.h"
 
-class UStaticMeshComponent;
+class UAethervaleCharacterRigComponent;
 class UTextRenderComponent;
-class UMaterialInstanceDynamic;
 
 /**
- * Remote player or NPC actor smoothly interpolated from authoritative server snapshots.
+ * Remote player or NPC actor smoothly interpolated from authoritative server snapshots,
+ * rendered via UAethervaleCharacterRigComponent (ADR-0010 Phase 9A).
  */
 UCLASS()
 class AETHERVALECLIENT_API AAethervaleRemoteCharacter : public ACharacter
@@ -27,6 +27,8 @@ public:
 	void PushServerSnapshot(double NowSeconds, const FVector& WirePos, double WireYawRad);
 	void UpdateVitals(int32 NewHp, int32 NewMaxHp, const FString& NewState, const TArray<FAethervaleStatusEffect>& NewEffects);
 	void SetTargeted(bool bInTargeted);
+	void TriggerCombatAnimation(bool bIsSpellCast);
+	void TriggerHitReact();
 
 	int64 GetEntityId() const { return EntityId; }
 	const FString& GetDisplayName() const { return DisplayName; }
@@ -45,21 +47,18 @@ protected:
 	TObjectPtr<UTextRenderComponent> NameplateText;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
-	TObjectPtr<UStaticMeshComponent> BodyMesh;
-
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
-	TObjectPtr<UStaticMeshComponent> HeadMesh;
+	TObjectPtr<UAethervaleCharacterRigComponent> CharacterRig;
 
 private:
 	void RefreshNameplate();
-	void EnsurePlaceholderVisuals();
-	void RefreshBodyColor();
 
 	int64 EntityId = 0;
 	FString DisplayName;
 	FString EntityKind = TEXT("player");
+	FString Archetype;
 	FString ClassId;
 	int32 PrimaryColor = 0;
+	int32 AccentColor = 3;
 	int32 Hp = 100;
 	int32 MaxHp = 100;
 	int32 Level = 1;
@@ -67,8 +66,10 @@ private:
 	bool bIsTargeted = false;
 	FVector LatestWirePosition = FVector::ZeroVector;
 	TArray<FAethervaleStatusEffect> ActiveEffects;
-	UPROPERTY(Transient)
-	TObjectPtr<UMaterialInstanceDynamic> BodyMaterial;
+
+	FVector LastWorldPos = FVector::ZeroVector;
+	bool bHasLastWorldPos = false;
+	float SmoothedHorizontalSpeedCm = 0.0f;
 
 	aethervale::FRemoteInterpolator Interpolator;
 };

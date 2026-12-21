@@ -3,6 +3,7 @@
 
 #include "AethervaleCoords.h"
 #include "AethervaleNetSubsystem.h"
+#include "AethervaleCharacterRigComponent.h"
 #include "ItemCatalog.h"
 #include "MovementSim.h"
 #include "ProtocolV5.h"
@@ -191,6 +192,7 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 	));
 	TestEqual(TEXT("LoginOk entity_id == 101"), GotSelfId, int64(101));
 	TestEqual(TEXT("LoginOk primary_color == 5"), GotSelfState.PrimaryColor, 5);
+	TestEqual(TEXT("LoginOk accent_color == 2"), GotSelfState.AccentColor, 2);
 	TestTrue(TEXT("LoginOk position.x"), FMath::IsNearlyEqual(GotSelfState.WirePosition.X, 1.5, 1e-4));
 
 	// 5. WorldSnapshot (server_tick + last_processed_seq)
@@ -211,6 +213,8 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 	));
 	TestEqual(TEXT("Spawn entity_id == 202"), GotSpawn.EntityId, int64(202));
 	TestEqual(TEXT("Spawn primary_color == 3"), GotSpawn.PrimaryColor, 3);
+	TestEqual(TEXT("Spawn accent_color == 1"), GotSpawn.AccentColor, 1);
+	TestEqual(TEXT("Spawn archetype == player"), GotSpawn.Archetype, TEXT("player"));
 
 	int64 GotDespawnId = 0;
 	Net->OnEntityDespawn.AddLambda([&GotDespawnId](int64 Id) { GotDespawnId = Id; });
@@ -319,6 +323,106 @@ bool FAethervaleCombatLootInventoryTest::RunTest(const FString& Parameters)
 	};
 	const auto Pick = aethervale::FTargetSelector::SelectNextTarget({0.0, 0.0, 0.0}, Candidates, std::nullopt, 35.0);
 	TestTrue(TEXT("TargetSelector picks closest NPC"), Pick.has_value() && *Pick == 1000001);
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleCharacterRigVisualsTest,
+	"Aethervale.Client.CharacterRigVisuals",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleCharacterRigVisualsTest::RunTest(const FString& Parameters)
+{
+	// 1. Visual archetype resolution (player classes + NPC archetypes + display-name fallbacks)
+	TestEqual(
+		TEXT("Warrior resolves to PlayerWarrior"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("player"), TEXT("player"), TEXT("warrior"), TEXT("Aldric"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::PlayerWarrior)
+	);
+	TestEqual(
+		TEXT("Mage resolves to PlayerMage"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("player"), TEXT("player"), TEXT("mage"), TEXT("Lyra"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::PlayerMage)
+	);
+	TestEqual(
+		TEXT("Cleric resolves to PlayerCleric"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("player"), TEXT("player"), TEXT("cleric"), TEXT("Sera"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::PlayerCleric)
+	);
+	TestEqual(
+		TEXT("training_dummy resolves to NpcTrainingDummy"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("npc"), TEXT("training_dummy"), TEXT(""), TEXT("Training Dummy"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::NpcTrainingDummy)
+	);
+	TestEqual(
+		TEXT("timber_wolf resolves to NpcTimberWolf"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("npc"), TEXT("timber_wolf"), TEXT(""), TEXT("Timber Wolf"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::NpcTimberWolf)
+	);
+	TestEqual(
+		TEXT("wild_boar resolves to NpcWildBoar"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("npc"), TEXT("wild_boar"), TEXT(""), TEXT("Wild Boar"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::NpcWildBoar)
+	);
+	TestEqual(
+		TEXT("Empty archetype falls back to display name (Wild Boar)"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("npc"), TEXT(""), TEXT(""), TEXT("Wild Boar"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::NpcWildBoar)
+	);
+
+	// 2. Headless construction & grounding for all 6 archetypes
+	const EAethervaleVisualArchetype AllArchetypes[] = {
+		EAethervaleVisualArchetype::PlayerWarrior,
+		EAethervaleVisualArchetype::PlayerMage,
+		EAethervaleVisualArchetype::PlayerCleric,
+		EAethervaleVisualArchetype::NpcTrainingDummy,
+		EAethervaleVisualArchetype::NpcTimberWolf,
+		EAethervaleVisualArchetype::NpcWildBoar
+	};
+
+	UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	TestNotNull(TEXT("CharacterRig constructed headlessly"), Rig);
+	if (!Rig)
+	{
+		return false;
+	}
+
+	for (EAethervaleVisualArchetype Arch : AllArchetypes)
+	{
+		Rig->ConfigureVisual(Arch, 2, 4, 88.0f);
+		TestTrue(TEXT("Archetype built articulated parts"), Rig->GetBuiltPartCount() >= 10);
+		TestNearlyEqual(TEXT("Rig grounded at -CapsuleHalfHeight"), Rig->GetRelativeLocation().Z, -88.0f, 1e-3f);
+	}
+
+	// 3. Animation state machine transitions (Idle -> Walk -> Run -> Attack -> Cast -> Death -> Respawn)
+	Rig->ConfigureVisual(EAethervaleVisualArchetype::PlayerMage, 4, 3, 88.0f);
+	Rig->UpdateAnimation(0.05f, 0.0f);
+	TestEqual(TEXT("Idle at 0 cm/s"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Idle));
+
+	Rig->UpdateAnimation(0.05f, 200.0f);
+	TestEqual(TEXT("Walk at 200 cm/s"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Walk));
+
+	Rig->UpdateAnimation(0.05f, 650.0f);
+	TestEqual(TEXT("Run at 650 cm/s"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Run));
+
+	Rig->TriggerCombatAction(false);
+	TestEqual(TEXT("Attack state on melee trigger"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Attack));
+	Rig->UpdateAnimation(0.60f, 0.0f);
+	TestEqual(TEXT("Returns to Idle after Attack expires"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Idle));
+
+	Rig->TriggerCombatAction(true);
+	TestEqual(TEXT("Cast state on spell trigger"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Cast));
+
+	Rig->SetDead(true);
+	Rig->UpdateAnimation(0.50f, 500.0f);
+	TestEqual(TEXT("Death overrides locomotion"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Death));
+
+	Rig->SetDead(false);
+	Rig->UpdateAnimation(0.05f, 0.0f);
+	TestEqual(TEXT("Respawn resets to Idle"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Idle));
 
 	return true;
 }
