@@ -657,21 +657,27 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
 
     orm_ao = _mask(terrain_mat, final_orm, True, False, False, False, 380, 1000)
     orm_rough = _mask(terrain_mat, final_orm, False, True, False, False, 380, 1140)
-    vc = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionVertexColor, 180, 1320)
-    # Modulate ORM roughness with per-vertex roughness stored in VertexColor.A
-    mod_rough = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionMultiply, 560, 1220)
-    mel.connect_material_expressions(orm_rough, "", mod_rough, "A")
-    mel.connect_material_expressions(vc, "A", mod_rough, "B")
-    final_rough = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionClamp, 740, 1220)
-    final_rough.set_editor_property("min_default", 0.15)
-    final_rough.set_editor_property("max_default", 0.98)
-    mel.connect_material_expressions(mod_rough, "", final_rough, "")
+    # Keep dry meadow/dirt/rock firmly matte (0.86-0.98) so grazing golden-hour sunlight
+    # never washes sunlit hilltops into a glossy white glare; wet shoreline stays slightly
+    # glossier via VertexColor.A modulation only where w_sand is active.
+    matte_rough = _lerp(
+        terrain_mat,
+        _const(terrain_mat, 0.86, 380, 1240),
+        _const(terrain_mat, 0.98, 380, 1320),
+        orm_rough,
+        560,
+        1180,
+    )
+    final_rough = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionClamp, 740, 1180)
+    final_rough.set_editor_property("min_default", 0.82)
+    final_rough.set_editor_property("max_default", 0.99)
+    _connect(matte_rough, "", final_rough, "")
 
     mel.connect_material_property(final_bc, "", unreal.MaterialProperty.MP_BASE_COLOR)
     mel.connect_material_property(final_n, "", unreal.MaterialProperty.MP_NORMAL)
     mel.connect_material_property(final_rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
     mel.connect_material_property(orm_ao, "", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
-    mel.connect_material_property(_const(terrain_mat, 0.35, 560, 700), "", unreal.MaterialProperty.MP_SPECULAR)
+    mel.connect_material_property(_const(terrain_mat, 0.08, 560, 700), "", unreal.MaterialProperty.MP_SPECULAR)
 
     mel.recompile_material(terrain_mat)
     unreal.EditorAssetLibrary.save_asset(terrain_mat.get_path_name(), only_if_is_dirty=False)
