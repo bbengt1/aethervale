@@ -64,6 +64,20 @@ public:
 	const TArray<FAethervaleTerrainPath>& GetTerrainPaths() const { return TerrainPaths; }
 	double GetWaterLevelMeters() const { return WaterLevelMeters; }
 	int32 GetVertexCount() const { return BuiltVertexCount; }
+	int32 GetLoadedTileCount() const { return LoadedTileCount; }
+	bool IsLoadedFromTileManifest() const { return bLoadedFromTileManifest; }
+	const TArray<FIntPoint>& GetLoadedCellCoords() const { return LoadedCellCoords; }
+	double GetStreamingCellSizeMeters() const { return StreamingCellSizeMeters; }
+	double GetStreamingLoadingRangeMeters() const { return StreamingLoadingRangeMeters; }
+	double GetStreamingHlodRangeMeters() const { return StreamingHlodRangeMeters; }
+
+	/// Maps wire coordinates (WireX, WireZ) in meters to a World Partition streaming cell coordinate (cx, cz).
+	static FIntPoint ComputeStreamingCellCoord(
+		double WireX,
+		double WireZ,
+		double OriginX = -128.0,
+		double OriginZ = -128.0,
+		double CellSizeMeters = 255.0);
 
 	/// Loads the 4 dirt-path polylines and water_level from protocol/terrain/zone_1_heightmap.json,
 	/// falling back to the canonical Zone 1 polylines if the JSON file cannot be read.
@@ -98,5 +112,11 @@ private:
 	TArray<FAethervaleTerrainPath> TerrainPaths;
 	double WaterLevelMeters = -0.35;
 	int32 BuiltVertexCount = 0;
+	int32 LoadedTileCount = 0;
+	bool bLoadedFromTileManifest = false;
+	TArray<FIntPoint> LoadedCellCoords;
+	double StreamingCellSizeMeters = 255.0;
+	double StreamingLoadingRangeMeters = 384.0;
+	double StreamingHlodRangeMeters = 768.0;
 	bool bTerrainBuilt = false;
 };

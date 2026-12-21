@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "AethervaleCoords.h"
+#include "TileManifest.h"
 #include "HeightmapSampler.h"
 #include "ItemCatalog.h"
 #include "MovementSim.h"
@@ -284,6 +285,83 @@ void TestCombatState() {
 	Expect(t3.has_value() && *t3 == 13, "third Tab wraps back to 13");
 }
 
+
+void TestTiledHeightmapAndWorldPartition(const std::string& r16_path) {
+	using namespace aethervale;
+
+	// Derive protocol/terrain/zone_1_tiles.json from the passed r16_path directory.
+	const size_t sep = r16_path.find_last_of("/\\");
+	const std::string dir = (sep == std::string::npos) ? "." : r16_path.substr(0, sep);
+	const std::string manifest_path = dir + "/zone_1_tiles.json";
+
+	FHeightmapSampler single;
+	Expect(single.LoadFromR16File(r16_path), "single sampler load for tiled parity");
+
+	FTiledHeightmap tiled;
+	std::string err;
+	Expect(tiled.LoadFromManifestFile(manifest_path, &err), "load zone_1_tiles.json manifest");
+	Expect(tiled.TileCount() == 1, "zone_1_tiles.json has 1 tile");
+	Expect(tiled.FindTile(0, 0) != nullptr, "tile (0,0) exists");
+	ExpectNear(tiled.CellSpanMeters(), 255.0, 1e-6, "tile cell span is 255.0 m");
+
+	// Exact <= 0.002 m parity with single-tile sampler across sample points.
+	const std::pair<double, double> probes[] = {
+		{0.0, 0.0}, {-22.0, 8.0}, {12.5, -18.25}, {-64.0, 48.0}, {90.0, 90.0}, {-128.0, -128.0}
+	};
+	for (const auto& [wx, wz] : probes) {
+		const double h_single = single.HeightAtWireMeters(wx, wz);
+		const double h_tiled = tiled.HeightAtWireMeters(wx, wz);
+		ExpectNear(h_tiled, h_single, 0.002, "tiled (0,0) matches single heightmap <= 0.002 m");
+	}
+
+	// World Partition streaming cell & HLOD range checks.
+	const auto [c0x, c0z] = tiled.WorldToCellCoord(0.0, 0.0);
+	Expect(c0x == 0 && c0z == 0, "origin (0,0) maps to cell (0,0)");
+	const auto [c1x, c1z] = tiled.WorldToCellCoord(130.0, 0.0);
+	Expect(c1x == 1 && c1z == 0, "wx=130.0 maps to cell (1,0)");
+	Expect(tiled.IsCellInStreamingRange(0, 0, 0.0, 0.0), "cell (0,0) in streaming range from origin");
+	Expect(!tiled.ShouldUseHlod(0, 0, 0.0, 0.0), "cell (0,0) does not use HLOD from origin");
+	Expect(!tiled.IsCellInStreamingRange(3, 0, 0.0, 0.0), "cell (3,0) outside streaming range");
+	Expect(tiled.ShouldUseHlod(3, 0, 0.0, 0.0), "cell (3,0) uses HLOD at far view");
+
+	// Synthetic 2x1 multi-tile seam parity test (pass + fail).
+	TerrainTileManifest m2;
+	m2.schema_version = 1;
+	m2.zone_id = 99;
+	m2.tile_samples = 4;
+	m2.vertex_spacing = 1.0;
+	m2.min_height = 0.0;
+	m2.height_scale = 0.01;
+	m2.origin_x = 0.0;
+	m2.origin_z = 0.0;
+	m2.tiles = {
+		{0, 0, "t00.r16", ""},
+		{1, 0, "t10.r16", ""}
+	};
+	auto make_tile = [](int32_t cx) {
+		std::vector<uint16_t> s(16, 0);
+		for (uint32_t gz = 0; gz < 4; ++gz) {
+			for (uint32_t gx = 0; gx < 4; ++gx) {
+				const uint32_t global_x = static_cast<uint32_t>(cx) * 3 + gx;
+				s[gz * 4 + gx] = static_cast<uint16_t>(100 + global_x * 10 + gz * 5);
+			}
+		}
+		return s;
+	};
+
+	FTiledHeightmap good_multi;
+	Expect(good_multi.LoadFromManifestAndTiles(m2, {make_tile(0), make_tile(1)}, &err), "2x1 matching seam loads");
+	Expect(good_multi.ValidateSeams().seams_checked == 1, "2x1 checked 1 seam");
+	// Continuous height across x = 3.0 seam (shared column: global_x=3, gz=1 -> 135 * 0.01 = 1.35 m).
+	ExpectNear(good_multi.HeightAtWireMeters(3.0, 1.0), 1.35, 1e-6, "exact height on shared seam");
+	ExpectNear(good_multi.HeightAtWireMeters(3.5, 1.0), 1.40, 1e-6, "continuous height across seam into tile (1,0)");
+
+	auto bad_t10 = make_tile(1);
+	bad_t10[2 * 4 + 0] += 1; // corrupt shared west edge
+	FTiledHeightmap bad_multi;
+	Expect(!bad_multi.LoadFromManifestAndTiles(m2, {make_tile(0), bad_t10}, &err), "2x1 mismatched seam rejected");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -294,6 +372,7 @@ int main(int argc, char** argv) {
 	TestItemCatalog();
 	TestMovementAndInterpolation(r16_path);
 	TestCombatState();
+	TestTiledHeightmapAndWorldPartition(r16_path);
 
 	if (g_failures > 0) {
 		std::cerr << "FAILED: " << g_failures << " assertion(s) failed.\n";

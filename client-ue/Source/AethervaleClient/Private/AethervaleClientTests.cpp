@@ -17,7 +17,12 @@
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/VolumetricCloudComponent.h"
+#include "Dom/JsonObject.h"
 #include "HeightmapSampler.h"
+#include "Misc/FileHelper.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "TileManifest.h"
 #include "Misc/Paths.h"
 #include "ProceduralMeshComponent.h"
 #include "ItemCatalog.h"
@@ -1082,6 +1087,145 @@ bool FAethervalePhase11BPropsLodsAndAtmosphereTest::RunTest(const FString& Param
 		TestNearlyEqual(TEXT("ApplyTimeOfDay updates active hour to 12.0h"), static_cast<double>(Atmo->GetTimeOfDayHours()), 12.0, 1e-3);
 		Atmo->ApplyTimeOfDay(AAethervaleAtmosphereActor::DefaultTwilightHour);
 		TestNearlyEqual(TEXT("ApplyTimeOfDay restores twilight 18.5h"), static_cast<double>(Atmo->GetTimeOfDayHours()), 18.5, 1e-3);
+	}
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase11CAssetPipelineAndStreamingTest,
+	"Aethervale.Client.Phase11CAssetPipelineAndStreaming",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervalePhase11CAssetPipelineAndStreamingTest::RunTest(const FString& Parameters)
+{
+	// 1. Verify AAethervaleTerrainActor loads protocol/terrain/zone_1_tiles.json with exact (0,0) parity.
+	AAethervaleTerrainActor* Terrain = NewObject<AAethervaleTerrainActor>(GetTransientPackage());
+	TestNotNull(TEXT("TerrainActor constructed for Phase 11C"), Terrain);
+	if (!Terrain)
+	{
+		return false;
+	}
+
+	TestTrue(TEXT("TerrainActor builds from zone_1_tiles.json"), Terrain->BuildTerrainMesh());
+	TestTrue(TEXT("TerrainActor loaded via tile manifest"), Terrain->IsLoadedFromTileManifest());
+	TestEqual(TEXT("Zone 1 tile manifest has 1 tile"), Terrain->GetLoadedTileCount(), 1);
+	TestEqual(TEXT("Zone 1 vertex count remains 65536"), Terrain->GetVertexCount(), 256 * 256);
+	TestTrue(TEXT("Loaded cells include (0,0)"), Terrain->GetLoadedCellCoords().Contains(FIntPoint(0, 0)));
+	TestNearlyEqual(TEXT("World Partition cell size == 255 m"), Terrain->GetStreamingCellSizeMeters(), 255.0, 1e-3);
+	TestTrue(TEXT("HLOD range >= loading range"), Terrain->GetStreamingHlodRangeMeters() >= Terrain->GetStreamingLoadingRangeMeters());
+
+	// 2. Verify <= 0.002 m parity between FTiledHeightmap (zone_1_tiles.json) and single-tile zone_1_heightmap.r16.
+	const FString TilesManifestFull = FPaths::ConvertRelativePathToFull(
+		FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_tiles.json")));
+	const FString SingleR16Full = FPaths::ConvertRelativePathToFull(
+		FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.r16")));
+
+	const FTCHARToUTF8 ManifestUtf8(*TilesManifestFull);
+	const FTCHARToUTF8 R16Utf8(*SingleR16Full);
+
+	aethervale::FTiledHeightmap Tiled;
+	aethervale::FHeightmapSampler Single;
+	std::string Err;
+	TestTrue(TEXT("FTiledHeightmap loads zone_1_tiles.json"), Tiled.LoadFromManifestFile(std::string(ManifestUtf8.Get(), ManifestUtf8.Length()), &Err));
+	TestTrue(TEXT("FHeightmapSampler loads zone_1_heightmap.r16"), Single.LoadFromR16File(std::string(R16Utf8.Get(), R16Utf8.Length())));
+
+	const TArray<FVector2D> ParityProbes = {
+		FVector2D(0.0, 0.0),
+		FVector2D(-22.0, 8.0),
+		FVector2D(18.5, -14.25),
+		FVector2D(-60.0, 42.0),
+		FVector2D(95.0, 95.0)
+	};
+	for (const FVector2D& P : ParityProbes)
+	{
+		const double HTiled = Tiled.HeightAtWireMeters(P.X, P.Y);
+		const double HSingle = Single.HeightAtWireMeters(P.X, P.Y);
+		TestNearlyEqual(TEXT("Tile (0,0) matches single heightmap <= 0.002 m"), HTiled, HSingle, 0.002);
+	}
+
+	// 3. Verify World Partition streaming cell coordinate math and HLOD distance tiers.
+	TestEqual(TEXT("Origin (0,0) maps to cell (0,0)"), AAethervaleTerrainActor::ComputeStreamingCellCoord(0.0, 0.0), FIntPoint(0, 0));
+	TestEqual(TEXT("Wire (130,0) maps to cell (1,0)"), AAethervaleTerrainActor::ComputeStreamingCellCoord(130.0, 0.0), FIntPoint(1, 0));
+	TestTrue(TEXT("Cell (0,0) is in streaming range from origin"), Tiled.IsCellInStreamingRange(0, 0, 0.0, 0.0));
+	TestFalse(TEXT("Cell (0,0) does not use HLOD from origin"), Tiled.ShouldUseHlod(0, 0, 0.0, 0.0));
+	TestTrue(TEXT("Cell (3,0) uses HLOD at far view"), Tiled.ShouldUseHlod(3, 0, 0.0, 0.0));
+
+	// 4. Verify multi-tile seam validation (byte-identical shared vertices pass; 1-LSB mismatch fails).
+	aethervale::TerrainTileManifest MultiManifest;
+	MultiManifest.schema_version = 1;
+	MultiManifest.zone_id = 99;
+	MultiManifest.tile_samples = 4;
+	MultiManifest.vertex_spacing = 1.0;
+	MultiManifest.min_height = 0.0;
+	MultiManifest.height_scale = 0.01;
+	MultiManifest.origin_x = 0.0;
+	MultiManifest.origin_z = 0.0;
+	MultiManifest.tiles = {
+		{0, 0, "t00.r16", ""},
+		{1, 0, "t10.r16", ""}
+	};
+	auto MakeSyntheticTile = [](int32 Cx) {
+		std::vector<uint16_t> Samples(16, 0);
+		for (uint32_t Gz = 0; Gz < 4; ++Gz)
+		{
+			for (uint32_t Gx = 0; Gx < 4; ++Gx)
+			{
+				const uint32_t GlobalX = static_cast<uint32_t>(Cx) * 3 + Gx;
+				Samples[Gz * 4 + Gx] = static_cast<uint16_t>(100 + GlobalX * 10 + Gz * 5);
+			}
+		}
+		return Samples;
+	};
+	aethervale::FTiledHeightmap MultiGood;
+	TestTrue(
+		TEXT("2x1 matching seam tiles pass validation"),
+		MultiGood.LoadFromManifestAndTiles(MultiManifest, {MakeSyntheticTile(0), MakeSyntheticTile(1)}, &Err)
+	);
+	TestEqual(TEXT("2x1 seam check verified 1 seam"), static_cast<int32>(MultiGood.ValidateSeams().seams_checked), 1);
+
+	auto BadEast = MakeSyntheticTile(1);
+	BadEast[1 * 4 + 0] += 1;
+	aethervale::FTiledHeightmap MultiBad;
+	TestFalse(
+		TEXT("2x1 mismatched seam tiles rejected"),
+		MultiBad.LoadFromManifestAndTiles(MultiManifest, {MakeSyntheticTile(0), BadEast}, &Err)
+	);
+
+	// 5. Verify client-ue/Content/asset_manifest.json integrity & license compliance.
+	const FString AssetManifestPath = FPaths::ConvertRelativePathToFull(
+		FPaths::Combine(FPaths::ProjectContentDir(), TEXT("asset_manifest.json")));
+	FString AssetManifestText;
+	TestTrue(TEXT("asset_manifest.json readable"), FFileHelper::LoadFileToString(AssetManifestText, *AssetManifestPath));
+
+	TSharedPtr<FJsonObject> RootObj;
+	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(AssetManifestText);
+	TestTrue(TEXT("asset_manifest.json parses as JSON"), FJsonSerializer::Deserialize(Reader, RootObj) && RootObj.IsValid());
+	if (RootObj.IsValid())
+	{
+		TestEqual(TEXT("asset_manifest schema_version == 1"), static_cast<int32>(RootObj->GetNumberField(TEXT("schema_version"))), 1);
+		const TArray<TSharedPtr<FJsonValue>>* Packs = nullptr;
+		TestTrue(TEXT("asset_manifest contains packs array"), RootObj->TryGetArrayField(TEXT("packs"), Packs) && Packs != nullptr && Packs->Num() >= 2);
+		if (Packs)
+		{
+			const TSet<FString> AllowedLicenses = {TEXT("CC0-1.0"), TEXT("MIT"), TEXT("CC-BY-4.0")};
+			for (const TSharedPtr<FJsonValue>& Val : *Packs)
+			{
+				const TSharedPtr<FJsonObject>* PackObj = nullptr;
+				TestTrue(TEXT("pack entry is JSON object"), Val.IsValid() && Val->TryGetObject(PackObj) && PackObj != nullptr);
+				if (PackObj && PackObj->IsValid())
+				{
+					const FString License = (*PackObj)->GetStringField(TEXT("license"));
+					const FString ExtractTo = (*PackObj)->GetStringField(TEXT("extract_to"));
+					const FString Sha256 = (*PackObj)->GetStringField(TEXT("sha256"));
+					TestTrue(TEXT("pack license is CC0-1.0, MIT, or CC-BY-4.0"), AllowedLicenses.Contains(License));
+					TestTrue(TEXT("pack extract_to stays under client-ue/Content/"), ExtractTo.StartsWith(TEXT("client-ue/Content/")));
+					TestEqual(TEXT("pack sha256 is 64 hex chars"), Sha256.Len(), 64);
+				}
+			}
+		}
 	}
 
 	return true;

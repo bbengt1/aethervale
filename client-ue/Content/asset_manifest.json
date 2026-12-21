@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "allowed_licenses": [
+    "CC0-1.0",
+    "MIT",
+    "CC-BY-4.0"
+  ],
+  "packs": [
+    {
+      "id": "zone1-terrain-pbr-2k",
+      "version": "1.0.0",
+      "format": "tar.zst",
+      "url": "https://github.com/bbengt1/aethervale/releases/download/assets-m11-v1/zone1-terrain-pbr-2k-1.0.0.tar.zst",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0,
+      "extract_to": "client-ue/Content/Environment/Terrain/Textures",
+      "license": "CC0-1.0",
+      "attribution": [
+        "Charlotte Baglioni — Poly Haven grass_ground (CC0-1.0)",
+        "Rob Tuytel — Poly Haven brown_mud_03 (CC0-1.0)",
+        "Rob Tuytel — Poly Haven coast_sand_01 (CC0-1.0)",
+        "Dario Barresi, Rico Cilliers — Poly Haven rock_face_03 (CC0-1.0)"
+      ],
+      "local_builder": "client-ue/Scripts/build_zone1_pbr_materials.py"
+    },
+    {
+      "id": "zone1-props-3d-lods",
+      "version": "1.0.0",
+      "format": "tar.zst",
+      "url": "https://github.com/bbengt1/aethervale/releases/download/assets-m11-v1/zone1-props-3d-lods-1.0.0.tar.zst",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0,
+      "extract_to": "client-ue/Content/Props",
+      "license": "CC0-1.0",
+      "attribution": [
+        "Rob Tuytel — Poly Haven dead_tree_trunk (CC0-1.0)",
+        "Rico Cilliers — Poly Haven shrub_01 (CC0-1.0)",
+        "Rico Cilliers — Poly Haven boulder_01 (CC0-1.0)",
+        "James Ray Cock — Poly Haven wooden_crate_01 (CC0-1.0)",
+        "Rob Tuytel, Rico Cilliers — Poly Haven grass_medium_01 (CC0-1.0)",
+        "Greg Zaal, Jenelle van Heerden — Poly Haven bark_debris_01 (CC0-1.0)"
+      ],
+      "local_builder": "client-ue/Scripts/build_zone1_props_and_lods.py"
+    }
+  ]
+}

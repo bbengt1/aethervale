@@ -18,8 +18,12 @@ Build/
 __pycache__/
 *.pyc
 
-# ADR-0012 fetched/generated raw PBR art assets and derived high-res texture uassets
+# ADR-0012 fetched/generated raw PBR art assets, external packs, and derived high-res uassets
 RawAssets/
 Content/Environment/Terrain/Textures/
 Content/Environment/Water/Textures/
 Content/Props/
+Content/**/.aethervale_pack_*.json
+Content/**/*.tar.zst
+Content/**/*.tar.gz
+Content/**/*.zip
