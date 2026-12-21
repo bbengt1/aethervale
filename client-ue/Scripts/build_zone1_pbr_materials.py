@@ -5,7 +5,7 @@ Milestone 11 Phase 11A — Zone 1 CC0 PBR Terrain & Water Material Builder (UE 5
 Implements ADR-0012 Section 1:
   - Downloads and MD5-verifies 4 genuine 2K CC0 PBR texture sets from Poly Haven
     into gitignored client-ue/RawAssets/Environment/Terrain/Textures/:
-      L0 Grass      -> T_Terrain_Grass_{BC,N,ORM}  (grass_ground, CC0-1.0)
+      L0 Grass      -> T_Terrain_Grass_{BC,N,ORM}  (leafy_grass, CC0-1.0)
       L1 Dirt Path  -> T_Terrain_Dirt_{BC,N,ORM}   (brown_mud_03, CC0-1.0)
       L2 Shore Sand -> T_Terrain_Sand_{BC,N,ORM}   (coast_sand_01, CC0-1.0)
       L3 Cliff Rock -> T_Terrain_Rock_{BC,N,ORM}   (rock_face_03, CC0-1.0)
@@ -67,7 +67,7 @@ UE_TERRAIN_MAT_OBJECT = f"{UE_MATERIALS_PATH}/M_Zone1_Terrain.M_Zone1_Terrain"
 UE_WATER_MAT_OBJECT = f"{UE_MATERIALS_PATH}/M_Zone1_Water.M_Zone1_Water"
 
 # ADR-0012 Section 1 canonical parameters
-TERRAIN_PRIMARY_TILE_CM = 300.0        # 3.0 m per world-aligned repeat
+TERRAIN_PRIMARY_TILE_CM = 500.0        # 5.0 m per world-aligned repeat (clean meadow readability)
 TERRAIN_SECONDARY_SCALE = 0.37         # non-integer anti-tiling secondary UV scale
 TERRAIN_TRIPLANAR_TILE_CM = 350.0      # 3.5 m cliff rock triplanar repeat
 TERRAIN_TRIPLANAR_SHARPNESS = 6.0      # abs(Normal)^Sharpness
@@ -103,8 +103,8 @@ TERRAIN_LAYERS: Tuple[TerrainLayerSpec, ...] = (
     TerrainLayerSpec(
         layer_id="L0",
         prefix="T_Terrain_Grass",
-        polyhaven_id="grass_ground",
-        polyhaven_url="https://polyhaven.com/a/grass_ground",
+        polyhaven_id="leafy_grass",
+        polyhaven_url="https://polyhaven.com/a/leafy_grass",
         authors="Charlotte Baglioni",
         license_id="CC0-1.0",
         uv_channel=1,
@@ -113,23 +113,23 @@ TERRAIN_LAYERS: Tuple[TerrainLayerSpec, ...] = (
             TextureSource(
                 asset_name="T_Terrain_Grass_BC",
                 map_kind="BC",
-                url="https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/grass_ground/grass_ground_diff_2k.jpg",
-                md5="fd97f2402677e6686b2d9159fc3a4256",
-                size_bytes=3787330,
+                url="https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/leafy_grass/leafy_grass_diff_2k.jpg",
+                md5="8014f4dace676a62ed71b3dd76119dae",
+                size_bytes=4766204,
             ),
             TextureSource(
                 asset_name="T_Terrain_Grass_N",
                 map_kind="N",
-                url="https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/grass_ground/grass_ground_nor_gl_2k.jpg",
-                md5="c8b2dd95f09868c4aacb91f62c673344",
-                size_bytes=5968024,
+                url="https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/leafy_grass/leafy_grass_nor_gl_2k.jpg",
+                md5="ea5e91abe01dc5e5d7028c68c3bc9194",
+                size_bytes=6047262,
             ),
             TextureSource(
                 asset_name="T_Terrain_Grass_ORM",
                 map_kind="ORM",
-                url="https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/grass_ground/grass_ground_arm_2k.jpg",
-                md5="75b34cc0f86f6b7ccd7f41898963ad15",
-                size_bytes=3850286,
+                url="https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/leafy_grass/leafy_grass_arm_2k.jpg",
+                md5="64f2eb364e806301df19edc7a67d65bb",
+                size_bytes=4116600,
             ),
         ),
     ),
@@ -442,7 +442,7 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
         elif kind == "N":
             tex_obj.set_editor_property("srgb", False)
             tex_obj.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
-            tex_obj.set_editor_property("flip_green_channel", False)
+            tex_obj.set_editor_property("flip_green_channel", True)  # Convert OpenGL (+Y) normals to UE DirectX (-Y)
         elif kind == "ORM":
             tex_obj.set_editor_property("srgb", False)
             tex_obj.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_MASKS)

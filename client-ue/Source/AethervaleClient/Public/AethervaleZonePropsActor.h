@@ -57,6 +57,16 @@ struct AETHERVALECLIENT_API FAethervaleHismCullConfig
 	bool bUsingOverride = false;
 };
 
+/// Material binding audit record for each prop HISM / mesh component (used by Phase 11B regression tests).
+struct AETHERVALECLIENT_API FAethervalePropMaterialAudit
+{
+	FName ComponentName = NAME_None;
+	FString MaterialName;
+	bool bHasNonNullMaterial = false;
+	bool bIsWorldGridMaterial = false;
+	bool bUsingOverride = false;
+};
+
 /// Deterministic, heightmap-grounded Zone 1 environment dressing actor using
 /// UHierarchicalInstancedStaticMeshComponent for trees, boulders, shrubs, grass clumps,
 /// and starter camp props with ADR-0012 soft override slots, LOD-ready meshes, and cull distances.
@@ -104,8 +114,11 @@ public:
 
 	const TArray<FAethervalePropSlotStatus>& GetPropSlotStatuses() const { return PropSlotStatuses; }
 	TArray<FAethervaleHismCullConfig> GetHismCullConfigs() const;
+	TArray<FAethervalePropMaterialAudit> GetPropMaterialAudits() const;
 
 	UHierarchicalInstancedStaticMeshComponent* GetPineTrunkHism() const { return PineTrunkHism; }
+	UHierarchicalInstancedStaticMeshComponent* GetPineCanopyLowerHism() const { return PineCanopyLowerHism; }
+	UHierarchicalInstancedStaticMeshComponent* GetShrubHism() const { return ShrubHism; }
 	UHierarchicalInstancedStaticMeshComponent* GetBoulderHism() const { return BoulderHism; }
 	UHierarchicalInstancedStaticMeshComponent* GetGrassClumpHism() const { return GrassClumpHism; }
 	UHierarchicalInstancedStaticMeshComponent* GetCampCrateHism() const { return CampCrateHism; }
@@ -198,6 +211,9 @@ private:
 	float FlickerTime = 0.0f;
 	bool bPropsBuilt = false;
 	bool bPineTrunkOverride = false;
+	bool bPineCanopyOverride = false;
+	bool bFoliageOverride = false;
+	bool bCampfireOverride = false;
 	bool bBoulderOverride = false;
 	bool bGrassOverride = false;
 	bool bCampCrateOverride = false;

@@ -29,6 +29,8 @@ namespace
 	{
 		static const TArray<FClearanceZone> Zones = {
 			{  0.0,   0.0, 9.0 },  // Starter camp spawn clearing
+			{ -4.5,  -3.5, 3.2 },  // Captain Aldric (Quest Giver)
+			{  4.5,  -3.5, 3.2 },  // Merchant Mara (Vendor)
 			{  8.0,  -8.0, 5.5 },  // Training Dummy
 			{ 20.0, -20.0, 5.5 },  // Timber Wolf 1
 			{-22.0, -18.0, 5.5 },  // Timber Wolf 2
@@ -95,6 +97,16 @@ namespace
 			return FallbackSoft.LoadSynchronous();
 		}
 		return nullptr;
+	}
+
+	bool IsMissingOrWorldGridMaterial(const UMaterialInterface* Mat)
+	{
+		if (!Mat)
+		{
+			return true;
+		}
+		const FString MatName = Mat->GetName();
+		return MatName.Contains(TEXT("WorldGridMaterial"));
 	}
 }
 
@@ -182,14 +194,20 @@ UHierarchicalInstancedStaticMeshComponent* AAethervaleZonePropsActor::CreateHism
 		Hism->RegisterComponent();
 	}
 
-	// Only apply the Milestone 9 tinted BasicShapeMaterial when running on primitive fallbacks;
-	// authored 3D prop meshes keep their own PBR materials.
-	if (!bUsingOverride && BaseShapeMat)
+	// Apply tinted BasicShapeMaterial on primitive fallbacks OR as a safety net when an override
+	// mesh lacks a valid material (e.g. WorldGridMaterial checkerboard).
+	const UMaterialInterface* ExistingMat = Hism->GetMaterial(0);
+	const bool bNeedsFallbackMat = !bUsingOverride || IsMissingOrWorldGridMaterial(ExistingMat);
+	if (bNeedsFallbackMat && BaseShapeMat)
 	{
 		if (UMaterialInstanceDynamic* DynMat = UMaterialInstanceDynamic::Create(BaseShapeMat, this))
 		{
 			DynMat->SetVectorParameterValue(TEXT("Color"), TintColor);
-			Hism->SetMaterial(0, DynMat);
+			const int32 NumMats = FMath::Max(1, Hism->GetNumMaterials());
+			for (int32 SlotIdx = 0; SlotIdx < NumMats; ++SlotIdx)
+			{
+				Hism->SetMaterial(SlotIdx, DynMat);
+			}
 		}
 	}
 
@@ -211,20 +229,21 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 		return FVector(UePos.x, UePos.y, UePos.z);
 	};
 
-	// 1. Starter Campfire at wire (-3.6, -3.2) — clear of (0,0) spawn and all 4 paths.
+	// 1. Starter Campfire at wire (-1.2, -5.2) — clear of (0,0) spawn, Captain Aldric (-4.5, -3.5), and Merchant Mara (4.5, -3.5).
 	{
-		constexpr double FireX = -3.6;
-		constexpr double FireZ = -3.2;
+		constexpr double FireX = -1.2;
+		constexpr double FireZ = -5.2;
 		double GroundY = 0.0;
 		const FVector FireBase = SampleWorldBase(FireX, FireZ, GroundY);
 		PlacedProps.Add({EAethervalePropKind::CampLandmark, FireX, FireZ, GroundY, FireBase});
 
-		// Ring of 8 river stones around the fire pit
+		// Ring of 8 river stones seated flush around the fire pit
 		constexpr int32 StoneCount = 8;
+		const double StoneZOffset = bBoulderOverride ? -4.0 : 8.0;
 		for (int32 i = 0; i < StoneCount; ++i)
 		{
 			const double Angle = (2.0 * PI * static_cast<double>(i)) / static_cast<double>(StoneCount);
-			const FVector Offset(FMath::Cos(Angle) * 62.0, FMath::Sin(Angle) * 62.0, 8.0);
+			const FVector Offset(FMath::Cos(Angle) * 64.0, FMath::Sin(Angle) * 64.0, StoneZOffset);
 			const FTransform StoneXf(
 				FRotator(0.0, static_cast<double>(i) * 45.0, 0.0),
 				FireBase + Offset,
@@ -263,9 +282,10 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 			CampfireBaseScale = bCampfireUsingOverride
 				? FVector(1.0f, 1.0f, 1.0f)
 				: FVector(0.45f, 0.45f, 0.72f);
-			CampfireFlameMesh->SetWorldLocation(FireBase + FVector(0.0, 0.0, bCampfireUsingOverride ? 12.0 : 36.0));
+			CampfireFlameMesh->SetWorldLocation(FireBase + FVector(0.0, 0.0, bCampfireUsingOverride ? 6.0 : 36.0));
 			CampfireFlameMesh->SetWorldScale3D(CampfireBaseScale);
-			if (!bCampfireUsingOverride && BaseShapeMat)
+			const bool bFlameNeedsFallback = !bCampfireUsingOverride || IsMissingOrWorldGridMaterial(CampfireFlameMesh->GetMaterial(0));
+			if (bFlameNeedsFallback && BaseShapeMat)
 			{
 				if (UMaterialInstanceDynamic* FlameMat = UMaterialInstanceDynamic::Create(BaseShapeMat, this))
 				{
@@ -281,10 +301,10 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 		}
 	}
 
-	// 2. Wooden Signpost at wire (4.2, -2.0) beside the NE/South crossroads.
+	// 2. Wooden Signpost at wire (6.4, 1.6) beside the east/south crossroads, clear of Merchant Mara (4.5, -3.5).
 	{
-		constexpr double SignX = 4.2;
-		constexpr double SignZ = -2.0;
+		constexpr double SignX = 6.4;
+		constexpr double SignZ = 1.6;
 		double GroundY = 0.0;
 		const FVector SignBase = SampleWorldBase(SignX, SignZ, GroundY);
 		PlacedProps.Add({EAethervalePropKind::CampLandmark, SignX, SignZ, GroundY, SignBase});
@@ -318,9 +338,18 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 
 		if (CampCrateHism)
 		{
-			CampCrateHism->AddInstance(FTransform(FRotator(0.0, 18.0, 0.0), CrateBase + FVector(0.0, 0.0, 42.0), FVector(0.84, 0.84, 0.84)));
-			CampCrateHism->AddInstance(FTransform(FRotator(0.0, -26.0, 0.0), CrateBase + FVector(92.0, -32.0, 34.0), FVector(0.68, 0.68, 0.68)));
-			CampCrateHism->AddInstance(FTransform(FRotator(0.0, 7.0, 0.0), CrateBase + FVector(6.0, -4.0, 108.0), FVector(0.56, 0.56, 0.52)));
+			if (bCampCrateOverride)
+			{
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 18.0, 0.0), CrateBase + FVector(0.0, 0.0, -2.0), FVector(1.0, 1.0, 1.0)));
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, -26.0, 0.0), CrateBase + FVector(96.0, -32.0, -2.0), FVector(0.82, 0.82, 0.82)));
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 7.0, 0.0), CrateBase + FVector(6.0, -4.0, 78.0), FVector(0.68, 0.68, 0.68)));
+			}
+			else
+			{
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 18.0, 0.0), CrateBase + FVector(0.0, 0.0, 42.0), FVector(0.84, 0.84, 0.84)));
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, -26.0, 0.0), CrateBase + FVector(92.0, -32.0, 34.0), FVector(0.68, 0.68, 0.68)));
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 7.0, 0.0), CrateBase + FVector(6.0, -4.0, 108.0), FVector(0.56, 0.56, 0.52)));
+			}
 		}
 	}
 
@@ -376,9 +405,9 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 
 	PropSlotStatuses.Reset();
 
-	bool bPineCanopyOverride = false;
-	bool bFoliageOverride = false;
-	bool bCampfireOverride = false;
+	bPineCanopyOverride = false;
+	bFoliageOverride = false;
+	bCampfireOverride = false;
 
 	UStaticMesh* TreeTrunkMesh = ResolvePropSlot(TEXT("SM_TreeTrunk"), SlotPathTreeTrunk, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), bPineTrunkOverride);
 	UStaticMesh* PineCanopyMesh = ResolvePropSlot(TEXT("SM_PineCanopy"), SlotPathPineCanopy, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride);
@@ -466,19 +495,41 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 
 		if (PineTrunkHism)
 		{
-			PineTrunkHism->AddInstance(FTransform(
-				FRotator(0.0, Yaw, 0.0),
-				BaseLoc + FVector(0.0, 0.0, 145.0 * Scale),
-				FVector(0.36 * Scale, 0.36 * Scale, 3.10 * Scale)));
+			if (bPineTrunkOverride)
+			{
+				// Bottom-pivoted 3D trunk mesh: embed slightly into slopes so trunks never float.
+				PineTrunkHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, -8.0 * Scale),
+					FVector(1.05 * Scale, 1.05 * Scale, 1.55 * Scale)));
+			}
+			else
+			{
+				PineTrunkHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, 145.0 * Scale),
+					FVector(0.36 * Scale, 0.36 * Scale, 3.10 * Scale)));
+			}
 		}
 		if (PineCanopyLowerHism)
 		{
-			PineCanopyLowerHism->AddInstance(FTransform(
-				FRotator(0.0, Yaw, 0.0),
-				BaseLoc + FVector(0.0, 0.0, 315.0 * Scale),
-				FVector(2.35 * Scale, 2.35 * Scale, 2.90 * Scale)));
+			if (bPineCanopyOverride)
+			{
+				// SM_PineCanopy is already a 3-tiered, bottom-pivoted 235 cm conifer crown.
+				PineCanopyLowerHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, 105.0 * Scale),
+					FVector(1.15 * Scale, 1.15 * Scale, 1.25 * Scale)));
+			}
+			else
+			{
+				PineCanopyLowerHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, 315.0 * Scale),
+					FVector(2.35 * Scale, 2.35 * Scale, 2.90 * Scale)));
+			}
 		}
-		if (PineCanopyUpperHism)
+		if (PineCanopyUpperHism && !bPineCanopyOverride)
 		{
 			PineCanopyUpperHism->AddInstance(FTransform(
 				FRotator(0.0, Yaw + 28.0, 0.0),
@@ -519,21 +570,41 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 
 		if (OakTrunkHism)
 		{
-			OakTrunkHism->AddInstance(FTransform(
-				FRotator(0.0, Yaw, 0.0),
-				BaseLoc + FVector(0.0, 0.0, 130.0 * Scale),
-				FVector(0.46 * Scale, 0.46 * Scale, 2.70 * Scale)));
+			if (bPineTrunkOverride)
+			{
+				OakTrunkHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, -8.0 * Scale),
+					FVector(1.20 * Scale, 1.20 * Scale, 1.45 * Scale)));
+			}
+			else
+			{
+				OakTrunkHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, 130.0 * Scale),
+					FVector(0.46 * Scale, 0.46 * Scale, 2.70 * Scale)));
+			}
 		}
 		if (OakCanopyHism)
 		{
-			OakCanopyHism->AddInstance(FTransform(
-				FRotator(0.0, Yaw, 0.0),
-				BaseLoc + FVector(0.0, 0.0, 325.0 * Scale),
-				FVector(2.80 * Scale, 2.65 * Scale, 2.15 * Scale)));
-			OakCanopyHism->AddInstance(FTransform(
-				FRotator(0.0, Yaw + 70.0, 0.0),
-				BaseLoc + FVector(75.0 * Scale, -45.0 * Scale, 290.0 * Scale),
-				FVector(1.85 * Scale, 1.85 * Scale, 1.55 * Scale)));
+			if (bFoliageOverride)
+			{
+				OakCanopyHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, 155.0 * Scale),
+					FVector(2.20 * Scale, 2.10 * Scale, 1.80 * Scale)));
+			}
+			else
+			{
+				OakCanopyHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, 325.0 * Scale),
+					FVector(2.80 * Scale, 2.65 * Scale, 2.15 * Scale)));
+				OakCanopyHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw + 70.0, 0.0),
+					BaseLoc + FVector(75.0 * Scale, -45.0 * Scale, 290.0 * Scale),
+					FVector(1.85 * Scale, 1.85 * Scale, 1.55 * Scale)));
+			}
 		}
 
 		PlacedTreePositions.Add(FVector2D(Wx, Wz));
@@ -568,9 +639,10 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		if (BoulderHism)
 		{
 			// Sit slightly embedded so boulders never appear floating on slopes
+			const double BoulderZOffset = bBoulderOverride ? (-10.0 * Sz) : (Sz * 28.0);
 			BoulderHism->AddInstance(FTransform(
 				FRotator(Rng.FRandRange(-8.0f, 8.0f), Yaw, Rng.FRandRange(-8.0f, 8.0f)),
-				BaseLoc + FVector(0.0, 0.0, Sz * 28.0),
+				BaseLoc + FVector(0.0, 0.0, BoulderZOffset),
 				FVector(Sx, Sy, Sz)));
 		}
 
@@ -601,10 +673,14 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 
 		if (ShrubHism)
 		{
+			const double ShrubZOffset = bFoliageOverride ? (-4.0 * S) : (24.0 * S);
+			const FVector ShrubScale = bFoliageOverride
+				? FVector(1.10 * S, 1.05 * S, 0.95 * S)
+				: FVector(1.05 * S, 0.95 * S, 0.65 * S);
 			ShrubHism->AddInstance(FTransform(
 				FRotator(0.0, Rng.FRandRange(0.0f, 360.0f), 0.0),
-				BaseLoc + FVector(0.0, 0.0, 24.0 * S),
-				FVector(1.05 * S, 0.95 * S, 0.65 * S)));
+				BaseLoc + FVector(0.0, 0.0, ShrubZOffset),
+				ShrubScale));
 		}
 
 		PlacedProps.Add({EAethervalePropKind::Shrub, Wx, Wz, Wy, BaseLoc});
@@ -694,13 +770,48 @@ TArray<FAethervaleHismCullConfig> AAethervaleZonePropsActor::GetHismCullConfigs(
 	Append(TEXT("Trees.PineTrunk"), PineTrunkHism, bPineTrunkOverride);
 	Append(TEXT("Trees.OakTrunk"), OakTrunkHism, bPineTrunkOverride);
 	Append(TEXT("Boulders"), BoulderHism, bBoulderOverride);
-	Append(TEXT("Shrubs"), ShrubHism, false);
+	Append(TEXT("Shrubs"), ShrubHism, bFoliageOverride);
 	Append(TEXT("GrassClumps"), GrassClumpHism, bGrassOverride);
 	Append(TEXT("Camp.Crates"), CampCrateHism, bCampCrateOverride);
 	Append(TEXT("Camp.Tent"), CampTentHism, bCampTentOverride);
 	Append(TEXT("Camp.Signpost"), CampSignpostHism, bCampSignpostOverride);
 	Append(TEXT("Camp.FireLogs"), CampfireLogsHism, bCampfireLogsOverride);
 	return Configs;
+}
+
+TArray<FAethervalePropMaterialAudit> AAethervaleZonePropsActor::GetPropMaterialAudits() const
+{
+	TArray<FAethervalePropMaterialAudit> Audits;
+	auto AuditComp = [&Audits](FName Name, const UStaticMeshComponent* Comp, bool bOverride)
+	{
+		if (!Comp)
+		{
+			return;
+		}
+		const UMaterialInterface* Mat = Comp->GetMaterial(0);
+		FAethervalePropMaterialAudit Rec;
+		Rec.ComponentName = Name;
+		Rec.MaterialName = Mat ? Mat->GetName() : TEXT("None");
+		Rec.bHasNonNullMaterial = (Mat != nullptr);
+		Rec.bIsWorldGridMaterial = IsMissingOrWorldGridMaterial(Mat);
+		Rec.bUsingOverride = bOverride;
+		Audits.Add(MoveTemp(Rec));
+	};
+
+	AuditComp(TEXT("PineTrunkHism"), PineTrunkHism, bPineTrunkOverride);
+	AuditComp(TEXT("PineCanopyLowerHism"), PineCanopyLowerHism, bPineCanopyOverride);
+	AuditComp(TEXT("OakTrunkHism"), OakTrunkHism, bPineTrunkOverride);
+	AuditComp(TEXT("OakCanopyHism"), OakCanopyHism, bFoliageOverride);
+	AuditComp(TEXT("BoulderHism"), BoulderHism, bBoulderOverride);
+	AuditComp(TEXT("ShrubHism"), ShrubHism, bFoliageOverride);
+	AuditComp(TEXT("GrassClumpHism"), GrassClumpHism, bGrassOverride);
+	AuditComp(TEXT("CampCrateHism"), CampCrateHism, bCampCrateOverride);
+	AuditComp(TEXT("CampStoneHism"), CampStoneHism, bBoulderOverride);
+	AuditComp(TEXT("CampTentHism"), CampTentHism, bCampTentOverride);
+	AuditComp(TEXT("CampSignpostHism"), CampSignpostHism, bCampSignpostOverride);
+	AuditComp(TEXT("CampfireLogsHism"), CampfireLogsHism, bCampfireLogsOverride);
+	AuditComp(TEXT("CampfireFlameMesh"), CampfireFlameMesh, bCampfireOverride);
+	return Audits;
 }
 
 void AAethervaleZonePropsActor::Tick(float DeltaSeconds)
