@@ -138,3 +138,4 @@ jobs:
           python3 -m py_compile client-ue/Scripts/*.py
           python3 client-ue/Scripts/validate_heightmap_for_ue.py
           python3 client-ue/Scripts/setup_zone1_landscape.py --dry-run
+          python3 client-ue/Scripts/build_zone1_pbr_materials.py --dry-run

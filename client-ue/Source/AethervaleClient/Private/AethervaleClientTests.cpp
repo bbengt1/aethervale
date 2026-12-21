@@ -11,6 +11,7 @@
 #include "AethervaleZonePropsActor.h"
 #include "HeightmapSampler.h"
 #include "Misc/Paths.h"
+#include "ProceduralMeshComponent.h"
 #include "ItemCatalog.h"
 #include "MovementSim.h"
 #include "ProtocolV5.h"
@@ -739,6 +740,146 @@ bool FAethervaleQuestsAndVendorsM10Test::RunTest(const FString& Parameters)
 			TestEqual(TEXT("First vendor item buy_price"), ReceivedCatalog.Items[0].BuyPrice, 8);
 			TestEqual(TEXT("Second vendor item id"), ReceivedCatalog.Items[1].ItemId, TEXT("wolfhide_jerkin"));
 		}
+	}
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase11APbrTerrainAndWaterTest,
+	"Aethervale.Client.Phase11APbrTerrainAndWater",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervalePhase11APbrTerrainAndWaterTest::RunTest(const FString& Parameters)
+{
+	// 1. Verify canonical Phase 11A asset path constants match ADR-0012 Section 1.
+	TestEqual(
+		TEXT("Authored terrain material path matches ADR-0012"),
+		FString(AAethervaleTerrainActor::AuthoredTerrainMaterialPath),
+		TEXT("/Game/Materials/M_Zone1_Terrain.M_Zone1_Terrain")
+	);
+	TestEqual(
+		TEXT("Terrain texture base path matches ADR-0012"),
+		FString(AAethervaleTerrainActor::TerrainTextureBasePath),
+		TEXT("/Game/Environment/Terrain/Textures")
+	);
+	TestEqual(
+		TEXT("Authored water material path matches ADR-0012"),
+		FString(AAethervaleWaterActor::AuthoredWaterMaterialPath),
+		TEXT("/Game/Materials/M_Zone1_Water.M_Zone1_Water")
+	);
+
+	// 2. Build AAethervaleTerrainActor headlessly and inspect mesh section, UV1/UV2 weights, tangents & parity.
+	AAethervaleTerrainActor* Terrain = NewObject<AAethervaleTerrainActor>(GetTransientPackage());
+	TestNotNull(TEXT("TerrainActor constructed"), Terrain);
+	if (!Terrain)
+	{
+		return false;
+	}
+
+	TestTrue(TEXT("TerrainActor builds 256x256 mesh"), Terrain->BuildTerrainMesh());
+	TestEqual(TEXT("TerrainActor vertex count == 65536"), Terrain->GetVertexCount(), 256 * 256);
+	TestNotNull(TEXT("TerrainActor resolves non-null material (authored or fallback)"), Terrain->GetActiveMaterial());
+	TestTrue(
+		TEXT("TerrainActor material mode is valid"),
+		Terrain->GetActiveMaterialMode() != EAethervaleTerrainMaterialMode::None
+	);
+
+	UProceduralMeshComponent* TerrainMesh = Terrain->GetTerrainMesh();
+	TestNotNull(TEXT("TerrainMesh component exists"), TerrainMesh);
+	FProcMeshSection* TerrainSection = TerrainMesh ? TerrainMesh->GetProcMeshSection(0) : nullptr;
+	TestNotNull(TEXT("Terrain section 0 exists"), TerrainSection);
+	if (TerrainSection)
+	{
+		TestEqual(TEXT("Terrain section has 65536 vertices"), TerrainSection->ProcVertexBuffer.Num(), 256 * 256);
+
+		// Load authoritative heightmap sampler to verify <= 0.002 m elevation parity directly on built mesh vertices.
+		const FString R16Path = FPaths::ConvertRelativePathToFull(
+			FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.r16")));
+		const FTCHARToUTF8 R16Utf8(*R16Path);
+		aethervale::FHeightmapSampler Sampler;
+		TestTrue(TEXT("HeightmapSampler loads zone_1_heightmap.r16"), Sampler.LoadFromR16File(std::string(R16Utf8.Get(), R16Utf8.Length())));
+
+		const aethervale::HeightmapConfig& Cfg = Sampler.Config();
+		const int32 Width = static_cast<int32>(Cfg.width);
+		const int32 SampleIndices[] = {
+			128 * Width + 128, // Camp center (0, 0)
+			136 * Width + 106, // Pond basin (-22, 8)
+			118 * Width + 138, // NE dirt path (10, -10)
+			132 * Width + 142, // Meadow (14, 4)
+			40 * Width + 40    // Outer rim / highlands
+		};
+
+		for (int32 Idx : SampleIndices)
+		{
+			const FProcMeshVertex& V = TerrainSection->ProcVertexBuffer[Idx];
+			const int32 Gz = Idx / Width;
+			const int32 Gx = Idx % Width;
+			const double Wx = Cfg.origin_x + static_cast<double>(Gx) * Cfg.vertex_spacing;
+			const double Wz = Cfg.origin_z + static_cast<double>(Gz) * Cfg.vertex_spacing;
+			const double ExpectedWy = Sampler.HeightAtWireMeters(Wx, Wz);
+			const double MeshWy = static_cast<double>(V.Position.Z) / 100.0;
+			TestTrue(
+				TEXT("Terrain vertex elevation matches heightmap within <= 0.002 m"),
+				FMath::Abs(MeshWy - ExpectedWy) <= 0.002
+			);
+
+			// UV1 = (Meadow, DirtPath), UV2 = (Shoreline, CliffRock); weights must be normalized.
+			const double WeightSum = V.UV1.X + V.UV1.Y + V.UV2.X + V.UV2.Y;
+			TestNearlyEqual(TEXT("Terrain UV1+UV2 layer weights sum to 1.0"), WeightSum, 1.0, 1e-3);
+
+			// Unit tangent vector required for tangent-space normal maps in M_Zone1_Terrain.
+			TestNearlyEqual(TEXT("Terrain vertex tangent is unit length"), static_cast<double>(V.Tangent.TangentX.Size()), 1.0, 1e-3);
+
+			// Roughness stored in VertexColor.A in [0.25, 0.98] -> [63, 250].
+			TestTrue(TEXT("Terrain VertexColor.A roughness in valid PBR range"), V.Color.A >= 60 && V.Color.A <= 255);
+		}
+
+		// Pond bed (-22, 8) should be shoreline-dominant and glossier than meadow (14, 4).
+		const FProcMeshVertex& PondV = TerrainSection->ProcVertexBuffer[136 * Width + 106];
+		const FProcMeshVertex& MeadowV = TerrainSection->ProcVertexBuffer[132 * Width + 142];
+		const FProcMeshVertex& PathV = TerrainSection->ProcVertexBuffer[118 * Width + 138];
+		TestTrue(TEXT("Pond vertex UV2.X (Shoreline) > 0.7"), PondV.UV2.X > 0.7);
+		TestTrue(TEXT("Pond vertex VertexColor.A is glossier than meadow"), PondV.Color.A < MeadowV.Color.A);
+		TestTrue(TEXT("Meadow vertex UV1.X (Meadow) > 0.7"), MeadowV.UV1.X > 0.7);
+		TestTrue(TEXT("NE path vertex UV1.Y (DirtPath) > 0.5"), PathV.UV1.Y > 0.5);
+	}
+
+	// 3. Build AAethervaleWaterActor headlessly and verify water_level, tangents, ripple math, and fallback safety.
+	AAethervaleWaterActor* Water = NewObject<AAethervaleWaterActor>(GetTransientPackage());
+	TestNotNull(TEXT("WaterActor constructed"), Water);
+	if (!Water)
+	{
+		return false;
+	}
+
+	TestTrue(TEXT("WaterActor builds 17x17 surface"), Water->BuildWaterSurface());
+	TestEqual(TEXT("WaterActor vertex count == 289"), Water->GetVertexCount(), 17 * 17);
+	TestNearlyEqual(TEXT("WaterActor water_level == -0.35 m"), Water->GetWaterLevelMeters(), -0.35, 1e-4);
+	TestNotNull(TEXT("WaterActor resolves non-null material (authored or fallback)"), Water->GetActiveMaterial());
+	TestTrue(
+		TEXT("WaterActor material mode is valid"),
+		Water->GetActiveMaterialMode() != EAethervaleWaterMaterialMode::None
+	);
+
+	// Exercise vertex-wave animation headlessly and verify bounded Z displacement, upward normals, and unit tangents.
+	Water->ApplyRippleAtTime(1.75f);
+	UProceduralMeshComponent* WaterMesh = Water->GetWaterMesh();
+	FProcMeshSection* WaterSection = WaterMesh ? WaterMesh->GetProcMeshSection(0) : nullptr;
+	TestNotNull(TEXT("Water section 0 exists"), WaterSection);
+	if (WaterSection)
+	{
+		TestEqual(TEXT("Water section has 289 vertices"), WaterSection->ProcVertexBuffer.Num(), 289);
+		double MaxAbsDz = 0.0;
+		for (const FProcMeshVertex& WV : WaterSection->ProcVertexBuffer)
+		{
+			MaxAbsDz = FMath::Max(MaxAbsDz, FMath::Abs(static_cast<double>(WV.Position.Z)));
+			TestTrue(TEXT("Water normal points upward"), WV.Normal.Z > 0.9);
+			TestNearlyEqual(TEXT("Water tangent is unit length"), static_cast<double>(WV.Tangent.TangentX.Size()), 1.0, 1e-3);
+		}
+		TestTrue(TEXT("Water ripple displacement is non-zero and bounded (<= 1.5 cm)"), MaxAbsDz > 0.1 && MaxAbsDz <= 1.5);
 	}
 
 	return true;
