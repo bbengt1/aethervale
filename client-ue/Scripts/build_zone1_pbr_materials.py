@@ -74,8 +74,8 @@ TERRAIN_TRIPLANAR_TILE_CM = 350.0      # 3.5 m cliff rock triplanar repeat
 TERRAIN_TRIPLANAR_SHARPNESS = 6.0      # abs(Normal)^Sharpness
 TERRAIN_CLIFF_NORMAL_Z_THRESHOLD = 0.78
 WATER_LEVEL_METERS = -0.35
-WATER_ABSORPTION_DEPTH_CM = 220.0      # 2.2 m to deep twilight blue-green
-WATER_FOAM_DEPTH_CM = 35.0             # 0.35 m shoreline foam band
+WATER_ABSORPTION_DEPTH_CM = 85.0       # 0.85 m depth absorption tuned for Zone 1 pond depth
+WATER_FOAM_DEPTH_CM = 8.0              # 0.08 m delicate shoreline foam kiss
 
 
 @dataclass(frozen=True)
@@ -464,39 +464,49 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
         node.set_editor_property("r", float(val))
         return node
 
+    def _connect(src: unreal.MaterialExpression, src_pin: str, dst: unreal.MaterialExpression, dst_pin: str) -> None:
+        if not mel.connect_material_expressions(src, src_pin, dst, dst_pin):
+            raise RuntimeError(
+                f"Failed to connect {src.get_class().get_name()}.{src_pin!r} -> {dst.get_class().get_name()}.{dst_pin!r}"
+            )
+
     def _mask(mat: unreal.Material, src: unreal.MaterialExpression, r: bool, g: bool, b: bool, a: bool, x: int, y: int) -> unreal.MaterialExpression:
         node = mel.create_material_expression(mat, unreal.MaterialExpressionComponentMask, x, y)
         node.set_editor_property("r", r)
         node.set_editor_property("g", g)
         node.set_editor_property("b", b)
         node.set_editor_property("a", a)
-        mel.connect_material_expressions(src, "", node, "")
+        _connect(src, "", node, "")
         return node
 
     def _binop(mat: unreal.Material, cls: type, a_node: unreal.MaterialExpression, b_node: unreal.MaterialExpression, x: int, y: int) -> unreal.MaterialExpression:
         node = mel.create_material_expression(mat, cls, x, y)
-        mel.connect_material_expressions(a_node, "", node, "A")
-        mel.connect_material_expressions(b_node, "", node, "B")
+        _connect(a_node, "", node, "A")
+        _connect(b_node, "", node, "B")
         return node
 
     def _lerp(mat: unreal.Material, a_node: unreal.MaterialExpression, b_node: unreal.MaterialExpression, alpha_node: unreal.MaterialExpression, x: int, y: int) -> unreal.MaterialExpression:
         node = mel.create_material_expression(mat, unreal.MaterialExpressionLinearInterpolate, x, y)
-        mel.connect_material_expressions(a_node, "", node, "A")
-        mel.connect_material_expressions(b_node, "", node, "B")
-        mel.connect_material_expressions(alpha_node, "", node, "Alpha")
+        _connect(a_node, "", node, "A")
+        _connect(b_node, "", node, "B")
+        _connect(alpha_node, "", node, "Alpha")
         return node
+
+    sampler_source_enum = getattr(unreal, "SamplerSourceMode", None)
+    shared_wrap_mode = getattr(sampler_source_enum, "SSM_WRAP_WORLD_GROUP_SETTINGS", None) if sampler_source_enum else None
 
     def _sample(mat: unreal.Material, tex: unreal.Texture2D, uv_node: unreal.MaterialExpression, kind: str, x: int, y: int) -> unreal.MaterialExpression:
         node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, x, y)
         node.set_editor_property("texture", tex)
-        node.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
+        if shared_wrap_mode is not None:
+            node.set_editor_property("sampler_source", shared_wrap_mode)
         if kind == "N":
             node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
         elif kind == "ORM":
             node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_MASKS)
         else:
             node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
-        mel.connect_material_expressions(uv_node, "", node, "UVs")
+        _connect(uv_node, "", node, "UVs")
         return node
 
     # 2. Author /Game/Materials/M_Zone1_Terrain (ADR-0012 Section 1.2).
@@ -530,15 +540,18 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
     wp_xz = _mask(terrain_mat, wp_pos, True, False, True, False, -1840, 640)
     wp_yz = _mask(terrain_mat, wp_pos, False, True, True, False, -1840, 760)
 
-    # Low-frequency world-space macro noise remapped from [-1, 1] -> [0, 1] via (noise * 0.5 + 0.5)
-    macro_noise = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionNoise, -1820, -420)
-    macro_noise.set_editor_property("scale", 0.0012)
-    macro_noise.set_editor_property("levels", 3)
-    mel.connect_material_expressions(wp_pos, "", macro_noise, "Position")
-    macro_scaled = _binop(terrain_mat, unreal.MaterialExpressionMultiply, macro_noise, _const(terrain_mat, 0.5, -1820, -300), -1620, -420)
-    macro_biased = _binop(terrain_mat, unreal.MaterialExpressionAdd, macro_scaled, _const(terrain_mat, 0.5, -1620, -300), -1460, -420)
-    macro_alpha = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionSaturate, -1300, -420)
-    mel.connect_material_expressions(macro_biased, "", macro_alpha, "")
+    # Smooth analytical low-frequency anti-tiling blend driven by UV0 (zero 3D noise texture -> zero Metal grid seams)
+    sin_u_in = _binop(terrain_mat, unreal.MaterialExpressionMultiply, uv0_u, _const(terrain_mat, 17.0, -1980, -520), -1820, -520)
+    sin_u = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionSine, -1680, -520)
+    _connect(sin_u_in, "", sin_u, "")
+    cos_v_in = _binop(terrain_mat, unreal.MaterialExpressionMultiply, uv0_v, _const(terrain_mat, 19.0, -1980, -360), -1820, -360)
+    cos_v = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionCosine, -1680, -360)
+    _connect(cos_v_in, "", cos_v, "")
+    macro_wave = _binop(terrain_mat, unreal.MaterialExpressionAdd, sin_u, cos_v, -1520, -440)
+    macro_scaled = _binop(terrain_mat, unreal.MaterialExpressionMultiply, macro_wave, _const(terrain_mat, 0.25, -1520, -320), -1380, -440)
+    macro_biased = _binop(terrain_mat, unreal.MaterialExpressionAdd, macro_scaled, _const(terrain_mat, 0.5, -1380, -320), -1240, -440)
+    macro_alpha = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionSaturate, -1100, -440)
+    _connect(macro_biased, "", macro_alpha, "")
 
     # Layer weights from UV1 (Meadow, DirtPath) and UV2 (Shoreline, CliffRock)
     uv1 = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionTextureCoordinate, -1200, -900)
@@ -576,12 +589,14 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
 
     vn_ws = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionVertexNormalWS, -1980, 3350)
     vn_abs = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionAbs, -1760, 3350)
-    mel.connect_material_expressions(vn_ws, "", vn_abs, "")
-    vn_pow = _binop(terrain_mat, unreal.MaterialExpressionPower, vn_abs, _const(terrain_mat, TERRAIN_TRIPLANAR_SHARPNESS, -1760, 3480), -1560, 3350)
+    _connect(vn_ws, "", vn_abs, "")
+    vn_pow = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionPower, -1560, 3350)
+    _connect(vn_abs, "", vn_pow, "Base")
+    _connect(_const(terrain_mat, TERRAIN_TRIPLANAR_SHARPNESS, -1760, 3480), "", vn_pow, "Exp")
     tri_wx = _mask(terrain_mat, vn_pow, True, False, False, False, -1360, 3260)
     tri_wy = _mask(terrain_mat, vn_pow, False, True, False, False, -1360, 3360)
     tri_wz = _mask(terrain_mat, vn_pow, False, False, True, False, -1360, 3460)
-    tri_sum = _binop(
+    tri_sum_raw = _binop(
         terrain_mat,
         unreal.MaterialExpressionAdd,
         _binop(terrain_mat, unreal.MaterialExpressionAdd, tri_wx, tri_wy, -1180, 3300),
@@ -589,6 +604,7 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
         -1000,
         3360,
     )
+    tri_sum = _binop(terrain_mat, unreal.MaterialExpressionAdd, tri_sum_raw, _const(terrain_mat, 0.0001, -1000, 3480), -900, 3360)
     tri_wx_n = _binop(terrain_mat, unreal.MaterialExpressionDivide, tri_wx, tri_sum, -820, 3260)
     tri_wy_n = _binop(terrain_mat, unreal.MaterialExpressionDivide, tri_wy, tri_sum, -820, 3360)
     tri_wz_n = _binop(terrain_mat, unreal.MaterialExpressionDivide, tri_wz, tri_sum, -820, 3460)
@@ -630,7 +646,7 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
         c.set_editor_property("constant", unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0))
         return _binop(terrain_mat, unreal.MaterialExpressionMultiply, bc_expr, c, x, y)
 
-    g_bc_tinted = _tint(g_bc, (0.38, 0.96, 0.26), -520, -420)
+    g_bc_tinted = _tint(g_bc, (0.30, 0.94, 0.22), -520, -420)
     d_bc_tinted = _tint(d_bc, (1.08, 0.90, 0.68), -520, 730)
     s_bc_tinted = _tint(s_bc, (1.16, 1.10, 0.92), -520, 1880)
     r_bc_tinted = _tint(r_bc, (0.72, 0.76, 0.84), -520, 2980)
@@ -658,7 +674,7 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
     mel.connect_material_property(_const(terrain_mat, 0.35, 560, 700), "", unreal.MaterialProperty.MP_SPECULAR)
 
     mel.recompile_material(terrain_mat)
-    unreal.EditorAssetLibrary.save_loaded_asset(terrain_mat)
+    unreal.EditorAssetLibrary.save_asset(terrain_mat.get_path_name(), only_if_is_dirty=False)
 
     # 3. Author /Game/Materials/M_Zone1_Water (ADR-0012 Section 1.3).
     water_mat = _get_or_create_material("M_Zone1_Water")
@@ -666,7 +682,10 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
     water_mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
     water_mat.set_editor_property("translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_SURFACE)
 
-    w_pos = mel.create_material_expression(water_mat, unreal.MaterialExpressionWorldPosition, -1400, 0)
+    w_pos_raw = mel.create_material_expression(water_mat, unreal.MaterialExpressionWorldPosition, -1560, 0)
+    w_pos_off = mel.create_material_expression(water_mat, unreal.MaterialExpressionConstant3Vector, -1560, 140)
+    w_pos_off.set_editor_property("constant", unreal.LinearColor(12800.0, 12800.0, 12800.0, 1.0))
+    w_pos = _binop(water_mat, unreal.MaterialExpressionAdd, w_pos_raw, w_pos_off, -1380, 40)
     w_xy = _mask(water_mat, w_pos, True, True, False, False, -1180, 0)
 
     # Dual scrolling normal-mapped ripples
@@ -702,9 +721,9 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
     )
 
     shallow_col = mel.create_material_expression(water_mat, unreal.MaterialExpressionConstant3Vector, -580, 360)
-    shallow_col.set_editor_property("constant", unreal.LinearColor(0.09, 0.28, 0.30, 1.0))
+    shallow_col.set_editor_property("constant", unreal.LinearColor(0.05, 0.42, 0.62, 1.0))
     deep_col = mel.create_material_expression(water_mat, unreal.MaterialExpressionConstant3Vector, -580, 480)
-    deep_col.set_editor_property("constant", unreal.LinearColor(0.025, 0.085, 0.145, 1.0))
+    deep_col.set_editor_property("constant", unreal.LinearColor(0.015, 0.14, 0.34, 1.0))
     absorbed_col = _lerp(water_mat, shallow_col, deep_col, depth_norm, -220, 440)
 
     # Shoreline foam band (< 0.35 m) broken up with scrolling ripple contrast
@@ -718,27 +737,30 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
     foam_edge = mel.create_material_expression(water_mat, unreal.MaterialExpressionOneMinus, -400, 940)
     mel.connect_material_expressions(foam_depth_01, "", foam_edge, "")
     ripple_breakup = _mask(water_mat, wn1, True, False, False, False, -400, 1080)
-    foam_alpha = mel.create_material_expression(water_mat, unreal.MaterialExpressionSaturate, -160, 960)
-    mel.connect_material_expressions(
-        _binop(water_mat, unreal.MaterialExpressionMultiply, foam_edge, _binop(water_mat, unreal.MaterialExpressionAdd, ripple_breakup, _const(water_mat, 0.75, -400, 1180), -280, 1080), -260, 960),
-        "",
-        foam_alpha,
-        "",
+    foam_raw = _binop(
+        water_mat,
+        unreal.MaterialExpressionMultiply,
+        foam_edge,
+        _binop(water_mat, unreal.MaterialExpressionMultiply, _binop(water_mat, unreal.MaterialExpressionAdd, ripple_breakup, _const(water_mat, 0.55, -400, 1180), -280, 1080), _const(water_mat, 0.42, -280, 1200), -260, 1080),
+        -220,
+        960,
     )
+    foam_alpha = mel.create_material_expression(water_mat, unreal.MaterialExpressionSaturate, -100, 960)
+    _connect(foam_raw, "", foam_alpha, "")
     foam_col = mel.create_material_expression(water_mat, unreal.MaterialExpressionConstant3Vector, -220, 740)
-    foam_col.set_editor_property("constant", unreal.LinearColor(0.78, 0.86, 0.88, 1.0))
+    foam_col.set_editor_property("constant", unreal.LinearColor(0.84, 0.93, 0.97, 1.0))
 
     water_base_col = _lerp(water_mat, absorbed_col, foam_col, foam_alpha, 120, 520)
-    water_opacity = _lerp(water_mat, _const(water_mat, 0.34, -220, 620), _const(water_mat, 0.88, -220, 680), depth_norm, 120, 680)
+    water_opacity = _lerp(water_mat, _const(water_mat, 0.62, -220, 620), _const(water_mat, 0.92, -220, 680), depth_norm, 120, 680)
 
     mel.connect_material_property(water_base_col, "", unreal.MaterialProperty.MP_BASE_COLOR)
     mel.connect_material_property(wn_final, "", unreal.MaterialProperty.MP_NORMAL)
-    mel.connect_material_property(_const(water_mat, 0.06, 120, 260), "", unreal.MaterialProperty.MP_ROUGHNESS)
-    mel.connect_material_property(_const(water_mat, 0.85, 120, 340), "", unreal.MaterialProperty.MP_SPECULAR)
+    mel.connect_material_property(_const(water_mat, 0.04, 120, 260), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(_const(water_mat, 0.92, 120, 340), "", unreal.MaterialProperty.MP_SPECULAR)
     mel.connect_material_property(water_opacity, "", unreal.MaterialProperty.MP_OPACITY)
 
     mel.recompile_material(water_mat)
-    unreal.EditorAssetLibrary.save_loaded_asset(water_mat)
+    unreal.EditorAssetLibrary.save_asset(water_mat.get_path_name(), only_if_is_dirty=False)
     unreal.log("Aethervale Phase 11A: imported 13 PBR textures and saved M_Zone1_Terrain + M_Zone1_Water.")
 
 
