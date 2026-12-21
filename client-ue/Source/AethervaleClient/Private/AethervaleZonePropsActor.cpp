@@ -185,6 +185,7 @@ UHierarchicalInstancedStaticMeshComponent* AAethervaleZonePropsActor::CreateHism
 	}
 
 	Hism->SetupAttachment(PropsRoot);
+	Hism->bAutoRebuildTreeOnInstanceChanges = false;
 	Hism->SetStaticMesh(Mesh);
 	Hism->SetCastShadow(bCastShadow);
 	Hism->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -743,6 +744,36 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 
 		PlacedProps.Add({EAethervalePropKind::GrassClump, Wx, Wz, Wy, BaseLoc});
 		++GrassPlaced;
+	}
+
+	// Build all HISM cluster trees synchronously once population finishes to avoid the UE5 async
+	// FClusterBuilder race (InstanceReorderTable.Num() == PerInstanceSMData.Num() in ApplyBuildTree).
+	UHierarchicalInstancedStaticMeshComponent* AllHisms[] = {
+		PineTrunkHism,
+		PineCanopyLowerHism,
+		PineCanopyUpperHism,
+		OakTrunkHism,
+		OakCanopyHism,
+		BoulderHism,
+		ShrubHism,
+		GrassClumpHism,
+		CampWoodHism,
+		CampCrateHism,
+		CampStoneHism,
+		CampTentHism,
+		CampSignpostHism,
+		CampfireLogsHism,
+	};
+	for (UHierarchicalInstancedStaticMeshComponent* Hism : AllHisms)
+	{
+		if (Hism && Hism->GetInstanceCount() > 0)
+		{
+			Hism->BuildTreeIfOutdated(false, true);
+		}
+		if (Hism)
+		{
+			Hism->bAutoRebuildTreeOnInstanceChanges = true;
+		}
 	}
 
 	bPropsBuilt = true;
