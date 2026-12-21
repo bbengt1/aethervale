@@ -6,6 +6,7 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Notifications/SProgressBar.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
@@ -374,6 +375,24 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					SAssignNew(PlayerVitalsBlock, STextBlock)
 					.Text(FText::FromString(TEXT("Lv 1 | HP 100/100 | Resource 0/100 | XP 0/100")))
 				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 2.0f)
+				[
+					SNew(SBox).HeightOverride(10.0f)
+					[
+						SAssignNew(PlayerHpBar, SProgressBar)
+						.Percent(1.0f)
+						.FillColorAndOpacity(FLinearColor(0.16f, 0.78f, 0.30f, 1.0f))
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 2.0f)
+				[
+					SNew(SBox).HeightOverride(8.0f)
+					[
+						SAssignNew(PlayerResourceBar, SProgressBar)
+						.Percent(1.0f)
+						.FillColorAndOpacity(FLinearColor(0.22f, 0.52f, 0.96f, 1.0f))
+					]
+				]
 			]
 		]
 		// Top-center Target Unit Frame
@@ -391,8 +410,21 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.0f, 0.0f, 10.0f, 0.0f)
 				[
-					SAssignNew(TargetVitalsBlock, STextBlock)
-					.Text(FText::FromString(TEXT("No Target")))
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight()
+					[
+						SAssignNew(TargetVitalsBlock, STextBlock)
+						.Text(FText::FromString(TEXT("No Target")))
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)
+					[
+						SNew(SBox).HeightOverride(10.0f).MinDesiredWidth(240.0f)
+						[
+							SAssignNew(TargetHpBar, SProgressBar)
+							.Percent(1.0f)
+							.FillColorAndOpacity(FLinearColor(0.86f, 0.20f, 0.18f, 1.0f))
+						]
+					]
 				]
 				+ SHorizontalBox::Slot().AutoWidth()
 				[
@@ -606,9 +638,28 @@ void SAethervaleZoneChatWidget::SetPlayerVitals(const FAethervaleEntityState& Se
 		Line += FString::Printf(TEXT(" | Buffs: %s"), *EffStr);
 	}
 	PlayerVitalsBlock->SetText(FText::FromString(Line));
+
+	if (PlayerHpBar.IsValid())
+	{
+		const float HpPct = (SelfState.MaxHp > 0)
+			? FMath::Clamp(static_cast<float>(SelfState.Hp) / static_cast<float>(SelfState.MaxHp), 0.0f, 1.0f)
+			: 0.0f;
+		PlayerHpBar->SetPercent(HpPct);
+	}
+	if (PlayerResourceBar.IsValid())
+	{
+		const float ResPct = (SelfState.MaxResource > 0)
+			? FMath::Clamp(static_cast<float>(SelfState.Resource) / static_cast<float>(SelfState.MaxResource), 0.0f, 1.0f)
+			: 0.0f;
+		PlayerResourceBar->SetPercent(ResPct);
+		const bool bIsRage = SelfState.ResourceType.Equals(TEXT("rage"), ESearchCase::IgnoreCase);
+		PlayerResourceBar->SetFillColorAndOpacity(bIsRage
+			? FLinearColor(0.90f, 0.34f, 0.14f, 1.0f)
+			: FLinearColor(0.22f, 0.52f, 0.96f, 1.0f));
+	}
 }
 
-void SAethervaleZoneChatWidget::SetTargetVitals(bool bHasTarget, const FString& TargetLine)
+void SAethervaleZoneChatWidget::SetTargetVitals(bool bHasTarget, const FString& TargetLine, float TargetHpFraction)
 {
 	if (TargetFrameContainer.IsValid())
 	{
@@ -617,6 +668,10 @@ void SAethervaleZoneChatWidget::SetTargetVitals(bool bHasTarget, const FString& 
 	if (TargetVitalsBlock.IsValid() && bHasTarget)
 	{
 		TargetVitalsBlock->SetText(FText::FromString(TargetLine));
+	}
+	if (TargetHpBar.IsValid() && bHasTarget)
+	{
+		TargetHpBar->SetPercent(FMath::Clamp(TargetHpFraction, 0.0f, 1.0f));
 	}
 }
 
