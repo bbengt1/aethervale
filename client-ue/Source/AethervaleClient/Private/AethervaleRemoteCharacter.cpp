@@ -6,7 +6,10 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Components/TextRenderComponent.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 
 #include "AethervaleCoords.h"
 
@@ -187,14 +190,33 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	const auto Sample = Interpolator.Sample(FPlatformTime::Seconds());
-	if (!Sample.has_value())
+	if (const auto Sample = Interpolator.Sample(FPlatformTime::Seconds()); Sample.has_value())
 	{
-		return;
+		const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos(Sample->position);
+		const float CapsuleHalfH = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
+		const float UeYawDeg = static_cast<float>(aethervale::FAethervaleCoords::WireYawToUnrealDeg(Sample->yaw_rad));
+		SetActorLocationAndRotation(FVector(UePos.x, UePos.y, UePos.z + CapsuleHalfH), FRotator(0.0f, UeYawDeg, 0.0f));
 	}
 
-	const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos(Sample->position);
-	const float CapsuleHalfH = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
-	const float UeYawDeg = static_cast<float>(aethervale::FAethervaleCoords::WireYawToUnrealDeg(Sample->yaw_rad));
-	SetActorLocationAndRotation(FVector(UePos.x, UePos.y, UePos.z + CapsuleHalfH), FRotator(0.0f, UeYawDeg, 0.0f));
+	// Keep floating nameplate facing the local player camera upright (UTextRenderComponent front is +X).
+	if (NameplateText)
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			if (const APlayerController* PC = World->GetFirstPlayerController())
+			{
+				if (const APlayerCameraManager* CamMgr = PC->PlayerCameraManager)
+				{
+					const FVector ToCam = CamMgr->GetCameraLocation() - NameplateText->GetComponentLocation();
+					if (!ToCam.IsNearlyZero())
+					{
+						FRotator FaceRot = ToCam.Rotation();
+						FaceRot.Pitch = 0.0f;
+						FaceRot.Roll = 0.0f;
+						NameplateText->SetWorldRotation(FaceRot);
+					}
+				}
+			}
+		}
+	}
 }

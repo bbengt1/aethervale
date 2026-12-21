@@ -19,6 +19,8 @@ class AETHERVALECLIENT_API AAethervaleLootActor : public AActor
 public:
 	AAethervaleLootActor();
 
+	virtual void Tick(float DeltaSeconds) override;
+
 	void InitLootDrop(const FAethervaleLootDropData& InDropData);
 
 	const FAethervaleLootDropData& GetDropData() const { return DropData; }

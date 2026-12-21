@@ -1,12 +1,15 @@
 #include "AethervaleLootActor.h"
 
+#include "Camera/PlayerCameraManager.h"
 #include "Components/SceneComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Components/TextRenderComponent.h"
 #include "AethervaleCoords.h"
 
 AAethervaleLootActor::AAethervaleLootActor()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
 
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 	SetRootComponent(Root);
@@ -36,5 +39,31 @@ void AAethervaleLootActor::InitLootDrop(const FAethervaleLootDropData& InDropDat
 	if (LabelText)
 	{
 		LabelText->SetText(FText::FromString(Summary));
+	}
+}
+
+void AAethervaleLootActor::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	if (LabelText)
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			if (const APlayerController* PC = World->GetFirstPlayerController())
+			{
+				if (const APlayerCameraManager* CamMgr = PC->PlayerCameraManager)
+				{
+					const FVector ToCam = CamMgr->GetCameraLocation() - LabelText->GetComponentLocation();
+					if (!ToCam.IsNearlyZero())
+					{
+						FRotator FaceRot = ToCam.Rotation();
+						FaceRot.Pitch = 0.0f;
+						FaceRot.Roll = 0.0f;
+						LabelText->SetWorldRotation(FaceRot);
+					}
+				}
+			}
+		}
 	}
 }
