@@ -704,8 +704,11 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
     wn2 = _sample(water_mat, imported["T_Water_Normal_N"], pan2, "N", -520, 160)
 
     wn_sum = _binop(water_mat, unreal.MaterialExpressionAdd, wn1, wn2, -260, 40)
-    wn_final = mel.create_material_expression(water_mat, unreal.MaterialExpressionNormalize, -80, 40)
-    mel.connect_material_expressions(wn_sum, "", wn_final, "")
+    wn_boost_vec = mel.create_material_expression(water_mat, unreal.MaterialExpressionConstant3Vector, -260, 180)
+    wn_boost_vec.set_editor_property("constant", unreal.LinearColor(2.2, 2.2, 1.0, 1.0))
+    wn_boosted = _binop(water_mat, unreal.MaterialExpressionMultiply, wn_sum, wn_boost_vec, -160, 40)
+    wn_final = mel.create_material_expression(water_mat, unreal.MaterialExpressionNormalize, -20, 40)
+    _connect(wn_boosted, "", wn_final, "")
 
     # Depth-based shoreline absorption (SceneDepth - PixelDepth)
     scene_depth = mel.create_material_expression(water_mat, unreal.MaterialExpressionSceneDepth, -1180, 560)
@@ -751,12 +754,21 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
     foam_col.set_editor_property("constant", unreal.LinearColor(0.84, 0.93, 0.97, 1.0))
 
     water_base_col = _lerp(water_mat, absorbed_col, foam_col, foam_alpha, 120, 520)
-    water_opacity = _lerp(water_mat, _const(water_mat, 0.62, -220, 620), _const(water_mat, 0.92, -220, 680), depth_norm, 120, 680)
+    shore_fade = mel.create_material_expression(water_mat, unreal.MaterialExpressionSaturate, -40, 680)
+    _connect(
+        _binop(water_mat, unreal.MaterialExpressionDivide, depth_pos, _const(water_mat, 35.0, -240, 740), -180, 680),
+        "",
+        shore_fade,
+        "",
+    )
+    water_opacity = _binop(water_mat, unreal.MaterialExpressionMultiply, shore_fade, _const(water_mat, 0.86, 40, 760), 140, 680)
+    water_emissive = _binop(water_mat, unreal.MaterialExpressionMultiply, absorbed_col, _const(water_mat, 0.14, 120, 440), 220, 440)
 
     mel.connect_material_property(water_base_col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(water_emissive, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     mel.connect_material_property(wn_final, "", unreal.MaterialProperty.MP_NORMAL)
-    mel.connect_material_property(_const(water_mat, 0.04, 120, 260), "", unreal.MaterialProperty.MP_ROUGHNESS)
-    mel.connect_material_property(_const(water_mat, 0.92, 120, 340), "", unreal.MaterialProperty.MP_SPECULAR)
+    mel.connect_material_property(_const(water_mat, 0.16, 120, 260), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(_const(water_mat, 0.52, 120, 340), "", unreal.MaterialProperty.MP_SPECULAR)
     mel.connect_material_property(water_opacity, "", unreal.MaterialProperty.MP_OPACITY)
 
     mel.recompile_material(water_mat)
