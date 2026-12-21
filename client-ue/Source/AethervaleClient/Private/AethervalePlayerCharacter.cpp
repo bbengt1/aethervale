@@ -2,6 +2,10 @@
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -37,6 +41,57 @@ AAethervalePlayerCharacter::AAethervalePlayerCharacter()
 	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
+
+	BodyMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BodyMesh"));
+	BodyMesh->SetupAttachment(RootComponent);
+	BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -20.0f));
+	BodyMesh->SetRelativeScale3D(FVector(0.65f, 0.65f, 1.30f));
+	BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	HeadMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HeadMesh"));
+	HeadMesh->SetupAttachment(RootComponent);
+	HeadMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 64.0f));
+	HeadMesh->SetRelativeScale3D(FVector(0.46f, 0.46f, 0.46f));
+	HeadMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+}
+
+void AAethervalePlayerCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (UStaticMesh* CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
+	{
+		if (BodyMesh)
+		{
+			BodyMesh->SetStaticMesh(CylinderMesh);
+		}
+	}
+	if (UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
+	{
+		if (HeadMesh)
+		{
+			HeadMesh->SetStaticMesh(SphereMesh);
+		}
+	}
+	if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+	{
+		if (BodyMesh)
+		{
+			if (UMaterialInstanceDynamic* BodyMat = UMaterialInstanceDynamic::Create(BaseMat, this))
+			{
+				BodyMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.20f, 0.46f, 0.88f, 1.0f));
+				BodyMesh->SetMaterial(0, BodyMat);
+			}
+		}
+		if (HeadMesh)
+		{
+			if (UMaterialInstanceDynamic* HeadMat = UMaterialInstanceDynamic::Create(BaseMat, this))
+			{
+				HeadMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.92f, 0.80f, 0.64f, 1.0f));
+				HeadMesh->SetMaterial(0, HeadMat);
+			}
+		}
+	}
 }
 
 void AAethervalePlayerCharacter::SetHeightmapSampler(const aethervale::FHeightmapSampler* InSampler)
