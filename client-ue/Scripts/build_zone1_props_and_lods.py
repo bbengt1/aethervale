@@ -205,36 +205,12 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
         slot_name="SM_GrassClump",
         ue_asset_path="/Game/Props/SM_GrassClump.SM_GrassClump",
         category="grass",
-        license_id="CC0-1.0",
+        license_id="MIT",
         lod0_max_tris=400,
         lod3_max_tris=40,
         lod_percents=(1.00, 0.55, 0.25, 0.10),
         nanite_eligible=False,
-        external=ExternalModelSource(
-            polyhaven_id="grass_medium_01",
-            polyhaven_url="https://polyhaven.com/a/grass_medium_01",
-            authors="Rob Tuytel, Rico Cilliers",
-            url="https://dl.polyhaven.org/file/ph-assets/Models/fbx/1k/grass_medium_01/grass_medium_01_1k.fbx",
-            md5="f18f8a706d987ea1f3217ba236707ea5",
-            size_bytes=1055868,
-            filename="SM_GrassClump.fbx",
-            textures=(
-                ExternalTextureSource(
-                    map_kind="BC",
-                    url="https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/grass_medium_01/grass_medium_01_diff_1k.jpg",
-                    md5="6b18ed50d776fd20c1304d9994bd764e",
-                    size_bytes=395673,
-                    filename="T_Prop_GrassClump_BC.jpg",
-                ),
-                ExternalTextureSource(
-                    map_kind="Alpha",
-                    url="https://dl.polyhaven.org/file/ph-assets/Models/png/1k/grass_medium_01/grass_medium_01_alpha_1k.png",
-                    md5="6b5b251ef1ca9a69ab9f49def66d758a",
-                    size_bytes=648718,
-                    filename="T_Prop_GrassClump_Alpha.png",
-                ),
-            ),
-        ),
+        procedural_kind="grass_tuft",
     ),
     PropSlotSpec(
         slot_name="SM_Tent",
@@ -485,6 +461,42 @@ def generate_procedural_obj(kind: str, out_path: pathlib.Path) -> int:
                     nxt = (s_idx + 1) % segs
                     faces.append((r0 + s_idx, r1 + s_idx, r1 + nxt))
                     faces.append((r0 + s_idx, r1 + nxt, r0 + nxt))
+    elif kind == "grass_tuft":
+        # Compact, pivot-centered 18-blade arched 3D grass tuft (radius ~16 cm, height 18-32 cm,
+        # roots embedded to Z = -4 cm so clumps never float on sloping hillsides).
+        blade_count = 18
+        for i in range(blade_count):
+            ang = (2.0 * math.pi * i) / blade_count + (i % 3) * 0.17
+            ring_r = 2.5 + (i % 4) * 3.8  # 2.5..13.9 cm from origin
+            bx = ring_r * math.cos(ang)
+            by = ring_r * math.sin(ang)
+            lean_dir_x = math.cos(ang)
+            lean_dir_y = math.sin(ang)
+            side_x = -lean_dir_y
+            side_y = lean_dir_x
+            h = 18.0 + ((i * 7) % 15)      # 18..32 cm tall
+            lean = 5.0 + ((i * 5) % 8)     # 5..12 cm outward arch
+            w0 = 1.6                       # half-width at base (cm)
+
+            # 3 cross-sections + pointed tip -> 5 triangles per blade (90 tris total)
+            s0 = len(verts) + 1
+            for t, w_scale, lean_pow in ((0.0, 1.0, 0.0), (0.45, 0.72, 0.35), (0.80, 0.36, 0.78)):
+                cx = bx + lean_dir_x * lean * lean_pow
+                cy = by + lean_dir_y * lean * lean_pow
+                cz = -4.0 + (h + 4.0) * t
+                hw = w0 * w_scale
+                verts.append((cx - side_x * hw, cy - side_y * hw, cz))
+                uvs.append((0.0, t))
+                verts.append((cx + side_x * hw, cy + side_y * hw, cz))
+                uvs.append((1.0, t))
+            verts.append((bx + lean_dir_x * lean, by + lean_dir_y * lean, h))
+            uvs.append((0.5, 1.0))
+            tip = s0 + 6
+            faces.append((s0, s0 + 1, s0 + 3))
+            faces.append((s0, s0 + 3, s0 + 2))
+            faces.append((s0 + 2, s0 + 3, s0 + 5))
+            faces.append((s0 + 2, s0 + 5, s0 + 4))
+            faces.append((s0 + 4, s0 + 5, tip))
     else:
         raise ValueError(f"Unknown procedural_kind: {kind}")
 
@@ -742,6 +754,7 @@ def import_into_unreal(prepared: Dict[str, pathlib.Path], enable_nanite: bool) -
                 "tree_trunk": ((0.24, 0.13, 0.07), 0.88, False, None),
                 "pine_canopy": ((0.09, 0.36, 0.11), 0.78, True, None),
                 "oak_canopy": ((0.14, 0.44, 0.12), 0.80, False, None),
+                "grass_tuft": ((0.14, 0.46, 0.09), 0.88, True, None),
                 "camp_signpost": ((0.30, 0.19, 0.10), 0.82, False, None),
                 "camp_tent": ((0.64, 0.56, 0.42), 0.86, True, None),
                 "campfire_flame": ((1.0, 0.42, 0.06), 0.35, True, (4.5, 1.6, 0.18)),
