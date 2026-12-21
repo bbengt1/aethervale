@@ -1048,6 +1048,33 @@ bool FAethervalePhase11BPropsLodsAndAtmosphereTest::RunTest(const FString& Param
 	TestEqual(TEXT("Zero spawn clearing violations"), SpawnViolations, 0);
 	TestEqual(TEXT("Zero dirt path violations"), PathViolations, 0);
 
+	// 3b. Regression checks: friendly NPC clearance (Captain Aldric & Merchant Mara) + non-WorldGridMaterial binding.
+	int32 NpcClearanceViolations = 0;
+	for (const FAethervalePlacedPropRecord& Rec : Props->GetPlacedProps())
+	{
+		const double DistAldric = FMath::Sqrt(FMath::Square(Rec.WireX - (-4.5)) + FMath::Square(Rec.WireZ - (-3.5)));
+		const double DistMara = FMath::Sqrt(FMath::Square(Rec.WireX - 4.5) + FMath::Square(Rec.WireZ - (-3.5)));
+		if (DistAldric < 2.8 || DistMara < 2.8)
+		{
+			++NpcClearanceViolations;
+		}
+	}
+	TestEqual(TEXT("Zero props/camp landmarks within 2.8 m of Captain Aldric or Merchant Mara"), NpcClearanceViolations, 0);
+
+	const TArray<FAethervalePropMaterialAudit> MatAudits = Props->GetPropMaterialAudits();
+	TestTrue(TEXT("Prop material audits cover all prop HISMs and campfire flame"), MatAudits.Num() >= 13);
+	for (const FAethervalePropMaterialAudit& Audit : MatAudits)
+	{
+		TestTrue(
+			FString::Printf(TEXT("%s has non-null material (%s)"), *Audit.ComponentName.ToString(), *Audit.MaterialName),
+			Audit.bHasNonNullMaterial
+		);
+		TestFalse(
+			FString::Printf(TEXT("%s does not fall back to WorldGridMaterial (%s)"), *Audit.ComponentName.ToString(), *Audit.MaterialName),
+			Audit.bIsWorldGridMaterial
+		);
+	}
+
 	// 4. Verify AAethervaleAtmosphereActor volumetric clouds, volumetric height fog, and parameterized twilight Lumen lighting.
 	AAethervaleAtmosphereActor* Atmo = NewObject<AAethervaleAtmosphereActor>(GetTransientPackage());
 	TestNotNull(TEXT("AtmosphereActor constructed headlessly"), Atmo);

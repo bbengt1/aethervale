@@ -27,7 +27,7 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 
 	QuestMarkerText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("QuestMarkerText"));
 	QuestMarkerText->SetupAttachment(RootComponent);
-	QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, 178.0f));
+	QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, 162.0f));
 	QuestMarkerText->SetHorizontalAlignment(EHTA_Center);
 	QuestMarkerText->SetWorldSize(52.0f);
 	QuestMarkerText->SetVisibility(false);
@@ -226,7 +226,8 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 						if (QuestMarkerText && QuestMarkerText->IsVisible())
 						{
 							QuestMarkerText->SetWorldRotation(FaceRot);
-							const float BobZ = 178.0f + FMath::Sin(static_cast<float>(FPlatformTime::Seconds()) * 3.0f) * 6.0f;
+							const float NameplateZ = NameplateText ? NameplateText->GetRelativeLocation().Z : 130.0f;
+							const float BobZ = NameplateZ + 32.0f + FMath::Sin(static_cast<float>(FPlatformTime::Seconds()) * 3.0f) * 4.0f;
 							QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, BobZ));
 						}
 					}

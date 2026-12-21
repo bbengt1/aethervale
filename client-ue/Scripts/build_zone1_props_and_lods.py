@@ -52,6 +52,8 @@ LICENSES_MD = CLIENT_UE_DIR / "Content" / "THIRD_PARTY_LICENSES.md"
 GITIGNORE_PATH = CLIENT_UE_DIR / ".gitignore"
 
 UE_PROPS_PATH = "/Game/Props"
+UE_PROPS_TEX_PATH = "/Game/Props/Textures"
+UE_PROPS_MAT_PATH = "/Game/Props/Materials"
 ALLOWED_LICENSES = frozenset({"CC0-1.0", "MIT", "CC-BY-4.0"})
 
 # ADR-0012 Section 2.2 canonical per-category HISM cull distances (UE cm)
@@ -74,6 +76,15 @@ CATEGORY_TRI_BUDGETS: Dict[str, Tuple[int, int]] = {
 
 
 @dataclass(frozen=True)
+class ExternalTextureSource:
+    map_kind: str  # "BC" | "Alpha"
+    url: str
+    md5: str
+    size_bytes: int
+    filename: str
+
+
+@dataclass(frozen=True)
 class ExternalModelSource:
     polyhaven_id: str
     polyhaven_url: str
@@ -82,6 +93,7 @@ class ExternalModelSource:
     md5: str
     size_bytes: int
     filename: str
+    textures: Tuple[ExternalTextureSource, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -117,6 +129,15 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
             md5="18c5c7086ddbb1f50799aa22abaf6970",
             size_bytes=7165036,
             filename="SM_TreeTrunk.fbx",
+            textures=(
+                ExternalTextureSource(
+                    map_kind="BC",
+                    url="https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/dead_tree_trunk/dead_tree_trunk_diff_1k.jpg",
+                    md5="fe92c64532d4684d3239f6edc7733192",
+                    size_bytes=713480,
+                    filename="T_Prop_TreeTrunk_BC.jpg",
+                ),
+            ),
         ),
     ),
     PropSlotSpec(
@@ -147,6 +168,22 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
             md5="32364683dd1189c3f2710e6f12aa012d",
             size_bytes=4655340,
             filename="SM_FoliageCluster.fbx",
+            textures=(
+                ExternalTextureSource(
+                    map_kind="BC",
+                    url="https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/shrub_01/shrub_01_diff_1k.jpg",
+                    md5="c5ac2665a0e2b4f11fd20b3296d62fe2",
+                    size_bytes=502162,
+                    filename="T_Prop_FoliageCluster_BC.jpg",
+                ),
+                ExternalTextureSource(
+                    map_kind="Alpha",
+                    url="https://dl.polyhaven.org/file/ph-assets/Models/png/1k/shrub_01/shrub_01_alpha_1k.png",
+                    md5="5ed0301c1bf12c291f183563a2b8c370",
+                    size_bytes=132597,
+                    filename="T_Prop_FoliageCluster_Alpha.png",
+                ),
+            ),
         ),
     ),
     PropSlotSpec(
@@ -166,6 +203,15 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
             md5="e6079d3ddb9a71716d88274808e2d92c",
             size_bytes=6482860,
             filename="SM_Boulder.fbx",
+            textures=(
+                ExternalTextureSource(
+                    map_kind="BC",
+                    url="https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/boulder_01/boulder_01_diff_1k.jpg",
+                    md5="25f8a843f13369d56d37f49db05ea8c3",
+                    size_bytes=987467,
+                    filename="T_Prop_Boulder_BC.jpg",
+                ),
+            ),
         ),
     ),
     PropSlotSpec(
@@ -185,6 +231,15 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
             md5="dc7dbd40057984947887bdb2d85a511f",
             size_bytes=199452,
             filename="SM_WoodCrate.fbx",
+            textures=(
+                ExternalTextureSource(
+                    map_kind="BC",
+                    url="https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/wooden_crate_01/wooden_crate_01_diff_1k.jpg",
+                    md5="266e0462d06e77c5745f66e89820544f",
+                    size_bytes=711292,
+                    filename="T_Prop_WoodCrate_BC.jpg",
+                ),
+            ),
         ),
     ),
     PropSlotSpec(
@@ -204,6 +259,22 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
             md5="f18f8a706d987ea1f3217ba236707ea5",
             size_bytes=1055868,
             filename="SM_GrassClump.fbx",
+            textures=(
+                ExternalTextureSource(
+                    map_kind="BC",
+                    url="https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/grass_medium_01/grass_medium_01_diff_1k.jpg",
+                    md5="6b18ed50d776fd20c1304d9994bd764e",
+                    size_bytes=395673,
+                    filename="T_Prop_GrassClump_BC.jpg",
+                ),
+                ExternalTextureSource(
+                    map_kind="Alpha",
+                    url="https://dl.polyhaven.org/file/ph-assets/Models/png/1k/grass_medium_01/grass_medium_01_alpha_1k.png",
+                    md5="6b5b251ef1ca9a69ab9f49def66d758a",
+                    size_bytes=648718,
+                    filename="T_Prop_GrassClump_Alpha.png",
+                ),
+            ),
         ),
     ),
     PropSlotSpec(
@@ -256,6 +327,15 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
             md5="b03c9459d035ebcd26f1d759ee007eae",
             size_bytes=6057900,
             filename="SM_CampfireLogs.fbx",
+            textures=(
+                ExternalTextureSource(
+                    map_kind="BC",
+                    url="https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/bark_debris_01/bark_debris_01_diff_1k.jpg",
+                    md5="35ede1acf485d0b70bee810829ea977e",
+                    size_bytes=967420,
+                    filename="T_Prop_CampfireLogs_BC.jpg",
+                ),
+            ),
         ),
     ),
 )
@@ -387,28 +467,40 @@ def verify_file_md5(path: pathlib.Path, expected_md5: str, expected_size: int) -
         raise RuntimeError(f"{path.name}: MD5 mismatch (got {actual_md5}, expected {expected_md5})")
 
 
+def _download_verified(url: str, dest: pathlib.Path, md5: str, size_bytes: int, label: str) -> pathlib.Path:
+    if dest.exists():
+        try:
+            verify_file_md5(dest, md5, size_bytes)
+            return dest
+        except RuntimeError:
+            dest.unlink(missing_ok=True)
+
+    print(f"[download] {label} <- {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": "AethervaleAssetBuilder/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = resp.read()
+    dest.write_bytes(data)
+    verify_file_md5(dest, md5, size_bytes)
+    return dest
+
+
 def download_and_prepare_raw_props() -> Dict[str, pathlib.Path]:
     RAW_PROPS_DIR.mkdir(parents=True, exist_ok=True)
+    raw_tex_dir = RAW_PROPS_DIR / "Textures"
+    raw_tex_dir.mkdir(parents=True, exist_ok=True)
     prepared: Dict[str, pathlib.Path] = {}
 
     for spec in PROP_SLOTS:
         if spec.external is not None:
             dest = RAW_PROPS_DIR / spec.external.filename
-            if dest.exists():
-                try:
-                    verify_file_md5(dest, spec.external.md5, spec.external.size_bytes)
-                    prepared[spec.slot_name] = dest
-                    continue
-                except RuntimeError:
-                    dest.unlink(missing_ok=True)
-
-            print(f"[download] {spec.slot_name} <- {spec.external.url}")
-            req = urllib.request.Request(spec.external.url, headers={"User-Agent": "AethervaleAssetBuilder/1.0"})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = resp.read()
-            dest.write_bytes(data)
-            verify_file_md5(dest, spec.external.md5, spec.external.size_bytes)
-            prepared[spec.slot_name] = dest
+            prepared[spec.slot_name] = _download_verified(
+                spec.external.url, dest, spec.external.md5, spec.external.size_bytes, spec.slot_name
+            )
+            for tex in spec.external.textures:
+                tex_dest = raw_tex_dir / tex.filename
+                prepared[f"{spec.slot_name}:{tex.map_kind}"] = _download_verified(
+                    tex.url, tex_dest, tex.md5, tex.size_bytes, f"{spec.slot_name}:{tex.map_kind}"
+                )
         elif spec.procedural_kind is not None:
             dest = RAW_PROPS_DIR / f"{spec.slot_name}.obj"
             tris = generate_procedural_obj(spec.procedural_kind, dest)
@@ -464,6 +556,11 @@ def run_dry_run_validation() -> int:
         if spec.external is not None:
             if len(spec.external.md5) != 32 or spec.external.size_bytes <= 0:
                 errors.append(f"{spec.slot_name}: invalid MD5 or size_bytes")
+            if not any(t.map_kind == "BC" for t in spec.external.textures):
+                errors.append(f"{spec.slot_name}: missing verified Poly Haven diffuse texture (BC)")
+            for tex in spec.external.textures:
+                if len(tex.md5) != 32 or tex.size_bytes <= 0:
+                    errors.append(f"{spec.slot_name}:{tex.map_kind}: invalid texture MD5 or size_bytes")
             if spec.external.polyhaven_id not in licenses_text:
                 errors.append(f"{spec.slot_name}: Poly Haven asset {spec.external.polyhaven_id} missing from THIRD_PARTY_LICENSES.md")
         if spec.slot_name not in licenses_text:
@@ -538,10 +635,85 @@ def import_into_unreal(prepared: Dict[str, pathlib.Path], enable_nanite: bool) -
         nanite_settings.enabled = bool(enable_nanite and spec.nanite_eligible)
         mesh.set_editor_property("nanite_settings", nanite_settings)
 
+        # Author and bind a real PBR material so no prop ever renders white or WorldGridMaterial checkerboard
+        mel = unreal.MaterialEditingLibrary
+        mat_name = f"M_Prop_{spec.slot_name}"
+        mat_obj_path = f"{UE_PROPS_MAT_PATH}/{mat_name}.{mat_name}"
+        mat = unreal.load_asset(mat_obj_path)
+        if not mat:
+            mat = asset_tools.create_asset(mat_name, UE_PROPS_MAT_PATH, unreal.Material, unreal.MaterialFactoryNew())
+        mel.delete_all_material_expressions(mat)
+
+        if spec.external is not None:
+            tex_tasks = []
+            imported_tex: Dict[str, unreal.Texture2D] = {}
+            for tex in spec.external.textures:
+                tex_src = prepared[f"{spec.slot_name}:{tex.map_kind}"]
+                tex_stem = tex_src.stem
+                t_task = unreal.AssetImportTask()
+                t_task.filename = str(tex_src)
+                t_task.destination_path = UE_PROPS_TEX_PATH
+                t_task.destination_name = tex_stem
+                t_task.replace_existing = True
+                t_task.automated = True
+                t_task.save = True
+                tex_tasks.append(t_task)
+            if tex_tasks:
+                asset_tools.import_asset_tasks(tex_tasks)
+            for tex in spec.external.textures:
+                tex_stem = pathlib.Path(tex.filename).stem
+                t_obj = unreal.load_asset(f"{UE_PROPS_TEX_PATH}/{tex_stem}.{tex_stem}")
+                if t_obj:
+                    t_obj.set_editor_property("srgb", tex.map_kind == "BC")
+                    unreal.EditorAssetLibrary.save_loaded_asset(t_obj)
+                    imported_tex[tex.map_kind] = t_obj
+
+            if "BC" in imported_tex:
+                bc_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -380, -120)
+                bc_node.set_editor_property("texture", imported_tex["BC"])
+                bc_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+                mel.connect_material_property(bc_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
+            if "Alpha" in imported_tex:
+                mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+                mat.set_editor_property("two_sided", True)
+                a_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -380, 140)
+                a_node.set_editor_property("texture", imported_tex["Alpha"])
+                a_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+                mel.connect_material_property(a_node, "R", unreal.MaterialProperty.MP_OPACITY_MASK)
+            rough = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -220, 320)
+            rough.set_editor_property("r", 0.85)
+            mel.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+        else:
+            procedural_palettes = {
+                "pine_canopy": ((0.06, 0.22, 0.08), 0.86, True, None),
+                "camp_signpost": ((0.26, 0.16, 0.09), 0.82, False, None),
+                "camp_tent": ((0.58, 0.50, 0.36), 0.88, True, None),
+                "campfire_flame": ((1.0, 0.42, 0.06), 0.35, True, (4.5, 1.6, 0.18)),
+            }
+            rgb, r_val, two_sided, emissive = procedural_palettes[spec.procedural_kind or "camp_signpost"]
+            mat.set_editor_property("two_sided", two_sided)
+            col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -360, -80)
+            col.set_editor_property("constant", unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0))
+            mel.connect_material_property(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+            rough = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -220, 120)
+            rough.set_editor_property("r", r_val)
+            mel.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+            if emissive is not None:
+                em = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -360, 260)
+                em.set_editor_property("constant", unreal.LinearColor(emissive[0], emissive[1], emissive[2], 1.0))
+                mel.connect_material_property(em, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
+        mel.recompile_material(mat)
+        unreal.EditorAssetLibrary.save_loaded_asset(mat)
+
+        num_slots = max(1, len(mesh.static_materials))
+        for slot_idx in range(num_slots):
+            mesh.set_material(slot_idx, mat)
+
         unreal.EditorAssetLibrary.save_loaded_asset(mesh)
         print(
             f"[UE5] Imported {spec.slot_name} with 4 LODs {spec.lod_percents}, "
-            f"Nanite={nanite_settings.enabled}"
+            f"Material={mat_name}, Nanite={nanite_settings.enabled}"
         )
 
     return 0
