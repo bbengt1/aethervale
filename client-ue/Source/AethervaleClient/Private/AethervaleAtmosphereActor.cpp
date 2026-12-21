@@ -73,12 +73,12 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 	// Canonical Zone 1 twilight anchor at 18.5h matches ADR-0012 Section 2.4 exactly.
 	if (FMath::IsNearlyEqual(Hour, DefaultTwilightHour, 0.05f))
 	{
-		Preset.SunPitchDeg = -22.0f;
+		Preset.SunPitchDeg = -28.0f;
 		Preset.SunYawDeg = -38.0f;
-		Preset.SunColor = FLinearColor(1.0f, 0.78f, 0.56f, 1.0f);
-		Preset.SunIntensity = 5.5f;
-		Preset.SkyLightColor = FLinearColor(0.76f, 0.84f, 1.0f, 1.0f);
-		Preset.SkyLightIntensity = 0.85f;
+		Preset.SunColor = FLinearColor(1.0f, 0.90f, 0.78f, 1.0f);
+		Preset.SunIntensity = 7.2f;
+		Preset.SkyLightColor = FLinearColor(0.82f, 0.89f, 1.0f, 1.0f);
+		Preset.SkyLightIntensity = 1.25f;
 		Preset.FogDensity = 0.008f;
 		Preset.FogHeightFalloff = 0.25f;
 		Preset.FogStartDistanceCm = 1800.0f;
@@ -90,7 +90,7 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 		Preset.CloudLayerBottomAltitudeKm = 5.0f;
 		Preset.CloudLayerHeightKm = 10.0f;
 		Preset.CloudCoverage = 0.45f;
-		Preset.ExposureBias = 0.15f;
+		Preset.ExposureBias = 0.30f;
 		return Preset;
 	}
 

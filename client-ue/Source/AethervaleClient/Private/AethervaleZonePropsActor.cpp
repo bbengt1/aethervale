@@ -497,11 +497,11 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		{
 			if (bPineTrunkOverride)
 			{
-				// Bottom-pivoted 3D trunk mesh: embed slightly into slopes so trunks never float.
+				// SM_TreeTrunk is a bottom-pivoted 260 cm vertical root-flared trunk; embed 12 cm on slopes.
 				PineTrunkHism->AddInstance(FTransform(
 					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, -8.0 * Scale),
-					FVector(1.05 * Scale, 1.05 * Scale, 1.55 * Scale)));
+					BaseLoc + FVector(0.0, 0.0, -12.0 * Scale),
+					FVector(1.00 * Scale, 1.00 * Scale, 1.05 * Scale)));
 			}
 			else
 			{
@@ -515,11 +515,11 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		{
 			if (bPineCanopyOverride)
 			{
-				// SM_PineCanopy is already a 3-tiered, bottom-pivoted 235 cm conifer crown.
+				// SM_PineCanopy is a 3-tiered, bottom-pivoted 235 cm conifer crown; leave 135 cm of trunk visible below.
 				PineCanopyLowerHism->AddInstance(FTransform(
 					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, 105.0 * Scale),
-					FVector(1.15 * Scale, 1.15 * Scale, 1.25 * Scale)));
+					BaseLoc + FVector(0.0, 0.0, 135.0 * Scale),
+					FVector(1.18 * Scale, 1.18 * Scale, 1.28 * Scale)));
 			}
 			else
 			{
@@ -574,8 +574,8 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 			{
 				OakTrunkHism->AddInstance(FTransform(
 					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, -8.0 * Scale),
-					FVector(1.20 * Scale, 1.20 * Scale, 1.45 * Scale)));
+					BaseLoc + FVector(0.0, 0.0, -12.0 * Scale),
+					FVector(1.18 * Scale, 1.18 * Scale, 0.95 * Scale)));
 			}
 			else
 			{
@@ -687,27 +687,31 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		++ShrubsPlaced;
 	}
 
-	// 3. Phase 11B dense near-field grass clump scatter (separate seed preserves M9 tree/boulder/shrub determinism)
+	// 3. Phase 11B dense near-field grass clump scatter (separate seed preserves M9 tree/boulder/shrub determinism).
+	// Place 450 tufts in the inner valley ([-34 m, +34 m]) plus 1,150 across the wider meadow ([-76 m, +76 m])
+	// so lush 3D grass reads clearly around the starter clearing without blocking NPCs, campfire, or dirt roads.
 	FRandomStream GrassRng(13371102);
 	int32 GrassPlaced = 0;
-	for (int32 Attempt = 0; Attempt < 1400 && GrassPlaced < 240; ++Attempt)
+	for (int32 Attempt = 0; Attempt < 6500 && GrassPlaced < 1600; ++Attempt)
 	{
-		const double Wx = GrassRng.FRandRange(-76.0f, 76.0f);
-		const double Wz = GrassRng.FRandRange(-76.0f, 76.0f);
-		if (IsBlockedByClearanceOrPath(Wx, Wz, 1.4, Paths))
+		const bool bInnerValley = (GrassPlaced < 450);
+		const float Range = bInnerValley ? 34.0f : 76.0f;
+		const double Wx = GrassRng.FRandRange(-Range, Range);
+		const double Wz = GrassRng.FRandRange(-Range, Range);
+		if (IsBlockedByClearanceOrPath(Wx, Wz, 1.2, Paths))
 		{
 			continue;
 		}
 
 		const double Wy = Sampler.HeightAtWireMeters(Wx, Wz);
-		if (Wy < WaterLevelMeters + 0.45 || Wy > 9.5)
+		if (Wy < WaterLevelMeters + 0.45 || Wy > 10.5)
 		{
 			continue;
 		}
 
 		const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos({Wx, Wy, Wz});
 		const FVector BaseLoc(UePos.x, UePos.y, UePos.z);
-		const double S = GrassRng.FRandRange(0.75f, 1.35f);
+		const double S = GrassRng.FRandRange(1.45f, 2.35f);
 		const double Yaw = GrassRng.FRandRange(0.0f, 360.0f);
 
 		if (GrassClumpHism)
@@ -716,7 +720,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 			{
 				GrassClumpHism->AddInstance(FTransform(
 					FRotator(0.0, Yaw, 0.0),
-					BaseLoc,
+					BaseLoc + FVector(0.0, 0.0, -2.0),
 					FVector(S, S, S)));
 			}
 			else

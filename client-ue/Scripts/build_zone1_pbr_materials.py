@@ -609,7 +609,19 @@ def build_materials_in_unreal(water_resolution: int = 512) -> None:
         s23 = _binop(terrain_mat, unreal.MaterialExpressionAdd, t2, t3, -20, y + 300)
         return _binop(terrain_mat, unreal.MaterialExpressionAdd, s01, s23, 180, y + 180)
 
-    final_bc = _blend4(g_bc, d_bc, s_bc, r_bc, -200)
+    # Color-grade each PBR terrain layer so meadow grass reads lush emerald green (Poly Haven's
+    # grass scans skew dry-veld brown) and clearly separates from warm dirt trails and cool slate cliffs.
+    def _tint(bc_expr: unreal.MaterialExpression, rgb: Tuple[float, float, float], x: int, y: int) -> unreal.MaterialExpression:
+        c = mel.create_material_expression(terrain_mat, unreal.MaterialExpressionConstant3Vector, x - 200, y + 60)
+        c.set_editor_property("constant", unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0))
+        return _binop(terrain_mat, unreal.MaterialExpressionMultiply, bc_expr, c, x, y)
+
+    g_bc_tinted = _tint(g_bc, (0.38, 0.96, 0.26), -520, -420)
+    d_bc_tinted = _tint(d_bc, (1.08, 0.90, 0.68), -520, 730)
+    s_bc_tinted = _tint(s_bc, (1.16, 1.10, 0.92), -520, 1880)
+    r_bc_tinted = _tint(r_bc, (0.72, 0.76, 0.84), -520, 2980)
+
+    final_bc = _blend4(g_bc_tinted, d_bc_tinted, s_bc_tinted, r_bc_tinted, -200)
     final_n = _blend4(g_n, d_n, s_n, r_n, 400)
     final_orm = _blend4(g_orm, d_orm, s_orm, r_orm, 1000)
 
