@@ -160,6 +160,16 @@ void AAethervaleRemoteCharacter::RefreshBodyColor()
 	BodyMaterial->SetVectorParameterValue(TEXT("Color"), Tint);
 }
 
+void AAethervaleRemoteCharacter::SetTargeted(bool bInTargeted)
+{
+	if (bIsTargeted == bInTargeted)
+	{
+		return;
+	}
+	bIsTargeted = bInTargeted;
+	RefreshNameplate();
+}
+
 void AAethervaleRemoteCharacter::RefreshNameplate()
 {
 	if (!NameplateText)
@@ -167,12 +177,20 @@ void AAethervaleRemoteCharacter::RefreshNameplate()
 		return;
 	}
 
-	const FString Label = IsAlive()
+	FString Label = IsAlive()
 		? FString::Printf(TEXT("%s [L%d] %d/%d"), *DisplayName, Level, Hp, MaxHp)
 		: FString::Printf(TEXT("%s [DEAD]"), *DisplayName);
+	if (bIsTargeted)
+	{
+		Label = FString::Printf(TEXT("> %s <"), *Label);
+	}
 	NameplateText->SetText(FText::FromString(Label));
 
-	if (!IsAlive())
+	if (bIsTargeted)
+	{
+		NameplateText->SetTextRenderColor(FColor(255, 224, 64));
+	}
+	else if (!IsAlive())
 	{
 		NameplateText->SetTextRenderColor(FColor(145, 145, 155));
 	}

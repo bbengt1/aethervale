@@ -26,6 +26,7 @@ public:
 	void InitEntity(const FAethervaleEntityState& InitialState);
 	void PushServerSnapshot(double NowSeconds, const FVector& WirePos, double WireYawRad);
 	void UpdateVitals(int32 NewHp, int32 NewMaxHp, const FString& NewState, const TArray<FAethervaleStatusEffect>& NewEffects);
+	void SetTargeted(bool bInTargeted);
 
 	int64 GetEntityId() const { return EntityId; }
 	const FString& GetDisplayName() const { return DisplayName; }
@@ -63,6 +64,7 @@ private:
 	int32 MaxHp = 100;
 	int32 Level = 1;
 	FString EntityState = TEXT("alive");
+	bool bIsTargeted = false;
 	FVector LatestWirePosition = FVector::ZeroVector;
 	TArray<FAethervaleStatusEffect> ActiveEffects;
 	UPROPERTY(Transient)

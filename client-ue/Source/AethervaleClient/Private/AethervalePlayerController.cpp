@@ -215,6 +215,30 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 		return;
 	}
 
+	if (WasInputKeyJustPressed(EKeys::LeftMouseButton))
+	{
+		float MouseX = 0.0f;
+		float MouseY = 0.0f;
+		if (GetMousePosition(MouseX, MouseY))
+		{
+			LmbPressScreenPos = FVector2D(MouseX, MouseY);
+			bLmbTrackingClick = true;
+		}
+	}
+	if (bLmbTrackingClick && WasInputKeyJustReleased(EKeys::LeftMouseButton))
+	{
+		bLmbTrackingClick = false;
+		float MouseX = 0.0f;
+		float MouseY = 0.0f;
+		if (GetMousePosition(MouseX, MouseY))
+		{
+			if (FVector2D::Distance(LmbPressScreenPos, FVector2D(MouseX, MouseY)) <= 8.0f)
+			{
+				HandleClickTarget();
+			}
+		}
+	}
+
 	if (WasInputKeyJustPressed(EKeys::Tab)) { HandleCycleTarget(); }
 	if (WasInputKeyJustPressed(EKeys::Escape)) { HandleClearTarget(); }
 	if (WasInputKeyJustPressed(EKeys::One)) { HandleUseAbilitySlot(0); }
@@ -512,7 +536,35 @@ void AAethervalePlayerController::HandleCycleTarget()
 		35.0
 	);
 
-	CurrentTargetId = NextOpt.has_value() ? *NextOpt : 0;
+	SelectTargetById(NextOpt.has_value() ? *NextOpt : 0);
+}
+
+void AAethervalePlayerController::SelectTargetById(int64 NewTargetId)
+{
+	if (CurrentTargetId > 0 && CurrentTargetId != NewTargetId)
+	{
+		if (TWeakObjectPtr<AAethervaleRemoteCharacter>* OldFound = RemoteEntities.Find(CurrentTargetId))
+		{
+			if (AAethervaleRemoteCharacter* OldActor = OldFound->Get())
+			{
+				OldActor->SetTargeted(false);
+			}
+		}
+	}
+
+	CurrentTargetId = NewTargetId;
+
+	if (CurrentTargetId > 0)
+	{
+		if (TWeakObjectPtr<AAethervaleRemoteCharacter>* NewFound = RemoteEntities.Find(CurrentTargetId))
+		{
+			if (AAethervaleRemoteCharacter* NewActor = NewFound->Get())
+			{
+				NewActor->SetTargeted(true);
+			}
+		}
+	}
+
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -522,20 +574,59 @@ void AAethervalePlayerController::HandleCycleTarget()
 	}
 }
 
+void AAethervalePlayerController::HandleClickTarget()
+{
+	FVector RayOrigin = FVector::ZeroVector;
+	FVector RayDir = FVector::ForwardVector;
+	if (!DeprojectMousePositionToWorld(RayOrigin, RayDir))
+	{
+		return;
+	}
+	RayDir = RayDir.GetSafeNormal();
+
+	constexpr float MaxPickDistCm = 6000.0f;
+	constexpr float PickRadiusCm = 110.0f;
+	constexpr float PickRadiusSq = PickRadiusCm * PickRadiusCm;
+
+	int64 BestEntityId = 0;
+	float BestRayT = MaxPickDistCm;
+
+	for (const auto& Pair : RemoteEntities)
+	{
+		const AAethervaleRemoteCharacter* Actor = Pair.Value.Get();
+		if (!Actor)
+		{
+			continue;
+		}
+		const FVector Center = Actor->GetActorLocation();
+		const FVector ToCenter = Center - RayOrigin;
+		const float ProjT = FVector::DotProduct(ToCenter, RayDir);
+		if (ProjT <= 0.0f || ProjT >= BestRayT)
+		{
+			continue;
+		}
+		const FVector ClosestPt = RayOrigin + RayDir * ProjT;
+		const float DistSq = FVector::DistSquared(ClosestPt, Center);
+		if (DistSq <= PickRadiusSq)
+		{
+			BestRayT = ProjT;
+			BestEntityId = Actor->GetEntityId();
+		}
+	}
+
+	if (BestEntityId > 0)
+	{
+		SelectTargetById(BestEntityId);
+	}
+}
+
 void AAethervalePlayerController::HandleClearTarget()
 {
 	if (CurrentTargetId == 0)
 	{
 		return;
 	}
-	CurrentTargetId = 0;
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-		{
-			Net->SendTargetSelect(TOptional<int64>());
-		}
-	}
+	SelectTargetById(0);
 }
 
 void AAethervalePlayerController::HandleUseAbilitySlot(int32 SlotIndex)
