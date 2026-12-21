@@ -30,13 +30,17 @@ AAethervalePlayerCharacter::AAethervalePlayerCharacter()
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(RootComponent);
 	CameraBoom->TargetArmLength = TargetZoomCm;
+	// Use absolute world rotation on the spring arm and keep bInherit* = true so
+	// USpringArmComponent::GetTargetRotation() honors SetWorldRotation() instead of
+	// snapping back to RelativeRotation.Yaw (which caused 20 Hz camera shake on A/D turn).
+	CameraBoom->SetUsingAbsoluteRotation(true);
 	CameraBoom->bUsePawnControlRotation = false;
-	CameraBoom->bInheritPitch = false;
-	CameraBoom->bInheritYaw = false;
-	CameraBoom->bInheritRoll = false;
+	CameraBoom->bInheritPitch = true;
+	CameraBoom->bInheritYaw = true;
+	CameraBoom->bInheritRoll = true;
 	CameraBoom->bDoCollisionTest = false;
 	CameraBoom->SetRelativeLocation(FVector(0.0f, 0.0f, 120.0f));
-	CameraBoom->SetRelativeRotation(FRotator(CameraPitchDeg, 0.0f, 0.0f));
+	CameraBoom->SetWorldRotation(FRotator(CameraPitchDeg, 0.0f, 0.0f));
 
 	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
@@ -188,8 +192,6 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	UpdateWoWCamera(DeltaSeconds);
-
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (!PC || !bInputActive)
 	{
@@ -241,7 +243,11 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 		CharYawRad = aethervale::FAethervaleCoords::NormalizeRadians(
 			CharYawRad - static_cast<double>(Turn) * aethervale::FMovementSim::TURN_RATE * static_cast<double>(DeltaSeconds)
 		);
+		const float SmoothYawDeg = static_cast<float>(aethervale::FAethervaleCoords::WireYawToUnrealDeg(CharYawRad));
+		SetActorRotation(FRotator(0.0f, SmoothYawDeg, 0.0f));
 	}
+
+	UpdateWoWCamera(DeltaSeconds);
 
 	MoveTickAccumulator += DeltaSeconds;
 	constexpr float FixedDt = static_cast<float>(aethervale::FMovementSim::TICK_DT);
