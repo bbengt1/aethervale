@@ -5,6 +5,7 @@
 #include "AethervaleNetSubsystem.h"
 #include "AethervaleAnimInstance.h"
 #include "AethervaleCharacterRigComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "AethervaleCombatVfxActor.h"
 #include "AethervaleRemoteCharacter.h"
@@ -1334,7 +1335,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FAethervaleAnimInstanceStateTest::RunTest(const FString& Parameters)
 {
 	(void)Parameters;
-	UAethervaleAnimInstance* Anim = NewObject<UAethervaleAnimInstance>(GetTransientPackage());
+	USkeletalMeshComponent* SkelOuter = NewObject<USkeletalMeshComponent>(GetTransientPackage());
+	TestNotNull(TEXT("Transient USkeletalMeshComponent outer constructed"), SkelOuter);
+	if (!SkelOuter)
+	{
+		return false;
+	}
+	UAethervaleAnimInstance* Anim = NewObject<UAethervaleAnimInstance>(SkelOuter);
 	TestNotNull(TEXT("UAethervaleAnimInstance constructed"), Anim);
 	if (!Anim)
 	{
