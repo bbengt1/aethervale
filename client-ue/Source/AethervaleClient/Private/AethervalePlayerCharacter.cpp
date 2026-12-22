@@ -35,6 +35,11 @@ AAethervalePlayerCharacter::AAethervalePlayerCharacter()
 	CameraBoom->bInheritYaw = true;
 	CameraBoom->bInheritRoll = true;
 	CameraBoom->bDoCollisionTest = false;
+	// Subtle high-responsiveness lag damps frame-time micro-jitter on sloped terrain
+	// without making the WoW third-person camera feel floaty.
+	CameraBoom->bEnableCameraLag = true;
+	CameraBoom->CameraLagSpeed = 22.0f;
+	CameraBoom->CameraLagMaxDistance = 35.0f;
 	CameraBoom->SetRelativeLocation(FVector(0.0f, 0.0f, 120.0f));
 	CameraBoom->SetWorldRotation(FRotator(CameraPitchDeg, 0.0f, 0.0f));
 
@@ -67,6 +72,11 @@ void AAethervalePlayerCharacter::SetHeightmapSampler(const aethervale::FHeightma
 void AAethervalePlayerCharacter::SetInputActive(bool bActive)
 {
 	bInputActive = bActive;
+	if (!bActive)
+	{
+		bWasTranslatingLastFrame = false;
+		MoveTickAccumulator = 0.0f;
+	}
 }
 
 void AAethervalePlayerCharacter::ApplyCharacterAppearance(const FString& ClassId, int32 PrimaryColor, int32 AccentColor)
@@ -113,8 +123,10 @@ void AAethervalePlayerCharacter::ResetAuthoritativeState(const FVector& WirePos,
 {
 	CharYawRad = aethervale::FAethervaleCoords::NormalizeRadians(WireYawRad);
 	Predictor.Reset({WirePos.X, WirePos.Y, WirePos.Z}, CharYawRad);
+	VisualSmoother.Reset(Predictor.Position());
 	MoveTickAccumulator = 0.0f;
-	SyncActorToPredictedPose();
+	bWasTranslatingLastFrame = false;
+	SyncActorToVisualPose();
 	LastActorWorldPos = GetActorLocation();
 	bHasLastActorWorldPos = true;
 	SmoothedHorizontalSpeedCm = 0.0f;
@@ -127,7 +139,8 @@ void AAethervalePlayerCharacter::ResetAuthoritativeState(const FVector& WirePos,
 void AAethervalePlayerCharacter::ReconcileFromSnapshot(uint32 AckSeq, const FVector& AuthWirePos, double AuthWireYawRad)
 {
 	Predictor.Reconcile(AckSeq, {AuthWirePos.X, AuthWirePos.Y, AuthWirePos.Z}, AuthWireYawRad, HeightmapSampler);
-	SyncActorToPredictedPose();
+	VisualSmoother.OnReconcile(Predictor.Position(), HeightmapSampler);
+	SyncActorToVisualPose();
 }
 
 FVector AAethervalePlayerCharacter::GetPredictedWirePosition() const
@@ -141,7 +154,7 @@ double AAethervalePlayerCharacter::GetPredictedWireYawRad() const
 	return Predictor.YawRad();
 }
 
-void AAethervalePlayerCharacter::UpdateWoWCamera(float DeltaSeconds)
+void AAethervalePlayerCharacter::UpdateWoWCamera(float DeltaSeconds, bool bIsMoving)
 {
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (!PC || !bInputActive)
@@ -158,17 +171,36 @@ void AAethervalePlayerCharacter::UpdateWoWCamera(float DeltaSeconds)
 
 	if (bRmb)
 	{
+		// When transitioning from LMB orbit to RMB steer, fold the current camera orbit
+		// offset into character yaw so the camera never snaps back to 0 offset.
+		if (FMath::Abs(CameraYawOffsetDeg) > KINDA_SMALL_NUMBER)
+		{
+			const double CamYawUeDeg = aethervale::FAethervaleCoords::WireYawToUnrealDeg(CharYawRad)
+				+ static_cast<double>(CameraYawOffsetDeg);
+			CharYawRad = aethervale::FAethervaleCoords::UnrealDegToWireYaw(CamYawUeDeg);
+			CameraYawOffsetDeg = 0.0f;
+		}
 		// RMB drag steers both character yaw and camera (WoW-style)
 		const double DeltaYawRad = -static_cast<double>(MouseDX) * 0.008;
 		CharYawRad = aethervale::FAethervaleCoords::NormalizeRadians(CharYawRad + DeltaYawRad);
-		CameraYawOffsetDeg = 0.0f;
 		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * 0.35f, -75.0f, 15.0f);
 	}
 	else if (bLmb)
 	{
 		// LMB drag orbits camera freely around character
-		CameraYawOffsetDeg += MouseDX * 0.45f;
+		CameraYawOffsetDeg = static_cast<float>(
+			aethervale::FAethervaleCoords::NormalizeDegrees(static_cast<double>(CameraYawOffsetDeg + MouseDX * 0.45f))
+		);
 		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * 0.35f, -75.0f, 15.0f);
+	}
+	else if (bIsMoving && FMath::Abs(CameraYawOffsetDeg) > KINDA_SMALL_NUMBER)
+	{
+		// Classic WoW auto-follow: smoothly recenter camera behind character while moving
+		CameraYawOffsetDeg = FMath::FInterpTo(CameraYawOffsetDeg, 0.0f, DeltaSeconds, 6.0f);
+		if (FMath::Abs(CameraYawOffsetDeg) < 0.1f)
+		{
+			CameraYawOffsetDeg = 0.0f;
+		}
 	}
 
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp))
@@ -186,9 +218,10 @@ void AAethervalePlayerCharacter::UpdateWoWCamera(float DeltaSeconds)
 	CameraBoom->SetWorldRotation(FRotator(CameraPitchDeg, CharYawUeDeg + CameraYawOffsetDeg, 0.0f));
 }
 
-void AAethervalePlayerCharacter::SyncActorToPredictedPose()
+void AAethervalePlayerCharacter::SyncActorToVisualPose()
 {
-	const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos(Predictor.Position());
+	const aethervale::WireVec3 VisualWire = VisualSmoother.SampleVisualPosition(HeightmapSampler);
+	const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos(VisualWire);
 	const float CapsuleHalfH = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
 	const float UeYawDeg = static_cast<float>(aethervale::FAethervaleCoords::WireYawToUnrealDeg(CharYawRad));
 
@@ -209,6 +242,9 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 		}
 		return;
 	}
+
+	// Clamp huge hitch frames so movement never bursts a flood of MoveInput packets.
+	const float SafeDeltaSeconds = FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
 
 	if (PC->WasInputKeyJustPressed(EKeys::LeftShift) || PC->WasInputKeyJustPressed(EKeys::RightShift))
 	{
@@ -253,22 +289,36 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 	if (Turn != 0)
 	{
 		CharYawRad = aethervale::FAethervaleCoords::NormalizeRadians(
-			CharYawRad - static_cast<double>(Turn) * aethervale::FMovementSim::TURN_RATE * static_cast<double>(DeltaSeconds)
+			CharYawRad - static_cast<double>(Turn) * aethervale::FMovementSim::TURN_RATE * static_cast<double>(SafeDeltaSeconds)
 		);
-		const float SmoothYawDeg = static_cast<float>(aethervale::FAethervaleCoords::WireYawToUnrealDeg(CharYawRad));
-		SetActorRotation(FRotator(0.0f, SmoothYawDeg, 0.0f));
 	}
 
-	UpdateWoWCamera(DeltaSeconds);
+	const bool bIsTranslating = (Forward != 0 || Strafe != 0);
+	const bool bHasMovementInput = bIsTranslating || Turn != 0 || bRmb;
 
-	MoveTickAccumulator += DeltaSeconds;
+	UpdateWoWCamera(SafeDeltaSeconds, bIsTranslating);
+
 	constexpr float FixedDt = static_cast<float>(aethervale::FMovementSim::TICK_DT);
-	while (MoveTickAccumulator >= FixedDt)
+	int32 TranslationStepsThisFrame = 0;
+
+	if (bHasMovementInput)
 	{
-		MoveTickAccumulator -= FixedDt;
-		if (Forward != 0 || Strafe != 0 || Turn != 0 || bRmb)
+		// Prime the accumulator on idle -> moving transition so the first 20 Hz step
+		// fires immediately (0 ms input latency) and smoothly interpolates across this frame.
+		if (bIsTranslating && !bWasTranslatingLastFrame && !VisualSmoother.IsInterpolating())
 		{
+			MoveTickAccumulator = FixedDt;
+		}
+		MoveTickAccumulator += SafeDeltaSeconds;
+
+		int32 StepsThisFrame = 0;
+		constexpr int32 MaxStepsPerFrame = 2;
+		while (MoveTickAccumulator >= FixedDt && StepsThisFrame < MaxStepsPerFrame)
+		{
+			MoveTickAccumulator -= FixedDt;
+			++StepsThisFrame;
 			++NextInputSeq;
+
 			aethervale::FMoveInputCmd Cmd;
 			Cmd.seq = NextInputSeq;
 			Cmd.forward = FMath::Clamp(Forward, -1, 1);
@@ -279,33 +329,58 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 			Cmd.dt = aethervale::FMovementSim::TICK_DT;
 
 			Predictor.ApplyLocalInput(Cmd, HeightmapSampler);
-			SyncActorToPredictedPose();
+			if (bIsTranslating)
+			{
+				VisualSmoother.OnSimulationStep(Predictor.Position());
+				++TranslationStepsThisFrame;
+			}
 
 			if (OnMoveInputReady.IsBound())
 			{
 				OnMoveInputReady.Execute(Cmd.seq, Cmd.forward, Cmd.strafe, Cmd.turn, Cmd.yaw_rad, Cmd.run);
 			}
 		}
+		if (MoveTickAccumulator >= FixedDt)
+		{
+			MoveTickAccumulator = FMath::Fmod(MoveTickAccumulator, FixedDt);
+		}
+	}
+	else
+	{
+		MoveTickAccumulator = 0.0f;
 	}
 
+	bWasTranslatingLastFrame = bIsTranslating;
+
+	if (TranslationStepsThisFrame > 0)
+	{
+		VisualSmoother.SyncStepRemainderAndDecay(MoveTickAccumulator, SafeDeltaSeconds);
+	}
+	else
+	{
+		VisualSmoother.AdvanceRenderFrame(SafeDeltaSeconds);
+	}
+
+	// Apply smooth interpolated position + per-frame yaw rotation every render frame
+	SyncActorToVisualPose();
+
 	// Drive Walk/Run animation smoothly from actual horizontal displacement
-	if (CharacterRig && DeltaSeconds > KINDA_SMALL_NUMBER)
+	if (CharacterRig && SafeDeltaSeconds > KINDA_SMALL_NUMBER)
 	{
 		const FVector CurrentPos = GetActorLocation();
 		float InstantSpeed = 0.0f;
 		if (bHasLastActorWorldPos)
 		{
-			InstantSpeed = FVector::Dist2D(CurrentPos, LastActorWorldPos) / DeltaSeconds;
+			InstantSpeed = FVector::Dist2D(CurrentPos, LastActorWorldPos) / SafeDeltaSeconds;
 		}
 		LastActorWorldPos = CurrentPos;
 		bHasLastActorWorldPos = true;
 
-		// Also respect active movement keys so 20 Hz tick cadence stays smooth at 60+ fps
-		const float ExpectedKeySpeed = (Forward != 0 || Strafe != 0)
+		const float ExpectedKeySpeed = bIsTranslating
 			? (bRunEnabled ? 700.0f : 320.0f)
 			: 0.0f;
 		const float TargetSpeed = FMath::Max(InstantSpeed, ExpectedKeySpeed);
-		SmoothedHorizontalSpeedCm = FMath::FInterpTo(SmoothedHorizontalSpeedCm, TargetSpeed, DeltaSeconds, 12.0f);
+		SmoothedHorizontalSpeedCm = FMath::FInterpTo(SmoothedHorizontalSpeedCm, TargetSpeed, SafeDeltaSeconds, 12.0f);
 		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
 	}
 }

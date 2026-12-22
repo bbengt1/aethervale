@@ -137,4 +137,108 @@ FReconcileResult FMovementPredictor::Reconcile(
 	return {position_, yaw_rad_, err, replayed};
 }
 
+
+void FLocalMovementSmoother::Reset(const WireVec3& pos) noexcept {
+	prev_pos_ = pos;
+	curr_pos_ = pos;
+	visual_error_offset_ = {0.0, 0.0, 0.0};
+	step_elapsed_ = 0.0;
+	interp_active_ = false;
+}
+
+void FLocalMovementSmoother::OnSimulationStep(const WireVec3& new_curr_pos) noexcept {
+	prev_pos_ = curr_pos_;
+	curr_pos_ = new_curr_pos;
+	step_elapsed_ = 0.0;
+	interp_active_ = true;
+}
+
+WireVec3 FLocalMovementSmoother::SampleInterpolatedBase(const FHeightmapSampler* heightmap) const noexcept {
+	const double alpha = interp_active_
+		? std::clamp(step_elapsed_ / FMovementSim::TICK_DT, 0.0, 1.0)
+		: 1.0;
+	WireVec3 out{
+		prev_pos_.x + (curr_pos_.x - prev_pos_.x) * alpha,
+		prev_pos_.y + (curr_pos_.y - prev_pos_.y) * alpha,
+		prev_pos_.z + (curr_pos_.z - prev_pos_.z) * alpha,
+	};
+	if (heightmap && heightmap->IsLoaded()) {
+		out.y = heightmap->HeightAtWireMeters(out.x, out.z);
+	}
+	return out;
+}
+
+void FLocalMovementSmoother::DecayVisualError(double frame_dt) noexcept {
+	const double dt = std::max(0.0, frame_dt);
+	if (dt <= 0.0) {
+		return;
+	}
+	const double decay = std::exp(-kErrorDecayRate * dt);
+	visual_error_offset_.x *= decay;
+	visual_error_offset_.y *= decay;
+	visual_error_offset_.z *= decay;
+	if (std::abs(visual_error_offset_.x) < kErrorEpsilonMeters &&
+		std::abs(visual_error_offset_.y) < kErrorEpsilonMeters &&
+		std::abs(visual_error_offset_.z) < kErrorEpsilonMeters) {
+		visual_error_offset_ = {0.0, 0.0, 0.0};
+	}
+}
+
+void FLocalMovementSmoother::OnReconcile(
+	const WireVec3& new_curr_pos,
+	const FHeightmapSampler* heightmap
+) noexcept {
+	const WireVec3 old_rendered = SampleVisualPosition(heightmap);
+
+	const double dx = new_curr_pos.x - curr_pos_.x;
+	const double dy = new_curr_pos.y - curr_pos_.y;
+	const double dz = new_curr_pos.z - curr_pos_.z;
+	prev_pos_.x += dx;
+	prev_pos_.y += dy;
+	prev_pos_.z += dz;
+	curr_pos_ = new_curr_pos;
+
+	const WireVec3 new_base = SampleInterpolatedBase(heightmap);
+	const WireVec3 err{
+		old_rendered.x - new_base.x,
+		old_rendered.y - new_base.y,
+		old_rendered.z - new_base.z,
+	};
+	const double err_len = std::sqrt(err.x * err.x + err.y * err.y + err.z * err.z);
+	if (err_len > kSnapThresholdMeters) {
+		Reset(new_curr_pos);
+		return;
+	}
+	visual_error_offset_ = err;
+}
+
+void FLocalMovementSmoother::SyncStepRemainderAndDecay(double step_remainder_sec, double frame_dt) noexcept {
+	if (interp_active_) {
+		step_elapsed_ = std::clamp(step_remainder_sec, 0.0, FMovementSim::TICK_DT);
+	}
+	DecayVisualError(frame_dt);
+}
+
+void FLocalMovementSmoother::AdvanceRenderFrame(double frame_dt) noexcept {
+	const double dt = std::max(0.0, frame_dt);
+	if (interp_active_) {
+		step_elapsed_ += dt;
+		if (step_elapsed_ >= FMovementSim::TICK_DT) {
+			step_elapsed_ = FMovementSim::TICK_DT;
+			prev_pos_ = curr_pos_;
+			interp_active_ = false;
+		}
+	}
+	DecayVisualError(dt);
+}
+
+WireVec3 FLocalMovementSmoother::SampleVisualPosition(const FHeightmapSampler* heightmap) const noexcept {
+	const WireVec3 base = SampleInterpolatedBase(heightmap);
+	return {
+		base.x + visual_error_offset_.x,
+		base.y + visual_error_offset_.y,
+		base.z + visual_error_offset_.z,
+	};
+}
+
 } // namespace aethervale

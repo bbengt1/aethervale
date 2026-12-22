@@ -1258,4 +1258,68 @@ bool FAethervalePhase11CAssetPipelineAndStreamingTest::RunTest(const FString& Pa
 	return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleLocalMovementSmootherTest,
+	"Aethervale.Core.LocalMovementSmoother",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleLocalMovementSmootherTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale;
+
+	FMovementPredictor Pred;
+	Pred.Reset({0.0, 0.0, 0.0}, 0.0);
+
+	FLocalMovementSmoother Smoother;
+	Smoother.Reset({0.0, 0.0, 0.0});
+
+	const double FrameDt = 1.0 / 60.0;
+	double Acc = FMovementSim::TICK_DT;
+	WireVec3 PrevVis = Smoother.SampleVisualPosition();
+	for (int32 Frame = 0; Frame < 12; ++Frame)
+	{
+		Acc += FrameDt;
+		int32 Steps = 0;
+		while (Acc >= FMovementSim::TICK_DT)
+		{
+			Acc -= FMovementSim::TICK_DT;
+			++Steps;
+			FMoveInputCmd Cmd;
+			Cmd.seq = static_cast<uint32_t>(Frame + 1);
+			Cmd.forward = 1;
+			Cmd.run = true;
+			Cmd.yaw_rad = 0.0;
+			Cmd.dt = FMovementSim::TICK_DT;
+			Pred.ApplyLocalInput(Cmd);
+			Smoother.OnSimulationStep(Pred.Position());
+		}
+		if (Steps > 0)
+		{
+			Smoother.SyncStepRemainderAndDecay(Acc, FrameDt);
+		}
+		else
+		{
+			Smoother.AdvanceRenderFrame(FrameDt);
+		}
+		const WireVec3 Vis = Smoother.SampleVisualPosition();
+		TestNearlyEqual(TEXT("60 FPS visual step matches constant run velocity"), PrevVis.z - Vis.z, FMovementSim::RUN_SPEED * FrameDt, 1e-4);
+		PrevVis = Vis;
+	}
+
+	const WireVec3 BeforeRec = Smoother.SampleVisualPosition();
+	const WireVec3 ServerAdj{0.0, 0.0, Pred.Position().z + 0.35};
+	Smoother.OnReconcile(ServerAdj);
+	TestNearlyEqual(TEXT("Reconciliation absorbs 35 cm delta without single-frame snap"), Smoother.SampleVisualPosition().z, BeforeRec.z, 1e-6);
+
+	for (int32 Frame = 0; Frame < 30; ++Frame)
+	{
+		Smoother.AdvanceRenderFrame(FrameDt);
+	}
+	TestNearlyEqual(TEXT("Reconciliation offset decays smoothly to server pos"), Smoother.SampleVisualPosition().z, ServerAdj.z, 0.005);
+
+	return true;
+}
+
 #endif

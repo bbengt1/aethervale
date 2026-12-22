@@ -362,6 +362,84 @@ void TestTiledHeightmapAndWorldPartition(const std::string& r16_path) {
 	Expect(!bad_multi.LoadFromManifestAndTiles(m2, {make_tile(0), bad_t10}, &err), "2x1 mismatched seam rejected");
 }
 
+
+void TestLocalMovementSmoother(const std::string& r16_path) {
+	using namespace aethervale;
+
+	FHeightmapSampler hm;
+	Expect(hm.LoadFromR16File(r16_path), "smoother test heightmap loads");
+
+	FMovementPredictor pred;
+	const WireVec3 start{0.0, hm.HeightAtWireMeters(0.0, 0.0), 0.0};
+	pred.Reset(start, 0.0);
+
+	FLocalMovementSmoother smoother;
+	smoother.Reset(start);
+
+	// 1. Constant-velocity 60 FPS continuity across multiple 20 Hz simulation steps
+	const double frame_dt = 1.0 / 60.0;
+	double acc = FMovementSim::TICK_DT; // primed on idle -> moving transition
+	uint32_t seq = 0;
+	WireVec3 prev_vis = smoother.SampleVisualPosition(&hm);
+
+	for (int frame = 0; frame < 18; ++frame) {
+		acc += frame_dt;
+		int steps = 0;
+		while (acc >= FMovementSim::TICK_DT) {
+			acc -= FMovementSim::TICK_DT;
+			++steps;
+			++seq;
+			FMoveInputCmd cmd;
+			cmd.seq = seq;
+			cmd.forward = 1;
+			cmd.run = true;
+			cmd.yaw_rad = 0.0;
+			cmd.dt = FMovementSim::TICK_DT;
+			pred.ApplyLocalInput(cmd, &hm);
+			smoother.OnSimulationStep(pred.Position());
+		}
+		if (steps > 0) {
+			smoother.SyncStepRemainderAndDecay(acc, frame_dt);
+		} else {
+			smoother.AdvanceRenderFrame(frame_dt);
+		}
+		const WireVec3 vis = smoother.SampleVisualPosition(&hm);
+		const double step_dz = prev_vis.z - vis.z; // moving along -Z at 7.0 m/s
+		const double expected_dz = FMovementSim::RUN_SPEED * frame_dt;
+		ExpectNear(step_dz, expected_dz, 1e-4, "60 FPS frame moves at exact 7.0 m/s with zero 20 Hz stutter");
+		prev_vis = vis;
+	}
+
+	// 2. Mid-tick key release smoothly finishes gliding to exact predicted position
+	for (int frame = 0; frame < 4; ++frame) {
+		smoother.AdvanceRenderFrame(frame_dt);
+	}
+	const WireVec3 settled = smoother.SampleVisualPosition(&hm);
+	ExpectNear(settled.z, pred.Position().z, 1e-6, "mid-tick release glides cleanly to exact predicted Z");
+	Expect(!smoother.IsInterpolating(), "smoother stops interpolating after finishing final tick");
+
+	// 3. Small server reconciliation (e.g. 0.35 m jitter) causes zero single-frame visual jump and decays smoothly
+	const WireVec3 before_rec = smoother.SampleVisualPosition(&hm);
+	const WireVec3 server_corrected{pred.Position().x, pred.Position().y, pred.Position().z + 0.35};
+	smoother.OnReconcile(server_corrected, &hm);
+	const WireVec3 right_after_rec = smoother.SampleVisualPosition(&hm);
+	ExpectNear(right_after_rec.z, before_rec.z, 1e-6, "reconciliation absorbs 35 cm discrepancy with zero single-frame snap");
+	Expect(std::fabs(smoother.VisualErrorOffset().z) > 0.30, "visual error offset captures reconciliation delta");
+
+	for (int frame = 0; frame < 30; ++frame) {
+		smoother.AdvanceRenderFrame(frame_dt);
+	}
+	const WireVec3 after_decay = smoother.SampleVisualPosition(&hm);
+	ExpectNear(after_decay.z, server_corrected.z, 0.005, "visual error offset decays smoothly to server position within 0.5 s");
+
+	// 4. Large teleport (> 3.0 m) snaps immediately instead of sliding across the zone
+	const WireVec3 teleport_pos{15.0, hm.HeightAtWireMeters(15.0, -15.0), -15.0};
+	smoother.OnReconcile(teleport_pos, &hm);
+	const WireVec3 after_tp = smoother.SampleVisualPosition(&hm);
+	ExpectNear(after_tp.x, teleport_pos.x, 1e-6, "large teleport snaps X immediately");
+	ExpectNear(after_tp.z, teleport_pos.z, 1e-6, "large teleport snaps Z immediately");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -371,6 +449,7 @@ int main(int argc, char** argv) {
 	TestProtocolV5();
 	TestItemCatalog();
 	TestMovementAndInterpolation(r16_path);
+	TestLocalMovementSmoother(r16_path);
 	TestCombatState();
 	TestTiledHeightmapAndWorldPartition(r16_path);
 
