@@ -3331,13 +3331,11 @@ pub async fn m12_equipment_spawn_and_updates(addr: &str) -> Result<(), String> {
             continue;
         }
         if value.get("equipment").is_some() {
-            return Err(format!(
-                "NPC Spawn must omit equipment, got {value}"
-            ));
+            return Err(format!("NPC Spawn must omit equipment, got {value}"));
         }
         npc_spawns += 1;
-        let spawn: ServerMessage = serde_json::from_value(value)
-            .map_err(|e| format!("NPC Spawn did not decode: {e}"))?;
+        let spawn: ServerMessage =
+            serde_json::from_value(value).map_err(|e| format!("NPC Spawn did not decode: {e}"))?;
         if let ServerMessage::Spawn {
             entity_id,
             archetype,
@@ -3404,9 +3402,9 @@ pub async fn m12_equipment_spawn_and_updates(addr: &str) -> Result<(), String> {
         {
             continue;
         }
-        let equipment = value.get("equipment").ok_or_else(|| {
-            format!("player Spawn for actor is missing equipment: {value}")
-        })?;
+        let equipment = value
+            .get("equipment")
+            .ok_or_else(|| format!("player Spawn for actor is missing equipment: {value}"))?;
         if !equipment.is_object() {
             return Err(format!("player Spawn equipment is not an object: {value}"));
         }
@@ -3433,7 +3431,9 @@ pub async fn m12_equipment_spawn_and_updates(addr: &str) -> Result<(), String> {
             && value.get("kind").and_then(|k| k.as_str()) == Some("npc")
             && value.get("equipment").is_some()
         {
-            return Err(format!("NPC Spawn sent to actor included equipment: {value}"));
+            return Err(format!(
+                "NPC Spawn sent to actor included equipment: {value}"
+            ));
         }
         if value.get("type").and_then(|t| t.as_str()) != Some("Spawn")
             || value.get("kind").and_then(|k| k.as_str()) != Some("player")
@@ -3441,9 +3441,9 @@ pub async fn m12_equipment_spawn_and_updates(addr: &str) -> Result<(), String> {
         {
             continue;
         }
-        let equipment = value.get("equipment").ok_or_else(|| {
-            format!("player Spawn for observer is missing equipment: {value}")
-        })?;
+        let equipment = value
+            .get("equipment")
+            .ok_or_else(|| format!("player Spawn for observer is missing equipment: {value}"))?;
         if !equipment.is_object() {
             return Err(format!(
                 "observer player Spawn equipment is not an object: {value}"
@@ -3463,7 +3463,9 @@ pub async fn m12_equipment_spawn_and_updates(addr: &str) -> Result<(), String> {
         .quest_accept(aldric.entity_id, "training_grounds")
         .await?;
     let _ = actor.expect_quest_sync(Duration::from_secs(2)).await?;
-    actor.quest_accept(aldric.entity_id, "cull_the_pack").await?;
+    actor
+        .quest_accept(aldric.entity_id, "cull_the_pack")
+        .await?;
     let _ = actor.expect_quest_sync(Duration::from_secs(2)).await?;
 
     for hit in 1..=3 {
@@ -3688,15 +3690,19 @@ pub async fn m12_equipment_spawn_and_updates(addr: &str) -> Result<(), String> {
         {
             continue;
         }
-        let equipment = value.get("equipment").ok_or_else(|| {
-            format!("late joiner player Spawn is missing equipment: {value}")
-        })?;
+        let equipment = value
+            .get("equipment")
+            .ok_or_else(|| format!("late joiner player Spawn is missing equipment: {value}"))?;
         if json_equipment_slot(equipment, "chest").as_deref() != Some("wolfhide_jerkin") {
             return Err(format!(
                 "late joiner expected actor chest=wolfhide_jerkin, got {equipment}"
             ));
         }
-        if !equipment.get("weapon").map(|w| w.is_null()).unwrap_or(false) {
+        if !equipment
+            .get("weapon")
+            .map(|w| w.is_null())
+            .unwrap_or(false)
+        {
             return Err(format!(
                 "late joiner expected actor weapon=null (bare hands), got {equipment}"
             ));

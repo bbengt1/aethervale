@@ -326,10 +326,7 @@ impl HeadlessClient {
     }
 
     /// Read one server frame as raw JSON so tests can tell an omitted field from a null one.
-    pub async fn recv_json(
-        &mut self,
-        wait: Duration,
-    ) -> Result<Option<serde_json::Value>, String> {
+    pub async fn recv_json(&mut self, wait: Duration) -> Result<Option<serde_json::Value>, String> {
         let mut header = [0u8; 4];
         let read_res = timeout(wait, self.stream.read_exact(&mut header)).await;
         match read_res {
