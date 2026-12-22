@@ -4,6 +4,7 @@
 #include "GameFramework/Character.h"
 #include "HeightmapSampler.h"
 #include "MovementSim.h"
+#include "AethervaleClientTypes.h"
 #include "AethervalePlayerCharacter.generated.h"
 
 class USpringArmComponent;
@@ -43,6 +44,9 @@ public:
 	void UpdateAliveState(bool bAlive);
 	void TriggerCombatAnimation(bool bIsSpellCast);
 	void TriggerHitReact();
+	/** Apply server-confirmed equipment from InventorySync (ADR-0013 §2.3). */
+	void ApplyEquipment(const FAethervaleEquipmentLoadout& Loadout);
+	UAethervaleCharacterRigComponent* GetCharacterRig() const { return CharacterRig; }
 	void ResetAuthoritativeState(const FVector& WirePos, double WireYawRad);
 	void ReconcileFromSnapshot(uint32 AckSeq, const FVector& AuthWirePos, double AuthWireYawRad);
 

@@ -384,3 +384,11 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
 	}
 }
+
+void AAethervalePlayerCharacter::ApplyEquipment(const FAethervaleEquipmentLoadout& Loadout)
+{
+	if (CharacterRig)
+	{
+		CharacterRig->ApplyEquipment(Loadout);
+	}
+}

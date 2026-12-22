@@ -108,6 +108,7 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnCombatEvent.AddUObject(this, &AAethervalePlayerController::OnNetCombatEvent);
 	Net->OnProgressionUpdate.AddUObject(this, &AAethervalePlayerController::OnNetProgressionUpdate);
 	Net->OnInventorySync.AddUObject(this, &AAethervalePlayerController::OnNetInventorySync);
+	Net->OnEquipmentUpdate.AddUObject(this, &AAethervalePlayerController::OnNetEquipmentUpdate);
 	Net->OnLootSpawn.AddUObject(this, &AAethervalePlayerController::OnNetLootSpawn);
 	Net->OnLootDespawn.AddUObject(this, &AAethervalePlayerController::OnNetLootDespawn);
 	Net->OnQuestSync.AddUObject(this, &AAethervalePlayerController::OnNetQuestSync);
@@ -861,6 +862,10 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
 		LocalChar->ApplyCharacterAppearance(SelfState.ClassId, SelfState.PrimaryColor, SelfState.AccentColor);
+		if (bHasCachedInventory)
+		{
+			LocalChar->ApplyEquipment(CachedInventory.Equipment);
+		}
 		LocalChar->UpdateAliveState(SelfState.State != TEXT("dead") && SelfState.Hp > 0);
 		LocalChar->ResetAuthoritativeState(SelfState.WirePosition, SelfState.WireYawRad);
 	}
@@ -1133,6 +1138,28 @@ void AAethervalePlayerController::OnNetInventorySync(const FAethervaleInventoryD
 	if (ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->SetInventory(Inventory);
+	}
+	bHasCachedInventory = true;
+	CachedInventory = Inventory;
+	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		LocalChar->ApplyEquipment(Inventory.Equipment);
+	}
+}
+
+void AAethervalePlayerController::OnNetEquipmentUpdate(const FAethervaleEquipmentUpdateData& Update)
+{
+	if (Update.EntityId == LocalEntityId)
+	{
+		// The owner is driven exclusively by InventorySync.
+		return;
+	}
+	if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Existing = RemoteEntities.Find(Update.EntityId))
+	{
+		if (AAethervaleRemoteCharacter* Actor = Existing->Get())
+		{
+			Actor->ApplyEquipment(Update.Equipment);
+		}
 	}
 }
 

@@ -26,6 +26,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleCombatEventDelegate, const FAethe
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleProgressionEvent, const FAethervaleProgressionData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleInventorySyncEvent, const FAethervaleInventoryData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleLootSpawnEvent, const FAethervaleLootDropData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleEquipmentUpdateEvent, const FAethervaleEquipmentUpdateData&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FAethervaleLootDespawnEvent, int64 /*LootId*/, const FString& /*Reason*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleQuestSyncEvent, const TArray<FAethervaleQuestEntry>&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleVendorCatalogEvent, const FAethervaleVendorCatalogData&);
@@ -98,6 +99,7 @@ public:
 	FAethervaleProgressionEvent OnProgressionUpdate;
 	FAethervaleInventorySyncEvent OnInventorySync;
 	FAethervaleLootSpawnEvent OnLootSpawn;
+	FAethervaleEquipmentUpdateEvent OnEquipmentUpdate;
 	FAethervaleLootDespawnEvent OnLootDespawn;
 	FAethervaleQuestSyncEvent OnQuestSync;
 	FAethervaleVendorCatalogEvent OnVendorCatalog;

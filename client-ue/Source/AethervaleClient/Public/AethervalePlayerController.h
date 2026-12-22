@@ -88,6 +88,7 @@ private:
 	void OnNetCombatEvent(const FAethervaleCombatEventData& Event);
 	void OnNetProgressionUpdate(const FAethervaleProgressionData& Progression);
 	void OnNetInventorySync(const FAethervaleInventoryData& Inventory);
+	void OnNetEquipmentUpdate(const FAethervaleEquipmentUpdateData& Update);
 	void OnNetLootSpawn(const FAethervaleLootDropData& Drop);
 	void OnNetLootDespawn(int64 LootId, const FString& Reason);
 	void OnNetQuestSync(const TArray<FAethervaleQuestEntry>& Quests);
@@ -97,6 +98,8 @@ private:
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	int64 LocalEntityId = 0;
+	bool bHasCachedInventory = false;
+	FAethervaleInventoryData CachedInventory;
 	int64 CurrentServerTick = 0;
 	int64 CurrentTargetId = 0;
 	FVector2D LmbPressScreenPos = FVector2D::ZeroVector;

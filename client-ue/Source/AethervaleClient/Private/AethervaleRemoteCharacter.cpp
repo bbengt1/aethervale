@@ -66,6 +66,15 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 	{
 		CharacterRig->ConfigureVisual(VisualArch, PrimaryColor, AccentColor, CapsuleHalfH);
 		CharacterRig->SetDead(!IsAlive());
+		// v0.6.1: player Spawn may carry equipment; missing data keeps class-default gear.
+		if (InitialState.bHasEquipment && EntityKind == TEXT("player"))
+		{
+			CharacterRig->ApplyEquipment(InitialState.Equipment);
+		}
+		else
+		{
+			CharacterRig->ApplyClassDefaultEquipment();
+		}
 	}
 	if (NameplateText)
 	{
@@ -308,5 +317,13 @@ void AAethervaleRemoteCharacter::UpdateQuestMarker(const TArray<FAethervaleQuest
 	else
 	{
 		QuestMarkerText->SetVisibility(false);
+	}
+}
+
+void AAethervaleRemoteCharacter::ApplyEquipment(const FAethervaleEquipmentLoadout& Loadout)
+{
+	if (CharacterRig && EntityKind == TEXT("player"))
+	{
+		CharacterRig->ApplyEquipment(Loadout);
 	}
 }
