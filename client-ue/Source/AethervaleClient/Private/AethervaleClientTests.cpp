@@ -3,7 +3,10 @@
 
 #include "AethervaleCoords.h"
 #include "AethervaleNetSubsystem.h"
+#include "AethervaleAnimInstance.h"
 #include "AethervaleCharacterRigComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "AethervaleCombatVfxActor.h"
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleTerrainActor.h"
@@ -1318,6 +1321,163 @@ bool FAethervaleLocalMovementSmootherTest::RunTest(const FString& Parameters)
 		Smoother.AdvanceRenderFrame(FrameDt);
 	}
 	TestNearlyEqual(TEXT("Reconciliation offset decays smoothly to server pos"), Smoother.SampleVisualPosition().z, ServerAdj.z, 0.005);
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleAnimInstanceStateTest,
+	"Aethervale.CharacterRig.AnimInstanceStateMachine",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleAnimInstanceStateTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	USkeletalMeshComponent* SkelOuter = NewObject<USkeletalMeshComponent>(GetTransientPackage());
+	TestNotNull(TEXT("Transient USkeletalMeshComponent outer constructed"), SkelOuter);
+	if (!SkelOuter)
+	{
+		return false;
+	}
+	UAethervaleAnimInstance* Anim = NewObject<UAethervaleAnimInstance>(SkelOuter);
+	TestNotNull(TEXT("UAethervaleAnimInstance constructed"), Anim);
+	if (!Anim)
+	{
+		return false;
+	}
+
+	TestEqual(TEXT("Initial state is Idle"), Anim->AnimState, EAethervaleAnimState::Idle);
+	TestFalse(TEXT("Initially not moving"), Anim->bIsMoving);
+	TestFalse(TEXT("Initially not dead"), Anim->bIsDead);
+
+	// Walk at 2.5 m/s (250 cm/s)
+	Anim->StepLocomotionState(0.05f, 250.0f, false);
+	TestEqual(TEXT("250 cm/s enters Walk"), Anim->AnimState, EAethervaleAnimState::Walk);
+	TestTrue(TEXT("Walk sets bIsMoving"), Anim->bIsMoving);
+	TestFalse(TEXT("Walk leaves bIsRunning false"), Anim->bIsRunning);
+	TestNearlyEqual(TEXT("Walk normalized speed"), Anim->NormalizedSpeed, 250.0f / 700.0f, 1e-3f);
+
+	// Run at 7.0 m/s (700 cm/s)
+	Anim->StepLocomotionState(0.05f, 700.0f, false);
+	TestEqual(TEXT("700 cm/s enters Run"), Anim->AnimState, EAethervaleAnimState::Run);
+	TestTrue(TEXT("Run sets bIsMoving"), Anim->bIsMoving);
+	TestTrue(TEXT("Run sets bIsRunning"), Anim->bIsRunning);
+	TestNearlyEqual(TEXT("Run normalized speed is 1.0"), Anim->NormalizedSpeed, 1.0f, 1e-3f);
+
+	// Combat Attack + HitReact
+	Anim->AdvanceState(0.05f, 0.0f, EAethervaleAnimState::Attack, false, 0.5f, 0.6f, 0.0f, EAethervaleVisualArchetype::PlayerWarrior);
+	TestEqual(TEXT("Attack state set"), Anim->AnimState, EAethervaleAnimState::Attack);
+	TestTrue(TEXT("bIsAttacking true"), Anim->bIsAttacking);
+	TestFalse(TEXT("bIsCasting false during melee"), Anim->bIsCasting);
+	TestTrue(TEXT("bIsHitReacting true"), Anim->bIsHitReacting);
+	TestNearlyEqual(TEXT("ActionAlpha preserved"), Anim->ActionAlpha, 0.5f, 1e-4f);
+
+	// Spell Cast
+	Anim->AdvanceState(0.05f, 0.0f, EAethervaleAnimState::Cast, false, 0.25f, 0.0f, 0.0f, EAethervaleVisualArchetype::PlayerMage);
+	TestEqual(TEXT("Cast state set"), Anim->AnimState, EAethervaleAnimState::Cast);
+	TestTrue(TEXT("bIsCasting true"), Anim->bIsCasting);
+	TestFalse(TEXT("bIsAttacking false during cast"), Anim->bIsAttacking);
+	TestFalse(TEXT("bIsHitReacting false when alpha 0"), Anim->bIsHitReacting);
+
+	// Death holds and clears locomotion/combat flags
+	Anim->AdvanceState(0.5f, 700.0f, EAethervaleAnimState::Run, true, 0.8f, 0.5f, 1.0f, EAethervaleVisualArchetype::PlayerWarrior);
+	TestEqual(TEXT("Death overrides locomotion"), Anim->AnimState, EAethervaleAnimState::Death);
+	TestTrue(TEXT("bIsDead true"), Anim->bIsDead);
+	TestFalse(TEXT("Death clears bIsMoving"), Anim->bIsMoving);
+	TestFalse(TEXT("Death clears bIsAttacking"), Anim->bIsAttacking);
+	TestFalse(TEXT("Death clears bIsCasting"), Anim->bIsCasting);
+	TestNearlyEqual(TEXT("DeathBlendAlpha reaches 1.0"), Anim->DeathBlendAlpha, 1.0f, 1e-4f);
+
+	// Respawn returns cleanly to Idle
+	Anim->StepLocomotionState(0.05f, 0.0f, false);
+	TestEqual(TEXT("Respawn returns to Idle"), Anim->AnimState, EAethervaleAnimState::Idle);
+	TestFalse(TEXT("Respawn clears bIsDead"), Anim->bIsDead);
+	TestNearlyEqual(TEXT("Respawn clears DeathBlendAlpha"), Anim->DeathBlendAlpha, 0.0f, 1e-4f);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleSkeletalAtomicFallbackTest,
+	"Aethervale.CharacterRig.SkeletalAtomicFallback",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleSkeletalAtomicFallbackTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+
+	// 1. Verify all 8 archetypes resolve expected SK_*, ABP_*, and SKEL_* paths
+	const EAethervaleVisualArchetype Humanoids[] = {
+		EAethervaleVisualArchetype::PlayerWarrior,
+		EAethervaleVisualArchetype::PlayerMage,
+		EAethervaleVisualArchetype::PlayerCleric,
+		EAethervaleVisualArchetype::NpcQuestGiver,
+		EAethervaleVisualArchetype::NpcVendor,
+	};
+	for (EAethervaleVisualArchetype Arch : Humanoids)
+	{
+		TestTrue(TEXT("Humanoid SK_* path starts with /Game/Characters/SK_"),
+			UAethervaleCharacterRigComponent::GetOptionalSkeletalMeshAssetPath(Arch).StartsWith(TEXT("/Game/Characters/SK_")));
+		TestEqual(TEXT("Humanoid shares ABP_Humanoid"),
+			UAethervaleCharacterRigComponent::GetOptionalAnimBlueprintAssetPath(Arch),
+			FString(TEXT("/Game/Characters/ABP_Humanoid.ABP_Humanoid_C")));
+		TestEqual(TEXT("Humanoid shares SKEL_Humanoid"),
+			UAethervaleCharacterRigComponent::GetOptionalSkeletonAssetPath(Arch),
+			FString(TEXT("/Game/Characters/SKEL_Humanoid.SKEL_Humanoid")));
+	}
+
+	TestEqual(TEXT("Wolf AnimBP"),
+		UAethervaleCharacterRigComponent::GetOptionalAnimBlueprintAssetPath(EAethervaleVisualArchetype::NpcTimberWolf),
+		FString(TEXT("/Game/Characters/ABP_TimberWolf.ABP_TimberWolf_C")));
+	TestEqual(TEXT("Boar AnimBP"),
+		UAethervaleCharacterRigComponent::GetOptionalAnimBlueprintAssetPath(EAethervaleVisualArchetype::NpcWildBoar),
+		FString(TEXT("/Game/Characters/ABP_WildBoar.ABP_WildBoar_C")));
+	TestEqual(TEXT("Dummy AnimBP"),
+		UAethervaleCharacterRigComponent::GetOptionalAnimBlueprintAssetPath(EAethervaleVisualArchetype::NpcTrainingDummy),
+		FString(TEXT("/Game/Characters/ABP_TrainingDummy.ABP_TrainingDummy_C")));
+
+	// 2. Atomic fallback gate: never activate skeletal path on missing or partial packs
+	TestFalse(TEXT("Null mesh + null AnimBP rejected"),
+		UAethervaleCharacterRigComponent::ShouldUseSkeletalPath(nullptr, nullptr));
+	TestFalse(TEXT("Null mesh + valid AnimBP class rejected"),
+		UAethervaleCharacterRigComponent::ShouldUseSkeletalPath(nullptr, UAethervaleAnimInstance::StaticClass()));
+
+	USkeletalMesh* BareMesh = NewObject<USkeletalMesh>(GetTransientPackage());
+	TestNotNull(TEXT("Transient USkeletalMesh created"), BareMesh);
+	TestFalse(TEXT("Mesh without skeleton or AnimBP rejected"),
+		UAethervaleCharacterRigComponent::ShouldUseSkeletalPath(BareMesh, nullptr));
+	TestFalse(TEXT("Mesh without skeleton + valid AnimBP rejected"),
+		UAethervaleCharacterRigComponent::ShouldUseSkeletalPath(BareMesh, UAethervaleAnimInstance::StaticClass()));
+
+	// 3. Headless CI without fetched character packs falls back cleanly to procedural rig across all 8 archetypes
+	const EAethervaleVisualArchetype AllArchetypes[] = {
+		EAethervaleVisualArchetype::PlayerWarrior,
+		EAethervaleVisualArchetype::PlayerMage,
+		EAethervaleVisualArchetype::PlayerCleric,
+		EAethervaleVisualArchetype::NpcQuestGiver,
+		EAethervaleVisualArchetype::NpcVendor,
+		EAethervaleVisualArchetype::NpcTrainingDummy,
+		EAethervaleVisualArchetype::NpcTimberWolf,
+		EAethervaleVisualArchetype::NpcWildBoar,
+	};
+	for (EAethervaleVisualArchetype Arch : AllArchetypes)
+	{
+		UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+		Rig->ConfigureVisual(Arch, 1, 4, 88.0f);
+		TestEqual(TEXT("Headless fallback uses Procedural render mode"), Rig->GetRenderMode(), EAethervaleRigRenderMode::Procedural);
+		TestFalse(TEXT("Headless fallback does not claim skeletal mesh"), Rig->IsUsingSkeletalMesh());
+		TestTrue(TEXT("Procedural fallback built visible parts"), Rig->GetBuiltPartCount() > 0);
+		TestFalse(TEXT("Partial-pack skeletal activation rejected"), Rig->TryActivateSkeletalRig(BareMesh, nullptr));
+		TestFalse(TEXT("Rig remains procedural after partial-pack rejection"), Rig->IsUsingSkeletalMesh());
+
+		Rig->UpdateAnimation(0.05f, 250.0f);
+		TestEqual(TEXT("Fallback rig transitions to Walk"), Rig->GetAnimState(), EAethervaleAnimState::Walk);
+		Rig->UpdateAnimation(0.05f, 700.0f);
+		TestEqual(TEXT("Fallback rig transitions to Run"), Rig->GetAnimState(), EAethervaleAnimState::Run);
+	}
 
 	return true;
 }

@@ -1,6 +1,8 @@
 #include "AethervaleCharacterRigComponent.h"
 
+#include "AethervaleAnimInstance.h"
 #include "AethervaleClientTypes.h"
+#include "Animation/AnimInstance.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -87,6 +89,61 @@ FString UAethervaleCharacterRigComponent::GetOptionalSkeletalMeshAssetPath(EAeth
 	}
 }
 
+FString UAethervaleCharacterRigComponent::GetOptionalAnimBlueprintAssetPath(EAethervaleVisualArchetype InArchetype)
+{
+	switch (InArchetype)
+	{
+	case EAethervaleVisualArchetype::PlayerWarrior:
+	case EAethervaleVisualArchetype::PlayerMage:
+	case EAethervaleVisualArchetype::PlayerCleric:
+	case EAethervaleVisualArchetype::NpcQuestGiver:
+	case EAethervaleVisualArchetype::NpcVendor:
+		return TEXT("/Game/Characters/ABP_Humanoid.ABP_Humanoid_C");
+	case EAethervaleVisualArchetype::NpcTimberWolf:
+		return TEXT("/Game/Characters/ABP_TimberWolf.ABP_TimberWolf_C");
+	case EAethervaleVisualArchetype::NpcWildBoar:
+		return TEXT("/Game/Characters/ABP_WildBoar.ABP_WildBoar_C");
+	case EAethervaleVisualArchetype::NpcTrainingDummy:
+		return TEXT("/Game/Characters/ABP_TrainingDummy.ABP_TrainingDummy_C");
+	default:
+		return FString();
+	}
+}
+
+FString UAethervaleCharacterRigComponent::GetOptionalSkeletonAssetPath(EAethervaleVisualArchetype InArchetype)
+{
+	switch (InArchetype)
+	{
+	case EAethervaleVisualArchetype::PlayerWarrior:
+	case EAethervaleVisualArchetype::PlayerMage:
+	case EAethervaleVisualArchetype::PlayerCleric:
+	case EAethervaleVisualArchetype::NpcQuestGiver:
+	case EAethervaleVisualArchetype::NpcVendor:
+		return TEXT("/Game/Characters/SKEL_Humanoid.SKEL_Humanoid");
+	case EAethervaleVisualArchetype::NpcTimberWolf:
+		return TEXT("/Game/Characters/SKEL_TimberWolf.SKEL_TimberWolf");
+	case EAethervaleVisualArchetype::NpcWildBoar:
+		return TEXT("/Game/Characters/SKEL_WildBoar.SKEL_WildBoar");
+	case EAethervaleVisualArchetype::NpcTrainingDummy:
+		return TEXT("/Game/Characters/SKEL_TrainingDummy.SKEL_TrainingDummy");
+	default:
+		return FString();
+	}
+}
+
+bool UAethervaleCharacterRigComponent::ShouldUseSkeletalPath(const USkeletalMesh* LoadedMesh, const UClass* LoadedAnimBpClass)
+{
+	if (LoadedMesh == nullptr || LoadedMesh->GetSkeleton() == nullptr)
+	{
+		return false;
+	}
+	if (LoadedAnimBpClass == nullptr || !LoadedAnimBpClass->IsChildOf(UAnimInstance::StaticClass()))
+	{
+		return false;
+	}
+	return true;
+}
+
 float UAethervaleCharacterRigComponent::GetRecommendedNameplateOffsetZ(EAethervaleVisualArchetype InArchetype)
 {
 	switch (InArchetype)
@@ -136,6 +193,7 @@ void UAethervaleCharacterRigComponent::ClearBuiltParts()
 	OriginalMaterialColors.Reset();
 
 	OptionalSkeletalMesh = nullptr;
+	RenderMode = EAethervaleRigRenderMode::Procedural;
 	PelvisPivot = nullptr;
 	TorsoPivot = nullptr;
 	HeadPivot = nullptr;
@@ -245,27 +303,17 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 	ClearBuiltParts();
 	CacheEngineAssets();
 
-	// Soft-load optional cooked SkeletalMesh if one is installed in /Game/Characters/.
+	// ADR-0013 §1.3 atomic fallback: activate skeletal rig ONLY when BOTH mesh (with valid skeleton)
+	// AND its paired Animation Blueprint class load cleanly; otherwise fall back to procedural rig.
 	const FString OptionalPath = GetOptionalSkeletalMeshAssetPath(InArchetype);
-	if (!OptionalPath.IsEmpty())
+	const FString AnimBpPath = GetOptionalAnimBlueprintAssetPath(InArchetype);
+	if (!OptionalPath.IsEmpty() && !AnimBpPath.IsEmpty())
 	{
-		if (USkeletalMesh* LoadedSkel = LoadObject<USkeletalMesh>(nullptr, *OptionalPath))
+		if (USkeletalMesh* LoadedSkel = LoadObject<USkeletalMesh>(nullptr, *OptionalPath, nullptr, LOAD_Quiet | LOAD_NoWarn))
 		{
-			UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
-			OptionalSkeletalMesh = NewObject<USkeletalMeshComponent>(
-				OuterObj,
-				MakeUniqueObjectName(OuterObj, USkeletalMeshComponent::StaticClass(), TEXT("OptionalSkeletalMesh"))
-			);
-			if (OptionalSkeletalMesh)
+			UClass* LoadedAnimClass = LoadClass<UAnimInstance>(nullptr, *AnimBpPath, nullptr, LOAD_Quiet | LOAD_NoWarn, nullptr);
+			if (TryActivateSkeletalRig(LoadedSkel, LoadedAnimClass))
 			{
-				OptionalSkeletalMesh->SetupAttachment(this);
-				OptionalSkeletalMesh->SetSkeletalMesh(LoadedSkel);
-				OptionalSkeletalMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-				if (AActor* OwnerActor = GetOwner(); OwnerActor && OwnerActor->GetWorld())
-				{
-					OptionalSkeletalMesh->RegisterComponent();
-				}
-				BuiltParts.Add(OptionalSkeletalMesh);
 				bBuiltOnce = true;
 				return;
 			}
@@ -626,6 +674,89 @@ void UAethervaleCharacterRigComponent::SetDead(bool bInDead)
 	RefreshDeathTint();
 }
 
+bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass)
+{
+	if (!ShouldUseSkeletalPath(LoadedMesh, LoadedAnimBpClass))
+	{
+		return false;
+	}
+
+	UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
+	USkeletalMeshComponent* SkelComp = NewObject<USkeletalMeshComponent>(
+		OuterObj,
+		MakeUniqueObjectName(OuterObj, USkeletalMeshComponent::StaticClass(), TEXT("OptionalSkeletalMesh"))
+	);
+	if (!SkelComp)
+	{
+		return false;
+	}
+
+	SkelComp->SetupAttachment(this);
+	SkelComp->SetSkeletalMesh(LoadedMesh);
+	SkelComp->SetAnimInstanceClass(LoadedAnimBpClass);
+	SkelComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SkelComp->SetCastShadow(true);
+	SkelComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+	SkelComp->bEnableUpdateRateOptimizations = true;
+
+	if (AActor* OwnerActor = GetOwner(); OwnerActor && OwnerActor->GetWorld())
+	{
+		SkelComp->RegisterComponent();
+	}
+
+	OptionalSkeletalMesh = SkelComp;
+	RenderMode = EAethervaleRigRenderMode::Skeletal;
+	BuiltParts.Add(OptionalSkeletalMesh);
+
+	ApplyPaletteTintToSkeletalMesh();
+	RefreshDeathTint();
+	return true;
+}
+
+void UAethervaleCharacterRigComponent::ApplyPaletteTintToSkeletalMesh()
+{
+	if (!OptionalSkeletalMesh)
+	{
+		return;
+	}
+
+	FLinearColor Primary = AethervalePalettes::GetPaletteColor(PrimaryColorIndex);
+	FLinearColor Accent = AethervalePalettes::GetPaletteColor(AccentColorIndex);
+	if (VisualArchetype == EAethervaleVisualArchetype::NpcQuestGiver)
+	{
+		Primary = FLinearColor(0.20f, 0.34f, 0.62f, 1.0f);
+		Accent = FLinearColor(0.88f, 0.72f, 0.24f, 1.0f);
+	}
+	else if (VisualArchetype == EAethervaleVisualArchetype::NpcVendor)
+	{
+		Primary = FLinearColor(0.18f, 0.48f, 0.28f, 1.0f);
+		Accent = FLinearColor(0.85f, 0.68f, 0.28f, 1.0f);
+	}
+
+	const int32 NumMaterials = OptionalSkeletalMesh->GetNumMaterials();
+	for (int32 SlotIdx = 0; SlotIdx < NumMaterials; ++SlotIdx)
+	{
+		UMaterialInterface* Mat = OptionalSkeletalMesh->GetMaterial(SlotIdx);
+		if (!Mat)
+		{
+			Mat = BaseMaterial;
+		}
+		if (!Mat)
+		{
+			continue;
+		}
+		if (UMaterialInstanceDynamic* Mid = OptionalSkeletalMesh->CreateDynamicMaterialInstance(SlotIdx, Mat))
+		{
+			const FLinearColor SlotColor = (SlotIdx == 0) ? Primary : Accent;
+			Mid->SetVectorParameterValue(TEXT("PrimaryColor"), Primary);
+			Mid->SetVectorParameterValue(TEXT("AccentColor"), Accent);
+			Mid->SetVectorParameterValue(TEXT("Color"), SlotColor);
+			DynamicMaterials.Add(Mid);
+			OriginalMaterialColors.Add(SlotColor);
+		}
+	}
+}
+
 void UAethervaleCharacterRigComponent::RefreshDeathTint()
 {
 	const int32 Count = FMath::Min(DynamicMaterials.Num(), OriginalMaterialColors.Num());
@@ -639,10 +770,12 @@ void UAethervaleCharacterRigComponent::RefreshDeathTint()
 				const float Gray = Base.R * 0.30f + Base.G * 0.59f + Base.B * 0.11f;
 				const FLinearColor DeadColor(Gray * 0.55f, Gray * 0.55f, Gray * 0.60f, 1.0f);
 				Mid->SetVectorParameterValue(TEXT("Color"), DeadColor);
+				Mid->SetVectorParameterValue(TEXT("PrimaryColor"), DeadColor);
 			}
 			else
 			{
 				Mid->SetVectorParameterValue(TEXT("Color"), Base);
+				Mid->SetVectorParameterValue(TEXT("PrimaryColor"), Base);
 			}
 		}
 	}
@@ -701,6 +834,30 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 				CurrentAnimState = EAethervaleAnimState::Idle;
 			}
 		}
+	}
+
+	if (IsUsingSkeletalMesh())
+	{
+		if (UAethervaleAnimInstance* AnimInst = Cast<UAethervaleAnimInstance>(OptionalSkeletalMesh->GetAnimInstance()))
+		{
+			const float ActionAlpha = (ActionDurationSec > KINDA_SMALL_NUMBER && ActionTimerSec > 0.0f)
+				? FMath::Clamp(1.0f - (ActionTimerSec / ActionDurationSec), 0.0f, 1.0f)
+				: 0.0f;
+			const float HitAlpha = (HitReactDurationSec > KINDA_SMALL_NUMBER)
+				? FMath::Clamp(HitReactTimerSec / HitReactDurationSec, 0.0f, 1.0f)
+				: 0.0f;
+			AnimInst->AdvanceState(
+				DeltaSeconds,
+				CurrentSpeedCmPerSec,
+				CurrentAnimState,
+				bIsDead,
+				ActionAlpha,
+				HitAlpha,
+				DeathBlendAlpha,
+				VisualArchetype
+			);
+		}
+		return;
 	}
 
 	const float SpeedNorm = FMath::Clamp(CurrentSpeedCmPerSec / 700.0f, 0.0f, 1.25f);
