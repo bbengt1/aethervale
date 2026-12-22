@@ -766,6 +766,8 @@ pub enum ServerMessage {
         max_resource: Option<u32>,
         level: u32,
         state: EntityState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        equipment: Option<EquipmentLoadout>,
     },
     Despawn {
         entity_id: u64,
@@ -807,6 +809,11 @@ pub enum ServerMessage {
         bag: Vec<BagSlotEntry>,
         equipment: EquipmentLoadout,
         stats: CharacterStats,
+    },
+    EquipmentUpdate {
+        entity_id: u64,
+        equipment: EquipmentLoadout,
+        server_tick: u64,
     },
     LootSpawn {
         loot_id: u64,
@@ -1347,5 +1354,74 @@ mod tests {
             let encoded = encode_frame(&cmsg).unwrap();
             assert_eq!(decode_client_payload(&encoded[4..]).unwrap(), cmsg);
         }
+    }
+
+    #[test]
+    fn roundtrip_v061_spawn_equipment_and_equipment_update() {
+        let loadout = EquipmentLoadout {
+            weapon: Some("runed_frost_staff".to_string()),
+            head: None,
+            chest: Some("wolfhide_jerkin".to_string()),
+            trinket: None,
+        };
+        let player_spawn = ServerMessage::Spawn {
+            entity_id: 43,
+            kind: EntityKind::Player,
+            archetype: ARCHETYPE_PLAYER.to_string(),
+            name: "Arthas".to_string(),
+            class_id: Some(CharacterClass::Mage),
+            appearance: Some(CharacterAppearance::default()),
+            position: Vec3::ZERO,
+            yaw: 0.0,
+            hp: 85,
+            max_hp: 85,
+            resource_type: Some(ResourceType::Mana),
+            resource: Some(100),
+            max_resource: Some(100),
+            level: 1,
+            state: EntityState::Alive,
+            equipment: Some(loadout.clone()),
+        };
+        let json = serde_json::to_string(&player_spawn).unwrap();
+        assert!(json.contains(r#""equipment""#));
+        let decoded: ServerMessage = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, player_spawn);
+
+        let npc_spawn = ServerMessage::Spawn {
+            entity_id: 1_000_006,
+            kind: EntityKind::Npc,
+            archetype: ARCHETYPE_QUEST_GIVER.to_string(),
+            name: "Captain Aldric".to_string(),
+            class_id: None,
+            appearance: None,
+            position: Vec3::ZERO,
+            yaw: 0.0,
+            hp: 100,
+            max_hp: 100,
+            resource_type: None,
+            resource: None,
+            max_resource: None,
+            level: 1,
+            state: EntityState::Alive,
+            equipment: None,
+        };
+        let npc_json = serde_json::to_string(&npc_spawn).unwrap();
+        assert!(
+            !npc_json.contains(r#""equipment""#),
+            "NPC Spawn must omit equipment field: {npc_json}"
+        );
+        let decoded_npc: ServerMessage = serde_json::from_str(&npc_json).unwrap();
+        assert_eq!(decoded_npc, npc_spawn);
+
+        let update = ServerMessage::EquipmentUpdate {
+            entity_id: 43,
+            equipment: loadout,
+            server_tick: 1042,
+        };
+        let update_json = serde_json::to_string(&update).unwrap();
+        assert!(update_json.contains(r#""type":"EquipmentUpdate""#));
+        assert!(update_json.contains(r#""server_tick":1042"#));
+        let decoded_update: ServerMessage = serde_json::from_str(&update_json).unwrap();
+        assert_eq!(decoded_update, update);
     }
 }

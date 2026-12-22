@@ -1,7 +1,9 @@
 # Protocol Messages — v0.6 (Locked)
 
-> **Status:** Locked for Milestone 10 (Quests, Friendly NPCs, Vendors & Gold Economy). Changes require
-> Architect review and must land with matching server/client/test updates.
+> **Status:** Locked for Milestone 10 (Quests, Friendly NPCs, Vendors & Gold Economy), with additive
+> **v0.6.1** extension for Milestone 12 (optional `Spawn.equipment` for players + S -> C
+> `EquipmentUpdate`; `protocol_version` remains `6`). Changes require Architect review and must land
+> with matching server/client/test updates.
 
 All messages are UTF-8 JSON objects framed per [README.md](README.md) (`[u32 BE length][JSON]`).
 Numeric types below indicate wire precision and bounds (`u32`, `u64`, `f32`, `i8`).
@@ -450,13 +452,15 @@ An entity (another player or an NPC) has entered the zone/view.
   "resource": 100,
   "max_resource": 100,
   "level": 1,
-  "state": "alive"
+  "state": "alive",
+  "equipment": { "weapon": "runed_frost_staff", "head": null, "chest": "wolfhide_jerkin", "trinket": null }
 }
 ```
 
 - `kind`: `"player"` | `"npc"`.
 - `archetype`: `"player"` for players; `"training_dummy"` | `"timber_wolf"` | `"wild_boar"` | `"quest_giver"` | `"vendor"` for NPCs.
 - `class_id`, `appearance`, `resource_type`, `resource`, `max_resource`: Present for `kind == "player"`, omitted or `null` for `kind == "npc"`.
+- `equipment` *(v0.6.1, additive)*: Optional object matching `InventorySync.equipment` (`weapon`, `head`, `chest`, `trinket`, each `item_id` or `null`). Present for `kind == "player"`, omitted for `kind == "npc"`. Older clients ignore this field; newer clients treat a missing field as unknown (class-default visuals).
 - `state`: `"alive"` | `"dead"`.
 
 ### `Despawn` — S -> C
@@ -655,7 +659,8 @@ designated slot, atomically swapping any currently equipped item back into `bag_
 { "type": "ItemEquip", "bag_slot": 1 }
 ```
 - **Validation:** `caster_dead` → `bad_message` (`bag_slot >= 16`) → `empty_slot` → `cannot_equip`
-  (non-equipment or wrong `class_restriction`). Sends `InventorySync` on success.
+  (non-equipment or wrong `class_restriction`). Sends `InventorySync` to the owner on success and
+  broadcasts `EquipmentUpdate` to all other players in the zone when the equipped loadout changes.
 
 ### `ItemUnequip` — C -> S
 Valid in `InWorld` while alive. Moves the item in `equip_slot` (`"weapon"` | `"head"` | `"chest"` |
@@ -664,7 +669,23 @@ Valid in `InWorld` while alive. Moves the item in `equip_slot` (`"weapon"` | `"h
 { "type": "ItemUnequip", "equip_slot": "weapon" }
 ```
 - **Validation:** `caster_dead` → `bad_message` (invalid `equip_slot`) → `empty_slot` →
-  `inventory_full`. Sends `InventorySync` on success.
+  `inventory_full`. Sends `InventorySync` to the owner on success and broadcasts `EquipmentUpdate`
+  to all other players in the zone.
+
+### `EquipmentUpdate` — S -> C *(v0.6.1, additive)*
+Broadcast to all **other** `InWorld` players in the zone whenever a player's equipped gear changes
+(never sent to the owner, who already receives `InventorySync`). `protocol_version` remains `6`;
+older clients safely ignore unknown S -> C message types.
+```json
+{
+  "type": "EquipmentUpdate",
+  "entity_id": 43,
+  "equipment": { "weapon": null, "head": "boarhide_helm", "chest": "wolfhide_jerkin", "trinket": "aether_charm" },
+  "server_tick": 1042
+}
+```
+- `equipment`: Full 4-slot loadout (`weapon`, `head`, `chest`, `trinket`), each `item_id` or `null`
+  (an empty `weapon` slot indicates bare hands with no weapon mesh).
 
 ### `ItemUse` — C -> S
 Valid in `InWorld` while alive. Consumes `1` unit of a `"consumable"` item in `bag_slot` (`0..=15`).

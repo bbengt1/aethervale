@@ -387,6 +387,8 @@ pub enum ServerMessage {
         max_resource: Option<u32>,
         level: u32,
         state: String,
+        #[serde(default)]
+        equipment: Option<EquipmentSlots>,
     },
     Despawn {
         entity_id: u64,
@@ -428,6 +430,11 @@ pub enum ServerMessage {
         bag: Vec<BagSlot>,
         equipment: EquipmentSlots,
         stats: DerivedStats,
+    },
+    EquipmentUpdate {
+        entity_id: u64,
+        equipment: EquipmentSlots,
+        server_tick: u64,
     },
     LootSpawn {
         loot_id: u64,
