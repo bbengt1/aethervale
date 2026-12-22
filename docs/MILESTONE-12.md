@@ -1,11 +1,11 @@
 # Milestone 12: NPC & Character Realism — Skeletal Animation, Equipment Visuals & Behavior Polish
 
-- **Status:** Proposed (spec awaiting Brent's review)
+- **Status:** Approved (spec approved by Brent on 2026-12-21; implementation not yet started)
 - **Prerequisite:** Milestone 11 complete, including post-M11 movement polish (`main` @ `cc3e130`)
 - **Architecture:** [ADR-0013](ADR-0013-npc-and-character-realism.md)
-- **Protocol / Server:** `protocol_version = 6` unchanged; proposed minimal additive v0.6.1 extension
-  (optional `equipment` on `Spawn`, new S -> C `EquipmentUpdate`) for other players' gear, pending
-  Brent's approval; SQLite `v4` unchanged
+- **Protocol / Server:** `protocol_version = 6` unchanged, with the approved minimal additive v0.6.1
+  extension (optional `equipment` on player `Spawn`, new S -> C `EquipmentUpdate`) so other players'
+  equipped gear is visible; SQLite `v4` unchanged
 
 ## Overview & Goals
 
@@ -51,11 +51,11 @@ Wolf, and Wild Boar.
   `aether_charm` (`trinket`). Empty slots show nothing; unknown `item_id`s are ignored safely.
 - Local player: apply `equipment` from every `InventorySync` to `AAethervalePlayerCharacter`
   (idempotent; server-confirmed only).
-- Other players (proposed additive Option B, `protocol_version = 6` stays): server adds optional
+- Other players (approved additive Option B, `protocol_version = 6` stays): server adds optional
   `equipment` to `Spawn` for `kind == "player"` and broadcasts new S -> C `EquipmentUpdate`
   to other players in the zone when a player's equipment changes; client applies it to
-  `AAethervaleRemoteCharacter`. Missing data → class-default gear. If Brent prefers no protocol
-  change, remote players keep class-default gear.
+  `AAethervaleRemoteCharacter`. Missing data → class-default gear.
+- Empty slot = show nothing: an empty `weapon` slot shows bare hands with no weapon mesh.
 - Fallback mode: procedural rig toggles its existing primitive gear parts per equipped item.
 
 ### Phase 12C — Behavior & Life Polish
@@ -97,9 +97,9 @@ Milestone 12 is done when all of the following are true:
 3. **Equipment visuals (local):** The local player's model reflects `InventorySync.equipment` for
    all 9 equipment items across `weapon`, `head`, `chest`, and `trinket`, updating on equip,
    unequip, swap, loot, vendor purchase, quest reward, and login.
-4. **Equipment visuals (remote):** If Option B is approved, other players see each other's equipped
-   gear on `Spawn` and live via `EquipmentUpdate`; a client missing the data shows class-default
-   gear. If Option A is chosen, this criterion is waived and documented.
+4. **Equipment visuals (remote):** Other players see each other's equipped gear on `Spawn` and live
+   via `EquipmentUpdate`; a client missing the data shows class-default gear. An empty `weapon`
+   slot shows bare hands (no weapon mesh) on both local and remote characters.
 5. **Behavior polish:** Idle variations, all five emotes (visible to other clients), friendly-NPC
    ambient loops, hit flinch, cast windup, death collapse, loot gesture, and NPC turn-to-face on
    `E` interact are all observable in play.
@@ -109,8 +109,8 @@ Milestone 12 is done when all of the following are true:
 7. **Headless UE 5.9 Automation Tests:** New tests pass on the self-hosted Linux UE 5.9 runner both
    **without** asset packs and, where runnable, **with** packs fetched.
 8. **Protocol/server:** `protocol_version = 6` unchanged; SQLite `v4` unchanged; all existing
-   Rust server, QA harness, and E2E scenarios remain green; if Option B ships, old clients ignore
-   the new data and new QA scenarios cover it.
+   Rust server, QA harness, and E2E scenarios remain green; old clients ignore the additive
+   `Spawn.equipment` field and `EquipmentUpdate`, and new QA E2E scenarios cover both.
 9. **Asset pipeline:** `scripts/fetch_assets.py --verify` passes for installed character packs,
    fails on missing/tampered packs, and `--ci-skip` exits `0` without network access.
 10. **Repo size:** Total committed binary assets remain `< 50 MB`.
@@ -129,8 +129,8 @@ Milestone 12 is done when all of the following are true:
 
 ### Architect
 - Author `docs/ADR-0013-npc-and-character-realism.md` and `docs/MILESTONE-12.md`.
-- Lock the protocol decision (Option A vs. B) with Brent; if B, add the additive v0.6.1 note to
-  `protocol/messages.md`.
+- Record the additive v0.6.1 note in `protocol/messages.md` (optional `equipment` on player
+  `Spawn`, S -> C `EquipmentUpdate`), keeping `protocol_version = 6`.
 - Review Server, Client, and QA PRs for ADR-0013 compliance (fallbacks, licensing, repo size,
   protocol compatibility) and merge only once every CI check is green and QA has signed off.
 
@@ -145,14 +145,19 @@ Milestone 12 is done when all of the following are true:
 - Add UE 5.9 Automation Tests for fallback, equipment mapping, emote parsing, and reactions.
 
 ### Server Dev
-- Phase 12B (only if Option B is approved): add optional `equipment` to player `Spawn` messages
-  and broadcast `EquipmentUpdate` to other zone players when equipment changes; add unit tests.
-  Otherwise no server changes.
+- Phase 12B: add the optional `equipment` object to player `Spawn` messages and broadcast the new
+  S -> C `EquipmentUpdate { entity_id, equipment, server_tick }` to other zone players whenever a
+  player's equipment changes; keep `protocol_version = 6` and SQLite `v4` unchanged; add unit
+  tests.
 - Phase 12C: no server changes expected (emotes ride existing zone chat).
 
 ### QA
 - Author `docs/QA-MILESTONE-12-CHECKLIST.md`.
 - Verify skeletal rendering and fallback/partial-pack behavior, equipment visuals for all 9 items,
-  remote gear (if Option B), emote sync between two clients, NPC ambient and reactions, protocol
-  compatibility with older clients, `fetch_assets.py` verification, license audit, repo-size
+  emote sync between two clients, NPC ambient and reactions, protocol compatibility with older
+  clients, `fetch_assets.py` verification, license audit, repo-size
   budget, and performance on M-series macOS.
+- E2E-verify the additive extension: player `Spawn` carries `equipment`, `EquipmentUpdate` reaches
+  other zone players (not the owner) when equipment changes, remote gear renders correctly, an
+  empty `weapon` slot shows bare hands, and `protocol_version = 6` clients that ignore the new
+  data stay compatible.

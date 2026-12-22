@@ -1,6 +1,6 @@
 # ADR-0013: NPC & Character Realism — Skeletal Animation, Server-Driven Equipment Visuals & Behavior Polish
 
-- **Status:** Proposed (Milestone 12 — awaiting Brent's review)
+- **Status:** Accepted (Milestone 12 — approved by Brent on 2026-12-21)
 - **Date:** 2026-12-21
 - **Owner:** Aethervale Architect
 - **Builds on:** [ADR-0006](ADR-0006-character-classes-and-abilities.md), [ADR-0008](ADR-0008-loot-inventory-and-equipment.md), [ADR-0009](ADR-0009-unreal-engine-5-9-client-migration.md), [ADR-0010](ADR-0010-ue5-realistic-world-and-character-pipeline.md), [ADR-0011](ADR-0011-quests-friendly-npcs-vendors-and-economy.md), [ADR-0012](ADR-0012-ue5-high-fidelity-world-streaming-and-assets.md)
@@ -152,9 +152,9 @@ each canonical `item_id` to its visual. All 9 equipment items from ADR-0008:
 | `aether_charm` | `trinket` | Any | Aethervale Charm pendant/amulet on belt |
 
 - **Empty slot behavior:** an empty `weapon`, `head`, `chest`, or `trinket` slot shows **nothing**
-  in that slot, so the model always matches the Character Sheet. Class-default body clothing
-  (robes, vestments, under-armor) stays. (Open for Brent's review: alternatively keep the
-  class-default weapon visible when the `weapon` slot is empty.)
+  in that slot, so the model always matches the Character Sheet. In particular, an empty
+  `weapon` slot shows bare hands with no weapon mesh (decided by Brent on 2026-12-21).
+  Class-default body clothing (robes, vestments, under-armor) stays.
 - **Unknown `item_id`:** ignored with a warning log; the slot keeps its previous visual or shows
   nothing. Never a null dereference.
 - **Fallback mode:** in the procedural rig, equipment swaps toggle visibility/material of the
@@ -175,10 +175,10 @@ Showing another player's gear requires the server to send that player's equipmen
 | Option | Change | Version | Pros | Cons |
 | --- | --- | --- | --- | --- |
 | **A. No wire change** | None | `6` | Zero server risk; no redeploy coupling | Remote players always show class-default gear; other players' equipment is unknowable |
-| **B. Minimal additive extension (recommended)** | Optional `equipment` object on `Spawn` for `kind == "player"`; new S -> C `EquipmentUpdate { entity_id, equipment }` broadcast to the zone when a player's equipment changes | **stays `6`** | Remote gear visible and live-updated; purely additive; old clients ignore unknown fields/messages; new clients treat a missing field as "unknown → class default" | Small server + QA change; `protocol/messages.md` gains an additive v0.6.1 note |
+| **B. Minimal additive extension (accepted)** | Optional `equipment` object on `Spawn` for `kind == "player"`; new S -> C `EquipmentUpdate { entity_id, equipment }` broadcast to the zone when a player's equipment changes | **stays `6`** | Remote gear visible and live-updated; purely additive; old clients ignore unknown fields/messages; new clients treat a missing field as "unknown → class default" | Small server + QA change; `protocol/messages.md` gains an additive v0.6.1 note |
 | **C. Version bump to `7`** | Same as B | `7` | Formally versioned | Breaks all existing clients (`HelloReject`) and forces lockstep redeploy for a cosmetic, ignorable field — disproportionate |
 
-**Decision: Option B, keeping `protocol_version = 6`.** The change is additive and
+**Decision: Option B, keeping `protocol_version = 6`** (approved by Brent on 2026-12-21). The change is additive and
 backward/forward compatible in both directions:
 
 - **Existing client behavior:** `UAethervaleNetSubsystem` dispatches on known `type` strings and
@@ -190,7 +190,7 @@ backward/forward compatible in both directions:
   `Error { code: "bad_message" }`, so Option B deliberately adds **no** new client → server
   messages.
 
-Proposed wire shapes (to be locked in `protocol/messages.md` as an additive v0.6.1 addendum when
+Wire shapes (to be locked in `protocol/messages.md` as an additive v0.6.1 addendum when
 Phase 12B server work starts):
 
 ```json
@@ -220,9 +220,14 @@ Phase 12B server work starts):
 - `WorldSnapshot` stays unchanged (no per-tick equipment bandwidth).
 - No gameplay, validation, or persistence change; SQLite `v4` unchanged.
 
-Because Brent is reviewing this spec, Option B is a **proposal**: if Brent prefers zero protocol
-change, Phase 12B ships local-player gear only (Option A) and remote gear moves to a later
-milestone.
+**Alternatives considered and not chosen:**
+
+- **Option A (no wire change):** rejected because remote players would always show class-default
+  gear, so other players' equipment would never be visible.
+- **Option C (bump `protocol_version` to `7`):** rejected because it would break existing clients
+  (`HelloReject`) and force a lockstep redeploy for a cosmetic, ignorable field.
+- **Empty `weapon` slot keeps the class-default weapon visible:** rejected in favor of showing bare
+  hands, so the model always matches the Character Sheet.
 
 ### 3. Behavior & Life Polish (Phase 12C)
 
