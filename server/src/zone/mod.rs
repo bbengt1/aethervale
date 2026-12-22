@@ -31,7 +31,7 @@ use crate::quests::{
     PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
 };
 use crate::terrain::{FlatTerrain, TerrainSampler};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -487,6 +487,22 @@ impl WorldLoot {
     }
 }
 
+/// Maximum number of queued `MoveInput` frames buffered per player (150 ms jitter buffer at 20 Hz).
+const MAX_PENDING_MOVE_INPUTS: usize = 3;
+/// Maximum number of queued `MoveInput` frames simulated in a single 50 ms server tick
+/// to absorb TCP/Wi-Fi packet coalescing without rubber-banding.
+const MAX_MOVE_INPUTS_PER_TICK: usize = 3;
+/// Fixed-point token-bucket scale for per-tick movement credits (1 step = 5 credits).
+const MOVE_CREDIT_SCALE: u8 = 5;
+/// Movement credits accrued per 20 Hz server tick (6/5 = 1.2 steps/tick = 24 steps/sec max).
+const MOVE_CREDIT_REFILL_PER_TICK: u8 = 6;
+/// Maximum burst movement credits (15/5 = 3 steps) so 2–3 coalesced jitter packets drain in one tick.
+const MAX_MOVE_CREDITS: u8 = MAX_MOVE_INPUTS_PER_TICK as u8 * MOVE_CREDIT_SCALE;
+/// Sliding window length (in 20 Hz ticks = 1.0 s) for movement rate limiting.
+const MOVE_RATE_WINDOW_TICKS: u64 = 20;
+/// Maximum movement steps allowed per player within `MOVE_RATE_WINDOW_TICKS` (20 Hz nominal + 20% jitter headroom).
+const MAX_MOVE_STEPS_PER_WINDOW: usize = 24;
+
 /// Authoritative per-player state inside a zone.
 #[derive(Debug)]
 struct ZonePlayer {
@@ -508,7 +524,10 @@ struct ZonePlayer {
     state: EntityState,
     target_id: Option<u64>,
     last_processed_seq: u32,
-    pending_input: Option<MoveInputData>,
+    pending_inputs: VecDeque<MoveInputData>,
+    move_credits: u8,
+    move_input_overflowed: bool,
+    recent_move_step_ticks: VecDeque<u64>,
     cooldowns: HashMap<&'static str, u64>,
     gcd_ready_at_tick: u64,
     effects: Vec<ActiveEffect>,
@@ -1515,7 +1534,10 @@ impl WorldState {
                 state: EntityState::Alive,
                 target_id: None,
                 last_processed_seq: 0,
-                pending_input: None,
+                pending_inputs: VecDeque::with_capacity(MAX_PENDING_MOVE_INPUTS),
+                move_credits: MOVE_CREDIT_SCALE,
+                move_input_overflowed: false,
+                recent_move_step_ticks: VecDeque::with_capacity(MAX_MOVE_STEPS_PER_WINDOW),
                 cooldowns: HashMap::new(),
                 gcd_ready_at_tick: 0,
                 effects: Vec::new(),
@@ -1537,15 +1559,18 @@ impl WorldState {
 
     fn handle_move_input(&mut self, entity_id: u64, input: MoveInputData) {
         if let Some(player) = self.players.get_mut(&entity_id) {
-            if input.seq <= player.last_processed_seq {
+            let latest_seen_seq = player
+                .pending_inputs
+                .back()
+                .map_or(player.last_processed_seq, |last| last.seq);
+            if input.seq <= latest_seen_seq {
                 return;
             }
-            if let Some(existing) = player.pending_input {
-                if input.seq <= existing.seq {
-                    return;
-                }
+            if player.pending_inputs.len() >= MAX_PENDING_MOVE_INPUTS {
+                player.pending_inputs.pop_front();
+                player.move_input_overflowed = true;
             }
-            player.pending_input = Some(input);
+            player.pending_inputs.push_back(input);
         }
     }
 
@@ -3229,7 +3254,8 @@ impl WorldState {
                                 if player.hp == 0 {
                                     player.state = EntityState::Dead;
                                     player.speed = 0.0;
-                                    player.pending_input = None;
+                                    player.pending_inputs.clear();
+                                    player.move_input_overflowed = false;
                                     player.effects.clear();
                                     player.respawn_at_tick = tick + player_respawn_ticks;
                                     events.push(ServerMessage::CombatEvent {
@@ -3290,9 +3316,11 @@ impl WorldState {
         for player in self.players.values_mut() {
             if player.state == EntityState::Dead {
                 player.speed = 0.0;
-                if let Some(input) = player.pending_input.take() {
-                    player.last_processed_seq = input.seq;
+                if let Some(last_input) = player.pending_inputs.back() {
+                    player.last_processed_seq = last_input.seq;
                 }
+                player.pending_inputs.clear();
+                player.move_input_overflowed = false;
                 if tick >= player.respawn_at_tick {
                     player.position = Vec3::new(0.0, self.terrain.height_at(0.0, 0.0), 0.0);
                     player.yaw = 0.0;
@@ -3315,7 +3343,27 @@ impl WorldState {
                 continue;
             }
 
-            if let Some(input) = player.pending_input.take() {
+            while let Some(&step_tick) = player.recent_move_step_ticks.front() {
+                if tick.saturating_sub(step_tick) >= MOVE_RATE_WINDOW_TICKS {
+                    player.recent_move_step_ticks.pop_front();
+                } else {
+                    break;
+                }
+            }
+
+            player.move_credits = player
+                .move_credits
+                .saturating_add(MOVE_CREDIT_REFILL_PER_TICK)
+                .min(MAX_MOVE_CREDITS);
+
+            let mut steps_this_tick = 0usize;
+            while steps_this_tick < MAX_MOVE_INPUTS_PER_TICK
+                && player.move_credits >= MOVE_CREDIT_SCALE
+                && player.recent_move_step_ticks.len() < MAX_MOVE_STEPS_PER_WINDOW
+            {
+                let Some(input) = player.pending_inputs.pop_front() else {
+                    break;
+                };
                 let prev_pos = player.position;
                 let prev_yaw = player.yaw;
                 step_movement_on_terrain(
@@ -3326,10 +3374,23 @@ impl WorldState {
                     self.terrain.as_ref(),
                 );
                 player.last_processed_seq = input.seq;
+                player.move_credits -= MOVE_CREDIT_SCALE;
+                player.recent_move_step_ticks.push_back(tick);
+                steps_this_tick += 1;
                 if player.position != prev_pos || (player.yaw - prev_yaw).abs() > 1e-4 {
                     player.dirty = true;
                 }
-            } else {
+            }
+            if player.move_input_overflowed {
+                // If the client flooded past the jitter buffer, acknowledge and discard excess
+                // queued inputs that exceeded this tick's rate budget so floods cannot replay later.
+                if let Some(last_input) = player.pending_inputs.back() {
+                    player.last_processed_seq = last_input.seq;
+                }
+                player.pending_inputs.clear();
+                player.move_input_overflowed = false;
+            }
+            if steps_this_tick == 0 {
                 player.speed = 0.0;
             }
 
@@ -4654,5 +4715,138 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn make_test_world_with_player() -> (WorldState, mpsc::Receiver<ServerMessage>) {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+        let (tx, rx) = mpsc::channel(128);
+        let rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "Runner".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        world.handle_join(1, "Runner".to_string(), rec, false, tx);
+        (world, rx)
+    }
+
+    fn forward_input(seq: u32) -> MoveInputData {
+        MoveInputData {
+            seq,
+            forward: 1,
+            strafe: 0,
+            turn: 0,
+            yaw: 0.0,
+            run: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn move_input_queue_preserves_coalesced_jitter_packets() {
+        let (mut world, _rx) = make_test_world_with_player();
+        let start_z = world.players.get(&1).unwrap().position.z;
+
+        // Simulate two 20 Hz packets arriving inside the same 50 ms tick window.
+        world.handle_move_input(1, forward_input(1));
+        world.handle_move_input(1, forward_input(2));
+        // Duplicate / stale seq must be ignored.
+        world.handle_move_input(1, forward_input(2));
+        world.handle_move_input(1, forward_input(1));
+
+        world.step_tick();
+
+        let p = world.players.get(&1).unwrap();
+        assert_eq!(p.last_processed_seq, 2);
+        let expected_z = start_z - 2.0 * RUN_SPEED * TICK_DT;
+        assert!(
+            (p.position.z - expected_z).abs() < 1e-4,
+            "expected z={expected_z}, got {}",
+            p.position.z
+        );
+        assert!(p.pending_inputs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn move_input_queue_drains_three_coalesced_packets_after_jitter_stall() {
+        let (mut world, _rx) = make_test_world_with_player();
+        let start_z = world.players.get(&1).unwrap().position.z;
+
+        // Two idle ticks (100 ms Wi-Fi stall) accrue burst credits up to MAX_MOVE_CREDITS (3 steps).
+        world.step_tick();
+        world.step_tick();
+
+        // Three 20 Hz packets arrive together on tick 3.
+        for seq in 1..=3 {
+            world.handle_move_input(1, forward_input(seq));
+        }
+        world.step_tick();
+
+        let p = world.players.get(&1).unwrap();
+        assert_eq!(p.last_processed_seq, 3);
+        assert!(p.pending_inputs.is_empty());
+        let expected_z = start_z - 3.0 * RUN_SPEED * TICK_DT;
+        assert!((p.position.z - expected_z).abs() < 1e-4);
+    }
+
+    #[tokio::test]
+    async fn move_input_queue_enforces_rate_cap_under_sustained_speed_hack() {
+        let (mut world, _rx) = make_test_world_with_player();
+        let start_z = world.players.get(&1).unwrap().position.z;
+
+        // Attempt to speed-hack by sending 3 inputs every tick for 20 ticks (60 inputs in 1.0 s).
+        let mut seq = 1u32;
+        for _ in 0..20 {
+            for _ in 0..3 {
+                world.handle_move_input(1, forward_input(seq));
+                seq += 1;
+            }
+            world.step_tick();
+        }
+
+        // Within any 20-tick (1.0 s) window, simulated distance never exceeds MAX_MOVE_STEPS_PER_WINDOW (24) steps.
+        let p = world.players.get(&1).unwrap();
+        let moved = start_z - p.position.z;
+        let max_allowed = (MAX_MOVE_STEPS_PER_WINDOW as f32) * RUN_SPEED * TICK_DT + 1e-3;
+        assert!(
+            moved <= max_allowed,
+            "sustained flood moved {moved:.3}m (max allowed {max_allowed:.3}m)"
+        );
+        assert!(p.recent_move_step_ticks.len() <= MAX_MOVE_STEPS_PER_WINDOW);
+    }
+
+    #[tokio::test]
+    async fn move_input_queue_bounds_capacity_and_clears_when_dead() {
+        let (mut world, _rx) = make_test_world_with_player();
+
+        // Enqueue more than MAX_PENDING_MOVE_INPUTS without ticking.
+        for seq in 1..=20 {
+            world.handle_move_input(1, forward_input(seq));
+        }
+        {
+            let p = world.players.get(&1).unwrap();
+            assert_eq!(p.pending_inputs.len(), MAX_PENDING_MOVE_INPUTS);
+            assert_eq!(
+                p.pending_inputs.front().unwrap().seq,
+                20 - MAX_PENDING_MOVE_INPUTS as u32 + 1
+            );
+            assert_eq!(p.pending_inputs.back().unwrap().seq, 20);
+        }
+
+        // While dead, queued inputs are acknowledged without moving the player.
+        let pos_before = {
+            let p = world.players.get_mut(&1).unwrap();
+            p.state = EntityState::Dead;
+            p.respawn_at_tick = 100;
+            p.position
+        };
+        world.step_tick();
+        let p = world.players.get(&1).unwrap();
+        assert_eq!(p.last_processed_seq, 20);
+        assert!(p.pending_inputs.is_empty());
+        assert_eq!(p.position, pos_before);
     }
 }
