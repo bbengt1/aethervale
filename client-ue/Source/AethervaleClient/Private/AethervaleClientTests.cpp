@@ -1762,4 +1762,48 @@ bool FAethervaleBehaviorIdleEmoteFallbackTest::RunTest(const FString& Parameters
 	return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleBehaviorEmotePoseDirectionTest,
+	"Aethervale.Behavior.EmotePoseDirections",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleBehaviorEmotePoseDirectionTest::RunTest(const FString& Parameters)
+{
+	UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	Rig->ConfigureVisual(EAethervaleVisualArchetype::PlayerMage, 1, 3, 88.0f);
+	Rig->UpdateAnimation(0.1f, 0.0f);
+
+	const FVector StandingLeg = Rig->GetLeftLowerLegDirection();
+	TestTrue(TEXT("Standing lower leg points down"), StandingLeg.Z < -0.9f);
+
+	// /bow lasts 2.2 s and peaks halfway. Negative torso/head pitch leans forward.
+	Rig->PlayEmote(EAethervaleEmote::Bow);
+	Rig->UpdateAnimation(1.1f, 0.0f);
+	TestTrue(TEXT("/bow leans the torso forward"), Rig->GetProceduralTorsoPitchDeg() < -20.0f);
+	TestTrue(TEXT("/bow tips the head forward"), Rig->GetProceduralHeadPitchDeg() < -5.0f);
+	Rig->UpdateAnimation(1.2f, 0.0f);
+	TestEqual(TEXT("/bow ends"), Rig->GetActiveEmote(), EAethervaleEmote::None);
+
+	// Positive hip pitch swings the downward legs forward. The knee then bends the shin back down.
+	Rig->PlayEmote(EAethervaleEmote::Sit);
+	Rig->UpdateAnimation(0.6f, 0.0f);
+	TestEqual(TEXT("/sit stays active"), Rig->GetActiveEmote(), EAethervaleEmote::Sit);
+	TestTrue(TEXT("/sit swings the thighs forward"), Rig->GetProceduralLeftHipPitchDeg() > 40.0f);
+	TestTrue(TEXT("/sit bends the knee"), Rig->GetProceduralLeftKneePitchDeg() < -40.0f);
+	const FVector SeatedLeg = Rig->GetLeftLowerLegDirection();
+	TestTrue(TEXT("/sit lower legs point down"), SeatedLeg.Z < -0.9f);
+	TestTrue(TEXT("/sit lower legs are not stuck out forward"), FMath::Abs(SeatedLeg.X) < 0.35f);
+
+	Rig->CancelEmote();
+	Rig->UpdateAnimation(0.1f, 0.0f);
+	TestNearlyEqual(TEXT("Standing again straightens the knee"), static_cast<double>(Rig->GetProceduralLeftKneePitchDeg()), 0.0, 0.5);
+
+	Rig->TriggerGesture(EAethervaleGesture::Loot);
+	Rig->UpdateAnimation(0.55f, 0.0f);
+	TestEqual(TEXT("Loot gesture active"), Rig->GetActiveGesture(), EAethervaleGesture::Loot);
+	TestTrue(TEXT("Loot kneel leans the torso forward"), Rig->GetProceduralTorsoPitchDeg() < -15.0f);
+	return true;
+}
+
 #endif

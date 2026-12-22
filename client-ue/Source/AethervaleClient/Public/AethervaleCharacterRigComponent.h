@@ -212,6 +212,14 @@ public:
 	bool IsFacingTarget() const { return bFacingTarget; }
 	float GetFacingYawOffsetDeg() const { return FacingYawOffsetDeg; }
 
+	/** Procedural-rig pose probes for direction tests. Pitch is degrees; negative torso pitch leans forward. */
+	float GetProceduralTorsoPitchDeg() const;
+	float GetProceduralHeadPitchDeg() const;
+	float GetProceduralLeftHipPitchDeg() const;
+	float GetProceduralLeftKneePitchDeg() const;
+	/** Left lower-leg direction in this rig's space. Straight down is (0, 0, -1). */
+	FVector GetLeftLowerLegDirection() const;
+
 	/** Attempt to activate the skeletal rig atomically; returns false and leaves procedural fallback intact on partial/missing assets. */
 	bool TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass);
 
@@ -336,6 +344,12 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<USceneComponent> RightHipPivot;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USceneComponent> LeftKneePivot;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USceneComponent> RightKneePivot;
 
 	UPROPERTY(Transient)
 	TObjectPtr<USceneComponent> FrontLeftLegPivot;
