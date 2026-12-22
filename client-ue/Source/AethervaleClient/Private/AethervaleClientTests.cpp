@@ -1482,4 +1482,142 @@ bool FAethervaleSkeletalAtomicFallbackTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleEquipmentVisualMappingTest,
+	"Aethervale.Equipment.VisualMappingAndFallbackToggles",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleEquipmentVisualMappingTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	using EV = EAethervaleEquipmentVisual;
+	TestEqual(TEXT("empty => None"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(FString()), EV::None);
+	TestEqual(TEXT("iron_broadsword"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("iron_broadsword")), EV::IronBroadsword);
+	TestEqual(TEXT("direwolf_fang_blade"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("direwolf_fang_blade")), EV::DirewolfFangBlade);
+	TestEqual(TEXT("apprentice_ash_staff"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("apprentice_ash_staff")), EV::ApprenticeAshStaff);
+	TestEqual(TEXT("runed_frost_staff"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("runed_frost_staff")), EV::RunedFrostStaff);
+	TestEqual(TEXT("sanctified_mace"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("sanctified_mace")), EV::SanctifiedMace);
+	TestEqual(TEXT("sunsteel_warhammer"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("sunsteel_warhammer")), EV::SunsteelWarhammer);
+	TestEqual(TEXT("boarhide_helm"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("boarhide_helm")), EV::BoarhideHelm);
+	TestEqual(TEXT("wolfhide_jerkin"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("wolfhide_jerkin")), EV::WolfhideJerkin);
+	TestEqual(TEXT("aether_charm"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("aether_charm")), EV::AetherCharm);
+	TestEqual(TEXT("unknown id"), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(TEXT("not_a_real_item")), EV::Unknown);
+
+	const EAethervaleVisualArchetype Players[] = {
+		EAethervaleVisualArchetype::PlayerWarrior,
+		EAethervaleVisualArchetype::PlayerMage,
+		EAethervaleVisualArchetype::PlayerCleric,
+	};
+	for (EAethervaleVisualArchetype Arch : Players)
+	{
+		UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+		Rig->ConfigureVisual(Arch, 1, 4, 88.0f);
+		TestFalse(TEXT("Equipment starts unknown"), Rig->HasKnownEquipment());
+		TestEqual(TEXT("Unknown equipment shows class-default weapon"), Rig->GetVisibleWeaponVisual(),
+			UAethervaleCharacterRigComponent::GetClassDefaultWeaponVisual(Arch));
+		TestTrue(TEXT("Equipment parts built for fallback rig"), Rig->GetEquipmentComponentCount() > 0);
+
+		FAethervaleEquipmentLoadout Full;
+		Full.Head = TEXT("boarhide_helm");
+		Full.Chest = TEXT("wolfhide_jerkin");
+		Full.Trinket = TEXT("aether_charm");
+		const TCHAR* Weapons[] = {
+			TEXT("iron_broadsword"), TEXT("direwolf_fang_blade"), TEXT("apprentice_ash_staff"),
+			TEXT("runed_frost_staff"), TEXT("sanctified_mace"), TEXT("sunsteel_warhammer"),
+		};
+		for (const TCHAR* W : Weapons)
+		{
+			Full.Weapon = W;
+			Rig->ApplyEquipment(Full);
+			Rig->ApplyEquipment(Full); // idempotent
+			TestEqual(TEXT("Weapon visual follows item"), Rig->GetVisibleWeaponVisual(), UAethervaleCharacterRigComponent::ResolveEquipmentVisual(W));
+			TestTrue(TEXT("Helm visible"), Rig->IsHeadEquipmentVisible());
+			TestTrue(TEXT("Jerkin visible"), Rig->IsChestEquipmentVisible());
+			TestTrue(TEXT("Charm visible"), Rig->IsTrinketEquipmentVisible());
+		}
+
+		// Bare hands: empty weapon shows nothing; empty armor slots show nothing.
+		FAethervaleEquipmentLoadout Empty;
+		Rig->ApplyEquipment(Empty);
+		TestTrue(TEXT("Equipment now known"), Rig->HasKnownEquipment());
+		TestEqual(TEXT("Empty weapon => bare hands"), Rig->GetVisibleWeaponVisual(), EV::None);
+		TestFalse(TEXT("Empty head hides helm"), Rig->IsHeadEquipmentVisible());
+		TestFalse(TEXT("Empty chest hides jerkin"), Rig->IsChestEquipmentVisible());
+		TestFalse(TEXT("Empty trinket hides charm"), Rig->IsTrinketEquipmentVisible());
+
+		// Unknown item_id ignored safely; slot keeps previous (nothing).
+		FAethervaleEquipmentLoadout Bad;
+		Bad.Weapon = TEXT("mystery_blade");
+		Bad.Head = TEXT("wolfhide_jerkin"); // wrong slot
+		Rig->ApplyEquipment(Bad);
+		TestEqual(TEXT("Unknown weapon keeps previous bare hands"), Rig->GetVisibleWeaponVisual(), EV::None);
+		TestFalse(TEXT("Wrong-slot head item ignored"), Rig->IsHeadEquipmentVisible());
+
+		Rig->ApplyClassDefaultEquipment();
+		TestFalse(TEXT("Class default resets known flag"), Rig->HasKnownEquipment());
+		TestEqual(TEXT("Class default restores class weapon"), Rig->GetVisibleWeaponVisual(),
+			UAethervaleCharacterRigComponent::GetClassDefaultWeaponVisual(Arch));
+	}
+
+	// NPCs never carry equipment visuals.
+	UAethervaleCharacterRigComponent* Wolf = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	Wolf->ConfigureVisual(EAethervaleVisualArchetype::NpcTimberWolf, 1, 4, 88.0f);
+	FAethervaleEquipmentLoadout WolfGear;
+	WolfGear.Weapon = TEXT("iron_broadsword");
+	Wolf->ApplyEquipment(WolfGear);
+	TestEqual(TEXT("NPC rig builds no equipment parts"), Wolf->GetEquipmentComponentCount(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleEquipmentWireParseTest,
+	"Aethervale.Equipment.SpawnEquipmentAndEquipmentUpdateParse",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleEquipmentWireParseTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	UGameInstance* GameInstance = NewObject<UGameInstance>(GetTransientPackage());
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(GameInstance);
+	TestNotNull(TEXT("Net subsystem constructed"), Net);
+	if (!Net)
+	{
+		return false;
+	}
+
+	FAethervaleEntityState GotSpawn;
+	int32 SpawnCount = 0;
+	Net->OnEntitySpawn.AddLambda([&GotSpawn, &SpawnCount](const FAethervaleEntityState& S) { GotSpawn = S; ++SpawnCount; });
+
+	TestTrue(TEXT("Spawn with equipment parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"Spawn\",\"entity_id\":43,\"kind\":\"player\",\"class_id\":\"mage\",\"equipment\":{\"weapon\":\"runed_frost_staff\",\"head\":null,\"chest\":\"wolfhide_jerkin\",\"trinket\":null}}")));
+	TestEqual(TEXT("Spawn broadcast once"), SpawnCount, 1);
+	TestTrue(TEXT("Spawn reports equipment present"), GotSpawn.bHasEquipment);
+	TestEqual(TEXT("Spawn weapon"), GotSpawn.Equipment.Weapon, TEXT("runed_frost_staff"));
+	TestTrue(TEXT("Spawn null head => empty"), GotSpawn.Equipment.Head.IsEmpty());
+	TestEqual(TEXT("Spawn chest"), GotSpawn.Equipment.Chest, TEXT("wolfhide_jerkin"));
+
+	TestTrue(TEXT("Spawn without equipment parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"Spawn\",\"entity_id\":44,\"kind\":\"player\",\"class_id\":\"warrior\"}")));
+	TestFalse(TEXT("Missing equipment => unknown"), GotSpawn.bHasEquipment);
+
+	FAethervaleEquipmentUpdateData GotUpdate;
+	int32 UpdateCount = 0;
+	Net->OnEquipmentUpdate.AddLambda([&GotUpdate, &UpdateCount](const FAethervaleEquipmentUpdateData& U) { GotUpdate = U; ++UpdateCount; });
+	TestTrue(TEXT("EquipmentUpdate accepted"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"EquipmentUpdate\",\"entity_id\":43,\"equipment\":{\"weapon\":null,\"head\":\"boarhide_helm\",\"chest\":\"wolfhide_jerkin\",\"trinket\":\"aether_charm\"},\"server_tick\":1042}")));
+	TestEqual(TEXT("EquipmentUpdate broadcast once"), UpdateCount, 1);
+	TestEqual(TEXT("EquipmentUpdate entity"), GotUpdate.EntityId, static_cast<int64>(43));
+	TestTrue(TEXT("EquipmentUpdate bare hands weapon"), GotUpdate.Equipment.Weapon.IsEmpty());
+	TestEqual(TEXT("EquipmentUpdate head"), GotUpdate.Equipment.Head, TEXT("boarhide_helm"));
+	TestEqual(TEXT("EquipmentUpdate trinket"), GotUpdate.Equipment.Trinket, TEXT("aether_charm"));
+	TestEqual(TEXT("EquipmentUpdate tick"), GotUpdate.ServerTick, static_cast<int64>(1042));
+
+	TestTrue(TEXT("Unknown future message still ignored safely"), Net->ProcessServerPayload(TEXT("{\"type\":\"FutureThing\"}")));
+	return true;
+}
+
 #endif

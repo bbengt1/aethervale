@@ -468,6 +468,18 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 		State.XpToNext = static_cast<int32>(NumVal);
 	}
 	Obj->TryGetStringField(TEXT("state"), State.State);
+
+	// v0.6.1 additive: optional equipment on player Spawn. Missing/null => unknown (class default).
+	const TSharedPtr<FJsonObject>* SpawnEquipObj = nullptr;
+	if (Obj->TryGetObjectField(TEXT("equipment"), SpawnEquipObj) && SpawnEquipObj && SpawnEquipObj->IsValid())
+	{
+		State.bHasEquipment = true;
+		(*SpawnEquipObj)->TryGetStringField(TEXT("weapon"), State.Equipment.Weapon);
+		(*SpawnEquipObj)->TryGetStringField(TEXT("head"), State.Equipment.Head);
+		(*SpawnEquipObj)->TryGetStringField(TEXT("chest"), State.Equipment.Chest);
+		(*SpawnEquipObj)->TryGetStringField(TEXT("trinket"), State.Equipment.Trinket);
+	}
+
 	if (Obj->TryGetNumberField(TEXT("target_id"), NumVal))
 	{
 		State.TargetId = static_cast<int64>(NumVal);
@@ -666,6 +678,25 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 	{
 		const FAethervaleEntityState State = ParseEntityJson(Root);
 		OnEntitySpawn.Broadcast(State);
+		return true;
+	}
+
+	if (MsgType == TEXT("EquipmentUpdate"))
+	{
+		// v0.6.1 additive: another player's equipment changed.
+		FAethervaleEquipmentUpdateData Update;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("entity_id"), Num)) { Update.EntityId = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("server_tick"), Num)) { Update.ServerTick = static_cast<int64>(Num); }
+		const TSharedPtr<FJsonObject>* EquipObj = nullptr;
+		if (Root->TryGetObjectField(TEXT("equipment"), EquipObj) && EquipObj && EquipObj->IsValid())
+		{
+			(*EquipObj)->TryGetStringField(TEXT("weapon"), Update.Equipment.Weapon);
+			(*EquipObj)->TryGetStringField(TEXT("head"), Update.Equipment.Head);
+			(*EquipObj)->TryGetStringField(TEXT("chest"), Update.Equipment.Chest);
+			(*EquipObj)->TryGetStringField(TEXT("trinket"), Update.Equipment.Trinket);
+		}
+		OnEquipmentUpdate.Broadcast(Update);
 		return true;
 	}
 

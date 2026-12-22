@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
+#include "AethervaleClientTypes.h"
 #include "AethervaleCharacterRigComponent.generated.h"
 
 class UStaticMesh;
@@ -34,6 +35,23 @@ enum class EAethervaleAnimState : uint8
 	Attack,
 	Cast,
 	Death
+};
+
+/** Resolved equipment visual for one item_id (ADR-0013 §2.2). */
+UENUM(BlueprintType)
+enum class EAethervaleEquipmentVisual : uint8
+{
+	None,
+	IronBroadsword,
+	DirewolfFangBlade,
+	ApprenticeAshStaff,
+	RunedFrostStaff,
+	SanctifiedMace,
+	SunsteelWarhammer,
+	BoarhideHelm,
+	WolfhideJerkin,
+	AetherCharm,
+	Unknown
 };
 
 UENUM(BlueprintType)
@@ -103,6 +121,28 @@ public:
 	/** Advance animation state & joint transforms deterministically (also used by headless tests). */
 	void UpdateAnimation(float DeltaSeconds, float HorizontalSpeedCmPerSec);
 
+	/** Map a canonical item_id to its equipment visual (empty string => None, unrecognized => Unknown). */
+	static EAethervaleEquipmentVisual ResolveEquipmentVisual(const FString& ItemId);
+
+	/** Class-default weapon visual shown while remote equipment data is unknown. */
+	static EAethervaleEquipmentVisual GetClassDefaultWeaponVisual(EAethervaleVisualArchetype InArchetype);
+
+	/**
+	 * Apply a server-confirmed equipment loadout (ADR-0013 §2.3/§2.4). Idempotent.
+	 * Empty slots render nothing (bare hands for weapon). Unknown item_ids are ignored with a warning.
+	 */
+	void ApplyEquipment(const FAethervaleEquipmentLoadout& Loadout);
+
+	/** Revert to class-default gear (remote player whose equipment is unknown). */
+	void ApplyClassDefaultEquipment();
+
+	bool HasKnownEquipment() const { return bEquipmentKnown; }
+	EAethervaleEquipmentVisual GetVisibleWeaponVisual() const { return VisibleWeapon; }
+	bool IsHeadEquipmentVisible() const { return bHeadEquipmentVisible; }
+	bool IsChestEquipmentVisible() const { return bChestEquipmentVisible; }
+	bool IsTrinketEquipmentVisible() const { return bTrinketEquipmentVisible; }
+	int32 GetEquipmentComponentCount() const { return EquipmentComponents.Num(); }
+
 	/** Attempt to activate the skeletal rig atomically; returns false and leaves procedural fallback intact on partial/missing assets. */
 	bool TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass);
 
@@ -134,6 +174,21 @@ private:
 	);
 	void CacheEngineAssets();
 	void ApplyPaletteTintToSkeletalMesh();
+	void BuildProceduralEquipmentParts();
+	void BuildSkeletalEquipmentParts();
+	UStaticMeshComponent* AddEquipmentPart(
+		const TCHAR* Name,
+		USceneComponent* Parent,
+		FName SocketName,
+		UStaticMesh* Mesh,
+		const FVector& RelLoc,
+		const FRotator& RelRot,
+		const FVector& RelScale,
+		const FLinearColor& Color,
+		TArray<TObjectPtr<UStaticMeshComponent>>& Group
+	);
+	void RefreshEquipmentVisuals();
+	void ClearEquipmentComponents();
 	void RefreshDeathTint();
 	void ApplyHumanoidPose(float TimeSec, float SpeedNorm);
 	void ApplyQuadrupedPose(float TimeSec, float SpeedNorm);
@@ -142,6 +197,13 @@ private:
 	EAethervaleVisualArchetype VisualArchetype = EAethervaleVisualArchetype::PlayerWarrior;
 	EAethervaleAnimState CurrentAnimState = EAethervaleAnimState::Idle;
 	EAethervaleRigRenderMode RenderMode = EAethervaleRigRenderMode::Procedural;
+
+	bool bEquipmentKnown = false;
+	FAethervaleEquipmentLoadout CurrentEquipment;
+	EAethervaleEquipmentVisual VisibleWeapon = EAethervaleEquipmentVisual::None;
+	bool bHeadEquipmentVisible = false;
+	bool bChestEquipmentVisible = false;
+	bool bTrinketEquipmentVisible = false;
 
 	int32 PrimaryColorIndex = 0;
 	int32 AccentColorIndex = 3;
@@ -221,6 +283,35 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialInstanceDynamic>> DynamicMaterials;
+
+	// Equipment visuals (ADR-0013 Phase 12B), grouped by resolved visual.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> SwordParts;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> StaffParts;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> MaceParts;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> HammerParts;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> HelmParts;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> JerkinParts;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> CharmParts;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> EquipmentComponents;
+
+	// Parallel to the group arrays: material index into DynamicMaterials for tint swaps (-1 if none).
+	TArray<int32> SwordMaterialIndices;
+	TArray<int32> StaffMaterialIndices;
 
 	TArray<FLinearColor> OriginalMaterialColors;
 };

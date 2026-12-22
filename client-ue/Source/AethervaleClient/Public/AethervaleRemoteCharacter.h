@@ -30,6 +30,9 @@ public:
 	void TriggerCombatAnimation(bool bIsSpellCast);
 	void TriggerHitReact();
 	void UpdateQuestMarker(const TArray<FAethervaleQuestEntry>& Quests);
+	/** Apply another player's equipment (Spawn.equipment or EquipmentUpdate). */
+	void ApplyEquipment(const FAethervaleEquipmentLoadout& Loadout);
+	UAethervaleCharacterRigComponent* GetCharacterRig() const { return CharacterRig; }
 
 	/** Resolves overhead quest marker symbol and color (priority: gold ? > gold ! > silver ?). */
 	static bool ResolveQuestMarker(const TArray<FAethervaleQuestEntry>& Quests, FString& OutSymbol, FColor& OutColor);

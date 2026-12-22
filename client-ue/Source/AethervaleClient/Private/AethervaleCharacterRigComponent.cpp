@@ -8,6 +8,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Engine/SkeletalMeshSocket.h"
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -194,6 +195,16 @@ void UAethervaleCharacterRigComponent::ClearBuiltParts()
 
 	OptionalSkeletalMesh = nullptr;
 	RenderMode = EAethervaleRigRenderMode::Procedural;
+	SwordParts.Reset();
+	StaffParts.Reset();
+	MaceParts.Reset();
+	HammerParts.Reset();
+	HelmParts.Reset();
+	JerkinParts.Reset();
+	CharmParts.Reset();
+	EquipmentComponents.Reset();
+	SwordMaterialIndices.Reset();
+	StaffMaterialIndices.Reset();
 	PelvisPivot = nullptr;
 	TorsoPivot = nullptr;
 	HeadPivot = nullptr;
@@ -252,6 +263,7 @@ UStaticMeshComponent* UAethervaleCharacterRigComponent::AddPart(
 	Comp->SetRelativeScale3D(RelScale);
 	Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Comp->SetCastShadow(true);
+	Comp->ComponentTags.AddUnique(FName(Name));
 
 	if (Mesh)
 	{
@@ -339,6 +351,9 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 		BuildWildBoarRig();
 		break;
 	}
+
+	BuildProceduralEquipmentParts();
+	RefreshEquipmentVisuals();
 
 	bBuiltOnce = true;
 	RefreshDeathTint();
@@ -709,6 +724,8 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 	BuiltParts.Add(OptionalSkeletalMesh);
 
 	ApplyPaletteTintToSkeletalMesh();
+	BuildSkeletalEquipmentParts();
+	RefreshEquipmentVisuals();
 	RefreshDeathTint();
 	return true;
 }
@@ -1050,4 +1067,386 @@ void UAethervaleCharacterRigComponent::ApplyTrainingDummyPose(float TimeSec)
 		const float GentleCreak = FMath::Sin(TimeSec * 1.3f) * 0.8f;
 		PelvisPivot->SetRelativeRotation(FRotator(GentleCreak, 0.0f, 0.0f));
 	}
+}
+
+namespace
+{
+	bool IsPlayerHumanoidArchetype(EAethervaleVisualArchetype Arch)
+	{
+		return Arch == EAethervaleVisualArchetype::PlayerWarrior
+			|| Arch == EAethervaleVisualArchetype::PlayerMage
+			|| Arch == EAethervaleVisualArchetype::PlayerCleric;
+	}
+
+	void SetGroupVisible(const TArray<TObjectPtr<UStaticMeshComponent>>& Group, bool bVisible)
+	{
+		for (const TObjectPtr<UStaticMeshComponent>& Part : Group)
+		{
+			if (Part)
+			{
+				Part->SetVisibility(bVisible, false);
+			}
+		}
+	}
+}
+
+EAethervaleEquipmentVisual UAethervaleCharacterRigComponent::ResolveEquipmentVisual(const FString& ItemId)
+{
+	if (ItemId.IsEmpty()) { return EAethervaleEquipmentVisual::None; }
+	if (ItemId == TEXT("iron_broadsword")) { return EAethervaleEquipmentVisual::IronBroadsword; }
+	if (ItemId == TEXT("direwolf_fang_blade")) { return EAethervaleEquipmentVisual::DirewolfFangBlade; }
+	if (ItemId == TEXT("apprentice_ash_staff")) { return EAethervaleEquipmentVisual::ApprenticeAshStaff; }
+	if (ItemId == TEXT("runed_frost_staff")) { return EAethervaleEquipmentVisual::RunedFrostStaff; }
+	if (ItemId == TEXT("sanctified_mace")) { return EAethervaleEquipmentVisual::SanctifiedMace; }
+	if (ItemId == TEXT("sunsteel_warhammer")) { return EAethervaleEquipmentVisual::SunsteelWarhammer; }
+	if (ItemId == TEXT("boarhide_helm")) { return EAethervaleEquipmentVisual::BoarhideHelm; }
+	if (ItemId == TEXT("wolfhide_jerkin")) { return EAethervaleEquipmentVisual::WolfhideJerkin; }
+	if (ItemId == TEXT("aether_charm")) { return EAethervaleEquipmentVisual::AetherCharm; }
+	return EAethervaleEquipmentVisual::Unknown;
+}
+
+EAethervaleEquipmentVisual UAethervaleCharacterRigComponent::GetClassDefaultWeaponVisual(EAethervaleVisualArchetype InArchetype)
+{
+	switch (InArchetype)
+	{
+	case EAethervaleVisualArchetype::PlayerMage: return EAethervaleEquipmentVisual::ApprenticeAshStaff;
+	case EAethervaleVisualArchetype::PlayerCleric: return EAethervaleEquipmentVisual::SanctifiedMace;
+	case EAethervaleVisualArchetype::PlayerWarrior: return EAethervaleEquipmentVisual::IronBroadsword;
+	default: return EAethervaleEquipmentVisual::None;
+	}
+}
+
+UStaticMeshComponent* UAethervaleCharacterRigComponent::AddEquipmentPart(
+	const TCHAR* Name,
+	USceneComponent* Parent,
+	FName SocketName,
+	UStaticMesh* Mesh,
+	const FVector& RelLoc,
+	const FRotator& RelRot,
+	const FVector& RelScale,
+	const FLinearColor& Color,
+	TArray<TObjectPtr<UStaticMeshComponent>>& Group)
+{
+	UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
+	UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(OuterObj, MakeUniqueObjectName(OuterObj, UStaticMeshComponent::StaticClass(), Name));
+	if (!Comp)
+	{
+		return nullptr;
+	}
+	Comp->SetupAttachment(Parent ? Parent : this, SocketName);
+	Comp->SetRelativeLocation(RelLoc);
+	Comp->SetRelativeRotation(RelRot);
+	Comp->SetRelativeScale3D(RelScale);
+	Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Comp->SetCastShadow(true);
+	Comp->ComponentTags.AddUnique(FName(Name));
+	Comp->SetVisibility(false, false);
+	if (Mesh)
+	{
+		Comp->SetStaticMesh(Mesh);
+	}
+	if (BaseMaterial)
+	{
+		if (UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(BaseMaterial, this))
+		{
+			Mid->SetVectorParameterValue(TEXT("Color"), Color);
+			Comp->SetMaterial(0, Mid);
+			DynamicMaterials.Add(Mid);
+			OriginalMaterialColors.Add(Color);
+		}
+	}
+	if (AActor* OwnerActor = GetOwner())
+	{
+		if (OwnerActor->GetWorld())
+		{
+			Comp->RegisterComponent();
+		}
+	}
+	BuiltParts.Add(Comp);
+	EquipmentComponents.Add(Comp);
+	Group.Add(Comp);
+	return Comp;
+}
+
+void UAethervaleCharacterRigComponent::ClearEquipmentComponents()
+{
+	SwordParts.Reset();
+	StaffParts.Reset();
+	MaceParts.Reset();
+	HammerParts.Reset();
+	HelmParts.Reset();
+	JerkinParts.Reset();
+	CharmParts.Reset();
+	EquipmentComponents.Reset();
+	SwordMaterialIndices.Reset();
+	StaffMaterialIndices.Reset();
+}
+
+void UAethervaleCharacterRigComponent::BuildProceduralEquipmentParts()
+{
+	if (!IsPlayerHumanoidArchetype(VisualArchetype))
+	{
+		return;
+	}
+
+	const FLinearColor SteelColor(0.66f, 0.70f, 0.75f, 1.0f);
+	const FLinearColor GoldColor(0.92f, 0.76f, 0.28f, 1.0f);
+	const FLinearColor LeatherColor(0.24f, 0.16f, 0.10f, 1.0f);
+	const FLinearColor HideColor(0.42f, 0.28f, 0.16f, 1.0f);
+	const FLinearColor HideDark(0.30f, 0.20f, 0.12f, 1.0f);
+	const FLinearColor AetherColor(0.30f, 0.85f, 0.95f, 1.0f);
+	const FLinearColor SunsteelColor(0.98f, 0.82f, 0.36f, 1.0f);
+
+	// Hide the Milestone 9 class-default weapon and warrior helm parts; equipment parts below
+	// replace them so visibility follows the server-confirmed loadout.
+	static const FName LegacyGearTags[] = {
+		FName(TEXT("SwordHilt")), FName(TEXT("SwordGuard")), FName(TEXT("SwordBlade")),
+		FName(TEXT("StaffShaft")), FName(TEXT("StaffCradle")), FName(TEXT("StaffCrystal")),
+		FName(TEXT("MaceShaft")), FName(TEXT("MaceHead")), FName(TEXT("MaceFlange")),
+		FName(TEXT("HelmDome")), FName(TEXT("HelmVisor")), FName(TEXT("HelmCrest")),
+	};
+	for (const TObjectPtr<USceneComponent>& Part : BuiltParts)
+	{
+		if (!Part)
+		{
+			continue;
+		}
+		for (const FName& Tag : LegacyGearTags)
+		{
+			if (Part->ComponentHasTag(Tag))
+			{
+				Part->SetVisibility(false, false);
+				break;
+			}
+		}
+	}
+
+	USceneComponent* Hand = RightShoulderPivot ? RightShoulderPivot.Get() : this;
+
+	// Sword (iron broadsword / direwolf fang blade share geometry, different tint)
+	AddEquipmentPart(TEXT("EquipSwordHilt"), Hand, NAME_None, CylinderMesh, FVector(10.0f, 0.0f, -50.0f), FRotator(75.0f, 0.0f, 0.0f), FVector(0.04f, 0.04f, 0.22f), LeatherColor, SwordParts);
+	AddEquipmentPart(TEXT("EquipSwordGuard"), Hand, NAME_None, CubeMesh, FVector(20.0f, 0.0f, -47.0f), FRotator(75.0f, 0.0f, 0.0f), FVector(0.05f, 0.24f, 0.05f), GoldColor, SwordParts);
+	AddEquipmentPart(TEXT("EquipSwordBlade"), Hand, NAME_None, CubeMesh, FVector(56.0f, 0.0f, -37.0f), FRotator(75.0f, 0.0f, 0.0f), FVector(0.04f, 0.09f, 0.78f), SteelColor, SwordParts);
+	SwordMaterialIndices.Add(DynamicMaterials.Num() - 1);
+
+	// Staff (apprentice ash staff / runed frost staff share geometry, different crystal tint)
+	const FVector StaffCenter(14.0f, 4.0f, -20.0f);
+	const FRotator StaffRot(-10.0f, 0.0f, 0.0f);
+	const FVector StaffAxis = StaffRot.RotateVector(FVector::UpVector);
+	const FVector StaffTip = StaffCenter + StaffAxis * 78.0f;
+	AddEquipmentPart(TEXT("EquipStaffShaft"), Hand, NAME_None, CylinderMesh, StaffCenter, StaffRot, FVector(0.05f, 0.05f, 1.56f), LeatherColor, StaffParts);
+	AddEquipmentPart(TEXT("EquipStaffCradle"), Hand, NAME_None, ConeMesh, StaffTip + StaffAxis * 4.0f, FRotator(180.0f + StaffRot.Pitch, 0.0f, 0.0f), FVector(0.14f, 0.14f, 0.14f), GoldColor, StaffParts);
+	AddEquipmentPart(TEXT("EquipStaffCrystal"), Hand, NAME_None, SphereMesh, StaffTip + StaffAxis * 14.0f, FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.22f), FLinearColor(0.32f, 0.90f, 1.0f, 1.0f), StaffParts);
+	StaffMaterialIndices.Add(DynamicMaterials.Num() - 1);
+
+	// Sanctified mace
+	AddEquipmentPart(TEXT("EquipMaceShaft"), Hand, NAME_None, CylinderMesh, FVector(16.0f, 2.0f, -44.0f), FRotator(70.0f, 0.0f, 0.0f), FVector(0.05f, 0.05f, 0.56f), LeatherColor, MaceParts);
+	AddEquipmentPart(TEXT("EquipMaceHead"), Hand, NAME_None, SphereMesh, FVector(44.0f, 2.0f, -34.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.20f), GoldColor, MaceParts);
+	AddEquipmentPart(TEXT("EquipMaceFlange"), Hand, NAME_None, CubeMesh, FVector(44.0f, 2.0f, -34.0f), FRotator(45.0f, 0.0f, 45.0f), FVector(0.24f, 0.06f, 0.24f), SteelColor, MaceParts);
+
+	// Sunsteel warhammer
+	AddEquipmentPart(TEXT("EquipHammerShaft"), Hand, NAME_None, CylinderMesh, FVector(18.0f, 2.0f, -42.0f), FRotator(70.0f, 0.0f, 0.0f), FVector(0.055f, 0.055f, 0.64f), LeatherColor, HammerParts);
+	AddEquipmentPart(TEXT("EquipHammerHead"), Hand, NAME_None, CubeMesh, FVector(48.0f, 2.0f, -31.0f), FRotator(70.0f, 0.0f, 0.0f), FVector(0.16f, 0.34f, 0.18f), SunsteelColor, HammerParts);
+
+	// Boarhide helm on HeadPivot
+	USceneComponent* Head = HeadPivot ? HeadPivot.Get() : this;
+	AddEquipmentPart(TEXT("EquipHelmDome"), Head, NAME_None, SphereMesh, FVector(-1.0f, 0.0f, 19.0f), FRotator::ZeroRotator, FVector(0.29f, 0.27f, 0.22f), HideColor, HelmParts);
+	AddEquipmentPart(TEXT("EquipHelmBand"), Head, NAME_None, CylinderMesh, FVector(0.0f, 0.0f, 15.0f), FRotator::ZeroRotator, FVector(0.28f, 0.26f, 0.05f), HideDark, HelmParts);
+	AddEquipmentPart(TEXT("EquipHelmTuskL"), Head, NAME_None, ConeMesh, FVector(6.0f, -12.0f, 14.0f), FRotator(0.0f, 0.0f, 150.0f), FVector(0.04f, 0.04f, 0.12f), FLinearColor(0.92f, 0.88f, 0.76f, 1.0f), HelmParts);
+	AddEquipmentPart(TEXT("EquipHelmTuskR"), Head, NAME_None, ConeMesh, FVector(6.0f, 12.0f, 14.0f), FRotator(0.0f, 0.0f, -150.0f), FVector(0.04f, 0.04f, 0.12f), FLinearColor(0.92f, 0.88f, 0.76f, 1.0f), HelmParts);
+
+	// Wolfhide jerkin over torso
+	USceneComponent* Torso = TorsoPivot ? TorsoPivot.Get() : this;
+	AddEquipmentPart(TEXT("EquipJerkin"), Torso, NAME_None, CubeMesh, FVector(0.0f, 0.0f, 25.0f), FRotator::ZeroRotator, FVector(0.40f, 0.58f, 0.54f), HideColor, JerkinParts);
+	AddEquipmentPart(TEXT("EquipJerkinTrim"), Torso, NAME_None, CubeMesh, FVector(20.5f, 0.0f, 25.0f), FRotator::ZeroRotator, FVector(0.02f, 0.10f, 0.50f), HideDark, JerkinParts);
+
+	// Aether charm on belt (hip anchor on PelvisPivot)
+	USceneComponent* Pelvis = PelvisPivot ? PelvisPivot.Get() : this;
+	AddEquipmentPart(TEXT("EquipCharmCord"), Pelvis, NAME_None, CylinderMesh, FVector(4.0f, 17.0f, -4.0f), FRotator::ZeroRotator, FVector(0.015f, 0.015f, 0.10f), LeatherColor, CharmParts);
+	AddEquipmentPart(TEXT("EquipCharmGem"), Pelvis, NAME_None, SphereMesh, FVector(4.0f, 17.0f, -12.0f), FRotator::ZeroRotator, FVector(0.07f, 0.07f, 0.09f), AetherColor, CharmParts);
+}
+
+void UAethervaleCharacterRigComponent::BuildSkeletalEquipmentParts()
+{
+	if (!IsPlayerHumanoidArchetype(VisualArchetype) || !OptionalSkeletalMesh)
+	{
+		return;
+	}
+
+	const FLinearColor SteelColor(0.66f, 0.70f, 0.75f, 1.0f);
+	const FLinearColor GoldColor(0.92f, 0.76f, 0.28f, 1.0f);
+	const FLinearColor LeatherColor(0.24f, 0.16f, 0.10f, 1.0f);
+	const FLinearColor HideColor(0.42f, 0.28f, 0.16f, 1.0f);
+	const FLinearColor HideDark(0.30f, 0.20f, 0.12f, 1.0f);
+	const FLinearColor AetherColor(0.30f, 0.85f, 0.95f, 1.0f);
+	const FLinearColor SunsteelColor(0.98f, 0.82f, 0.36f, 1.0f);
+
+	USkeletalMeshComponent* Skel = OptionalSkeletalMesh;
+	const FName HandSocket = Skel->DoesSocketExist(FName(TEXT("socket_hand_r"))) ? FName(TEXT("socket_hand_r")) : NAME_None;
+	const FName HeadSocket = Skel->DoesSocketExist(FName(TEXT("socket_head"))) ? FName(TEXT("socket_head")) : NAME_None;
+	const FName TrinketSocket = Skel->DoesSocketExist(FName(TEXT("socket_trinket"))) ? FName(TEXT("socket_trinket")) : NAME_None;
+
+	// When a socket is missing (partial pack), fall back to a fixed offset on the mesh component.
+	const FVector HandBase = HandSocket.IsNone() ? FVector(10.0f, 30.0f, 100.0f) : FVector::ZeroVector;
+	const FVector HeadBase = HeadSocket.IsNone() ? FVector(0.0f, 0.0f, 170.0f) : FVector::ZeroVector;
+	const FVector TrinketBase = TrinketSocket.IsNone() ? FVector(0.0f, 18.0f, 95.0f) : FVector::ZeroVector;
+
+	AddEquipmentPart(TEXT("EquipSwordHilt"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, -6.0f), FRotator::ZeroRotator, FVector(0.04f, 0.04f, 0.18f), LeatherColor, SwordParts);
+	AddEquipmentPart(TEXT("EquipSwordGuard"), Skel, HandSocket, CubeMesh, HandBase + FVector(0.0f, 0.0f, 4.0f), FRotator::ZeroRotator, FVector(0.05f, 0.24f, 0.04f), GoldColor, SwordParts);
+	AddEquipmentPart(TEXT("EquipSwordBlade"), Skel, HandSocket, CubeMesh, HandBase + FVector(0.0f, 0.0f, 44.0f), FRotator::ZeroRotator, FVector(0.04f, 0.09f, 0.76f), SteelColor, SwordParts);
+	SwordMaterialIndices.Add(DynamicMaterials.Num() - 1);
+
+	AddEquipmentPart(TEXT("EquipStaffShaft"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, 30.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 1.56f), LeatherColor, StaffParts);
+	AddEquipmentPart(TEXT("EquipStaffCrystal"), Skel, HandSocket, SphereMesh, HandBase + FVector(0.0f, 0.0f, 116.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.22f), FLinearColor(0.32f, 0.90f, 1.0f, 1.0f), StaffParts);
+	StaffMaterialIndices.Add(DynamicMaterials.Num() - 1);
+
+	AddEquipmentPart(TEXT("EquipMaceShaft"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, 18.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 0.56f), LeatherColor, MaceParts);
+	AddEquipmentPart(TEXT("EquipMaceHead"), Skel, HandSocket, SphereMesh, HandBase + FVector(0.0f, 0.0f, 50.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.20f), GoldColor, MaceParts);
+
+	AddEquipmentPart(TEXT("EquipHammerShaft"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, 20.0f), FRotator::ZeroRotator, FVector(0.055f, 0.055f, 0.64f), LeatherColor, HammerParts);
+	AddEquipmentPart(TEXT("EquipHammerHead"), Skel, HandSocket, CubeMesh, HandBase + FVector(0.0f, 0.0f, 56.0f), FRotator::ZeroRotator, FVector(0.16f, 0.34f, 0.18f), SunsteelColor, HammerParts);
+
+	AddEquipmentPart(TEXT("EquipHelmDome"), Skel, HeadSocket, SphereMesh, HeadBase + FVector(-1.0f, 0.0f, 6.0f), FRotator::ZeroRotator, FVector(0.29f, 0.27f, 0.22f), HideColor, HelmParts);
+	AddEquipmentPart(TEXT("EquipHelmBand"), Skel, HeadSocket, CylinderMesh, HeadBase + FVector(0.0f, 0.0f, 2.0f), FRotator::ZeroRotator, FVector(0.28f, 0.26f, 0.05f), HideDark, HelmParts);
+
+	// Chest armor: leader-pose skeletal piece when a chest asset exists; otherwise a skinned-looking
+	// primitive torso shell attached to the body mesh (follows the component transform).
+	AddEquipmentPart(TEXT("EquipJerkin"), Skel, NAME_None, CubeMesh, FVector(0.0f, 0.0f, 118.0f), FRotator::ZeroRotator, FVector(0.40f, 0.58f, 0.50f), HideColor, JerkinParts);
+
+	AddEquipmentPart(TEXT("EquipCharmGem"), Skel, TrinketSocket, SphereMesh, TrinketBase + FVector(0.0f, 0.0f, -8.0f), FRotator::ZeroRotator, FVector(0.07f, 0.07f, 0.09f), AetherColor, CharmParts);
+}
+
+void UAethervaleCharacterRigComponent::ApplyEquipment(const FAethervaleEquipmentLoadout& Loadout)
+{
+	if (!IsPlayerHumanoidArchetype(VisualArchetype))
+	{
+		return;
+	}
+
+	FAethervaleEquipmentLoadout Next = bEquipmentKnown ? CurrentEquipment : FAethervaleEquipmentLoadout();
+
+	auto AcceptSlot = [this](const FString& ItemId, const TCHAR* SlotName, bool bWeapon, bool bHead, bool bChest, bool bTrinket, FString& InOutCurrent)
+	{
+		const EAethervaleEquipmentVisual Visual = ResolveEquipmentVisual(ItemId);
+		if (Visual == EAethervaleEquipmentVisual::Unknown)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Aethervale equipment: unknown item_id '%s' in slot %s ignored"), *ItemId, SlotName);
+			return;
+		}
+		const bool bSlotMatches = (Visual == EAethervaleEquipmentVisual::None)
+			|| (bWeapon && (Visual == EAethervaleEquipmentVisual::IronBroadsword || Visual == EAethervaleEquipmentVisual::DirewolfFangBlade
+				|| Visual == EAethervaleEquipmentVisual::ApprenticeAshStaff || Visual == EAethervaleEquipmentVisual::RunedFrostStaff
+				|| Visual == EAethervaleEquipmentVisual::SanctifiedMace || Visual == EAethervaleEquipmentVisual::SunsteelWarhammer))
+			|| (bHead && Visual == EAethervaleEquipmentVisual::BoarhideHelm)
+			|| (bChest && Visual == EAethervaleEquipmentVisual::WolfhideJerkin)
+			|| (bTrinket && Visual == EAethervaleEquipmentVisual::AetherCharm);
+		if (!bSlotMatches)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Aethervale equipment: item_id '%s' does not belong in slot %s; ignored"), *ItemId, SlotName);
+			return;
+		}
+		InOutCurrent = ItemId;
+	};
+
+	AcceptSlot(Loadout.Weapon, TEXT("weapon"), true, false, false, false, Next.Weapon);
+	AcceptSlot(Loadout.Head, TEXT("head"), false, true, false, false, Next.Head);
+	AcceptSlot(Loadout.Chest, TEXT("chest"), false, false, true, false, Next.Chest);
+	AcceptSlot(Loadout.Trinket, TEXT("trinket"), false, false, false, true, Next.Trinket);
+
+	CurrentEquipment = Next;
+	bEquipmentKnown = true;
+	RefreshEquipmentVisuals();
+}
+
+void UAethervaleCharacterRigComponent::ApplyClassDefaultEquipment()
+{
+	bEquipmentKnown = false;
+	CurrentEquipment = FAethervaleEquipmentLoadout();
+	RefreshEquipmentVisuals();
+}
+
+void UAethervaleCharacterRigComponent::RefreshEquipmentVisuals()
+{
+	if (!IsPlayerHumanoidArchetype(VisualArchetype) || EquipmentComponents.Num() == 0)
+	{
+		return;
+	}
+
+	EAethervaleEquipmentVisual Weapon = GetClassDefaultWeaponVisual(VisualArchetype);
+	bool bHelm = false;
+	bool bJerkin = false;
+	bool bCharm = false;
+	bool bShowLegacyWarriorHelm = (VisualArchetype == EAethervaleVisualArchetype::PlayerWarrior);
+
+	if (bEquipmentKnown)
+	{
+		Weapon = ResolveEquipmentVisual(CurrentEquipment.Weapon);
+		if (Weapon == EAethervaleEquipmentVisual::Unknown)
+		{
+			Weapon = EAethervaleEquipmentVisual::None;
+		}
+		bHelm = ResolveEquipmentVisual(CurrentEquipment.Head) == EAethervaleEquipmentVisual::BoarhideHelm;
+		bJerkin = ResolveEquipmentVisual(CurrentEquipment.Chest) == EAethervaleEquipmentVisual::WolfhideJerkin;
+		bCharm = ResolveEquipmentVisual(CurrentEquipment.Trinket) == EAethervaleEquipmentVisual::AetherCharm;
+		// Empty head slot shows nothing in that slot: hide the warrior's class-default helm too.
+		bShowLegacyWarriorHelm = false;
+	}
+
+	const bool bSword = Weapon == EAethervaleEquipmentVisual::IronBroadsword || Weapon == EAethervaleEquipmentVisual::DirewolfFangBlade;
+	const bool bStaff = Weapon == EAethervaleEquipmentVisual::ApprenticeAshStaff || Weapon == EAethervaleEquipmentVisual::RunedFrostStaff;
+	SetGroupVisible(SwordParts, bSword);
+	SetGroupVisible(StaffParts, bStaff);
+	SetGroupVisible(MaceParts, Weapon == EAethervaleEquipmentVisual::SanctifiedMace);
+	SetGroupVisible(HammerParts, Weapon == EAethervaleEquipmentVisual::SunsteelWarhammer);
+	SetGroupVisible(HelmParts, bHelm);
+	SetGroupVisible(JerkinParts, bJerkin);
+	SetGroupVisible(CharmParts, bCharm);
+
+	// Variant tints: fang blade gets a pale bone blade; frost staff gets a cool emissive crystal.
+	const bool bFang = Weapon == EAethervaleEquipmentVisual::DirewolfFangBlade;
+	for (int32 Idx : SwordMaterialIndices)
+	{
+		if (DynamicMaterials.IsValidIndex(Idx) && DynamicMaterials[Idx])
+		{
+			const FLinearColor Blade = bFang ? FLinearColor(0.86f, 0.84f, 0.74f, 1.0f) : FLinearColor(0.66f, 0.70f, 0.75f, 1.0f);
+			DynamicMaterials[Idx]->SetVectorParameterValue(TEXT("Color"), Blade);
+			if (OriginalMaterialColors.IsValidIndex(Idx)) { OriginalMaterialColors[Idx] = Blade; }
+		}
+	}
+	const bool bFrost = Weapon == EAethervaleEquipmentVisual::RunedFrostStaff;
+	for (int32 Idx : StaffMaterialIndices)
+	{
+		if (DynamicMaterials.IsValidIndex(Idx) && DynamicMaterials[Idx])
+		{
+			const FLinearColor Crystal = bFrost ? FLinearColor(0.55f, 0.80f, 1.0f, 1.0f) : FLinearColor(0.32f, 0.90f, 1.0f, 1.0f);
+			DynamicMaterials[Idx]->SetVectorParameterValue(TEXT("Color"), Crystal);
+			if (OriginalMaterialColors.IsValidIndex(Idx)) { OriginalMaterialColors[Idx] = Crystal; }
+		}
+	}
+
+	if (RenderMode == EAethervaleRigRenderMode::Procedural && VisualArchetype == EAethervaleVisualArchetype::PlayerWarrior)
+	{
+		static const FName HelmTags[] = { FName(TEXT("HelmDome")), FName(TEXT("HelmVisor")), FName(TEXT("HelmCrest")) };
+		for (const TObjectPtr<USceneComponent>& Part : BuiltParts)
+		{
+			if (!Part)
+			{
+				continue;
+			}
+			for (const FName& Tag : HelmTags)
+			{
+				if (Part->ComponentHasTag(Tag))
+				{
+					Part->SetVisibility(bShowLegacyWarriorHelm, false);
+					break;
+				}
+			}
+		}
+	}
+
+	VisibleWeapon = Weapon;
+	bHeadEquipmentVisible = bHelm;
+	bChestEquipmentVisible = bJerkin;
+	bTrinketEquipmentVisible = bCharm;
+	RefreshDeathTint();
 }

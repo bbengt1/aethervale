@@ -51,6 +51,24 @@ struct AETHERVALECLIENT_API FAethervaleStatusEffect
 };
 
 USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleEquipmentLoadout
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Weapon;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Head;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Chest;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Trinket;
+};
+
+USTRUCT(BlueprintType)
 struct AETHERVALECLIENT_API FAethervaleEntityState
 {
 	GENERATED_BODY()
@@ -114,6 +132,14 @@ struct AETHERVALECLIENT_API FAethervaleEntityState
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	TArray<FAethervaleStatusEffect> Effects;
+
+	/** v0.6.1 additive: true when a player Spawn carried an `equipment` object. */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bHasEquipment = false;
+
+	/** v0.6.1 additive: equipment from a player Spawn (valid only when bHasEquipment). */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FAethervaleEquipmentLoadout Equipment;
 };
 
 USTRUCT(BlueprintType)
@@ -236,22 +262,20 @@ struct AETHERVALECLIENT_API FAethervaleBagSlot
 	int32 Quantity = 1;
 };
 
+/** v0.6.1 additive S -> C EquipmentUpdate for another player in the zone. */
 USTRUCT(BlueprintType)
-struct AETHERVALECLIENT_API FAethervaleEquipmentLoadout
+struct AETHERVALECLIENT_API FAethervaleEquipmentUpdateData
 {
 	GENERATED_BODY()
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
-	FString Weapon;
+	int64 EntityId = 0;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
-	FString Head;
+	FAethervaleEquipmentLoadout Equipment;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
-	FString Chest;
-
-	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
-	FString Trinket;
+	int64 ServerTick = 0;
 };
 
 USTRUCT(BlueprintType)
