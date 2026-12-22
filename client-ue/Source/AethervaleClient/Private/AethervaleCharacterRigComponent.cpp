@@ -1484,7 +1484,7 @@ namespace
 		return FMath::Sin(FMath::Clamp(Alpha, 0.0f, 1.0f) * PI);
 	}
 
-	void AddRelativeRotation(USceneComponent* Comp, float Pitch, float Yaw, float Roll)
+	void AddBehaviorRotation(USceneComponent* Comp, float Pitch, float Yaw, float Roll)
 	{
 		if (Comp && (Pitch != 0.0f || Yaw != 0.0f || Roll != 0.0f))
 		{
@@ -1746,7 +1746,7 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 	if (!bInAction && CurrentSpeedCmPerSec < WalkSpeedThresholdCm && TorsoPivot)
 	{
 		const float Breath = FMath::Sin(AnimTimeSec * 1.6f) * 0.6f;
-		AddRelativeRotation(TorsoPivot, Breath, 0.0f, 0.0f);
+		AddBehaviorRotation(TorsoPivot, Breath, 0.0f, 0.0f);
 	}
 
 	// Idle variation / ambient loop.
@@ -1758,33 +1758,33 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 		switch (ActiveIdleVariation)
 		{
 		case EAethervaleIdleVariation::WeightShift:
-			AddRelativeRotation(PelvisPivot, 0.0f, 0.0f, 6.0f * Env);
+			AddBehaviorRotation(PelvisPivot, 0.0f, 0.0f, 6.0f * Env);
 			PelvisPivot->AddRelativeLocation(FVector(0.0f, 4.0f * Env, 0.0f));
 			break;
 		case EAethervaleIdleVariation::LookAround:
-			AddRelativeRotation(HeadPivot, 0.0f, 35.0f * FMath::Sin(Alpha * 2.0f * PI) * Env, 0.0f);
+			AddBehaviorRotation(HeadPivot, 0.0f, 35.0f * FMath::Sin(Alpha * 2.0f * PI) * Env, 0.0f);
 			break;
 		case EAethervaleIdleVariation::Stretch:
-			AddRelativeRotation(LeftShoulderPivot, 0.0f, 0.0f, -120.0f * Env);
-			AddRelativeRotation(RightShoulderPivot, 0.0f, 0.0f, 120.0f * Env);
-			AddRelativeRotation(TorsoPivot, -8.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(LeftShoulderPivot, 0.0f, 0.0f, -120.0f * Env);
+			AddBehaviorRotation(RightShoulderPivot, 0.0f, 0.0f, 120.0f * Env);
+			AddBehaviorRotation(TorsoPivot, -8.0f * Env, 0.0f, 0.0f);
 			break;
 		case EAethervaleIdleVariation::Sniff:
-			AddRelativeRotation(HeadPivot, 28.0f * Env + 4.0f * FMath::Sin(T * 14.0f) * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(HeadPivot, 28.0f * Env + 4.0f * FMath::Sin(T * 14.0f) * Env, 0.0f, 0.0f);
 			break;
 		case EAethervaleIdleVariation::HeadShake:
-			AddRelativeRotation(HeadPivot, 0.0f, 22.0f * FMath::Sin(T * 16.0f) * Env, 0.0f);
+			AddBehaviorRotation(HeadPivot, 0.0f, 22.0f * FMath::Sin(T * 16.0f) * Env, 0.0f);
 			break;
 		case EAethervaleIdleVariation::EarFlick:
-			AddRelativeRotation(HeadPivot, 0.0f, 0.0f, 10.0f * FMath::Sin(T * 22.0f) * Env);
+			AddBehaviorRotation(HeadPivot, 0.0f, 0.0f, 10.0f * FMath::Sin(T * 22.0f) * Env);
 			break;
 		case EAethervaleIdleVariation::Salute:
-			AddRelativeRotation(RightShoulderPivot, 110.0f * Env, 0.0f, -20.0f * Env);
+			AddBehaviorRotation(RightShoulderPivot, 110.0f * Env, 0.0f, -20.0f * Env);
 			break;
 		case EAethervaleIdleVariation::TendWares:
-			AddRelativeRotation(TorsoPivot, 18.0f * Env, 12.0f * FMath::Sin(T * 3.0f) * Env, 0.0f);
-			AddRelativeRotation(LeftShoulderPivot, 35.0f * Env, 0.0f, 0.0f);
-			AddRelativeRotation(RightShoulderPivot, 35.0f * Env + 10.0f * FMath::Sin(T * 5.0f) * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(TorsoPivot, 18.0f * Env, 12.0f * FMath::Sin(T * 3.0f) * Env, 0.0f);
+			AddBehaviorRotation(LeftShoulderPivot, 35.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(RightShoulderPivot, 35.0f * Env + 10.0f * FMath::Sin(T * 5.0f) * Env, 0.0f, 0.0f);
 			break;
 		default:
 			break;
@@ -1800,41 +1800,41 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 		case EAethervaleEmote::Wave:
 		{
 			const float Env = Envelope(T / FMath::Max(0.01f, OneShotDurationSec(ActiveEmote)));
-			AddRelativeRotation(RightShoulderPivot, 150.0f * Env, 0.0f, 20.0f * FMath::Sin(T * 12.0f) * Env);
+			AddBehaviorRotation(RightShoulderPivot, 150.0f * Env, 0.0f, 20.0f * FMath::Sin(T * 12.0f) * Env);
 			break;
 		}
 		case EAethervaleEmote::Cheer:
 		{
 			const float Env = Envelope(T / FMath::Max(0.01f, OneShotDurationSec(ActiveEmote)));
-			AddRelativeRotation(LeftShoulderPivot, 160.0f * Env, 0.0f, -10.0f * Env);
-			AddRelativeRotation(RightShoulderPivot, 160.0f * Env, 0.0f, 10.0f * Env);
+			AddBehaviorRotation(LeftShoulderPivot, 160.0f * Env, 0.0f, -10.0f * Env);
+			AddBehaviorRotation(RightShoulderPivot, 160.0f * Env, 0.0f, 10.0f * Env);
 			PelvisPivot->AddRelativeLocation(FVector(0.0f, 0.0f, 6.0f * FMath::Abs(FMath::Sin(T * 8.0f)) * Env));
 			break;
 		}
 		case EAethervaleEmote::Bow:
 		{
 			const float Env = Envelope(T / FMath::Max(0.01f, OneShotDurationSec(ActiveEmote)));
-			AddRelativeRotation(TorsoPivot, 45.0f * Env, 0.0f, 0.0f);
-			AddRelativeRotation(HeadPivot, 15.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(TorsoPivot, 45.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(HeadPivot, 15.0f * Env, 0.0f, 0.0f);
 			break;
 		}
 		case EAethervaleEmote::Sit:
 		{
 			const float Blend = FMath::Clamp(T / 0.5f, 0.0f, 1.0f);
 			PelvisPivot->AddRelativeLocation(FVector(-6.0f * Blend, 0.0f, -38.0f * Blend));
-			AddRelativeRotation(LeftHipPivot, -85.0f * Blend, 0.0f, 0.0f);
-			AddRelativeRotation(RightHipPivot, -85.0f * Blend, 0.0f, 0.0f);
-			AddRelativeRotation(LeftShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
-			AddRelativeRotation(RightShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(LeftHipPivot, -85.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(RightHipPivot, -85.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(LeftShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(RightShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
 			break;
 		}
 		case EAethervaleEmote::Dance:
 		{
 			const float Blend = FMath::Clamp(T / 0.3f, 0.0f, 1.0f);
 			const float Sway = FMath::Sin(T * 6.0f);
-			AddRelativeRotation(PelvisPivot, 0.0f, 18.0f * Sway * Blend, 6.0f * Sway * Blend);
-			AddRelativeRotation(LeftShoulderPivot, 70.0f * Blend, 0.0f, -30.0f * FMath::Sin(T * 6.0f + PI) * Blend);
-			AddRelativeRotation(RightShoulderPivot, 70.0f * Blend, 0.0f, 30.0f * Sway * Blend);
+			AddBehaviorRotation(PelvisPivot, 0.0f, 18.0f * Sway * Blend, 6.0f * Sway * Blend);
+			AddBehaviorRotation(LeftShoulderPivot, 70.0f * Blend, 0.0f, -30.0f * FMath::Sin(T * 6.0f + PI) * Blend);
+			AddBehaviorRotation(RightShoulderPivot, 70.0f * Blend, 0.0f, 30.0f * Sway * Blend);
 			PelvisPivot->AddRelativeLocation(FVector(0.0f, 0.0f, 4.0f * FMath::Abs(FMath::Sin(T * 6.0f)) * Blend));
 			break;
 		}
@@ -1851,16 +1851,16 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 		switch (ActiveGesture)
 		{
 		case EAethervaleGesture::Loot:
-			AddRelativeRotation(TorsoPivot, 40.0f * Env, 0.0f, 0.0f);
-			AddRelativeRotation(RightShoulderPivot, 55.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(TorsoPivot, 40.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(RightShoulderPivot, 55.0f * Env, 0.0f, 0.0f);
 			PelvisPivot->AddRelativeLocation(FVector(0.0f, 0.0f, -14.0f * Env));
 			break;
 		case EAethervaleGesture::Interact:
-			AddRelativeRotation(RightShoulderPivot, 45.0f * Env, 0.0f, 0.0f);
-			AddRelativeRotation(HeadPivot, 8.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(RightShoulderPivot, 45.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(HeadPivot, 8.0f * Env, 0.0f, 0.0f);
 			break;
 		case EAethervaleGesture::Nod:
-			AddRelativeRotation(HeadPivot, 18.0f * FMath::Sin(Alpha * 2.0f * PI) * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(HeadPivot, 18.0f * FMath::Sin(Alpha * 2.0f * PI) * Env, 0.0f, 0.0f);
 			break;
 		default:
 			break;
