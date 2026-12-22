@@ -325,6 +325,44 @@ impl HeadlessClient {
         }
     }
 
+    /// Read one server frame as raw JSON so tests can tell an omitted field from a null one.
+    pub async fn recv_json(&mut self, wait: Duration) -> Result<Option<serde_json::Value>, String> {
+        let mut header = [0u8; 4];
+        let read_res = timeout(wait, self.stream.read_exact(&mut header)).await;
+        match read_res {
+            Err(_) => Err(format!("timed out waiting for server frame after {wait:?}")),
+            Ok(Err(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                Ok(None)
+            }
+            Ok(Err(e)) => Err(format!("socket read error: {e}")),
+            Ok(Ok(_)) => {
+                let len = u32::from_be_bytes(header) as usize;
+                if !(MIN_FRAME_LEN..=MAX_FRAME_LEN).contains(&len) {
+                    return Err(format!("server sent out-of-range frame length {len}"));
+                }
+                let mut payload = vec![0u8; len];
+                timeout(wait, self.stream.read_exact(&mut payload))
+                    .await
+                    .map_err(|_| "timed out reading frame payload".to_string())?
+                    .map_err(|e| format!("failed reading frame payload: {e}"))?;
+                let value: serde_json::Value = serde_json::from_slice(&payload).map_err(|e| {
+                    format!(
+                        "invalid server JSON ({e}): {}",
+                        String::from_utf8_lossy(&payload)
+                    )
+                })?;
+                Ok(Some(value))
+            }
+        }
+    }
+
     /// Read messages until `pred` returns `Some(T)` or `wait` expires.
     pub async fn recv_until<T, F>(&mut self, wait: Duration, mut pred: F) -> Result<T, String>
     where

@@ -3200,6 +3200,585 @@ pub async fn vendor_catalog_buy_sell_and_persistence(addr: &str) -> Result<(), S
     Ok(())
 }
 
+/// Drain `client` until `stop` is set, keeping raw `Spawn` and `EquipmentUpdate` frames.
+/// Short read timeouts keep frame boundaries intact when the stop flag flips.
+async fn drain_raw_frames(
+    mut client: HeadlessClient,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(HeadlessClient, Vec<serde_json::Value>), String> {
+    let mut frames = Vec::new();
+    let mut last_ping = Instant::now();
+    let mut ping_nonce = 9_000u64;
+    loop {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok((client, frames));
+        }
+        if last_ping.elapsed() >= Duration::from_millis(1_000) {
+            client
+                .ping(ping_nonce, ping_nonce)
+                .await
+                .map_err(|e| format!("observer keep-alive ping failed: {e}"))?;
+            ping_nonce += 1;
+            last_ping = Instant::now();
+        }
+        match client.recv_json(Duration::from_millis(100)).await {
+            Ok(Some(value)) => {
+                let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                if kind == "Spawn" || kind == "EquipmentUpdate" {
+                    frames.push(value);
+                }
+            }
+            Ok(None) => return Err("observer disconnected while draining frames".into()),
+            Err(e) if e.starts_with("timed out") => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn json_equipment_slot(equipment: &serde_json::Value, slot: &str) -> Option<String> {
+    equipment
+        .get(slot)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+fn equipment_is_empty(equipment: &serde_json::Value) -> bool {
+    ["weapon", "head", "chest", "trinket"]
+        .iter()
+        .all(|slot| equipment.get(slot).map(|v| v.is_null()).unwrap_or(false))
+}
+
+async fn hit_training_dummy(
+    client: &mut HeadlessClient,
+    self_id: u64,
+    dummy: &NpcSpawn,
+) -> Result<(), String> {
+    client
+        .walk_within_range(self_id, dummy.position, 2.8, 220)
+        .await?;
+    client.select_target(Some(dummy.entity_id)).await?;
+    client.use_ability("heroic_strike", None).await?;
+    client
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::CombatEvent {
+                source_id,
+                target_id,
+                kind,
+                ..
+            } if source_id == self_id && target_id == dummy.entity_id && kind != "miss" => Some(()),
+            ServerMessage::Error { .. } => None,
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("heroic_strike on Training Dummy did not land: {e}"))?;
+    Ok(())
+}
+
+async fn alive_wolves(
+    client: &mut HeadlessClient,
+    wolves: &[NpcSpawn],
+) -> Result<Vec<NpcSpawn>, String> {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let entities = client.next_snapshot(Duration::from_secs(2)).await?;
+        let alive: Vec<NpcSpawn> = wolves
+            .iter()
+            .filter(|wolf| {
+                find_entity(&entities, wolf.entity_id)
+                    .map(|e| e.state == "alive" && e.hp > 0)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if alive.len() >= 3 || Instant::now() >= deadline {
+            return Ok(alive);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Scenario 21 (Milestone 12): additive v0.6.1 equipment replication.
+/// Player `Spawn` carries `equipment`, NPC `Spawn` omits it, `EquipmentUpdate` reaches other
+/// zone players but not the owner, an unequipped weapon is sent as `weapon: null`, a late
+/// joiner sees the current loadout, and a `protocol_version = 6` client that ignores the new
+/// message type and field keeps playing.
+pub async fn m12_equipment_spawn_and_updates(addr: &str) -> Result<(), String> {
+    let suffix = unique_suffix();
+    let observer_name = format!("M12Obs{suffix}");
+    let actor_name = format!("M12Act{suffix}");
+
+    let (mut observer, observer_info) =
+        HeadlessClient::connect_and_login(addr, &observer_name).await?;
+
+    // Initial NPC spawns, inspected as raw JSON so an omitted `equipment` key is visible.
+    let mut npc_spawns = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut roster: Vec<NpcSpawn> = Vec::new();
+    while npc_spawns < STARTER_NPC_COUNT {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "timed out waiting for {STARTER_NPC_COUNT} NPC spawns (got {npc_spawns})"
+            ));
+        }
+        let Some(value) = observer.recv_json(remaining).await? else {
+            return Err("observer disconnected while collecting NPC spawns".into());
+        };
+        if value.get("type").and_then(|t| t.as_str()) != Some("Spawn") {
+            continue;
+        }
+        if value.get("kind").and_then(|k| k.as_str()) != Some("npc") {
+            continue;
+        }
+        if value.get("equipment").is_some() {
+            return Err(format!("NPC Spawn must omit equipment, got {value}"));
+        }
+        npc_spawns += 1;
+        let spawn: ServerMessage =
+            serde_json::from_value(value).map_err(|e| format!("NPC Spawn did not decode: {e}"))?;
+        if let ServerMessage::Spawn {
+            entity_id,
+            archetype,
+            name,
+            position,
+            hp,
+            max_hp,
+            level,
+            state,
+            ..
+        } = spawn
+        {
+            roster.push(NpcSpawn {
+                entity_id,
+                archetype,
+                name,
+                position,
+                hp,
+                max_hp,
+                level,
+                state,
+            });
+        }
+    }
+    verify_starter_npc_roster(&roster)?;
+
+    let aldric = roster
+        .iter()
+        .find(|n| n.archetype == "quest_giver")
+        .cloned()
+        .ok_or_else(|| "Captain Aldric missing".to_string())?;
+    let mara = roster
+        .iter()
+        .find(|n| n.archetype == "vendor")
+        .cloned()
+        .ok_or_else(|| "Merchant Mara missing".to_string())?;
+    let dummy = roster
+        .iter()
+        .find(|n| n.archetype == "training_dummy")
+        .cloned()
+        .ok_or_else(|| "Training Dummy missing".to_string())?;
+    let wolves: Vec<NpcSpawn> = roster
+        .iter()
+        .filter(|n| n.archetype == "timber_wolf")
+        .cloned()
+        .collect();
+
+    // Actor enters. Observer should see the actor's player Spawn with an equipment object.
+    let (mut actor, actor_info) = HeadlessClient::connect_and_login(addr, &actor_name).await?;
+
+    let mut actor_spawn_seen_by_observer = false;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !actor_spawn_seen_by_observer {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("observer did not receive the actor's player Spawn".into());
+        }
+        let Some(value) = observer.recv_json(remaining).await? else {
+            return Err("observer disconnected before actor Spawn".into());
+        };
+        if value.get("type").and_then(|t| t.as_str()) != Some("Spawn")
+            || value.get("kind").and_then(|k| k.as_str()) != Some("player")
+            || value.get("entity_id").and_then(|v| v.as_u64()) != Some(actor_info.entity_id)
+        {
+            continue;
+        }
+        let equipment = value
+            .get("equipment")
+            .ok_or_else(|| format!("player Spawn for actor is missing equipment: {value}"))?;
+        if !equipment.is_object() {
+            return Err(format!("player Spawn equipment is not an object: {value}"));
+        }
+        if !equipment_is_empty(equipment) {
+            return Err(format!(
+                "fresh warrior Spawn should start with empty equipment, got {equipment}"
+            ));
+        }
+        actor_spawn_seen_by_observer = true;
+    }
+
+    // Actor should see the observer's player Spawn, also carrying equipment.
+    let mut observer_spawn_seen_by_actor = false;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !observer_spawn_seen_by_actor {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("actor did not receive the observer's player Spawn".into());
+        }
+        let Some(value) = actor.recv_json(remaining).await? else {
+            return Err("actor disconnected before observer Spawn".into());
+        };
+        if value.get("type").and_then(|t| t.as_str()) == Some("Spawn")
+            && value.get("kind").and_then(|k| k.as_str()) == Some("npc")
+            && value.get("equipment").is_some()
+        {
+            return Err(format!(
+                "NPC Spawn sent to actor included equipment: {value}"
+            ));
+        }
+        if value.get("type").and_then(|t| t.as_str()) != Some("Spawn")
+            || value.get("kind").and_then(|k| k.as_str()) != Some("player")
+            || value.get("entity_id").and_then(|v| v.as_u64()) != Some(observer_info.entity_id)
+        {
+            continue;
+        }
+        let equipment = value
+            .get("equipment")
+            .ok_or_else(|| format!("player Spawn for observer is missing equipment: {value}"))?;
+        if !equipment.is_object() {
+            return Err(format!(
+                "observer player Spawn equipment is not an object: {value}"
+            ));
+        }
+        observer_spawn_seen_by_actor = true;
+    }
+
+    // Keep the observer drained while the actor earns gear.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observer_task = tokio::spawn(drain_raw_frames(observer, stop.clone()));
+
+    actor
+        .walk_within_range(actor_info.entity_id, aldric.position, 3.0, 160)
+        .await?;
+    actor
+        .quest_accept(aldric.entity_id, "training_grounds")
+        .await?;
+    let _ = actor.expect_quest_sync(Duration::from_secs(2)).await?;
+    actor
+        .quest_accept(aldric.entity_id, "cull_the_pack")
+        .await?;
+    let _ = actor.expect_quest_sync(Duration::from_secs(2)).await?;
+
+    for hit in 1..=3 {
+        if hit > 1 {
+            tokio::time::sleep(Duration::from_millis(2_150)).await;
+        }
+        hit_training_dummy(&mut actor, actor_info.entity_id, &dummy)
+            .await
+            .map_err(|e| format!("training dummy hit {hit}: {e}"))?;
+    }
+
+    let wolves = alive_wolves(&mut actor, &wolves).await?;
+    if wolves.len() < 3 {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = observer_task.await;
+        return Err(format!(
+            "needed 3 alive timber wolves for cull_the_pack, found {}",
+            wolves.len()
+        ));
+    }
+    let mut heal_verified = false;
+    for wolf in wolves.iter().take(3) {
+        fight_and_kill_npc(&mut actor, actor_info.entity_id, wolf, &mut heal_verified).await?;
+    }
+
+    actor
+        .walk_within_range(actor_info.entity_id, aldric.position, 3.0, 220)
+        .await?;
+    actor
+        .quest_turn_in(aldric.entity_id, "training_grounds")
+        .await?;
+    let _ = actor.expect_inventory_sync(Duration::from_secs(3)).await?;
+    actor
+        .quest_turn_in(aldric.entity_id, "cull_the_pack")
+        .await?;
+    let inv = actor.expect_inventory_sync(Duration::from_secs(3)).await?;
+    let jerkin_slot = inv
+        .bag
+        .iter()
+        .find(|s| s.item_id == "wolfhide_jerkin")
+        .map(|s| s.slot)
+        .ok_or_else(|| format!("wolfhide_jerkin missing after cull_the_pack: {:?}", inv.bag))?;
+    if inv.gold < 30 {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = observer_task.await;
+        return Err(format!(
+            "expected at least 30 gold after both quest turn-ins, got {}",
+            inv.gold
+        ));
+    }
+
+    // Equip the jerkin. Owner gets InventorySync; observer gets EquipmentUpdate.
+    actor.item_equip(jerkin_slot).await?;
+    let equipped = actor
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing InventorySync after equipping wolfhide_jerkin: {e}"))?;
+    if equipped.equipment.chest.as_deref() != Some("wolfhide_jerkin") {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = observer_task.await;
+        return Err(format!(
+            "owner chest slot expected wolfhide_jerkin, got {:?}",
+            equipped.equipment.chest
+        ));
+    }
+
+    // Owner must not receive EquipmentUpdate for its own change.
+    let owner_deadline = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < owner_deadline {
+        let remaining = owner_deadline.saturating_duration_since(Instant::now());
+        match actor.recv_json(remaining).await {
+            Ok(Some(value)) => {
+                if value.get("type").and_then(|t| t.as_str()) == Some("EquipmentUpdate")
+                    && value.get("entity_id").and_then(|v| v.as_u64()) == Some(actor_info.entity_id)
+                {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = observer_task.await;
+                    return Err(format!(
+                        "owner received EquipmentUpdate for its own equip: {value}"
+                    ));
+                }
+            }
+            Ok(None) => {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = observer_task.await;
+                return Err("actor disconnected while checking owner EquipmentUpdate".into());
+            }
+            Err(e) if e.starts_with("timed out") => break,
+            Err(e) => {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = observer_task.await;
+                return Err(e);
+            }
+        }
+    }
+
+    // Buy and equip the warrior sword, then unequip it for bare hands.
+    actor
+        .walk_within_range(actor_info.entity_id, mara.position, 3.0, 220)
+        .await?;
+    actor
+        .vendor_buy(mara.entity_id, "iron_broadsword", 1)
+        .await?;
+    let inv = actor
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing InventorySync after buying iron_broadsword: {e}"))?;
+    let sword_slot = inv
+        .bag
+        .iter()
+        .find(|s| s.item_id == "iron_broadsword")
+        .map(|s| s.slot)
+        .ok_or_else(|| format!("iron_broadsword missing after vendor buy: {:?}", inv.bag))?;
+    actor.item_equip(sword_slot).await?;
+    let inv = actor
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing InventorySync after equipping iron_broadsword: {e}"))?;
+    if inv.equipment.weapon.as_deref() != Some("iron_broadsword") {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = observer_task.await;
+        return Err(format!(
+            "owner weapon expected iron_broadsword, got {:?}",
+            inv.equipment.weapon
+        ));
+    }
+
+    actor.item_unequip("weapon").await?;
+    let inv = actor
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing InventorySync after unequipping weapon: {e}"))?;
+    if inv.equipment.weapon.is_some() {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = observer_task.await;
+        return Err(format!(
+            "owner weapon expected empty after unequip, got {:?}",
+            inv.equipment.weapon
+        ));
+    }
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (observer, frames) = observer_task
+        .await
+        .map_err(|e| format!("observer drain task failed: {e}"))??;
+    let mut observer = observer;
+
+    let updates: Vec<&serde_json::Value> = frames
+        .iter()
+        .filter(|value| {
+            value.get("type").and_then(|t| t.as_str()) == Some("EquipmentUpdate")
+                && value.get("entity_id").and_then(|v| v.as_u64()) == Some(actor_info.entity_id)
+        })
+        .collect();
+    if updates.is_empty() {
+        return Err("observer received no EquipmentUpdate for the actor".into());
+    }
+    let saw_chest = updates.iter().any(|value| {
+        value
+            .get("equipment")
+            .map(|eq| json_equipment_slot(eq, "chest").as_deref() == Some("wolfhide_jerkin"))
+            .unwrap_or(false)
+    });
+    let saw_sword = updates.iter().any(|value| {
+        value
+            .get("equipment")
+            .map(|eq| json_equipment_slot(eq, "weapon").as_deref() == Some("iron_broadsword"))
+            .unwrap_or(false)
+    });
+    let saw_bare_hands = updates.iter().any(|value| {
+        value.get("equipment").is_some_and(|eq| {
+            eq.get("weapon").map(|w| w.is_null()).unwrap_or(false)
+                && json_equipment_slot(eq, "chest").as_deref() == Some("wolfhide_jerkin")
+        })
+    });
+    if !saw_chest {
+        return Err(format!(
+            "observer never saw chest=wolfhide_jerkin in EquipmentUpdate: {updates:?}"
+        ));
+    }
+    if !saw_sword {
+        return Err(format!(
+            "observer never saw weapon=iron_broadsword in EquipmentUpdate: {updates:?}"
+        ));
+    }
+    if !saw_bare_hands {
+        return Err(format!(
+            "observer never saw weapon=null with chest still equipped after unequip: {updates:?}"
+        ));
+    }
+    for value in &updates {
+        if value.get("server_tick").and_then(|v| v.as_u64()).is_none() {
+            return Err(format!("EquipmentUpdate missing server_tick: {value}"));
+        }
+    }
+
+    // Late joiner sees the actor's current loadout on Spawn: bare hands, jerkin equipped.
+    let late_name = format!("M12Late{suffix}");
+    let (mut late, _) = HeadlessClient::connect_and_login(addr, &late_name).await?;
+    let mut late_saw_actor = false;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !late_saw_actor {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("late joiner did not receive the actor's player Spawn".into());
+        }
+        let Some(value) = late.recv_json(remaining).await? else {
+            return Err("late joiner disconnected before actor Spawn".into());
+        };
+        if value.get("type").and_then(|t| t.as_str()) == Some("Spawn")
+            && value.get("kind").and_then(|k| k.as_str()) == Some("npc")
+            && value.get("equipment").is_some()
+        {
+            return Err(format!(
+                "NPC Spawn sent to late joiner included equipment: {value}"
+            ));
+        }
+        if value.get("type").and_then(|t| t.as_str()) != Some("Spawn")
+            || value.get("kind").and_then(|k| k.as_str()) != Some("player")
+            || value.get("entity_id").and_then(|v| v.as_u64()) != Some(actor_info.entity_id)
+        {
+            continue;
+        }
+        let equipment = value
+            .get("equipment")
+            .ok_or_else(|| format!("late joiner player Spawn is missing equipment: {value}"))?;
+        if json_equipment_slot(equipment, "chest").as_deref() != Some("wolfhide_jerkin") {
+            return Err(format!(
+                "late joiner expected actor chest=wolfhide_jerkin, got {equipment}"
+            ));
+        }
+        if !equipment
+            .get("weapon")
+            .map(|w| w.is_null())
+            .unwrap_or(false)
+        {
+            return Err(format!(
+                "late joiner expected actor weapon=null (bare hands), got {equipment}"
+            ));
+        }
+        late_saw_actor = true;
+    }
+
+    // Older protocol_version = 6 client: decode frames as JSON, ignore EquipmentUpdate and
+    // Spawn.equipment, then keep the session alive with Ping and a snapshot.
+    let legacy_name = format!("M12Old{suffix}");
+    let (mut legacy, legacy_info) = HeadlessClient::connect_and_login(addr, &legacy_name).await?;
+    let bag = actor
+        .expect_inventory_sync(Duration::from_millis(400))
+        .await;
+    let sword_slot = match bag {
+        Ok(inv) => inv
+            .bag
+            .iter()
+            .find(|s| s.item_id == "iron_broadsword")
+            .map(|s| s.slot)
+            .unwrap_or(sword_slot),
+        Err(_) => sword_slot,
+    };
+    actor.item_equip(sword_slot).await?;
+    let reequipped = actor
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing InventorySync after re-equipping iron_broadsword: {e}"))?;
+    if reequipped.equipment.weapon.as_deref() != Some("iron_broadsword") {
+        return Err(format!(
+            "re-equip expected weapon iron_broadsword, got {:?}",
+            reequipped.equipment.weapon
+        ));
+    }
+
+    let mut ignored_update = false;
+    let mut saw_snapshot = false;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline && !(ignored_update && saw_snapshot) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Some(value) = legacy.recv_json(remaining).await? else {
+            return Err("legacy client disconnected while ignoring additive equipment data".into());
+        };
+        match value.get("type").and_then(|t| t.as_str()) {
+            Some("EquipmentUpdate") => {
+                ignored_update = true;
+            }
+            Some("WorldSnapshot") => {
+                saw_snapshot = true;
+            }
+            Some("Spawn") => {
+                // Older clients ignore the additive equipment field and keep the spawn.
+                let _ = value.get("equipment");
+            }
+            _ => {}
+        }
+    }
+    if !saw_snapshot {
+        return Err(
+            "legacy client stopped receiving WorldSnapshot while ignoring additive data".into(),
+        );
+    }
+    if !ignored_update {
+        return Err(
+            "legacy client never received EquipmentUpdate to ignore after the actor re-equipped"
+                .into(),
+        );
+    }
+    legacy.ping(1201, 1201).await?;
+    let _ = legacy_info;
+
+    // Observer still connected and responsive.
+    observer.ping(1202, 1202).await?;
+    Ok(())
+}
+
 pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<ScenarioResult> {
     let mut results = Vec::new();
     let run_all = suite == "all";
@@ -3381,6 +3960,16 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = vendor_catalog_buy_sell_and_persistence(addr).await;
         results.push(ScenarioResult {
             name: "vendor_catalog_buy_sell_and_persistence",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "m12_equipment" {
+        let t = Instant::now();
+        let outcome = m12_equipment_spawn_and_updates(addr).await;
+        results.push(ScenarioResult {
+            name: "m12_equipment_spawn_and_updates",
             outcome,
             elapsed: t.elapsed(),
         });
