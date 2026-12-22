@@ -23,6 +23,7 @@ RawAssets/
 Content/Environment/Terrain/Textures/
 Content/Environment/Water/Textures/
 Content/Props/
+Content/Characters/
 Content/**/.aethervale_pack_*.json
 Content/**/*.tar.zst
 Content/**/*.tar.gz

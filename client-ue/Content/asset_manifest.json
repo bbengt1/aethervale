@@ -40,6 +40,36 @@
         "Greg Zaal, Jenelle van Heerden — Poly Haven bark_debris_01 (CC0-1.0)"
       ],
       "local_builder": "client-ue/Scripts/build_zone1_props_and_lods.py"
+    },
+    {
+      "id": "characters-humanoid-anims",
+      "version": "1.0.0",
+      "format": "tar.zst",
+      "url": "https://github.com/bbengt1/aethervale/releases/download/assets-m12-v1/characters-humanoid-anims-1.0.0.tar.zst",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0,
+      "extract_to": "client-ue/Content/Characters",
+      "license": "CC0-1.0",
+      "attribution": [
+        "Quaternius — Universal Animation Library & Stylized Fantasy Characters (CC0-1.0)",
+        "Aethervale Project — SKEL_Humanoid sockets & ABP_Humanoid builder (MIT)"
+      ],
+      "local_builder": "client-ue/Scripts/build_m12_characters_and_anims.py"
+    },
+    {
+      "id": "characters-creatures-equipment",
+      "version": "1.0.0",
+      "format": "tar.zst",
+      "url": "https://github.com/bbengt1/aethervale/releases/download/assets-m12-v1/characters-creatures-equipment-1.0.0.tar.zst",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0,
+      "extract_to": "client-ue/Content/Characters",
+      "license": "CC0-1.0",
+      "attribution": [
+        "Quaternius — Ultimate Animated Animals Pack (Timber Wolf, Wild Boar) (CC0-1.0)",
+        "Aethervale Project — Training Dummy skeletal rig & ABP_TimberWolf / ABP_WildBoar builder (MIT)"
+      ],
+      "local_builder": "client-ue/Scripts/build_m12_characters_and_anims.py"
     }
   ]
 }

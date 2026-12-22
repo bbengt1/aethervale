@@ -8,7 +8,9 @@ class UStaticMesh;
 class UStaticMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
+class USkeletalMesh;
 class USkeletalMeshComponent;
+class UAethervaleAnimInstance;
 
 UENUM(BlueprintType)
 enum class EAethervaleVisualArchetype : uint8
@@ -32,6 +34,13 @@ enum class EAethervaleAnimState : uint8
 	Attack,
 	Cast,
 	Death
+};
+
+UENUM(BlueprintType)
+enum class EAethervaleRigRenderMode : uint8
+{
+	Procedural,
+	Skeletal
 };
 
 /**
@@ -59,6 +68,15 @@ public:
 	/** Optional cooked SkeletalMesh soft-object path if an external asset pack is imported. */
 	static FString GetOptionalSkeletalMeshAssetPath(EAethervaleVisualArchetype InArchetype);
 
+	/** Optional Animation Blueprint class path paired with the skeletal mesh (ADR-0013 Phase 12A). */
+	static FString GetOptionalAnimBlueprintAssetPath(EAethervaleVisualArchetype InArchetype);
+
+	/** Optional shared USkeleton asset path for the archetype family (ADR-0013 Phase 12A). */
+	static FString GetOptionalSkeletonAssetPath(EAethervaleVisualArchetype InArchetype);
+
+	/** Atomic fallback gate: skeletal path activates ONLY when mesh, skeleton, and AnimBP all load cleanly. */
+	static bool ShouldUseSkeletalPath(const USkeletalMesh* LoadedMesh, const UClass* LoadedAnimBpClass);
+
 	/** Recommended nameplate Z offset relative to the owning capsule center. */
 	static float GetRecommendedNameplateOffsetZ(EAethervaleVisualArchetype InArchetype);
 
@@ -85,8 +103,14 @@ public:
 	/** Advance animation state & joint transforms deterministically (also used by headless tests). */
 	void UpdateAnimation(float DeltaSeconds, float HorizontalSpeedCmPerSec);
 
+	/** Attempt to activate the skeletal rig atomically; returns false and leaves procedural fallback intact on partial/missing assets. */
+	bool TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass);
+
 	EAethervaleVisualArchetype GetVisualArchetype() const { return VisualArchetype; }
 	EAethervaleAnimState GetAnimState() const { return CurrentAnimState; }
+	EAethervaleRigRenderMode GetRenderMode() const { return RenderMode; }
+	bool IsUsingSkeletalMesh() const { return RenderMode == EAethervaleRigRenderMode::Skeletal && OptionalSkeletalMesh != nullptr; }
+	USkeletalMeshComponent* GetOptionalSkeletalMeshComponent() const { return OptionalSkeletalMesh; }
 	int32 GetBuiltPartCount() const { return BuiltParts.Num(); }
 	bool IsDead() const { return bIsDead; }
 
@@ -109,6 +133,7 @@ private:
 		bool bTrackAsPrimaryTint = false
 	);
 	void CacheEngineAssets();
+	void ApplyPaletteTintToSkeletalMesh();
 	void RefreshDeathTint();
 	void ApplyHumanoidPose(float TimeSec, float SpeedNorm);
 	void ApplyQuadrupedPose(float TimeSec, float SpeedNorm);
@@ -116,6 +141,7 @@ private:
 
 	EAethervaleVisualArchetype VisualArchetype = EAethervaleVisualArchetype::PlayerWarrior;
 	EAethervaleAnimState CurrentAnimState = EAethervaleAnimState::Idle;
+	EAethervaleRigRenderMode RenderMode = EAethervaleRigRenderMode::Procedural;
 
 	int32 PrimaryColorIndex = 0;
 	int32 AccentColorIndex = 3;
