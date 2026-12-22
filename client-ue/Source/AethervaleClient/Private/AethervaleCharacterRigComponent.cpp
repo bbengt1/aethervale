@@ -1782,7 +1782,7 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 			AddBehaviorRotation(RightShoulderPivot, 110.0f * Env, 0.0f, -20.0f * Env);
 			break;
 		case EAethervaleIdleVariation::TendWares:
-			AddBehaviorRotation(TorsoPivot, 18.0f * Env, 12.0f * FMath::Sin(T * 3.0f) * Env, 0.0f);
+			AddBehaviorRotation(TorsoPivot, -18.0f * Env, 12.0f * FMath::Sin(T * 3.0f) * Env, 0.0f);
 			AddBehaviorRotation(LeftShoulderPivot, 35.0f * Env, 0.0f, 0.0f);
 			AddBehaviorRotation(RightShoulderPivot, 35.0f * Env + 10.0f * FMath::Sin(T * 5.0f) * Env, 0.0f, 0.0f);
 			break;
@@ -1814,16 +1814,18 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 		case EAethervaleEmote::Bow:
 		{
 			const float Env = Envelope(T / FMath::Max(0.01f, OneShotDurationSec(ActiveEmote)));
-			AddBehaviorRotation(TorsoPivot, 45.0f * Env, 0.0f, 0.0f);
-			AddBehaviorRotation(HeadPivot, 15.0f * Env, 0.0f, 0.0f);
+			// Positive pitch leans the upward torso backward, so a forward bow is negative.
+			AddBehaviorRotation(TorsoPivot, -45.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(HeadPivot, -15.0f * Env, 0.0f, 0.0f);
 			break;
 		}
 		case EAethervaleEmote::Sit:
 		{
 			const float Blend = FMath::Clamp(T / 0.5f, 0.0f, 1.0f);
 			PelvisPivot->AddRelativeLocation(FVector(-6.0f * Blend, 0.0f, -38.0f * Blend));
-			AddBehaviorRotation(LeftHipPivot, -85.0f * Blend, 0.0f, 0.0f);
-			AddBehaviorRotation(RightHipPivot, -85.0f * Blend, 0.0f, 0.0f);
+			// Legs hang downward, so positive pitch swings them forward. Negative swung them behind the character.
+			AddBehaviorRotation(LeftHipPivot, 85.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(RightHipPivot, 85.0f * Blend, 0.0f, 0.0f);
 			AddBehaviorRotation(LeftShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
 			AddBehaviorRotation(RightShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
 			break;
@@ -1851,7 +1853,7 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 		switch (ActiveGesture)
 		{
 		case EAethervaleGesture::Loot:
-			AddBehaviorRotation(TorsoPivot, 40.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(TorsoPivot, -40.0f * Env, 0.0f, 0.0f);
 			AddBehaviorRotation(RightShoulderPivot, 55.0f * Env, 0.0f, 0.0f);
 			PelvisPivot->AddRelativeLocation(FVector(0.0f, 0.0f, -14.0f * Env));
 			break;
