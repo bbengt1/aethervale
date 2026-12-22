@@ -170,6 +170,10 @@ struct AETHERVALECLIENT_API FAethervaleChatEntry
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	FString Text;
+
+	/** ChatBroadcast.from_entity_id (0 if absent); used to play emotes on the sender (ADR-0013 §3.2). */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 FromEntityId = 0;
 };
 
 USTRUCT(BlueprintType)

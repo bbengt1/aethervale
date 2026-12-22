@@ -54,6 +54,43 @@ enum class EAethervaleEquipmentVisual : uint8
 	Unknown
 };
 
+/** Player emotes carried as zone chat slash commands (ADR-0013 §3.2). */
+UENUM(BlueprintType)
+enum class EAethervaleEmote : uint8
+{
+	None,
+	Wave,
+	Cheer,
+	Bow,
+	Sit,
+	Dance
+};
+
+/** Idle variations and friendly-NPC ambient actions (ADR-0013 §3.1, §3.3). */
+UENUM(BlueprintType)
+enum class EAethervaleIdleVariation : uint8
+{
+	None,
+	WeightShift,
+	LookAround,
+	Stretch,
+	Sniff,
+	HeadShake,
+	EarFlick,
+	Salute,
+	TendWares
+};
+
+/** Short one-shot reactions (ADR-0013 §3.4). */
+UENUM(BlueprintType)
+enum class EAethervaleGesture : uint8
+{
+	None,
+	Loot,
+	Interact,
+	Nod
+};
+
 UENUM(BlueprintType)
 enum class EAethervaleRigRenderMode : uint8
 {
@@ -143,6 +180,38 @@ public:
 	bool IsTrinketEquipmentVisible() const { return bTrinketEquipmentVisible; }
 	int32 GetEquipmentComponentCount() const { return EquipmentComponents.Num(); }
 
+	// --- Phase 12C behavior & life polish (ADR-0013 §3) ---
+
+	/** Parse a chat line as an emote command (trimmed, case-insensitive). Unknown text => None. */
+	static EAethervaleEmote ParseEmoteCommand(const FString& Text);
+
+	/** WoW-style emote chat line, e.g. "Brent waves." Empty for None. */
+	static FString FormatEmoteLine(const FString& SenderName, EAethervaleEmote Emote);
+
+	static bool IsPersistentEmote(EAethervaleEmote Emote);
+
+	/** Seed idle-variation timing per entity so behavior is deterministic in tests. */
+	void SetBehaviorSeed(int64 EntityId);
+
+	/** Play an emote. Ignored while dead or mid Attack/Cast. */
+	void PlayEmote(EAethervaleEmote Emote);
+	void CancelEmote();
+
+	void TriggerGesture(EAethervaleGesture Gesture);
+
+	/** Friendly NPC: smoothly turn to face a world location (cosmetic; the actor never moves). */
+	void BeginFaceTarget(const FVector& WorldLocation);
+	void UpdateFaceTarget(const FVector& WorldLocation);
+	void EndFaceTarget();
+
+	EAethervaleEmote GetActiveEmote() const { return ActiveEmote; }
+	EAethervaleIdleVariation GetActiveIdleVariation() const { return ActiveIdleVariation; }
+	EAethervaleGesture GetActiveGesture() const { return ActiveGesture; }
+	float GetNextIdleVariationDelaySec() const { return NextIdleVariationDelaySec; }
+	int32 GetIdleVariationCount() const { return IdleVariationCount; }
+	bool IsFacingTarget() const { return bFacingTarget; }
+	float GetFacingYawOffsetDeg() const { return FacingYawOffsetDeg; }
+
 	/** Attempt to activate the skeletal rig atomically; returns false and leaves procedural fallback intact on partial/missing assets. */
 	bool TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass);
 
@@ -193,6 +262,10 @@ private:
 	void ApplyHumanoidPose(float TimeSec, float SpeedNorm);
 	void ApplyQuadrupedPose(float TimeSec, float SpeedNorm);
 	void ApplyTrainingDummyPose(float TimeSec);
+	void UpdateBehavior(float DeltaSeconds);
+	void ApplyBehaviorOverlay();
+	void UpdateFacing(float DeltaSeconds);
+	EAethervaleIdleVariation PickIdleVariation();
 
 	EAethervaleVisualArchetype VisualArchetype = EAethervaleVisualArchetype::PlayerWarrior;
 	EAethervaleAnimState CurrentAnimState = EAethervaleAnimState::Idle;
@@ -314,4 +387,23 @@ private:
 	TArray<int32> StaffMaterialIndices;
 
 	TArray<FLinearColor> OriginalMaterialColors;
+
+	// Phase 12C behavior state
+	FRandomStream BehaviorRng;
+	bool bBehaviorSeeded = false;
+	float IdleElapsedSec = 0.0f;
+	float NextIdleVariationDelaySec = 9.0f;
+	EAethervaleIdleVariation ActiveIdleVariation = EAethervaleIdleVariation::None;
+	float IdleVariationTimerSec = 0.0f;
+	float IdleVariationDurationSec = 2.4f;
+	int32 IdleVariationCount = 0;
+	int32 AmbientStep = 0;
+	EAethervaleEmote ActiveEmote = EAethervaleEmote::None;
+	float EmoteTimeSec = 0.0f;
+	EAethervaleGesture ActiveGesture = EAethervaleGesture::None;
+	float GestureTimerSec = 0.0f;
+	float GestureDurationSec = 0.8f;
+	bool bFacingTarget = false;
+	FVector FaceTargetWorld = FVector::ZeroVector;
+	float FacingYawOffsetDeg = 0.0f;
 };

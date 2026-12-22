@@ -1620,4 +1620,146 @@ bool FAethervaleEquipmentWireParseTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleBehaviorEmoteParsingTest,
+	"Aethervale.Behavior.EmoteParsingAndChatLines",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleBehaviorEmoteParsingTest::RunTest(const FString& Parameters)
+{
+	using E = EAethervaleEmote;
+	TestEqual(TEXT("/wave"), UAethervaleCharacterRigComponent::ParseEmoteCommand(TEXT("/wave")), E::Wave);
+	TestEqual(TEXT("trimmed + case-insensitive"), UAethervaleCharacterRigComponent::ParseEmoteCommand(TEXT("  /CHEER ")), E::Cheer);
+	TestEqual(TEXT("/bow"), UAethervaleCharacterRigComponent::ParseEmoteCommand(TEXT("/bow")), E::Bow);
+	TestEqual(TEXT("/sit"), UAethervaleCharacterRigComponent::ParseEmoteCommand(TEXT("/Sit")), E::Sit);
+	TestEqual(TEXT("/dance"), UAethervaleCharacterRigComponent::ParseEmoteCommand(TEXT("/dance")), E::Dance);
+	TestEqual(TEXT("unknown slash command"), UAethervaleCharacterRigComponent::ParseEmoteCommand(TEXT("/wave hello")), E::None);
+	TestEqual(TEXT("ordinary chat"), UAethervaleCharacterRigComponent::ParseEmoteCommand(TEXT("wave")), E::None);
+	TestTrue(TEXT("/sit persistent"), UAethervaleCharacterRigComponent::IsPersistentEmote(E::Sit));
+	TestTrue(TEXT("/dance persistent"), UAethervaleCharacterRigComponent::IsPersistentEmote(E::Dance));
+	TestFalse(TEXT("/wave one-shot"), UAethervaleCharacterRigComponent::IsPersistentEmote(E::Wave));
+	TestEqual(TEXT("wave line"), UAethervaleCharacterRigComponent::FormatEmoteLine(TEXT("Brent"), E::Wave), FString(TEXT("Brent waves.")));
+	TestEqual(TEXT("sit line"), UAethervaleCharacterRigComponent::FormatEmoteLine(TEXT("Brent"), E::Sit), FString(TEXT("Brent sits down.")));
+
+	UGameInstance* ChatGameInstance = NewObject<UGameInstance>(GetTransientPackage());
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(ChatGameInstance);
+	TestNotNull(TEXT("Net subsystem constructed"), Net);
+	if (!Net)
+	{
+		return false;
+	}
+	int64 SeenFrom = -1;
+	FString SeenText;
+	Net->OnChatMessage.AddLambda([&SeenFrom, &SeenText](const FAethervaleChatEntry& Entry)
+	{
+		SeenFrom = Entry.FromEntityId;
+		SeenText = Entry.Text;
+	});
+	TestTrue(TEXT("ChatBroadcast parsed"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"zone\",\"from_entity_id\":42,\"from_name\":\"Brent\",\"text\":\"/wave\",\"server_tick\":10}")));
+	TestEqual(TEXT("from_entity_id captured"), SeenFrom, static_cast<int64>(42));
+	TestEqual(TEXT("emote text unchanged on wire"), SeenText, FString(TEXT("/wave")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleBehaviorIdleEmoteFallbackTest,
+	"Aethervale.Behavior.IdleVariationsEmotesAndFacingFallback",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleBehaviorIdleEmoteFallbackTest::RunTest(const FString& Parameters)
+{
+	const EAethervaleVisualArchetype Archs[] = {
+		EAethervaleVisualArchetype::PlayerWarrior,
+		EAethervaleVisualArchetype::PlayerMage,
+		EAethervaleVisualArchetype::PlayerCleric,
+		EAethervaleVisualArchetype::NpcQuestGiver,
+		EAethervaleVisualArchetype::NpcVendor,
+		EAethervaleVisualArchetype::NpcTimberWolf,
+		EAethervaleVisualArchetype::NpcWildBoar,
+		EAethervaleVisualArchetype::NpcTrainingDummy,
+	};
+	for (EAethervaleVisualArchetype Arch : Archs)
+	{
+		UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+		Rig->ConfigureVisual(Arch, 1, 3, 88.0f);
+		Rig->SetBehaviorSeed(7);
+		TestTrue(TEXT("Fallback rig stays procedural without packs"), Rig->GetRenderMode() == EAethervaleRigRenderMode::Procedural);
+		const float Delay = Rig->GetNextIdleVariationDelaySec();
+		TestTrue(TEXT("Idle variation delay within 6-12 s"), Delay >= 6.0f && Delay <= 12.0f);
+
+		for (int32 i = 0; i < 130; ++i)
+		{
+			Rig->UpdateAnimation(0.1f, 0.0f);
+		}
+		if (Arch == EAethervaleVisualArchetype::NpcTrainingDummy)
+		{
+			TestEqual(TEXT("Training dummy has no idle variations"), Rig->GetIdleVariationCount(), 0);
+		}
+		else
+		{
+			TestTrue(TEXT("Idle variation played within 13 s of idle"), Rig->GetIdleVariationCount() >= 1);
+		}
+		TestTrue(TEXT("Built parts survive behavior overlay"), Rig->GetBuiltPartCount() > 0);
+	}
+
+	// Determinism: same seed => same delay.
+	UAethervaleCharacterRigComponent* A = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	UAethervaleCharacterRigComponent* B = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	A->ConfigureVisual(EAethervaleVisualArchetype::PlayerMage, 1, 3, 88.0f);
+	B->ConfigureVisual(EAethervaleVisualArchetype::PlayerMage, 1, 3, 88.0f);
+	A->SetBehaviorSeed(99);
+	B->SetBehaviorSeed(99);
+	TestEqual(TEXT("Seeded idle delay deterministic"), A->GetNextIdleVariationDelaySec(), B->GetNextIdleVariationDelaySec());
+
+	// Emotes on the procedural fallback rig.
+	UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	Rig->ConfigureVisual(EAethervaleVisualArchetype::PlayerWarrior, 1, 3, 88.0f);
+	Rig->PlayEmote(EAethervaleEmote::Sit);
+	Rig->UpdateAnimation(0.1f, 0.0f);
+	TestEqual(TEXT("/sit stays active while idle"), Rig->GetActiveEmote(), EAethervaleEmote::Sit);
+	Rig->UpdateAnimation(0.1f, 300.0f);
+	TestEqual(TEXT("/sit cancels on movement"), Rig->GetActiveEmote(), EAethervaleEmote::None);
+
+	Rig->PlayEmote(EAethervaleEmote::Dance);
+	Rig->UpdateAnimation(0.1f, 0.0f);
+	TestEqual(TEXT("/dance active"), Rig->GetActiveEmote(), EAethervaleEmote::Dance);
+	Rig->TriggerCombatAction(false);
+	Rig->UpdateAnimation(0.1f, 0.0f);
+	TestEqual(TEXT("Combat cancels /dance"), Rig->GetActiveEmote(), EAethervaleEmote::None);
+
+	Rig->UpdateAnimation(1.0f, 0.0f);
+	Rig->PlayEmote(EAethervaleEmote::Wave);
+	Rig->UpdateAnimation(0.5f, 0.0f);
+	TestEqual(TEXT("/wave playing"), Rig->GetActiveEmote(), EAethervaleEmote::Wave);
+	Rig->UpdateAnimation(2.0f, 0.0f);
+	TestEqual(TEXT("/wave ends after one shot"), Rig->GetActiveEmote(), EAethervaleEmote::None);
+
+	Rig->TriggerGesture(EAethervaleGesture::Loot);
+	TestEqual(TEXT("Loot gesture active"), Rig->GetActiveGesture(), EAethervaleGesture::Loot);
+	Rig->UpdateAnimation(1.5f, 0.0f);
+	TestEqual(TEXT("Loot gesture ends"), Rig->GetActiveGesture(), EAethervaleGesture::None);
+
+	Rig->SetDead(true);
+	Rig->PlayEmote(EAethervaleEmote::Cheer);
+	TestEqual(TEXT("Dead characters do not emote"), Rig->GetActiveEmote(), EAethervaleEmote::None);
+	Rig->SetDead(false);
+
+	// Friendly NPC turn-to-face without an owner is a safe no-op that blends back to spawn yaw.
+	UAethervaleCharacterRigComponent* Npc = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	Npc->ConfigureVisual(EAethervaleVisualArchetype::NpcQuestGiver, 1, 3, 88.0f);
+	Npc->BeginFaceTarget(FVector(100.0f, 0.0f, 0.0f));
+	TestTrue(TEXT("Facing engaged"), Npc->IsFacingTarget());
+	TestEqual(TEXT("Greeting nod on interact"), Npc->GetActiveGesture(), EAethervaleGesture::Nod);
+	Npc->EndFaceTarget();
+	for (int32 i = 0; i < 40; ++i)
+	{
+		Npc->UpdateAnimation(0.1f, 0.0f);
+	}
+	TestFalse(TEXT("Facing released"), Npc->IsFacingTarget());
+	TestNearlyEqual(TEXT("Returns to spawn yaw"), static_cast<double>(Npc->GetFacingYawOffsetDeg()), 0.0, 0.01);
+	return true;
+}
+
 #endif

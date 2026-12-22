@@ -90,4 +90,24 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale|Animation")
 	bool bIsDead = false;
+
+	/** Phase 12C behavior state mirrored from the rig for Animation Blueprint graphs. */
+	void SyncBehaviorState(
+		EAethervaleEmote InEmote,
+		EAethervaleIdleVariation InIdleVariation,
+		EAethervaleGesture InGesture,
+		float InFacingYawOffsetDeg
+	);
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale|Animation")
+	EAethervaleEmote ActiveEmote = EAethervaleEmote::None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale|Animation")
+	EAethervaleIdleVariation ActiveIdleVariation = EAethervaleIdleVariation::None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale|Animation")
+	EAethervaleGesture ActiveGesture = EAethervaleGesture::None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale|Animation")
+	float FacingYawOffsetDeg = 0.0f;
 };

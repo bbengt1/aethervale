@@ -296,6 +296,12 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 	const bool bIsTranslating = (Forward != 0 || Strafe != 0);
 	const bool bHasMovementInput = bIsTranslating || Turn != 0 || bRmb;
 
+	// ADR-0013 §3.2: any movement input cancels persistent emotes (/sit, /dance) locally.
+	if (bHasMovementInput && CharacterRig && UAethervaleCharacterRigComponent::IsPersistentEmote(CharacterRig->GetActiveEmote()))
+	{
+		CharacterRig->CancelEmote();
+	}
+
 	UpdateWoWCamera(SafeDeltaSeconds, bIsTranslating);
 
 	constexpr float FixedDt = static_cast<float>(aethervale::FMovementSim::TICK_DT);

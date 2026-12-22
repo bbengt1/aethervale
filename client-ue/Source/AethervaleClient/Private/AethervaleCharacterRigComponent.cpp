@@ -653,6 +653,7 @@ void UAethervaleCharacterRigComponent::TriggerCombatAction(bool bIsSpellCast)
 	{
 		return;
 	}
+	CancelEmote();
 	bActionIsCast = bIsSpellCast;
 	ActionDurationSec = bIsSpellCast ? 0.55f : 0.45f;
 	ActionTimerSec = ActionDurationSec;
@@ -808,6 +809,7 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 {
 	CurrentSpeedCmPerSec = FMath::Max(0.0f, HorizontalSpeedCmPerSec);
 	AnimTimeSec += FMath::Max(0.0f, DeltaSeconds);
+	UpdateBehavior(DeltaSeconds);
 
 	if (HitReactTimerSec > 0.0f)
 	{
@@ -873,6 +875,7 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 				DeathBlendAlpha,
 				VisualArchetype
 			);
+			AnimInst->SyncBehaviorState(ActiveEmote, ActiveIdleVariation, ActiveGesture, FacingYawOffsetDeg);
 		}
 		return;
 	}
@@ -989,6 +992,7 @@ void UAethervaleCharacterRigComponent::ApplyHumanoidPose(float TimeSec, float Sp
 		const float CapeBillow = bMoving ? (14.0f + 16.0f * FMath::Clamp(SpeedNorm, 0.0f, 1.0f) + FMath::Sin(TimeSec * 9.0f) * 5.0f) : (FMath::Sin(TimeSec * 1.8f) * 3.0f);
 		CapeOrTailPivot->SetRelativeRotation(FRotator(CapeBillow, 0.0f, 0.0f));
 	}
+	ApplyBehaviorOverlay();
 }
 
 void UAethervaleCharacterRigComponent::ApplyQuadrupedPose(float TimeSec, float SpeedNorm)
@@ -1044,6 +1048,7 @@ void UAethervaleCharacterRigComponent::ApplyQuadrupedPose(float TimeSec, float S
 		const float TailWag = FMath::Sin(TimeSec * (bMoving ? 10.0f : 3.5f)) * (bMoving ? 18.0f : 10.0f);
 		CapeOrTailPivot->SetRelativeRotation(FRotator(0.0f, TailWag, 0.0f));
 	}
+	ApplyBehaviorOverlay();
 }
 
 void UAethervaleCharacterRigComponent::ApplyTrainingDummyPose(float TimeSec)
@@ -1449,4 +1454,416 @@ void UAethervaleCharacterRigComponent::RefreshEquipmentVisuals()
 	bChestEquipmentVisible = bJerkin;
 	bTrinketEquipmentVisible = bCharm;
 	RefreshDeathTint();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 12C — Behavior & Life Polish (ADR-0013 §3)
+// ---------------------------------------------------------------------------------------------
+
+namespace
+{
+	constexpr float IdleVariationMinDelaySec = 6.0f;
+	constexpr float IdleVariationMaxDelaySec = 12.0f;
+	constexpr float FacingMaxYawOffsetDeg = 150.0f;
+	constexpr float FacingInterpSpeed = 4.0f;
+
+	float OneShotDurationSec(EAethervaleEmote Emote)
+	{
+		switch (Emote)
+		{
+		case EAethervaleEmote::Wave: return 2.0f;
+		case EAethervaleEmote::Cheer: return 1.8f;
+		case EAethervaleEmote::Bow: return 2.2f;
+		default: return 0.0f;
+		}
+	}
+
+	/** Smooth 0->1->0 envelope over normalized progress. */
+	float Envelope(float Alpha)
+	{
+		return FMath::Sin(FMath::Clamp(Alpha, 0.0f, 1.0f) * PI);
+	}
+
+	void AddBehaviorRotation(USceneComponent* Comp, float Pitch, float Yaw, float Roll)
+	{
+		if (Comp && (Pitch != 0.0f || Yaw != 0.0f || Roll != 0.0f))
+		{
+			Comp->SetRelativeRotation(Comp->GetRelativeRotation() + FRotator(Pitch, Yaw, Roll));
+		}
+	}
+}
+
+EAethervaleEmote UAethervaleCharacterRigComponent::ParseEmoteCommand(const FString& Text)
+{
+	const FString Cmd = Text.TrimStartAndEnd().ToLower();
+	if (Cmd == TEXT("/wave")) { return EAethervaleEmote::Wave; }
+	if (Cmd == TEXT("/cheer")) { return EAethervaleEmote::Cheer; }
+	if (Cmd == TEXT("/bow")) { return EAethervaleEmote::Bow; }
+	if (Cmd == TEXT("/sit")) { return EAethervaleEmote::Sit; }
+	if (Cmd == TEXT("/dance")) { return EAethervaleEmote::Dance; }
+	return EAethervaleEmote::None;
+}
+
+FString UAethervaleCharacterRigComponent::FormatEmoteLine(const FString& SenderName, EAethervaleEmote Emote)
+{
+	switch (Emote)
+	{
+	case EAethervaleEmote::Wave: return FString::Printf(TEXT("%s waves."), *SenderName);
+	case EAethervaleEmote::Cheer: return FString::Printf(TEXT("%s cheers!"), *SenderName);
+	case EAethervaleEmote::Bow: return FString::Printf(TEXT("%s bows."), *SenderName);
+	case EAethervaleEmote::Sit: return FString::Printf(TEXT("%s sits down."), *SenderName);
+	case EAethervaleEmote::Dance: return FString::Printf(TEXT("%s bursts into dance."), *SenderName);
+	default: return FString();
+	}
+}
+
+bool UAethervaleCharacterRigComponent::IsPersistentEmote(EAethervaleEmote Emote)
+{
+	return Emote == EAethervaleEmote::Sit || Emote == EAethervaleEmote::Dance;
+}
+
+void UAethervaleCharacterRigComponent::SetBehaviorSeed(int64 EntityId)
+{
+	const int32 Seed = static_cast<int32>((EntityId ^ (EntityId >> 32)) & 0x7fffffff);
+	BehaviorRng.Initialize(Seed);
+	bBehaviorSeeded = true;
+	IdleElapsedSec = 0.0f;
+	AmbientStep = 0;
+	NextIdleVariationDelaySec = BehaviorRng.FRandRange(IdleVariationMinDelaySec, IdleVariationMaxDelaySec);
+}
+
+EAethervaleIdleVariation UAethervaleCharacterRigComponent::PickIdleVariation()
+{
+	if (!bBehaviorSeeded)
+	{
+		SetBehaviorSeed(0);
+	}
+	const float Roll = BehaviorRng.FRand();
+	switch (VisualArchetype)
+	{
+	case EAethervaleVisualArchetype::NpcTrainingDummy:
+		return EAethervaleIdleVariation::None;
+	case EAethervaleVisualArchetype::NpcTimberWolf:
+	case EAethervaleVisualArchetype::NpcWildBoar:
+		if (Roll < 0.4f) { return EAethervaleIdleVariation::Sniff; }
+		if (Roll < 0.7f) { return EAethervaleIdleVariation::HeadShake; }
+		return EAethervaleIdleVariation::EarFlick;
+	case EAethervaleVisualArchetype::NpcQuestGiver:
+		// Guard idle: salute / inspect weapon, look-around, weight shift.
+		AmbientStep = (AmbientStep + 1) % 3;
+		if (AmbientStep == 1) { return EAethervaleIdleVariation::Salute; }
+		if (AmbientStep == 2) { return EAethervaleIdleVariation::LookAround; }
+		return EAethervaleIdleVariation::WeightShift;
+	case EAethervaleVisualArchetype::NpcVendor:
+		// Tending-wares loop with occasional look-around.
+		AmbientStep = (AmbientStep + 1) % 3;
+		if (AmbientStep == 0) { return EAethervaleIdleVariation::LookAround; }
+		return EAethervaleIdleVariation::TendWares;
+	default:
+		if (Roll < 0.4f) { return EAethervaleIdleVariation::WeightShift; }
+		if (Roll < 0.75f) { return EAethervaleIdleVariation::LookAround; }
+		return EAethervaleIdleVariation::Stretch;
+	}
+}
+
+void UAethervaleCharacterRigComponent::PlayEmote(EAethervaleEmote Emote)
+{
+	if (Emote == EAethervaleEmote::None || bIsDead)
+	{
+		return;
+	}
+	if (ActionTimerSec > 0.0f)
+	{
+		return;
+	}
+	ActiveEmote = Emote;
+	EmoteTimeSec = 0.0f;
+	ActiveIdleVariation = EAethervaleIdleVariation::None;
+	IdleVariationTimerSec = 0.0f;
+	IdleElapsedSec = 0.0f;
+}
+
+void UAethervaleCharacterRigComponent::CancelEmote()
+{
+	ActiveEmote = EAethervaleEmote::None;
+	EmoteTimeSec = 0.0f;
+}
+
+void UAethervaleCharacterRigComponent::TriggerGesture(EAethervaleGesture Gesture)
+{
+	if (Gesture == EAethervaleGesture::None || bIsDead)
+	{
+		return;
+	}
+	ActiveGesture = Gesture;
+	GestureDurationSec = (Gesture == EAethervaleGesture::Loot) ? 1.1f : 0.8f;
+	GestureTimerSec = GestureDurationSec;
+}
+
+void UAethervaleCharacterRigComponent::BeginFaceTarget(const FVector& WorldLocation)
+{
+	bFacingTarget = true;
+	FaceTargetWorld = WorldLocation;
+	TriggerGesture(EAethervaleGesture::Nod);
+}
+
+void UAethervaleCharacterRigComponent::UpdateFaceTarget(const FVector& WorldLocation)
+{
+	if (bFacingTarget)
+	{
+		FaceTargetWorld = WorldLocation;
+	}
+}
+
+void UAethervaleCharacterRigComponent::EndFaceTarget()
+{
+	bFacingTarget = false;
+}
+
+void UAethervaleCharacterRigComponent::UpdateFacing(float DeltaSeconds)
+{
+	float DesiredOffset = 0.0f;
+	if (bFacingTarget && !bIsDead)
+	{
+		if (const AActor* OwnerActor = GetOwner())
+		{
+			const FVector ToTarget = FaceTargetWorld - OwnerActor->GetActorLocation();
+			if (ToTarget.SizeSquared2D() > 1.0f)
+			{
+				const float TargetYaw = FMath::RadiansToDegrees(FMath::Atan2(ToTarget.Y, ToTarget.X));
+				DesiredOffset = FMath::FindDeltaAngleDegrees(OwnerActor->GetActorRotation().Yaw, TargetYaw);
+				DesiredOffset = FMath::Clamp(DesiredOffset, -FacingMaxYawOffsetDeg, FacingMaxYawOffsetDeg);
+			}
+		}
+	}
+	FacingYawOffsetDeg = FMath::FInterpTo(FacingYawOffsetDeg, DesiredOffset, FMath::Max(0.0f, DeltaSeconds), FacingInterpSpeed);
+	if (FMath::Abs(FacingYawOffsetDeg) < 0.01f && DesiredOffset == 0.0f)
+	{
+		FacingYawOffsetDeg = 0.0f;
+	}
+	const FRotator Current = GetRelativeRotation();
+	if (!FMath::IsNearlyEqual(Current.Yaw, FacingYawOffsetDeg, 0.001f))
+	{
+		SetRelativeRotation(FRotator(Current.Pitch, FacingYawOffsetDeg, Current.Roll));
+	}
+}
+
+void UAethervaleCharacterRigComponent::UpdateBehavior(float DeltaSeconds)
+{
+	const float Dt = FMath::Max(0.0f, DeltaSeconds);
+
+	if (bIsDead)
+	{
+		CancelEmote();
+		ActiveGesture = EAethervaleGesture::None;
+		GestureTimerSec = 0.0f;
+		ActiveIdleVariation = EAethervaleIdleVariation::None;
+		IdleVariationTimerSec = 0.0f;
+		IdleElapsedSec = 0.0f;
+		UpdateFacing(Dt);
+		return;
+	}
+
+	// Persistent emotes cancel on movement; any emote yields to combat actions.
+	if (ActiveEmote != EAethervaleEmote::None)
+	{
+		EmoteTimeSec += Dt;
+		const bool bMovingNow = CurrentSpeedCmPerSec >= WalkSpeedThresholdCm;
+		const float OneShot = OneShotDurationSec(ActiveEmote);
+		if (ActionTimerSec > 0.0f
+			|| (IsPersistentEmote(ActiveEmote) && bMovingNow)
+			|| (OneShot > 0.0f && EmoteTimeSec >= OneShot))
+		{
+			CancelEmote();
+		}
+	}
+
+	if (GestureTimerSec > 0.0f)
+	{
+		GestureTimerSec = FMath::Max(0.0f, GestureTimerSec - Dt);
+		if (GestureTimerSec <= 0.0f)
+		{
+			ActiveGesture = EAethervaleGesture::None;
+		}
+	}
+
+	const bool bCanIdle = CurrentAnimState == EAethervaleAnimState::Idle
+		&& CurrentSpeedCmPerSec < WalkSpeedThresholdCm
+		&& ActiveEmote == EAethervaleEmote::None
+		&& ActionTimerSec <= 0.0f
+		&& VisualArchetype != EAethervaleVisualArchetype::NpcTrainingDummy;
+
+	if (ActiveIdleVariation != EAethervaleIdleVariation::None)
+	{
+		IdleVariationTimerSec -= Dt;
+		if (IdleVariationTimerSec <= 0.0f || !bCanIdle)
+		{
+			ActiveIdleVariation = EAethervaleIdleVariation::None;
+			IdleVariationTimerSec = 0.0f;
+			IdleElapsedSec = 0.0f;
+		}
+	}
+	else if (bCanIdle)
+	{
+		IdleElapsedSec += Dt;
+		if (IdleElapsedSec >= NextIdleVariationDelaySec)
+		{
+			ActiveIdleVariation = PickIdleVariation();
+			IdleVariationDurationSec = (ActiveIdleVariation == EAethervaleIdleVariation::TendWares) ? 3.2f : 2.4f;
+			IdleVariationTimerSec = IdleVariationDurationSec;
+			IdleElapsedSec = 0.0f;
+			if (!bBehaviorSeeded)
+			{
+				SetBehaviorSeed(0);
+			}
+			NextIdleVariationDelaySec = BehaviorRng.FRandRange(IdleVariationMinDelaySec, IdleVariationMaxDelaySec);
+			if (ActiveIdleVariation != EAethervaleIdleVariation::None)
+			{
+				++IdleVariationCount;
+			}
+		}
+	}
+	else
+	{
+		IdleElapsedSec = 0.0f;
+	}
+
+	UpdateFacing(Dt);
+}
+
+void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
+{
+	if (bIsDead || !PelvisPivot)
+	{
+		return;
+	}
+
+	const bool bQuadruped = VisualArchetype == EAethervaleVisualArchetype::NpcTimberWolf
+		|| VisualArchetype == EAethervaleVisualArchetype::NpcWildBoar;
+	const bool bInAction = ActionTimerSec > 0.0f;
+
+	// Always-on subtle breathing while idle (humanoids and creatures).
+	if (!bInAction && CurrentSpeedCmPerSec < WalkSpeedThresholdCm && TorsoPivot)
+	{
+		const float Breath = FMath::Sin(AnimTimeSec * 1.6f) * 0.6f;
+		AddBehaviorRotation(TorsoPivot, Breath, 0.0f, 0.0f);
+	}
+
+	// Idle variation / ambient loop.
+	if (ActiveIdleVariation != EAethervaleIdleVariation::None && IdleVariationDurationSec > 0.0f)
+	{
+		const float Alpha = 1.0f - FMath::Clamp(IdleVariationTimerSec / IdleVariationDurationSec, 0.0f, 1.0f);
+		const float Env = Envelope(Alpha);
+		const float T = IdleVariationDurationSec - IdleVariationTimerSec;
+		switch (ActiveIdleVariation)
+		{
+		case EAethervaleIdleVariation::WeightShift:
+			AddBehaviorRotation(PelvisPivot, 0.0f, 0.0f, 6.0f * Env);
+			PelvisPivot->AddRelativeLocation(FVector(0.0f, 4.0f * Env, 0.0f));
+			break;
+		case EAethervaleIdleVariation::LookAround:
+			AddBehaviorRotation(HeadPivot, 0.0f, 35.0f * FMath::Sin(Alpha * 2.0f * PI) * Env, 0.0f);
+			break;
+		case EAethervaleIdleVariation::Stretch:
+			AddBehaviorRotation(LeftShoulderPivot, 0.0f, 0.0f, -120.0f * Env);
+			AddBehaviorRotation(RightShoulderPivot, 0.0f, 0.0f, 120.0f * Env);
+			AddBehaviorRotation(TorsoPivot, -8.0f * Env, 0.0f, 0.0f);
+			break;
+		case EAethervaleIdleVariation::Sniff:
+			AddBehaviorRotation(HeadPivot, 28.0f * Env + 4.0f * FMath::Sin(T * 14.0f) * Env, 0.0f, 0.0f);
+			break;
+		case EAethervaleIdleVariation::HeadShake:
+			AddBehaviorRotation(HeadPivot, 0.0f, 22.0f * FMath::Sin(T * 16.0f) * Env, 0.0f);
+			break;
+		case EAethervaleIdleVariation::EarFlick:
+			AddBehaviorRotation(HeadPivot, 0.0f, 0.0f, 10.0f * FMath::Sin(T * 22.0f) * Env);
+			break;
+		case EAethervaleIdleVariation::Salute:
+			AddBehaviorRotation(RightShoulderPivot, 110.0f * Env, 0.0f, -20.0f * Env);
+			break;
+		case EAethervaleIdleVariation::TendWares:
+			AddBehaviorRotation(TorsoPivot, 18.0f * Env, 12.0f * FMath::Sin(T * 3.0f) * Env, 0.0f);
+			AddBehaviorRotation(LeftShoulderPivot, 35.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(RightShoulderPivot, 35.0f * Env + 10.0f * FMath::Sin(T * 5.0f) * Env, 0.0f, 0.0f);
+			break;
+		default:
+			break;
+		}
+	}
+
+	// Emotes (procedural-rig approximations).
+	if (ActiveEmote != EAethervaleEmote::None && !bInAction && !bQuadruped)
+	{
+		const float T = EmoteTimeSec;
+		switch (ActiveEmote)
+		{
+		case EAethervaleEmote::Wave:
+		{
+			const float Env = Envelope(T / FMath::Max(0.01f, OneShotDurationSec(ActiveEmote)));
+			AddBehaviorRotation(RightShoulderPivot, 150.0f * Env, 0.0f, 20.0f * FMath::Sin(T * 12.0f) * Env);
+			break;
+		}
+		case EAethervaleEmote::Cheer:
+		{
+			const float Env = Envelope(T / FMath::Max(0.01f, OneShotDurationSec(ActiveEmote)));
+			AddBehaviorRotation(LeftShoulderPivot, 160.0f * Env, 0.0f, -10.0f * Env);
+			AddBehaviorRotation(RightShoulderPivot, 160.0f * Env, 0.0f, 10.0f * Env);
+			PelvisPivot->AddRelativeLocation(FVector(0.0f, 0.0f, 6.0f * FMath::Abs(FMath::Sin(T * 8.0f)) * Env));
+			break;
+		}
+		case EAethervaleEmote::Bow:
+		{
+			const float Env = Envelope(T / FMath::Max(0.01f, OneShotDurationSec(ActiveEmote)));
+			AddBehaviorRotation(TorsoPivot, 45.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(HeadPivot, 15.0f * Env, 0.0f, 0.0f);
+			break;
+		}
+		case EAethervaleEmote::Sit:
+		{
+			const float Blend = FMath::Clamp(T / 0.5f, 0.0f, 1.0f);
+			PelvisPivot->AddRelativeLocation(FVector(-6.0f * Blend, 0.0f, -38.0f * Blend));
+			AddBehaviorRotation(LeftHipPivot, -85.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(RightHipPivot, -85.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(LeftShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(RightShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
+			break;
+		}
+		case EAethervaleEmote::Dance:
+		{
+			const float Blend = FMath::Clamp(T / 0.3f, 0.0f, 1.0f);
+			const float Sway = FMath::Sin(T * 6.0f);
+			AddBehaviorRotation(PelvisPivot, 0.0f, 18.0f * Sway * Blend, 6.0f * Sway * Blend);
+			AddBehaviorRotation(LeftShoulderPivot, 70.0f * Blend, 0.0f, -30.0f * FMath::Sin(T * 6.0f + PI) * Blend);
+			AddBehaviorRotation(RightShoulderPivot, 70.0f * Blend, 0.0f, 30.0f * Sway * Blend);
+			PelvisPivot->AddRelativeLocation(FVector(0.0f, 0.0f, 4.0f * FMath::Abs(FMath::Sin(T * 6.0f)) * Blend));
+			break;
+		}
+		default:
+			break;
+		}
+	}
+
+	// Short gestures.
+	if (ActiveGesture != EAethervaleGesture::None && GestureDurationSec > 0.0f)
+	{
+		const float Alpha = 1.0f - FMath::Clamp(GestureTimerSec / GestureDurationSec, 0.0f, 1.0f);
+		const float Env = Envelope(Alpha);
+		switch (ActiveGesture)
+		{
+		case EAethervaleGesture::Loot:
+			AddBehaviorRotation(TorsoPivot, 40.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(RightShoulderPivot, 55.0f * Env, 0.0f, 0.0f);
+			PelvisPivot->AddRelativeLocation(FVector(0.0f, 0.0f, -14.0f * Env));
+			break;
+		case EAethervaleGesture::Interact:
+			AddBehaviorRotation(RightShoulderPivot, 45.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(HeadPivot, 8.0f * Env, 0.0f, 0.0f);
+			break;
+		case EAethervaleGesture::Nod:
+			AddBehaviorRotation(HeadPivot, 18.0f * FMath::Sin(Alpha * 2.0f * PI) * Env, 0.0f, 0.0f);
+			break;
+		default:
+			break;
+		}
+	}
 }

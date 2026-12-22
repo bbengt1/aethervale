@@ -96,8 +96,18 @@ private:
 
 	void UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds);
 
+	// Phase 12C (ADR-0013 §3.2, §3.4)
+	void PlayEmoteOnEntity(int64 EntityId, EAethervaleEmote Emote);
+	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
+	void EndNpcInteraction();
+	void UpdateNpcInteraction();
+
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	int64 LocalEntityId = 0;
+	int64 InteractingNpcId = 0;
+	bool bInteractionDialogSeen = false;
+	float InteractionElapsedSec = 0.0f;
+	int64 PendingLootPickupId = 0;
 	bool bHasCachedInventory = false;
 	FAethervaleInventoryData CachedInventory;
 	int64 CurrentServerTick = 0;
