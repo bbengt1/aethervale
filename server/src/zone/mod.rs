@@ -827,6 +827,7 @@ impl ZoneNpc {
             max_resource: None,
             level: self.level,
             state: self.state,
+            equipment: None,
         }
     }
 }
@@ -1478,6 +1479,7 @@ impl WorldState {
                 max_resource: Some(existing.max_resource),
                 level: existing.level,
                 state: existing.state,
+                equipment: Some(existing.equipment.clone()),
             });
         }
 
@@ -1508,6 +1510,7 @@ impl WorldState {
             max_resource: Some(max_resource),
             level,
             state: EntityState::Alive,
+            equipment: Some(equipment.clone()),
         };
         for existing in self.players.values() {
             let _ = existing.outbound.try_send(newcomer_spawn.clone());
@@ -2452,7 +2455,8 @@ impl WorldState {
 
         // Atomically swap any currently equipped item back into `bag_slot`.
         let new_item_id = def.id.to_string();
-        let previous = player.equipment.set(equip_slot, Some(new_item_id));
+        let previous = player.equipment.set(equip_slot, Some(new_item_id.clone()));
+        let equipment_changed = previous.as_deref() != Some(new_item_id.as_str());
         player.bag[idx] = previous.map(|prev_id| BagSlot {
             item_id: prev_id,
             quantity: 1,
@@ -2460,6 +2464,24 @@ impl WorldState {
         player.recompute_stats();
         player.dirty = true;
         player.send_inventory_sync();
+        let updated_equipment = player.equipment.clone();
+
+        if equipment_changed {
+            self.broadcast_equipment_update(entity_id, updated_equipment);
+        }
+    }
+
+    fn broadcast_equipment_update(&self, entity_id: u64, equipment: EquipmentLoadout) {
+        let msg = ServerMessage::EquipmentUpdate {
+            entity_id,
+            equipment,
+            server_tick: self.tick,
+        };
+        for (&other_id, other) in &self.players {
+            if other_id != entity_id {
+                let _ = other.outbound.try_send(msg.clone());
+            }
+        }
     }
 
     /// Handles `ItemUnequip` (`protocol/messages.md` v0.5):
@@ -2509,6 +2531,9 @@ impl WorldState {
         player.recompute_stats();
         player.dirty = true;
         player.send_inventory_sync();
+        let updated_equipment = player.equipment.clone();
+
+        self.broadcast_equipment_update(entity_id, updated_equipment);
     }
 
     /// Handles `ItemUse` (`protocol/messages.md` v0.5):
@@ -4848,5 +4873,172 @@ mod tests {
         assert_eq!(p.last_processed_seq, 20);
         assert!(p.pending_inputs.is_empty());
         assert_eq!(p.position, pos_before);
+    }
+
+    #[tokio::test]
+    async fn m12_spawn_equipment_and_equipment_update_broadcast() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(1, 1.0, store, terrain);
+        world.tick = 42;
+
+        // Player 1 joins already wearing a sword and carrying a helm + duplicate sword in bag.
+        let (tx1, mut rx1) = mpsc::channel(128);
+        let mut rec1 = CharacterRecord::new_starter(
+            1,
+            1,
+            "WarriorOne".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        rec1.equipment.weapon = Some("iron_broadsword".to_string());
+        rec1.bag = vec![
+            BagSlotEntry {
+                slot: 0,
+                item_id: "boarhide_helm".to_string(),
+                quantity: 1,
+            },
+            BagSlotEntry {
+                slot: 1,
+                item_id: "iron_broadsword".to_string(),
+                quantity: 1,
+            },
+        ];
+        world.handle_join(1, "WarriorOne".to_string(), rec1, false, tx1);
+        // Drain Player 1's initial messages and confirm NPC spawns omit equipment.
+        let mut saw_npc_spawn = false;
+        while let Ok(msg) = rx1.try_recv() {
+            if let ServerMessage::Spawn {
+                kind: EntityKind::Npc,
+                equipment,
+                ..
+            } = msg
+            {
+                assert_eq!(equipment, None);
+                saw_npc_spawn = true;
+            }
+        }
+        assert!(saw_npc_spawn);
+
+        // Player 2 joins with a staff equipped.
+        let (tx2, mut rx2) = mpsc::channel(128);
+        let mut rec2 = CharacterRecord::new_starter(
+            2,
+            2,
+            "MageTwo".to_string(),
+            CharacterClass::Mage,
+            CharacterAppearance::default(),
+        );
+        rec2.equipment.weapon = Some("apprentice_ash_staff".to_string());
+        world.handle_join(2, "MageTwo".to_string(), rec2, false, tx2);
+
+        // Player 1 receives Player 2's Spawn with MageTwo's equipment.
+        match rx1.try_recv().unwrap() {
+            ServerMessage::Spawn {
+                entity_id,
+                kind,
+                equipment,
+                ..
+            } => {
+                assert_eq!(entity_id, 2);
+                assert_eq!(kind, EntityKind::Player);
+                assert_eq!(
+                    equipment,
+                    Some(EquipmentLoadout {
+                        weapon: Some("apprentice_ash_staff".to_string()),
+                        head: None,
+                        chest: None,
+                        trinket: None,
+                    })
+                );
+            }
+            other => panic!("expected Player 2 Spawn, got {other:?}"),
+        }
+
+        // Player 2 receives Player 1's Spawn with WarriorOne's equipment.
+        let mut saw_p1_spawn = false;
+        while let Ok(msg) = rx2.try_recv() {
+            if let ServerMessage::Spawn {
+                entity_id: 1,
+                kind: EntityKind::Player,
+                equipment,
+                ..
+            } = msg
+            {
+                assert_eq!(
+                    equipment,
+                    Some(EquipmentLoadout {
+                        weapon: Some("iron_broadsword".to_string()),
+                        head: None,
+                        chest: None,
+                        trinket: None,
+                    })
+                );
+                saw_p1_spawn = true;
+            }
+        }
+        assert!(saw_p1_spawn);
+
+        // Player 1 equips boarhide_helm -> Player 1 gets InventorySync only; Player 2 gets EquipmentUpdate.
+        world.tick = 100;
+        world.handle_item_equip(1, 0);
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::InventorySync { .. }
+        ));
+        assert!(
+            rx1.try_recv().is_err(),
+            "owner must not receive EquipmentUpdate"
+        );
+        match rx2.try_recv().unwrap() {
+            ServerMessage::EquipmentUpdate {
+                entity_id,
+                equipment,
+                server_tick,
+            } => {
+                assert_eq!(entity_id, 1);
+                assert_eq!(server_tick, 100);
+                assert_eq!(equipment.weapon.as_deref(), Some("iron_broadsword"));
+                assert_eq!(equipment.head.as_deref(), Some("boarhide_helm"));
+            }
+            other => panic!("expected EquipmentUpdate on equip, got {other:?}"),
+        }
+
+        // Swapping an identical item_id does not emit a redundant EquipmentUpdate.
+        world.handle_item_equip(1, 1);
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::InventorySync { .. }
+        ));
+        assert!(
+            rx2.try_recv().is_err(),
+            "no-op equip swap must not broadcast EquipmentUpdate"
+        );
+
+        // Player 1 unequips weapon (bare hands) -> Player 2 gets EquipmentUpdate with weapon: None.
+        world.tick = 105;
+        world.handle_item_unequip(1, "weapon".to_string());
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::InventorySync { .. }
+        ));
+        assert!(
+            rx1.try_recv().is_err(),
+            "owner must not receive EquipmentUpdate on unequip"
+        );
+        match rx2.try_recv().unwrap() {
+            ServerMessage::EquipmentUpdate {
+                entity_id,
+                equipment,
+                server_tick,
+            } => {
+                assert_eq!(entity_id, 1);
+                assert_eq!(server_tick, 105);
+                assert_eq!(equipment.weapon, None);
+                assert_eq!(equipment.head.as_deref(), Some("boarhide_helm"));
+            }
+            other => panic!("expected EquipmentUpdate on unequip, got {other:?}"),
+        }
     }
 }

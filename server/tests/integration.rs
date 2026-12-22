@@ -1649,3 +1649,157 @@ async fn m10_quests_vendor_and_persistence_across_reconnect() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn m12_spawn_equipment_and_live_equipment_update_over_tcp() {
+    let dir = std::env::temp_dir().join(format!(
+        "aethervale_m12_equip_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("world.db");
+    let db_str = db_path.to_string_lossy().to_string();
+
+    use aethervale_server::auth::hash_password;
+    use aethervale_server::config::Argon2Profile;
+    use aethervale_server::persistence::{AccountStore, CharacterRecord, CharacterStore, SqliteStore};
+    use aethervale_server::protocol::EntityKind;
+
+    let hero_char_id: i64;
+    {
+        let store = SqliteStore::open(&db_str).expect("open store");
+        let hash = hash_password("Password123!".to_string(), Argon2Profile::Fast)
+            .await
+            .expect("hash");
+        let acc = store
+            .register_account(
+                "gearhero@aethervale.test".into(),
+                "gearhero@aethervale.test".into(),
+                hash,
+            )
+            .await
+            .expect("create account");
+        let summary = store
+            .create_character(
+                acc.id,
+                "GearHero".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
+            .await
+            .expect("create character");
+        hero_char_id = summary.character_id;
+        let mut seeded = CharacterRecord::new_starter(
+            hero_char_id,
+            acc.id,
+            "GearHero".to_string(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        seeded.equipment.weapon = Some("iron_broadsword".to_string());
+        seeded.bag = vec![aethervale_server::protocol::BagSlotEntry {
+            slot: 0,
+            item_id: "boarhide_helm".to_string(),
+            quantity: 1,
+        }];
+        store.save(seeded).await.expect("seed character");
+    }
+
+    let mut cfg = test_config();
+    cfg.db_path = db_str;
+    let server = start_server(cfg).await.expect("start server");
+
+    // 1. GearHero logs in and enters Zone 1.
+    let mut c1 = TestClient::connect(server.local_addr).await;
+    c1.hello().await;
+    c1.send(&ClientMessage::AuthLogin {
+        email: "gearhero@aethervale.test".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(c1.recv().await, Some(ServerMessage::AuthOk { .. })));
+    c1.send(&ClientMessage::CharacterEnterWorld {
+        character_id: hero_char_id,
+    })
+    .await;
+    let id1 = match c1
+        .recv_matching(|m| matches!(m, ServerMessage::LoginOk { .. }))
+        .await
+    {
+        ServerMessage::LoginOk { entity_id, .. } => entity_id,
+        other => panic!("expected LoginOk, got {other:?}"),
+    };
+
+    // 2. Observer joins and receives GearHero's Spawn carrying equipped iron_broadsword.
+    let mut c2 = TestClient::connect(server.local_addr).await;
+    let _id2 = c2.hello_and_login("Observer").await;
+    let spawn_for_c2 = c2
+        .recv_matching(
+            |m| matches!(m, ServerMessage::Spawn { entity_id, .. } if *entity_id == id1),
+        )
+        .await;
+    match spawn_for_c2 {
+        ServerMessage::Spawn {
+            kind, equipment, ..
+        } => {
+            assert_eq!(kind, EntityKind::Player);
+            let eq = equipment.expect("player Spawn must include equipment");
+            assert_eq!(eq.weapon.as_deref(), Some("iron_broadsword"));
+            assert_eq!(eq.head, None);
+        }
+        other => panic!("expected Spawn for GearHero, got {other:?}"),
+    }
+
+    // 3. GearHero equips boarhide_helm -> Observer receives live EquipmentUpdate.
+    c1.send(&ClientMessage::ItemEquip { bag_slot: 0 }).await;
+    let inv_sync = c1
+        .recv_matching(|m| matches!(m, ServerMessage::InventorySync { .. }))
+        .await;
+    assert!(matches!(inv_sync, ServerMessage::InventorySync { .. }));
+
+    let eq_update = c2
+        .recv_matching(
+            |m| matches!(m, ServerMessage::EquipmentUpdate { entity_id, .. } if *entity_id == id1),
+        )
+        .await;
+    match eq_update {
+        ServerMessage::EquipmentUpdate { equipment, .. } => {
+            assert_eq!(equipment.weapon.as_deref(), Some("iron_broadsword"));
+            assert_eq!(equipment.head.as_deref(), Some("boarhide_helm"));
+        }
+        other => panic!("expected EquipmentUpdate on equip, got {other:?}"),
+    }
+
+    // 4. GearHero unequips weapon (bare hands) -> Observer receives EquipmentUpdate with weapon: None.
+    c1.send(&ClientMessage::ItemUnequip {
+        equip_slot: "weapon".to_string(),
+    })
+    .await;
+    let eq_unequip = c2
+        .recv_matching(|m| {
+            matches!(
+                m,
+                ServerMessage::EquipmentUpdate {
+                    entity_id,
+                    equipment,
+                    ..
+                } if *entity_id == id1 && equipment.weapon.is_none()
+            )
+        })
+        .await;
+    match eq_unequip {
+        ServerMessage::EquipmentUpdate { equipment, .. } => {
+            assert_eq!(equipment.weapon, None);
+            assert_eq!(equipment.head.as_deref(), Some("boarhide_helm"));
+        }
+        other => panic!("expected EquipmentUpdate on unequip, got {other:?}"),
+    }
+
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
