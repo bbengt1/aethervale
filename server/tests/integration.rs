@@ -1666,7 +1666,9 @@ async fn m12_spawn_equipment_and_live_equipment_update_over_tcp() {
 
     use aethervale_server::auth::hash_password;
     use aethervale_server::config::Argon2Profile;
-    use aethervale_server::persistence::{AccountStore, CharacterRecord, CharacterStore, SqliteStore};
+    use aethervale_server::persistence::{
+        AccountStore, CharacterRecord, CharacterStore, SqliteStore,
+    };
     use aethervale_server::protocol::EntityKind;
 
     let hero_char_id: i64;
@@ -1721,7 +1723,10 @@ async fn m12_spawn_equipment_and_live_equipment_update_over_tcp() {
         password: "Password123!".into(),
     })
     .await;
-    assert!(matches!(c1.recv().await, Some(ServerMessage::AuthOk { .. })));
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
     c1.send(&ClientMessage::CharacterEnterWorld {
         character_id: hero_char_id,
     })
@@ -1738,9 +1743,7 @@ async fn m12_spawn_equipment_and_live_equipment_update_over_tcp() {
     let mut c2 = TestClient::connect(server.local_addr).await;
     let _id2 = c2.hello_and_login("Observer").await;
     let spawn_for_c2 = c2
-        .recv_matching(
-            |m| matches!(m, ServerMessage::Spawn { entity_id, .. } if *entity_id == id1),
-        )
+        .recv_matching(|m| matches!(m, ServerMessage::Spawn { entity_id, .. } if *entity_id == id1))
         .await;
     match spawn_for_c2 {
         ServerMessage::Spawn {
