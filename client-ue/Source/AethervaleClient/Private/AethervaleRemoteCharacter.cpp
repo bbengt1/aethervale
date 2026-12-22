@@ -65,6 +65,7 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 	if (CharacterRig)
 	{
 		CharacterRig->ConfigureVisual(VisualArch, PrimaryColor, AccentColor, CapsuleHalfH);
+		CharacterRig->SetBehaviorSeed(EntityId);
 		CharacterRig->SetDead(!IsAlive());
 		// v0.6.1: player Spawn may carry equipment; missing data keeps class-default gear.
 		if (InitialState.bHasEquipment && EntityKind == TEXT("player"))

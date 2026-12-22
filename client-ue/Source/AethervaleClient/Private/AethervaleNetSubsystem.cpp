@@ -924,6 +924,11 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetStringField(TEXT("channel"), Entry.Channel);
 		Root->TryGetStringField(TEXT("from_name"), Entry.SenderName);
 		Root->TryGetStringField(TEXT("text"), Entry.Text);
+		double FromEntityId = 0.0;
+		if (Root->TryGetNumberField(TEXT("from_entity_id"), FromEntityId))
+		{
+			Entry.FromEntityId = static_cast<int64>(FromEntityId);
+		}
 		OnChatMessage.Broadcast(Entry);
 		return true;
 	}

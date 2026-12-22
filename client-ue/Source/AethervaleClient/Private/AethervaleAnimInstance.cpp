@@ -97,3 +97,15 @@ void UAethervaleAnimInstance::StepLocomotionState(float DeltaSeconds, float InGr
 		VisualArchetype
 	);
 }
+
+void UAethervaleAnimInstance::SyncBehaviorState(
+	EAethervaleEmote InEmote,
+	EAethervaleIdleVariation InIdleVariation,
+	EAethervaleGesture InGesture,
+	float InFacingYawOffsetDeg)
+{
+	ActiveEmote = InEmote;
+	ActiveIdleVariation = InIdleVariation;
+	ActiveGesture = InGesture;
+	FacingYawOffsetDeg = InFacingYawOffsetDeg;
+}

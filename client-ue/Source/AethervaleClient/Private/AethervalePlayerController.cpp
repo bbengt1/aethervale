@@ -12,6 +12,7 @@
 #include "AethervaleNetSubsystem.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervaleRemoteCharacter.h"
+#include "AethervaleCharacterRigComponent.h"
 #include "AethervaleSlateWidgets.h"
 
 AAethervalePlayerController::AAethervalePlayerController()
@@ -80,6 +81,7 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 	{
 		PollInWorldHotkeys();
 		RefreshInWorldHud();
+		UpdateNpcInteraction();
 	}
 }
 
@@ -695,6 +697,7 @@ void AAethervalePlayerController::HandleLootNearby()
 			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 			{
 				Net->SendLootPickup(LootId);
+				PendingLootPickupId = LootId;
 			}
 		}
 		return;
@@ -709,6 +712,7 @@ void AAethervalePlayerController::HandleLootNearby()
 				ZoneChatWidget->SetQuests(CachedQuests);
 				ZoneChatWidget->OpenQuestDialog(FriendlyNpc->GetEntityId(), FriendlyNpc->GetDisplayName());
 			}
+			BeginNpcInteraction(FriendlyNpc);
 		}
 		else if (FriendlyNpc->IsVendor())
 		{
@@ -719,6 +723,7 @@ void AAethervalePlayerController::HandleLootNearby()
 					Net->SendVendorCatalogRequest(FriendlyNpc->GetEntityId());
 				}
 			}
+			BeginNpcInteraction(FriendlyNpc);
 		}
 	}
 }
@@ -862,6 +867,10 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
 		LocalChar->ApplyCharacterAppearance(SelfState.ClassId, SelfState.PrimaryColor, SelfState.AccentColor);
+		if (UAethervaleCharacterRigComponent* LocalRig = LocalChar->GetCharacterRig())
+		{
+			LocalRig->SetBehaviorSeed(EntityId);
+		}
 		if (bHasCachedInventory)
 		{
 			LocalChar->ApplyEquipment(CachedInventory.Equipment);
@@ -927,12 +936,148 @@ void AAethervalePlayerController::OnNetEntityDespawn(int64 EntityId)
 	}
 }
 
+void AAethervalePlayerController::PlayEmoteOnEntity(int64 EntityId, EAethervaleEmote Emote)
+{
+	if (EntityId <= 0 || Emote == EAethervaleEmote::None)
+	{
+		return;
+	}
+	if (EntityId == LocalEntityId)
+	{
+		if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+		{
+			if (UAethervaleCharacterRigComponent* Rig = LocalChar->GetCharacterRig())
+			{
+				Rig->PlayEmote(Emote);
+			}
+		}
+		return;
+	}
+	if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(EntityId))
+	{
+		if (AAethervaleRemoteCharacter* Remote = Found->Get())
+		{
+			if (Remote->GetEntityKind() == TEXT("player") && Remote->IsAlive())
+			{
+				if (UAethervaleCharacterRigComponent* Rig = Remote->GetCharacterRig())
+				{
+					Rig->PlayEmote(Emote);
+				}
+			}
+		}
+	}
+}
+
 void AAethervalePlayerController::OnNetChatMessage(const FAethervaleChatEntry& Entry)
 {
+	// ADR-0013 §3.2: emotes ride normal zone chat. The sender plays its emote only on receipt of
+	// its own ChatBroadcast, so a rejected emote (e.g. rate_limited) never plays.
+	const EAethervaleEmote Emote = UAethervaleCharacterRigComponent::ParseEmoteCommand(Entry.Text);
+	if (Emote != EAethervaleEmote::None)
+	{
+		PlayEmoteOnEntity(Entry.FromEntityId, Emote);
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(UAethervaleCharacterRigComponent::FormatEmoteLine(Entry.SenderName, Emote));
+		}
+		return;
+	}
 	if (ZoneChatWidget.IsValid())
 	{
 		const FString Line = FString::Printf(TEXT("[%s] %s: %s"), *Entry.Channel, *Entry.SenderName, *Entry.Text);
 		ZoneChatWidget->AppendChatMessage(Line);
+	}
+}
+
+void AAethervalePlayerController::BeginNpcInteraction(AAethervaleRemoteCharacter* Npc)
+{
+	if (!Npc)
+	{
+		return;
+	}
+	if (InteractingNpcId != 0 && InteractingNpcId != Npc->GetEntityId())
+	{
+		EndNpcInteraction();
+	}
+	InteractingNpcId = Npc->GetEntityId();
+	bInteractionDialogSeen = false;
+	InteractionElapsedSec = 0.0f;
+	AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (UAethervaleCharacterRigComponent* NpcRig = Npc->GetCharacterRig())
+	{
+		NpcRig->BeginFaceTarget(LocalChar ? LocalChar->GetActorLocation() : Npc->GetActorLocation());
+	}
+	if (LocalChar)
+	{
+		if (UAethervaleCharacterRigComponent* LocalRig = LocalChar->GetCharacterRig())
+		{
+			LocalRig->TriggerGesture(EAethervaleGesture::Interact);
+		}
+	}
+}
+
+void AAethervalePlayerController::EndNpcInteraction()
+{
+	if (InteractingNpcId != 0)
+	{
+		if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(InteractingNpcId))
+		{
+			if (AAethervaleRemoteCharacter* Npc = Found->Get())
+			{
+				if (UAethervaleCharacterRigComponent* NpcRig = Npc->GetCharacterRig())
+				{
+					NpcRig->EndFaceTarget();
+				}
+			}
+		}
+	}
+	InteractingNpcId = 0;
+	bInteractionDialogSeen = false;
+	InteractionElapsedSec = 0.0f;
+}
+
+void AAethervalePlayerController::UpdateNpcInteraction()
+{
+	if (InteractingNpcId == 0)
+	{
+		return;
+	}
+	AAethervaleRemoteCharacter* Npc = nullptr;
+	if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(InteractingNpcId))
+	{
+		Npc = Found->Get();
+	}
+	AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (!Npc || !LocalChar)
+	{
+		EndNpcInteraction();
+		return;
+	}
+
+	const UWorld* World = GetWorld();
+	InteractionElapsedSec += World ? World->GetDeltaSeconds() : 0.0f;
+
+	const bool bDialogOpen = ZoneChatWidget.IsValid()
+		&& (ZoneChatWidget->IsQuestDialogOpen() || ZoneChatWidget->IsVendorPanelOpen());
+	if (bDialogOpen)
+	{
+		bInteractionDialogSeen = true;
+	}
+
+	// Wire positions are meters; release when the player moves beyond 5.0 m.
+	const double DistMeters = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), Npc->GetLatestWirePosition());
+	const bool bDialogClosed = bInteractionDialogSeen && !bDialogOpen;
+	// Vendor catalog arrives asynchronously; if no dialog ever opens, release after a short grace period.
+	const bool bNeverOpened = !bInteractionDialogSeen && InteractionElapsedSec > 8.0f;
+	if (DistMeters > 5.0 || bDialogClosed || bNeverOpened || !Npc->IsAlive())
+	{
+		EndNpcInteraction();
+		return;
+	}
+
+	if (UAethervaleCharacterRigComponent* NpcRig = Npc->GetCharacterRig())
+	{
+		NpcRig->UpdateFaceTarget(LocalChar->GetActorLocation());
 	}
 }
 
@@ -1194,6 +1339,18 @@ void AAethervalePlayerController::OnNetLootDespawn(int64 LootId, const FString& 
 	if (Reason == TEXT("looted") && ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Loot] Collected loot drop #%lld."), LootId));
+	}
+	// ADR-0013 §3.4: brief loot/kneel gesture on the local player once its own pickup succeeds.
+	if (Reason == TEXT("looted") && PendingLootPickupId == LootId)
+	{
+		PendingLootPickupId = 0;
+		if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+		{
+			if (UAethervaleCharacterRigComponent* LocalRig = LocalChar->GetCharacterRig())
+			{
+				LocalRig->TriggerGesture(EAethervaleGesture::Loot);
+			}
+		}
 	}
 }
 
