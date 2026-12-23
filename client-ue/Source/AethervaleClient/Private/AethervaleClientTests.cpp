@@ -1,3 +1,4 @@
+#include "Components/PoseableMeshComponent.h"
 #include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
 
@@ -1883,8 +1884,26 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Run clip is playing"), Rig->GetPlayingSkeletalClip().Contains(TEXT("SK_WarriorRun")));
 
 	Rig->UpdateAnimation(0.05f, 0.0f);
+	UPoseableMeshComponent* Overlay = Rig->GetSkeletalPoseOverlay();
+	const FQuat TorsoBefore = Overlay ? Overlay->GetBoneRotationByName(TEXT("Torso"), EBoneSpaces::ComponentSpace).Quaternion() : FQuat::Identity;
+	const FQuat LegBefore = Overlay ? Overlay->GetBoneRotationByName(TEXT("UpperLeg_L"), EBoneSpaces::ComponentSpace).Quaternion() : FQuat::Identity;
+
 	Rig->PlayEmote(EAethervaleEmote::Bow);
-	Rig->UpdateAnimation(0.4f, 0.0f);
+	Rig->UpdateAnimation(1.1f, 0.0f);
 	TestEqual(TEXT("Bow emote stays active on the skeletal rig"), Rig->GetActiveEmote(), EAethervaleEmote::Bow);
+	if (Overlay)
+	{
+		const FQuat TorsoAfter = Overlay->GetBoneRotationByName(TEXT("Torso"), EBoneSpaces::ComponentSpace).Quaternion();
+		TestTrue(TEXT("/bow changes the skeletal torso pose"), TorsoBefore.AngularDistance(TorsoAfter) > FMath::DegreesToRadians(8.0f));
+	}
+
+	Rig->UpdateAnimation(1.2f, 0.0f);
+	Rig->PlayEmote(EAethervaleEmote::Sit);
+	Rig->UpdateAnimation(0.6f, 0.0f);
+	if (Overlay)
+	{
+		const FQuat LegAfter = Overlay->GetBoneRotationByName(TEXT("UpperLeg_L"), EBoneSpaces::ComponentSpace).Quaternion();
+		TestTrue(TEXT("/sit changes the skeletal thigh pose"), LegBefore.AngularDistance(LegAfter) > FMath::DegreesToRadians(20.0f));
+	}
 	return true;
 }
