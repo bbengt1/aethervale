@@ -2202,7 +2202,7 @@ void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
 			return;
 		}
 		FTransform& BoneTransform = SkeletalPoseOverlay->BoneSpaceTransforms[Index];
-		FQuat Delta = FRotator(Pitch, Yaw, Roll).Quaternion();
+		FQuat Delta = FRotator(-Pitch, Yaw, Roll).Quaternion();
 		if (bHaveCharacterAxes)
 		{
 			FVector Axis;
