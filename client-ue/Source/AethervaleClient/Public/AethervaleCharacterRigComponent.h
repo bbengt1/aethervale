@@ -228,6 +228,19 @@ public:
 	EAethervaleRigRenderMode GetRenderMode() const { return RenderMode; }
 	bool IsUsingSkeletalMesh() const { return RenderMode == EAethervaleRigRenderMode::Skeletal && OptionalSkeletalMesh != nullptr; }
 	USkeletalMeshComponent* GetOptionalSkeletalMeshComponent() const { return OptionalSkeletalMesh; }
+
+	/**
+	 * Clip the skeletal rig should play for the current locomotion, combat, hit, or loot state.
+	 * Returns an empty string when this archetype has no matching imported clip.
+	 * bOutLoop is true for idle, walk, and run.
+	 */
+	static FString GetSkeletalClipAssetPath(
+		EAethervaleVisualArchetype InArchetype,
+		EAethervaleAnimState InState,
+		bool bInDead,
+		bool bInHitReact,
+		EAethervaleGesture InGesture,
+		bool& bOutLoop);
 	int32 GetBuiltPartCount() const { return BuiltParts.Num(); }
 	bool IsDead() const { return bIsDead; }
 
@@ -272,6 +285,9 @@ private:
 	void ApplyTrainingDummyPose(float TimeSec);
 	void UpdateBehavior(float DeltaSeconds);
 	void ApplyBehaviorOverlay();
+	void UpdateSkeletalPlayback();
+	void SetupSkeletalPoseOverlay(USkeletalMesh* LoadedMesh);
+	void ApplySkeletalBehaviorOverlay();
 	void UpdateFacing(float DeltaSeconds);
 	EAethervaleIdleVariation PickIdleVariation();
 
@@ -319,6 +335,12 @@ private:
 	// Optional external skeletal mesh if present in /Game/Characters/
 	UPROPERTY(Transient)
 	TObjectPtr<USkeletalMeshComponent> OptionalSkeletalMesh;
+
+	/** Visible copy of the skeletal pose, so emotes and idle variations can offset bones. */
+	UPROPERTY(Transient)
+	TObjectPtr<class UPoseableMeshComponent> SkeletalPoseOverlay;
+
+	FString PlayingSkeletalClip;
 
 	// Joint hierarchy for procedural animation
 	UPROPERTY(Transient)

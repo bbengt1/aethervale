@@ -1807,3 +1807,52 @@ bool FAethervaleBehaviorEmotePoseDirectionTest::RunTest(const FString& Parameter
 }
 
 #endif
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleSkeletalClipPathTest,
+	"Aethervale.Behavior.SkeletalClipPaths",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleSkeletalClipPathTest::RunTest(const FString& Parameters)
+{
+	bool bLoop = false;
+	TestEqual(
+		TEXT("Warrior idle"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),
+		FString(TEXT("/Game/Characters/SK_WarriorIdle.SK_WarriorIdle")));
+	TestTrue(TEXT("Idle loops"), bLoop);
+
+	TestEqual(
+		TEXT("Mage walk"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerMage, EAethervaleAnimState::Walk, false, false, EAethervaleGesture::None, bLoop),
+		FString(TEXT("/Game/Characters/SK_MageWalk.SK_MageWalk")));
+	TestTrue(TEXT("Walk loops"), bLoop);
+
+	TestEqual(
+		TEXT("Wolf run uses gallop"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::NpcTimberWolf, EAethervaleAnimState::Run, false, false, EAethervaleGesture::None, bLoop),
+		FString(TEXT("/Game/Characters/SK_TimberWolfGallop.SK_TimberWolfGallop")));
+
+	TestEqual(
+		TEXT("Boar run"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::NpcWildBoar, EAethervaleAnimState::Run, false, false, EAethervaleGesture::None, bLoop),
+		FString(TEXT("/Game/Characters/SK_WildBoarRun.SK_WildBoarRun")));
+
+	TestEqual(
+		TEXT("Loot plays PickUp"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerCleric, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::Loot, bLoop),
+		FString(TEXT("/Game/Characters/SK_ClericPickUp.SK_ClericPickUp")));
+	TestFalse(TEXT("PickUp does not loop"), bLoop);
+
+	TestEqual(
+		TEXT("Training dummy has no skeletal clip"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::NpcTrainingDummy, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),
+		FString());
+	return true;
+}

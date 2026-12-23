@@ -3,6 +3,8 @@
 #include "AethervaleAnimInstance.h"
 #include "AethervaleClientTypes.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/AnimSequence.h"
+#include "Components/PoseableMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -194,6 +196,8 @@ void UAethervaleCharacterRigComponent::ClearBuiltParts()
 	OriginalMaterialColors.Reset();
 
 	OptionalSkeletalMesh = nullptr;
+	SkeletalPoseOverlay = nullptr;
+	PlayingSkeletalClip.Reset();
 	RenderMode = EAethervaleRigRenderMode::Procedural;
 	SwordParts.Reset();
 	StaffParts.Reset();
@@ -732,6 +736,8 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 	BuildSkeletalEquipmentParts();
 	RefreshEquipmentVisuals();
 	RefreshDeathTint();
+	SetupSkeletalPoseOverlay(LoadedMesh);
+	UpdateSkeletalPlayback();
 	return true;
 }
 
@@ -881,6 +887,8 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 			);
 			AnimInst->SyncBehaviorState(ActiveEmote, ActiveIdleVariation, ActiveGesture, FacingYawOffsetDeg);
 		}
+		UpdateSkeletalPlayback();
+		ApplySkeletalBehaviorOverlay();
 		return;
 	}
 
@@ -1913,4 +1921,388 @@ FVector UAethervaleCharacterRigComponent::GetLeftLowerLegDirection() const
 		Rotation = Part->GetRelativeRotation().Quaternion() * Rotation;
 	}
 	return Rotation.RotateVector(FVector(0.0f, 0.0f, -1.0f)).GetSafeNormal();
+}
+
+namespace
+{
+	const TCHAR* SkeletalClipPrefix(EAethervaleVisualArchetype InArchetype)
+	{
+		switch (InArchetype)
+		{
+		case EAethervaleVisualArchetype::PlayerWarrior: return TEXT("SK_Warrior");
+		case EAethervaleVisualArchetype::PlayerMage: return TEXT("SK_Mage");
+		case EAethervaleVisualArchetype::PlayerCleric: return TEXT("SK_Cleric");
+		case EAethervaleVisualArchetype::NpcQuestGiver: return TEXT("SK_QuestGiver");
+		case EAethervaleVisualArchetype::NpcVendor: return TEXT("SK_Vendor");
+		case EAethervaleVisualArchetype::NpcTimberWolf: return TEXT("SK_TimberWolf");
+		case EAethervaleVisualArchetype::NpcWildBoar: return TEXT("SK_WildBoar");
+		default: return nullptr;
+		}
+	}
+
+	FString MakeSkeletalClipPath(const TCHAR* Prefix, const TCHAR* Clip)
+	{
+		return FString::Printf(TEXT("/Game/Characters/%s%s.%s%s"), Prefix, Clip, Prefix, Clip);
+	}
+}
+
+FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+	EAethervaleVisualArchetype InArchetype,
+	EAethervaleAnimState InState,
+	bool bInDead,
+	bool bInHitReact,
+	EAethervaleGesture InGesture,
+	bool& bOutLoop)
+{
+	bOutLoop = false;
+	const TCHAR* Prefix = SkeletalClipPrefix(InArchetype);
+	if (!Prefix)
+	{
+		return FString();
+	}
+
+	const bool bWolf = InArchetype == EAethervaleVisualArchetype::NpcTimberWolf;
+	const bool bBoar = InArchetype == EAethervaleVisualArchetype::NpcWildBoar;
+
+	if (bInDead || InState == EAethervaleAnimState::Death)
+	{
+		return MakeSkeletalClipPath(Prefix, TEXT("Death"));
+	}
+	if (bInHitReact)
+	{
+		if (bWolf)
+		{
+			return MakeSkeletalClipPath(Prefix, TEXT("Idle_HitReact_Left"));
+		}
+		if (!bBoar)
+		{
+			return MakeSkeletalClipPath(Prefix, TEXT("RecieveHit"));
+		}
+	}
+	if (InGesture == EAethervaleGesture::Loot && !bWolf && !bBoar)
+	{
+		return MakeSkeletalClipPath(Prefix, TEXT("PickUp"));
+	}
+	if (InState == EAethervaleAnimState::Attack)
+	{
+		if (bWolf)
+		{
+			return MakeSkeletalClipPath(Prefix, TEXT("Attack"));
+		}
+		if (bBoar)
+		{
+			bOutLoop = true;
+			return MakeSkeletalClipPath(Prefix, TEXT("Idle"));
+		}
+		if (InArchetype == EAethervaleVisualArchetype::PlayerWarrior)
+		{
+			return MakeSkeletalClipPath(Prefix, TEXT("Sword_Attack"));
+		}
+		if (InArchetype == EAethervaleVisualArchetype::NpcQuestGiver)
+		{
+			return MakeSkeletalClipPath(Prefix, TEXT("Attack"));
+		}
+		if (InArchetype == EAethervaleVisualArchetype::NpcVendor)
+		{
+			return MakeSkeletalClipPath(Prefix, TEXT("Punch"));
+		}
+		return MakeSkeletalClipPath(Prefix, TEXT("Staff_Attack"));
+	}
+	if (InState == EAethervaleAnimState::Cast)
+	{
+		if (InArchetype == EAethervaleVisualArchetype::PlayerMage || InArchetype == EAethervaleVisualArchetype::PlayerCleric)
+		{
+			return MakeSkeletalClipPath(Prefix, TEXT("Spell1"));
+		}
+	}
+	if (InState == EAethervaleAnimState::Run)
+	{
+		bOutLoop = true;
+		return MakeSkeletalClipPath(Prefix, bWolf ? TEXT("Gallop") : TEXT("Run"));
+	}
+	if (InState == EAethervaleAnimState::Walk)
+	{
+		bOutLoop = true;
+		return MakeSkeletalClipPath(Prefix, TEXT("Walk"));
+	}
+
+	bOutLoop = true;
+	return MakeSkeletalClipPath(Prefix, TEXT("Idle"));
+}
+
+void UAethervaleCharacterRigComponent::SetupSkeletalPoseOverlay(USkeletalMesh* LoadedMesh)
+{
+	if (!OptionalSkeletalMesh || !LoadedMesh || SkeletalPoseOverlay)
+	{
+		return;
+	}
+
+	UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
+	UPoseableMeshComponent* Poseable = NewObject<UPoseableMeshComponent>(
+		OuterObj,
+		MakeUniqueObjectName(OuterObj, UPoseableMeshComponent::StaticClass(), TEXT("SkeletalPoseOverlay"))
+	);
+	if (!Poseable)
+	{
+		return;
+	}
+
+	Poseable->SetupAttachment(this);
+	Poseable->SetSkinnedAssetAndUpdate(LoadedMesh);
+	Poseable->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Poseable->SetCastShadow(true);
+	Poseable->SetRelativeTransform(OptionalSkeletalMesh->GetRelativeTransform());
+
+	if (AActor* OwnerActor = GetOwner(); OwnerActor && OwnerActor->GetWorld())
+	{
+		Poseable->RegisterComponent();
+	}
+
+	const int32 NumMaterials = OptionalSkeletalMesh->GetNumMaterials();
+	for (int32 SlotIdx = 0; SlotIdx < NumMaterials; ++SlotIdx)
+	{
+		Poseable->SetMaterial(SlotIdx, OptionalSkeletalMesh->GetMaterial(SlotIdx));
+	}
+
+	TArray<USceneComponent*> Attached;
+	OptionalSkeletalMesh->GetChildrenComponents(false, Attached);
+	for (USceneComponent* Child : Attached)
+	{
+		if (!Child || Child == Poseable)
+		{
+			continue;
+		}
+		const FName Socket = Child->GetAttachSocketName();
+		Child->AttachToComponent(Poseable, FAttachmentTransformRules::KeepRelativeTransform, Socket);
+	}
+
+	OptionalSkeletalMesh->SetVisibility(false, false);
+	OptionalSkeletalMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	OptionalSkeletalMesh->bEnableUpdateRateOptimizations = false;
+
+	SkeletalPoseOverlay = Poseable;
+	BuiltParts.Add(SkeletalPoseOverlay);
+}
+
+void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
+{
+	if (!OptionalSkeletalMesh)
+	{
+		return;
+	}
+
+	bool bLoop = true;
+	const FString ClipPath = GetSkeletalClipAssetPath(
+		VisualArchetype,
+		CurrentAnimState,
+		bIsDead,
+		HitReactTimerSec > 0.0f,
+		ActiveGesture,
+		bLoop);
+	if (ClipPath.IsEmpty() || ClipPath == PlayingSkeletalClip)
+	{
+		return;
+	}
+
+	UAnimSequence* Sequence = LoadObject<UAnimSequence>(nullptr, *ClipPath, nullptr, LOAD_Quiet | LOAD_NoWarn);
+	if (!Sequence)
+	{
+		return;
+	}
+
+	OptionalSkeletalMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	OptionalSkeletalMesh->PlayAnimation(Sequence, bLoop);
+	PlayingSkeletalClip = ClipPath;
+}
+
+void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
+{
+	if (!OptionalSkeletalMesh || !SkeletalPoseOverlay)
+	{
+		return;
+	}
+
+	OptionalSkeletalMesh->TickAnimation(0.0f, false);
+	OptionalSkeletalMesh->RefreshBoneTransforms();
+	SkeletalPoseOverlay->CopyPoseFromSkeletalComponent(OptionalSkeletalMesh);
+
+	if (bIsDead)
+	{
+		SkeletalPoseOverlay->RefreshBoneTransforms();
+		return;
+	}
+
+	auto AddBoneRotation = [this](const TCHAR* Bone, float Pitch, float Yaw, float Roll)
+	{
+		if (Pitch == 0.0f && Yaw == 0.0f && Roll == 0.0f)
+		{
+			return;
+		}
+		const int32 Index = SkeletalPoseOverlay->GetBoneIndex(FName(Bone));
+		if (Index == INDEX_NONE || !SkeletalPoseOverlay->BoneSpaceTransforms.IsValidIndex(Index))
+		{
+			return;
+		}
+		FTransform& BoneTransform = SkeletalPoseOverlay->BoneSpaceTransforms[Index];
+		BoneTransform.SetRotation((FRotator(Pitch, Yaw, Roll).Quaternion() * BoneTransform.GetRotation()).GetNormalized());
+	};
+
+	auto AddBoneLocation = [this](const TCHAR* Bone, const FVector& Delta)
+	{
+		const int32 Index = SkeletalPoseOverlay->GetBoneIndex(FName(Bone));
+		if (Index == INDEX_NONE || !SkeletalPoseOverlay->BoneSpaceTransforms.IsValidIndex(Index))
+		{
+			return;
+		}
+		SkeletalPoseOverlay->BoneSpaceTransforms[Index].AddToTranslation(Delta);
+	};
+
+	const bool bQuadruped = VisualArchetype == EAethervaleVisualArchetype::NpcTimberWolf
+		|| VisualArchetype == EAethervaleVisualArchetype::NpcWildBoar;
+	const bool bInAction = ActionTimerSec > 0.0f;
+	const TCHAR* Hips = bQuadruped ? TEXT("Body") : TEXT("Hips");
+	const TCHAR* Torso = TEXT("Torso");
+	const TCHAR* Head = TEXT("Head");
+	const TCHAR* LeftArm = bQuadruped ? TEXT("FrontUpperLeg_L") : TEXT("UpperArm_L");
+	const TCHAR* RightArm = bQuadruped ? TEXT("FrontUpperLeg_R") : TEXT("UpperArm_R");
+	const TCHAR* LeftLeg = bQuadruped ? TEXT("BackUpperLeg_L") : TEXT("UpperLeg_L");
+	const TCHAR* RightLeg = bQuadruped ? TEXT("BackUpperLeg_R") : TEXT("UpperLeg_R");
+	const TCHAR* LeftKnee = bQuadruped ? TEXT("BackLowerLeg_L") : TEXT("LowerLeg_L");
+	const TCHAR* RightKnee = bQuadruped ? TEXT("BackLowerLeg_R") : TEXT("LowerLeg_R");
+	if (VisualArchetype == EAethervaleVisualArchetype::NpcWildBoar)
+	{
+		Hips = TEXT("Hips");
+		LeftArm = TEXT("FrontUpLeg_L");
+		RightArm = TEXT("FrontUpLeg_R");
+		LeftLeg = TEXT("BackUpLeg_L");
+		RightLeg = TEXT("BackUpLeg_R");
+		LeftKnee = TEXT("BackLowLeg_L");
+		RightKnee = TEXT("BackLowLeg_R");
+	}
+
+	if (!bInAction && CurrentSpeedCmPerSec < WalkSpeedThresholdCm)
+	{
+		const float Breath = FMath::Sin(AnimTimeSec * 1.6f) * 0.6f;
+		AddBoneRotation(Torso, Breath, 0.0f, 0.0f);
+	}
+
+	if (ActiveIdleVariation != EAethervaleIdleVariation::None && IdleVariationDurationSec > 0.0f)
+	{
+		const float Alpha = 1.0f - FMath::Clamp(IdleVariationTimerSec / IdleVariationDurationSec, 0.0f, 1.0f);
+		const float Env = FMath::Sin(FMath::Clamp(Alpha, 0.0f, 1.0f) * PI);
+		const float T = IdleVariationDurationSec - IdleVariationTimerSec;
+		switch (ActiveIdleVariation)
+		{
+		case EAethervaleIdleVariation::WeightShift:
+			AddBoneRotation(Hips, 0.0f, 0.0f, 6.0f * Env);
+			AddBoneLocation(Hips, FVector(0.0f, 4.0f * Env, 0.0f));
+			break;
+		case EAethervaleIdleVariation::LookAround:
+			AddBoneRotation(Head, 0.0f, 35.0f * FMath::Sin(Alpha * 2.0f * PI) * Env, 0.0f);
+			break;
+		case EAethervaleIdleVariation::Stretch:
+			AddBoneRotation(LeftArm, 0.0f, 0.0f, -120.0f * Env);
+			AddBoneRotation(RightArm, 0.0f, 0.0f, 120.0f * Env);
+			AddBoneRotation(Torso, -8.0f * Env, 0.0f, 0.0f);
+			break;
+		case EAethervaleIdleVariation::Sniff:
+			AddBoneRotation(Head, 28.0f * Env + 4.0f * FMath::Sin(T * 14.0f) * Env, 0.0f, 0.0f);
+			break;
+		case EAethervaleIdleVariation::HeadShake:
+			AddBoneRotation(Head, 0.0f, 22.0f * FMath::Sin(T * 16.0f) * Env, 0.0f);
+			break;
+		case EAethervaleIdleVariation::EarFlick:
+			AddBoneRotation(Head, 0.0f, 0.0f, 10.0f * FMath::Sin(T * 22.0f) * Env);
+			break;
+		case EAethervaleIdleVariation::Salute:
+			AddBoneRotation(RightArm, 110.0f * Env, 0.0f, -20.0f * Env);
+			break;
+		case EAethervaleIdleVariation::TendWares:
+			AddBoneRotation(Torso, -18.0f * Env, 12.0f * FMath::Sin(T * 3.0f) * Env, 0.0f);
+			AddBoneRotation(LeftArm, 35.0f * Env, 0.0f, 0.0f);
+			AddBoneRotation(RightArm, 35.0f * Env + 10.0f * FMath::Sin(T * 5.0f) * Env, 0.0f, 0.0f);
+			break;
+		default:
+			break;
+		}
+	}
+
+	if (ActiveEmote != EAethervaleEmote::None && !bInAction && !bQuadruped)
+	{
+		const float T = EmoteTimeSec;
+		auto OneShotEnv = [T](float Duration)
+		{
+			const float Alpha = FMath::Clamp(T / FMath::Max(0.01f, Duration), 0.0f, 1.0f);
+			return FMath::Sin(Alpha * PI);
+		};
+		switch (ActiveEmote)
+		{
+		case EAethervaleEmote::Wave:
+		{
+			const float Env = OneShotEnv(2.0f);
+			AddBoneRotation(RightArm, 150.0f * Env, 0.0f, 20.0f * FMath::Sin(T * 12.0f) * Env);
+			break;
+		}
+		case EAethervaleEmote::Cheer:
+		{
+			const float Env = OneShotEnv(2.0f);
+			AddBoneRotation(LeftArm, 160.0f * Env, 0.0f, -10.0f * Env);
+			AddBoneRotation(RightArm, 160.0f * Env, 0.0f, 10.0f * Env);
+			AddBoneLocation(Hips, FVector(0.0f, 0.0f, 6.0f * FMath::Abs(FMath::Sin(T * 8.0f)) * Env));
+			break;
+		}
+		case EAethervaleEmote::Bow:
+		{
+			const float Env = OneShotEnv(2.2f);
+			AddBoneRotation(Torso, -45.0f * Env, 0.0f, 0.0f);
+			AddBoneRotation(Head, -15.0f * Env, 0.0f, 0.0f);
+			break;
+		}
+		case EAethervaleEmote::Sit:
+		{
+			const float Blend = FMath::Clamp(T / 0.5f, 0.0f, 1.0f);
+			AddBoneLocation(Hips, FVector(-6.0f * Blend, 0.0f, -38.0f * Blend));
+			AddBoneRotation(LeftLeg, 85.0f * Blend, 0.0f, 0.0f);
+			AddBoneRotation(RightLeg, 85.0f * Blend, 0.0f, 0.0f);
+			AddBoneRotation(LeftKnee, -85.0f * Blend, 0.0f, 0.0f);
+			AddBoneRotation(RightKnee, -85.0f * Blend, 0.0f, 0.0f);
+			AddBoneRotation(LeftArm, 20.0f * Blend, 0.0f, 0.0f);
+			AddBoneRotation(RightArm, 20.0f * Blend, 0.0f, 0.0f);
+			break;
+		}
+		case EAethervaleEmote::Dance:
+		{
+			const float Blend = FMath::Clamp(T / 0.3f, 0.0f, 1.0f);
+			const float Sway = FMath::Sin(T * 6.0f);
+			AddBoneRotation(Hips, 0.0f, 18.0f * Sway * Blend, 6.0f * Sway * Blend);
+			AddBoneRotation(LeftArm, 70.0f * Blend, 0.0f, -30.0f * FMath::Sin(T * 6.0f + PI) * Blend);
+			AddBoneRotation(RightArm, 70.0f * Blend, 0.0f, 30.0f * Sway * Blend);
+			AddBoneLocation(Hips, FVector(0.0f, 0.0f, 4.0f * FMath::Abs(FMath::Sin(T * 6.0f)) * Blend));
+			break;
+		}
+		default:
+			break;
+		}
+	}
+
+	if (ActiveGesture != EAethervaleGesture::None && GestureDurationSec > 0.0f && ActiveGesture != EAethervaleGesture::Loot)
+	{
+		const float Alpha = 1.0f - FMath::Clamp(GestureTimerSec / GestureDurationSec, 0.0f, 1.0f);
+		const float Env = FMath::Sin(FMath::Clamp(Alpha, 0.0f, 1.0f) * PI);
+		switch (ActiveGesture)
+		{
+		case EAethervaleGesture::Interact:
+			AddBoneRotation(RightArm, 45.0f * Env, 0.0f, 0.0f);
+			AddBoneRotation(Head, 8.0f * Env, 0.0f, 0.0f);
+			break;
+		case EAethervaleGesture::Nod:
+			AddBoneRotation(Head, 18.0f * FMath::Sin(Alpha * 2.0f * PI) * Env, 0.0f, 0.0f);
+			break;
+		default:
+			break;
+		}
+	}
+
+	SkeletalPoseOverlay->MarkRefreshTransformDirty();
+	SkeletalPoseOverlay->RefreshBoneTransforms();
 }
