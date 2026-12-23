@@ -112,7 +112,8 @@ FString UAethervaleCharacterRigComponent::GetOptionalAnimBlueprintAssetPath(EAet
 	case EAethervaleVisualArchetype::PlayerCleric:
 	case EAethervaleVisualArchetype::NpcQuestGiver:
 	case EAethervaleVisualArchetype::NpcVendor:
-		return TEXT("/Game/Characters/ABP_Humanoid.ABP_Humanoid_C");
+		// Universal Base characters play Library 1 clips in single-node mode and need no AnimBP.
+		return FString();
 	case EAethervaleVisualArchetype::NpcTimberWolf:
 		return TEXT("/Game/Characters/ABP_TimberWolf.ABP_TimberWolf_C");
 	case EAethervaleVisualArchetype::NpcWildBoar:

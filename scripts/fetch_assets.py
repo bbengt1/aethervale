@@ -470,6 +470,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: Unknown pack id(s): {sorted(missing)}", file=sys.stderr)
             return 1
 
+    # Packs recorded with bytes == 0 were never published (placeholder entries whose
+    # release download returns 404). Skip them so one fetch still installs the real packs.
+    published: list[dict[str, Any]] = []
+    for pack in packs:
+        if pack.get("bytes", 0) == 0:
+            print(f"SKIP: Pack {pack['id']!r} is an unpublished placeholder (bytes: 0)")
+        else:
+            published.append(pack)
+    packs = published
+
     if args.verify:
         failures = 0
         for pack in packs:

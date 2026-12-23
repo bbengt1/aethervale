@@ -1426,9 +1426,8 @@ bool FAethervaleSkeletalAtomicFallbackTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(TEXT("Humanoid mesh path is a Quaternius Universal Base Character"),
 			UAethervaleCharacterRigComponent::GetOptionalSkeletalMeshAssetPath(Arch).StartsWith(TEXT("/Game/QuaterniusTrial/Base/")));
-		TestEqual(TEXT("Humanoid shares ABP_Humanoid"),
-			UAethervaleCharacterRigComponent::GetOptionalAnimBlueprintAssetPath(Arch),
-			FString(TEXT("/Game/Characters/ABP_Humanoid.ABP_Humanoid_C")));
+		TestTrue(TEXT("Universal Base humanoid needs no AnimBP"),
+			UAethervaleCharacterRigComponent::GetOptionalAnimBlueprintAssetPath(Arch).IsEmpty());
 		TestEqual(TEXT("Humanoid shares SKEL_Humanoid"),
 			UAethervaleCharacterRigComponent::GetOptionalSkeletonAssetPath(Arch),
 			FString(TEXT("/Game/Characters/SKEL_Humanoid.SKEL_Humanoid")));
