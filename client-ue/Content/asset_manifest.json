@@ -46,8 +46,8 @@
       "version": "1.0.0",
       "format": "tar.zst",
       "url": "https://github.com/bbengt1/aethervale/releases/download/assets-m12-v1/characters-humanoid-anims-1.0.0.tar.zst",
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "bytes": 0,
+      "sha256": "82d73ae42540fe88adb0deedcc7a7eaf3c751fb8910f7f00793a6004bd04b5d3",
+      "bytes": 7790094,
       "extract_to": "client-ue/Content/Characters",
       "license": "CC0-1.0",
       "attribution": [
@@ -61,8 +61,8 @@
       "version": "1.0.0",
       "format": "tar.zst",
       "url": "https://github.com/bbengt1/aethervale/releases/download/assets-m12-v1/characters-creatures-equipment-1.0.0.tar.zst",
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "bytes": 0,
+      "sha256": "d925368b49e598b9cb2bf3f80f99544cdb99c991ab4a0b2493343f98e244e4d6",
+      "bytes": 493280,
       "extract_to": "client-ue/Content/Characters",
       "license": "CC0-1.0",
       "attribution": [
