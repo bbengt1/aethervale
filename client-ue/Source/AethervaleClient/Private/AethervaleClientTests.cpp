@@ -1885,6 +1885,21 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 
 	Rig->UpdateAnimation(0.05f, 0.0f);
 	UPoseableMeshComponent* Overlay = Rig->GetSkeletalPoseOverlay();
+	if (Overlay)
+	{
+		const FTransform CT = Overlay->GetComponentTransform();
+		const FVector CL = CT.GetLocation();
+		const FRotator CR = CT.Rotator();
+		AddInfo(FString::Printf(TEXT("overlay comp loc (%.2f, %.2f, %.2f) rot (%.2f, %.2f, %.2f) registered=%d"), CL.X, CL.Y, CL.Z, CR.Pitch, CR.Yaw, CR.Roll, Overlay->IsRegistered() ? 1 : 0));
+		const int32 NumBones = Overlay->GetNumBones();
+		for (int32 i = 0; i < NumBones; ++i)
+		{
+			const FName Name = Overlay->GetBoneName(i);
+			const FVector Loc = Overlay->GetBoneLocationByName(Name, EBoneSpaces::ComponentSpace);
+			const FVector World = Overlay->GetBoneLocationByName(Name, EBoneSpaces::WorldSpace);
+			AddInfo(FString::Printf(TEXT("bone %d %s comp(%.2f, %.2f, %.2f) world(%.2f, %.2f, %.2f)"), i, *Name.ToString(), Loc.X, Loc.Y, Loc.Z, World.X, World.Y, World.Z));
+		}
+	}
 	auto LogBone = [this, Overlay](const TCHAR* Label, const TCHAR* Bone)
 	{
 		if (!Overlay)
