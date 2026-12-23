@@ -228,6 +228,8 @@ public:
 	EAethervaleRigRenderMode GetRenderMode() const { return RenderMode; }
 	bool IsUsingSkeletalMesh() const { return RenderMode == EAethervaleRigRenderMode::Skeletal && OptionalSkeletalMesh != nullptr; }
 	USkeletalMeshComponent* GetOptionalSkeletalMeshComponent() const { return OptionalSkeletalMesh; }
+	const FString& GetPlayingSkeletalClip() const { return PlayingSkeletalClip; }
+	class UPoseableMeshComponent* GetSkeletalPoseOverlay() const { return SkeletalPoseOverlay; }
 
 	/**
 	 * Clip the skeletal rig should play for the current locomotion, combat, hit, or loot state.

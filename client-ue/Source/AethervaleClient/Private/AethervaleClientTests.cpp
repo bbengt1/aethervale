@@ -1856,3 +1856,35 @@ bool FAethervaleSkeletalClipPathTest::RunTest(const FString& Parameters)
 		FString());
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleSkeletalPlaybackTest,
+	"Aethervale.Behavior.SkeletalPlayback",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
+{
+	UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	Rig->ConfigureVisual(EAethervaleVisualArchetype::PlayerWarrior, 1, 3, 88.0f);
+	if (!Rig->IsUsingSkeletalMesh())
+	{
+		AddInfo(TEXT("Character packs are not installed; skeletal playback is skipped."));
+		return true;
+	}
+
+	Rig->UpdateAnimation(0.05f, 0.0f);
+	TestTrue(TEXT("Idle clip is playing"), Rig->GetPlayingSkeletalClip().Contains(TEXT("SK_WarriorIdle")));
+	TestNotNull(TEXT("Pose overlay exists"), Rig->GetSkeletalPoseOverlay());
+
+	Rig->UpdateAnimation(0.05f, 200.0f);
+	TestTrue(TEXT("Walk clip is playing"), Rig->GetPlayingSkeletalClip().Contains(TEXT("SK_WarriorWalk")));
+
+	Rig->UpdateAnimation(0.05f, 600.0f);
+	TestTrue(TEXT("Run clip is playing"), Rig->GetPlayingSkeletalClip().Contains(TEXT("SK_WarriorRun")));
+
+	Rig->UpdateAnimation(0.05f, 0.0f);
+	Rig->PlayEmote(EAethervaleEmote::Bow);
+	Rig->UpdateAnimation(0.4f, 0.0f);
+	TestEqual(TEXT("Bow emote stays active on the skeletal rig"), Rig->GetActiveEmote(), EAethervaleEmote::Bow);
+	return true;
+}
