@@ -1902,7 +1902,7 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 			const FVector L = Local.GetLocation();
 			const FRotator R = Local.Rotator();
 			AddInfo(FString::Printf(TEXT("local %d %s parent=%d loc(%.2f, %.2f, %.2f) rot(%.1f, %.1f, %.1f)"),
-				i, *Overlay->GetBoneName(i).ToString(), Overlay->GetParentBoneIndex(i),
+				i, *Overlay->GetBoneName(i).ToString(), -1,
 				L.X, L.Y, L.Z, R.Pitch, R.Yaw, R.Roll));
 		}
 		for (int32 i = 0; i < NumBones; ++i)
