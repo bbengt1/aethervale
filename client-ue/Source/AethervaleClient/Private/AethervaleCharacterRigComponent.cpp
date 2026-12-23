@@ -213,6 +213,8 @@ void UAethervaleCharacterRigComponent::ClearBuiltParts()
 	RightShoulderPivot = nullptr;
 	LeftHipPivot = nullptr;
 	RightHipPivot = nullptr;
+	LeftKneePivot = nullptr;
+	RightKneePivot = nullptr;
 	FrontLeftLegPivot = nullptr;
 	FrontRightLegPivot = nullptr;
 	BackLeftLegPivot = nullptr;
@@ -395,12 +397,14 @@ void UAethervaleCharacterRigComponent::BuildHumanoidRig(EAethervaleVisualArchety
 	const FLinearColor BootColor = bWarrior ? SteelColor * 0.85f : LeatherColor;
 
 	AddPart(TEXT("LeftThigh"), LeftHipPivot, CylinderMesh, FVector(0.0f, 0.0f, -22.0f), FRotator::ZeroRotator, FVector(0.17f, 0.17f, 0.44f), LegColor);
-	AddPart(TEXT("LeftShin"), LeftHipPivot, CylinderMesh, FVector(0.0f, 0.0f, -64.0f), FRotator::ZeroRotator, FVector(0.15f, 0.15f, 0.42f), BootColor);
-	AddPart(TEXT("LeftBoot"), LeftHipPivot, CubeMesh, FVector(6.0f, 0.0f, -85.0f), FRotator::ZeroRotator, FVector(0.24f, 0.14f, 0.10f), BootColor);
+	LeftKneePivot = CreateJoint(TEXT("LeftKneePivot"), LeftHipPivot, FVector(0.0f, 0.0f, -44.0f));
+	AddPart(TEXT("LeftShin"), LeftKneePivot, CylinderMesh, FVector(0.0f, 0.0f, -20.0f), FRotator::ZeroRotator, FVector(0.15f, 0.15f, 0.42f), BootColor);
+	AddPart(TEXT("LeftBoot"), LeftKneePivot, CubeMesh, FVector(6.0f, 0.0f, -41.0f), FRotator::ZeroRotator, FVector(0.24f, 0.14f, 0.10f), BootColor);
 
 	AddPart(TEXT("RightThigh"), RightHipPivot, CylinderMesh, FVector(0.0f, 0.0f, -22.0f), FRotator::ZeroRotator, FVector(0.17f, 0.17f, 0.44f), LegColor);
-	AddPart(TEXT("RightShin"), RightHipPivot, CylinderMesh, FVector(0.0f, 0.0f, -64.0f), FRotator::ZeroRotator, FVector(0.15f, 0.15f, 0.42f), BootColor);
-	AddPart(TEXT("RightBoot"), RightHipPivot, CubeMesh, FVector(6.0f, 0.0f, -85.0f), FRotator::ZeroRotator, FVector(0.24f, 0.14f, 0.10f), BootColor);
+	RightKneePivot = CreateJoint(TEXT("RightKneePivot"), RightHipPivot, FVector(0.0f, 0.0f, -44.0f));
+	AddPart(TEXT("RightShin"), RightKneePivot, CylinderMesh, FVector(0.0f, 0.0f, -20.0f), FRotator::ZeroRotator, FVector(0.15f, 0.15f, 0.42f), BootColor);
+	AddPart(TEXT("RightBoot"), RightKneePivot, CubeMesh, FVector(6.0f, 0.0f, -41.0f), FRotator::ZeroRotator, FVector(0.24f, 0.14f, 0.10f), BootColor);
 
 	// Flowing robe / vestments lower skirt for Mage & Cleric
 	if (bMage || bCleric)
@@ -901,6 +905,9 @@ void UAethervaleCharacterRigComponent::ApplyHumanoidPose(float TimeSec, float Sp
 	{
 		return;
 	}
+
+	if (LeftKneePivot) LeftKneePivot->SetRelativeRotation(FRotator::ZeroRotator);
+	if (RightKneePivot) RightKneePivot->SetRelativeRotation(FRotator::ZeroRotator);
 
 	if (bIsDead)
 	{
@@ -1782,7 +1789,7 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 			AddBehaviorRotation(RightShoulderPivot, 110.0f * Env, 0.0f, -20.0f * Env);
 			break;
 		case EAethervaleIdleVariation::TendWares:
-			AddBehaviorRotation(TorsoPivot, 18.0f * Env, 12.0f * FMath::Sin(T * 3.0f) * Env, 0.0f);
+			AddBehaviorRotation(TorsoPivot, -18.0f * Env, 12.0f * FMath::Sin(T * 3.0f) * Env, 0.0f);
 			AddBehaviorRotation(LeftShoulderPivot, 35.0f * Env, 0.0f, 0.0f);
 			AddBehaviorRotation(RightShoulderPivot, 35.0f * Env + 10.0f * FMath::Sin(T * 5.0f) * Env, 0.0f, 0.0f);
 			break;
@@ -1814,16 +1821,21 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 		case EAethervaleEmote::Bow:
 		{
 			const float Env = Envelope(T / FMath::Max(0.01f, OneShotDurationSec(ActiveEmote)));
-			AddBehaviorRotation(TorsoPivot, 45.0f * Env, 0.0f, 0.0f);
-			AddBehaviorRotation(HeadPivot, 15.0f * Env, 0.0f, 0.0f);
+			// Positive pitch leans the upward torso backward, so a forward bow is negative.
+			AddBehaviorRotation(TorsoPivot, -45.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(HeadPivot, -15.0f * Env, 0.0f, 0.0f);
 			break;
 		}
 		case EAethervaleEmote::Sit:
 		{
 			const float Blend = FMath::Clamp(T / 0.5f, 0.0f, 1.0f);
 			PelvisPivot->AddRelativeLocation(FVector(-6.0f * Blend, 0.0f, -38.0f * Blend));
-			AddBehaviorRotation(LeftHipPivot, -85.0f * Blend, 0.0f, 0.0f);
-			AddBehaviorRotation(RightHipPivot, -85.0f * Blend, 0.0f, 0.0f);
+			// Legs hang downward, so positive pitch swings them forward. Negative swung them behind the character.
+			AddBehaviorRotation(LeftHipPivot, 85.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(RightHipPivot, 85.0f * Blend, 0.0f, 0.0f);
+			// Counter the hip swing so the shins hang down instead of sticking straight out.
+			AddBehaviorRotation(LeftKneePivot, -85.0f * Blend, 0.0f, 0.0f);
+			AddBehaviorRotation(RightKneePivot, -85.0f * Blend, 0.0f, 0.0f);
 			AddBehaviorRotation(LeftShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
 			AddBehaviorRotation(RightShoulderPivot, 20.0f * Blend, 0.0f, 0.0f);
 			break;
@@ -1851,7 +1863,7 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 		switch (ActiveGesture)
 		{
 		case EAethervaleGesture::Loot:
-			AddBehaviorRotation(TorsoPivot, 40.0f * Env, 0.0f, 0.0f);
+			AddBehaviorRotation(TorsoPivot, -40.0f * Env, 0.0f, 0.0f);
 			AddBehaviorRotation(RightShoulderPivot, 55.0f * Env, 0.0f, 0.0f);
 			PelvisPivot->AddRelativeLocation(FVector(0.0f, 0.0f, -14.0f * Env));
 			break;
@@ -1866,4 +1878,39 @@ void UAethervaleCharacterRigComponent::ApplyBehaviorOverlay()
 			break;
 		}
 	}
+}
+
+float UAethervaleCharacterRigComponent::GetProceduralTorsoPitchDeg() const
+{
+	return TorsoPivot ? TorsoPivot->GetRelativeRotation().Pitch : 0.0f;
+}
+
+float UAethervaleCharacterRigComponent::GetProceduralHeadPitchDeg() const
+{
+	return HeadPivot ? HeadPivot->GetRelativeRotation().Pitch : 0.0f;
+}
+
+float UAethervaleCharacterRigComponent::GetProceduralLeftHipPitchDeg() const
+{
+	return LeftHipPivot ? LeftHipPivot->GetRelativeRotation().Pitch : 0.0f;
+}
+
+float UAethervaleCharacterRigComponent::GetProceduralLeftKneePitchDeg() const
+{
+	return LeftKneePivot ? LeftKneePivot->GetRelativeRotation().Pitch : 0.0f;
+}
+
+FVector UAethervaleCharacterRigComponent::GetLeftLowerLegDirection() const
+{
+	if (!LeftKneePivot)
+	{
+		return FVector::ZeroVector;
+	}
+	// Walk relative rotations so this works for unregistered components in headless tests.
+	FQuat Rotation = FQuat::Identity;
+	for (const USceneComponent* Part = LeftKneePivot; Part && Part != this; Part = Part->GetAttachParent())
+	{
+		Rotation = Part->GetRelativeRotation().Quaternion() * Rotation;
+	}
+	return Rotation.RotateVector(FVector(0.0f, 0.0f, -1.0f)).GetSafeNormal();
 }
