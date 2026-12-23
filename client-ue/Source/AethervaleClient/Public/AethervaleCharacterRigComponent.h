@@ -295,6 +295,7 @@ private:
 	void ApplyBehaviorOverlay();
 	void UpdateSkeletalPlayback();
 	void SetupSkeletalPoseOverlay(USkeletalMesh* LoadedMesh);
+	void BuildUniversalOutfitParts();
 	void ApplySkeletalBehaviorOverlay();
 	void UpdateFacing(float DeltaSeconds);
 	EAethervaleIdleVariation PickIdleVariation();
