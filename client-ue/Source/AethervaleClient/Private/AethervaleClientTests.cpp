@@ -1885,6 +1885,19 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 
 	Rig->UpdateAnimation(0.05f, 0.0f);
 	UPoseableMeshComponent* Overlay = Rig->GetSkeletalPoseOverlay();
+	auto LogBone = [this, Overlay](const TCHAR* Label, const TCHAR* Bone)
+	{
+		if (!Overlay)
+		{
+			return;
+		}
+		const FVector Loc = Overlay->GetBoneLocationByName(Bone, EBoneSpaces::ComponentSpace);
+		AddInfo(FString::Printf(TEXT("%s %s (%.2f, %.2f, %.2f)"), Label, Bone, Loc.X, Loc.Y, Loc.Z));
+	};
+	for (const TCHAR* Bone : {TEXT("Hips"), TEXT("Torso"), TEXT("Head"), TEXT("UpperLeg_L"), TEXT("LowerLeg_L"), TEXT("Foot_L"), TEXT("UpperArm_R")})
+	{
+		LogBone(TEXT("stand"), Bone);
+	}
 	const FQuat TorsoBefore = Overlay ? Overlay->GetBoneRotationByName(TEXT("Torso"), EBoneSpaces::ComponentSpace).Quaternion() : FQuat::Identity;
 	const FQuat LegBefore = Overlay ? Overlay->GetBoneRotationByName(TEXT("UpperLeg_L"), EBoneSpaces::ComponentSpace).Quaternion() : FQuat::Identity;
 
@@ -1895,6 +1908,10 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	{
 		const FQuat TorsoAfter = Overlay->GetBoneRotationByName(TEXT("Torso"), EBoneSpaces::ComponentSpace).Quaternion();
 		TestTrue(TEXT("/bow changes the skeletal torso pose"), TorsoBefore.AngularDistance(TorsoAfter) > FMath::DegreesToRadians(8.0f));
+		for (const TCHAR* Bone : {TEXT("Hips"), TEXT("Torso"), TEXT("Head"), TEXT("UpperLeg_L"), TEXT("LowerLeg_L"), TEXT("Foot_L")})
+		{
+			LogBone(TEXT("bow"), Bone);
+		}
 	}
 
 	Rig->UpdateAnimation(1.2f, 0.0f);
@@ -1904,6 +1921,10 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	{
 		const FQuat LegAfter = Overlay->GetBoneRotationByName(TEXT("UpperLeg_L"), EBoneSpaces::ComponentSpace).Quaternion();
 		TestTrue(TEXT("/sit changes the skeletal thigh pose"), LegBefore.AngularDistance(LegAfter) > FMath::DegreesToRadians(20.0f));
+		for (const TCHAR* Bone : {TEXT("Hips"), TEXT("Torso"), TEXT("Head"), TEXT("UpperLeg_L"), TEXT("LowerLeg_L"), TEXT("Foot_L")})
+		{
+			LogBone(TEXT("sit"), Bone);
+		}
 	}
 	return true;
 }
