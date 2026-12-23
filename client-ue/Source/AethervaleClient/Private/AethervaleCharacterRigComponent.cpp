@@ -94,8 +94,12 @@ FString UAethervaleCharacterRigComponent::GetOptionalSkeletalMeshAssetPath(EAeth
 	case EAethervaleVisualArchetype::NpcTrainingDummy: return TEXT("/Game/Characters/SK_TrainingDummy.SK_TrainingDummy");
 	case EAethervaleVisualArchetype::NpcTimberWolf: return TEXT("/Game/Characters/SK_TimberWolf.SK_TimberWolf");
 	case EAethervaleVisualArchetype::NpcWildBoar: return TEXT("/Game/Characters/SK_WildBoar.SK_WildBoar");
-	case EAethervaleVisualArchetype::NpcQuestGiver: return TEXT("/Game/Characters/SK_QuestGiver.SK_QuestGiver");
-	case EAethervaleVisualArchetype::NpcVendor: return TEXT("/Game/Characters/SK_Vendor.SK_Vendor");
+	case EAethervaleVisualArchetype::NpcQuestGiver:
+		// Universal Base Characters: Superhero Male body, dressed as a Male Peasant below.
+		return TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/SuperHero_Male.SuperHero_Male");
+	case EAethervaleVisualArchetype::NpcVendor:
+		// Universal Base Characters: Superhero Female body, dressed as a Female Peasant below.
+		return TEXT("/Game/QuaterniusTrial/Base/Superhero_Female_FullBody/SkeletalMeshes/Superhero_Female.Superhero_Female");
 	default: return FString();
 	}
 }
@@ -1979,7 +1983,9 @@ namespace
 	{
 		return Arch == EAethervaleVisualArchetype::PlayerWarrior
 			|| Arch == EAethervaleVisualArchetype::PlayerMage
-			|| Arch == EAethervaleVisualArchetype::PlayerCleric;
+			|| Arch == EAethervaleVisualArchetype::PlayerCleric
+			|| Arch == EAethervaleVisualArchetype::NpcQuestGiver
+			|| Arch == EAethervaleVisualArchetype::NpcVendor;
 	}
 
 	const TCHAR* SkeletalClipPrefix(EAethervaleVisualArchetype InArchetype)
@@ -2035,6 +2041,11 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 		if (InState == EAethervaleAnimState::Walk)
 		{
 			return FString(Base) + TEXT("UAL1_StandardWalk_Loop.UAL1_StandardWalk_Loop");
+		}
+		if (InGesture == EAethervaleGesture::Loot)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardPickUp_Table.UAL1_StandardPickUp_Table");
 		}
 		return FString(Base) + TEXT("UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop");
 	}
@@ -2117,20 +2128,45 @@ void UAethervaleCharacterRigComponent::BuildUniversalOutfitParts()
 
 	// Eyes and eyebrows from the base character, plus the Modular Character Outfits Fantasy
 	// Male Ranger pieces. Every piece shares the body's 65-bone rig and follows it by leader pose.
-	static const TCHAR* PartPaths[] = {
-		TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyes.Eyes"),
-		TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyebrows.Eyebrows"),
-		TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Acc_Pauldron.Male_Ranger_Acc_Pauldron"),
-		TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Arms.Male_Ranger_Arms"),
-		TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Arms_Bracer.Male_Ranger_Arms_Bracer"),
-		TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Body.Male_Ranger_Body"),
-		TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Body_Belts.Male_Ranger_Body_Belts"),
-		TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Feet_Boots.Male_Ranger_Feet_Boots"),
-		TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Feet_KneePads.Male_Ranger_Feet_KneePads"),
-		TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Head_Hood.Male_Ranger_Head_Hood"),
-		TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Legs.Male_Ranger_Legs"),
-	};
-
+	TArray<const TCHAR*> PartPaths;
+	if (VisualArchetype == EAethervaleVisualArchetype::NpcVendor)
+	{
+		PartPaths = {
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Female_FullBody/SkeletalMeshes/Eyes.Eyes"),
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Female_FullBody/SkeletalMeshes/Eyebrows.Eyebrows"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Female_Peasant/SkeletalMeshes/Female_Peasant_Arms.Female_Peasant_Arms"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Female_Peasant/SkeletalMeshes/Female_Peasant_Body.Female_Peasant_Body"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Female_Peasant/SkeletalMeshes/Female_Peasant_Feet.Female_Peasant_Feet"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Female_Peasant/SkeletalMeshes/Female_Peasant_Legs.Female_Peasant_Legs"),
+		};
+	}
+	else if (VisualArchetype == EAethervaleVisualArchetype::NpcQuestGiver)
+	{
+		PartPaths = {
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyes.Eyes"),
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyebrows.Eyebrows"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Peasant/SkeletalMeshes/Male_Peasant_Arms.Male_Peasant_Arms"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Peasant/SkeletalMeshes/Male_Peasant_Body.Male_Peasant_Body"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Peasant/SkeletalMeshes/Male_Peasant_Feet.Male_Peasant_Feet"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Peasant/SkeletalMeshes/Male_Peasant_Legs.Male_Peasant_Legs"),
+		};
+	}
+	else
+	{
+		PartPaths = {
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyes.Eyes"),
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyebrows.Eyebrows"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Acc_Pauldron.Male_Ranger_Acc_Pauldron"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Arms.Male_Ranger_Arms"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Arms_Bracer.Male_Ranger_Arms_Bracer"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Body.Male_Ranger_Body"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Body_Belts.Male_Ranger_Body_Belts"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Feet_Boots.Male_Ranger_Feet_Boots"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Feet_KneePads.Male_Ranger_Feet_KneePads"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Head_Hood.Male_Ranger_Head_Hood"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Legs.Male_Ranger_Legs"),
+		};
+	}
 	USkinnedMeshComponent* Leader = OptionalSkeletalMesh.Get();
 	UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
 	for (const TCHAR* Path : PartPaths)
