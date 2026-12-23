@@ -336,11 +336,14 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 	// AND its paired Animation Blueprint class load cleanly; otherwise fall back to procedural rig.
 	const FString OptionalPath = GetOptionalSkeletalMeshAssetPath(InArchetype);
 	const FString AnimBpPath = GetOptionalAnimBlueprintAssetPath(InArchetype);
-	if (!bForceProceduralRig && !OptionalPath.IsEmpty() && !AnimBpPath.IsEmpty())
+	const bool bUniversal = UsesUniversalCharacter(InArchetype);
+	// Universal Base characters play Library 1 clips directly in single-node mode, so they do not
+	// need ABP_Humanoid from the older character pack. Only the mesh and its skeleton are required.
+	if (!bForceProceduralRig && !OptionalPath.IsEmpty() && (!AnimBpPath.IsEmpty() || bUniversal))
 	{
 		if (USkeletalMesh* LoadedSkel = LoadObject<USkeletalMesh>(nullptr, *OptionalPath, nullptr, LOAD_Quiet | LOAD_NoWarn))
 		{
-			UClass* LoadedAnimClass = LoadClass<UAnimInstance>(nullptr, *AnimBpPath, nullptr, LOAD_Quiet | LOAD_NoWarn, nullptr);
+			UClass* LoadedAnimClass = AnimBpPath.IsEmpty() ? nullptr : LoadClass<UAnimInstance>(nullptr, *AnimBpPath, nullptr, LOAD_Quiet | LOAD_NoWarn, nullptr);
 			if (TryActivateSkeletalRig(LoadedSkel, LoadedAnimClass))
 			{
 				bBuiltOnce = true;
@@ -711,7 +714,9 @@ void UAethervaleCharacterRigComponent::SetDead(bool bInDead)
 
 bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass)
 {
-	if (!ShouldUseSkeletalPath(LoadedMesh, LoadedAnimBpClass))
+	const bool bUniversalMeshOnly = UsesUniversalCharacter(VisualArchetype)
+		&& LoadedMesh != nullptr && LoadedMesh->GetSkeleton() != nullptr;
+	if (!bUniversalMeshOnly && !ShouldUseSkeletalPath(LoadedMesh, LoadedAnimBpClass))
 	{
 		return false;
 	}
@@ -728,7 +733,10 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 
 	SkelComp->SetupAttachment(this);
 	SkelComp->SetSkeletalMesh(LoadedMesh);
-	SkelComp->SetAnimInstanceClass(LoadedAnimBpClass);
+	if (LoadedAnimBpClass)
+	{
+		SkelComp->SetAnimInstanceClass(LoadedAnimBpClass);
+	}
 	SkelComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	SkelComp->SetCastShadow(true);
 	SkelComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
