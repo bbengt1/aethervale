@@ -1928,7 +1928,6 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	const float BowForward = FVector::DotProduct(HeadBow, Forward);
 	const float BowLeft = FVector::DotProduct(HeadBow, Left);
 	const float BowUp = FVector::DotProduct(HeadBow, Up);
-	AddInfo(FString::Printf(TEXT("bow head fwd %.2f left %.2f up %.2f"), BowForward, BowLeft, BowUp));
 	TestTrue(TEXT("/bow moves the skeletal head forward"), BowForward > 15.0f);
 	TestTrue(TEXT("/bow does not lean the skeletal head sideways"), FMath::Abs(BowLeft) < BowForward);
 	TestTrue(TEXT("/bow lowers the skeletal head"), BowUp < -5.0f);
@@ -1942,9 +1941,6 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 
 	const FVector KneeSit = BoneLoc(TEXT("LowerLeg_L"));
 	const FVector ThighSit = KneeSit - BoneLoc(TEXT("UpperLeg_L"));
-	AddInfo(FString::Printf(TEXT("sit hips fwd %.2f left %.2f up %.2f"), FVector::DotProduct(HipsSitDelta, Forward), FVector::DotProduct(HipsSitDelta, Left), FVector::DotProduct(HipsSitDelta, Up)));
-	AddInfo(FString::Printf(TEXT("sit thigh fwd %.2f left %.2f up %.2f"), FVector::DotProduct(ThighSit, Forward), FVector::DotProduct(ThighSit, Left), FVector::DotProduct(ThighSit, Up)));
-	AddInfo(FString::Printf(TEXT("sit shin fwd %.2f left %.2f up %.2f"), FVector::DotProduct(ShinDirection(), Forward), FVector::DotProduct(ShinDirection(), Left), FVector::DotProduct(ShinDirection(), Up)));
 	TestTrue(TEXT("/sit swings the skeletal thigh forward"), FVector::DotProduct(ThighSit, Forward) > 20.0f);
 	TestTrue(TEXT("/sit does not swing the skeletal thigh sideways"), FMath::Abs(FVector::DotProduct(ThighSit, Left)) < 20.0f);
 
@@ -1954,6 +1950,7 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	const FVector FootSit = KneeSit + Shin * FVector::Dist(KneeStand, BoneLoc(TEXT("Foot_L")));
 	TestTrue(TEXT("/sit keeps the skeletal shin pointing down"), FVector::DotProduct(Shin, Up) < -0.7f);
 	TestTrue(TEXT("/sit puts the skeletal foot in front of the knee"), FVector::DotProduct(FootSit - KneeSit, Forward) > -8.0f);
+	TestTrue(TEXT("/sit puts the skeletal foot in front of the hips"), FVector::DotProduct(FootSit - BoneLoc(TEXT("Hips")), Forward) > 15.0f);
 	TestTrue(TEXT("/sit puts the skeletal foot below the knee"), FVector::DotProduct(FootSit - KneeSit, Up) < -20.0f);
 	return true;
 }
