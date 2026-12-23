@@ -1892,7 +1892,13 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 			return;
 		}
 		const FVector Loc = Overlay->GetBoneLocationByName(Bone, EBoneSpaces::ComponentSpace);
-		AddInfo(FString::Printf(TEXT("%s %s (%.2f, %.2f, %.2f)"), Label, Bone, Loc.X, Loc.Y, Loc.Z));
+		const FQuat Rot = Overlay->GetBoneRotationByName(Bone, EBoneSpaces::ComponentSpace).Quaternion();
+		const FVector AxisX = Rot.GetAxisX();
+		const FVector AxisY = Rot.GetAxisY();
+		const FVector AxisZ = Rot.GetAxisZ();
+		AddInfo(FString::Printf(TEXT("%s %s (%.2f, %.2f, %.2f) X(%.2f, %.2f, %.2f) Y(%.2f, %.2f, %.2f) Z(%.2f, %.2f, %.2f)"),
+			Label, Bone, Loc.X, Loc.Y, Loc.Z,
+			AxisX.X, AxisX.Y, AxisX.Z, AxisY.X, AxisY.Y, AxisY.Z, AxisZ.X, AxisZ.Y, AxisZ.Z));
 	};
 	for (const TCHAR* Bone : {TEXT("Hips"), TEXT("Torso"), TEXT("Head"), TEXT("UpperLeg_L"), TEXT("LowerLeg_L"), TEXT("Foot_L"), TEXT("UpperArm_R")})
 	{
