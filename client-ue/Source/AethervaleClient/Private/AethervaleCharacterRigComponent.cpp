@@ -12,6 +12,7 @@
 #include "Engine/World.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "GameFramework/Actor.h"
+#include "MaterialShared.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 
@@ -156,6 +157,24 @@ float UAethervaleCharacterRigComponent::GetRecommendedNameplateOffsetZ(EAetherva
 	case EAethervaleVisualArchetype::NpcTrainingDummy: return 130.0f;
 	default: return 130.0f;
 	}
+}
+
+float UAethervaleCharacterRigComponent::GetNameplateOffsetZ() const
+{
+	float OffsetZ = GetRecommendedNameplateOffsetZ(VisualArchetype);
+	if (IsUsingSkeletalMesh() && OptionalSkeletalMesh)
+	{
+		if (const USkinnedAsset* SkinnedAsset = OptionalSkeletalMesh->GetSkinnedAsset())
+		{
+			const FBoxSphereBounds LocalBounds = SkinnedAsset->GetBounds();
+			if (LocalBounds.BoxExtent.Z > KINDA_SMALL_NUMBER)
+			{
+				const float MeshTopZ = GroundOffsetZ + LocalBounds.Origin.Z + LocalBounds.BoxExtent.Z + 24.0f;
+				OffsetZ = FMath::Max(OffsetZ, MeshTopZ);
+			}
+		}
+	}
+	return OffsetZ;
 }
 
 void UAethervaleCharacterRigComponent::CacheEngineAssets()
@@ -777,8 +796,11 @@ void UAethervaleCharacterRigComponent::ApplyPaletteTintToSkeletalMesh()
 		{
 			continue;
 		}
+		// Pack materials may lack bUsedWithSkeletalMesh; requesting usage in editor/PIE sets the flag and compiles shaders.
+		Mat->CheckMaterialUsage(MATUSAGE_SkeletalMesh);
 		if (UMaterialInstanceDynamic* Mid = OptionalSkeletalMesh->CreateDynamicMaterialInstance(SlotIdx, Mat))
 		{
+			Mid->CheckMaterialUsage(MATUSAGE_SkeletalMesh);
 			const FLinearColor SlotColor = (SlotIdx == 0) ? Primary : Accent;
 			Mid->SetVectorParameterValue(TEXT("PrimaryColor"), Primary);
 			Mid->SetVectorParameterValue(TEXT("AccentColor"), Accent);
@@ -2069,7 +2091,12 @@ void UAethervaleCharacterRigComponent::SetupSkeletalPoseOverlay(USkeletalMesh* L
 	const int32 NumMaterials = OptionalSkeletalMesh->GetNumMaterials();
 	for (int32 SlotIdx = 0; SlotIdx < NumMaterials; ++SlotIdx)
 	{
-		Poseable->SetMaterial(SlotIdx, OptionalSkeletalMesh->GetMaterial(SlotIdx));
+		UMaterialInterface* SlotMat = OptionalSkeletalMesh->GetMaterial(SlotIdx);
+		if (SlotMat)
+		{
+			SlotMat->CheckMaterialUsage(MATUSAGE_SkeletalMesh);
+		}
+		Poseable->SetMaterial(SlotIdx, SlotMat);
 	}
 
 	TArray<USceneComponent*> Attached;
@@ -2133,10 +2160,13 @@ void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
 	OptionalSkeletalMesh->TickAnimation(0.0f, false);
 	OptionalSkeletalMesh->RefreshBoneTransforms();
 	SkeletalPoseOverlay->CopyPoseFromSkeletalComponent(OptionalSkeletalMesh);
+	// CopyPoseFromSkeletalComponent marks transforms dirty without rebuilding component-space transforms.
+	// Refresh immediately so bone axis queries and parent transforms reflect the current frame's base pose,
+	// not the previous frame's already-offset emote pose.
+	SkeletalPoseOverlay->RefreshBoneTransforms();
 
 	if (bIsDead)
 	{
-		SkeletalPoseOverlay->RefreshBoneTransforms();
 		return;
 	}
 
@@ -2175,22 +2205,36 @@ void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
 			if (!Up.IsNearlyZero() && !Left.IsNearlyZero())
 			{
 				// Pole targets sit in front of the knees, and Forward = Up x Left points that way.
+				// Right is -Left (== Up x Forward in UE's left-handed coordinate system).
 				CharacterUp = Up;
 				CharacterForward = FVector::CrossProduct(Up, Left).GetSafeNormal();
-				CharacterRight = FVector::CrossProduct(CharacterForward, CharacterUp).GetSafeNormal();
+				CharacterRight = -Left;
 				bHaveCharacterAxes = !CharacterForward.IsNearlyZero() && !CharacterRight.IsNearlyZero();
 			}
 		}
 	}
 
-	auto ParentComponentRotation = [this](int32 Index, const FTransform& Local) -> FQuat
+	const USkinnedAsset* SkinnedAsset = SkeletalPoseOverlay->GetSkinnedAsset();
+	const FReferenceSkeleton* RefSkel = SkinnedAsset ? &SkinnedAsset->GetRefSkeleton() : nullptr;
+
+	auto GetParentComponentTransform = [this, RefSkel](int32 Index) -> FTransform
 	{
-		const FQuat BoneCS = SkeletalPoseOverlay->GetBoneRotationByName(
-			SkeletalPoseOverlay->GetBoneName(Index), EBoneSpaces::ComponentSpace).Quaternion();
-		return (BoneCS * Local.GetRotation().Inverse()).GetNormalized();
+		if (RefSkel && Index != INDEX_NONE)
+		{
+			const int32 ParentIdx = RefSkel->GetParentIndex(Index);
+			if (ParentIdx != INDEX_NONE)
+			{
+				const TArray<FTransform>& CSTransforms = SkeletalPoseOverlay->GetComponentSpaceTransforms();
+				if (CSTransforms.IsValidIndex(ParentIdx))
+				{
+					return CSTransforms[ParentIdx];
+				}
+			}
+		}
+		return FTransform::Identity;
 	};
 
-	auto AddBoneRotation = [this, &ParentComponentRotation, CharacterForward, CharacterRight, CharacterUp, bHaveCharacterAxes](const TCHAR* Bone, float Pitch, float Yaw, float Roll)
+	auto AddBoneRotation = [this, &GetParentComponentTransform, CharacterForward, CharacterRight, CharacterUp, bHaveCharacterAxes](const TCHAR* Bone, float Pitch, float Yaw, float Roll)
 	{
 		if (Pitch == 0.0f && Yaw == 0.0f && Roll == 0.0f)
 		{
@@ -2202,21 +2246,25 @@ void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
 			return;
 		}
 		FTransform& BoneTransform = SkeletalPoseOverlay->BoneSpaceTransforms[Index];
-		FQuat Delta = FRotator(-Pitch, Yaw, Roll).Quaternion();
+		FQuat Delta = FRotator(Pitch, Yaw, Roll).Quaternion();
 		if (bHaveCharacterAxes)
 		{
 			FVector Axis;
 			float Angle = 0.0f;
 			Delta.ToAxisAndAngle(Axis, Angle);
 			const FVector AxisCS = (CharacterForward * Axis.X + CharacterRight * Axis.Y + CharacterUp * Axis.Z).GetSafeNormal();
-			const FQuat DeltaCS(AxisCS, Angle);
-			const FQuat ParentCS = ParentComponentRotation(Index, BoneTransform);
-			Delta = (ParentCS.Inverse() * DeltaCS * ParentCS).GetNormalized();
+			if (!AxisCS.IsNearlyZero() && !FMath::IsNearlyZero(Angle))
+			{
+				const FQuat DeltaCS(AxisCS, Angle);
+				const FQuat ParentCS = GetParentComponentTransform(Index).GetRotation();
+				Delta = (ParentCS.Inverse() * DeltaCS * ParentCS).GetNormalized();
+			}
 		}
 		BoneTransform.SetRotation((Delta * BoneTransform.GetRotation()).GetNormalized());
+		SkeletalPoseOverlay->RefreshBoneTransforms();
 	};
 
-	auto AddBoneLocation = [this, &ParentComponentRotation, CharacterForward, CharacterRight, CharacterUp, bHaveCharacterAxes](const TCHAR* Bone, const FVector& Delta)
+	auto AddBoneLocation = [this, &GetParentComponentTransform, CharacterForward, CharacterRight, CharacterUp, bHaveCharacterAxes](const TCHAR* Bone, const FVector& Delta)
 	{
 		const int32 Index = SkeletalPoseOverlay->GetBoneIndex(FName(Bone));
 		if (Index == INDEX_NONE || !SkeletalPoseOverlay->BoneSpaceTransforms.IsValidIndex(Index))
@@ -2228,10 +2276,11 @@ void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
 		if (bHaveCharacterAxes)
 		{
 			const FVector DeltaCS = CharacterForward * Delta.X + CharacterRight * Delta.Y + CharacterUp * Delta.Z;
-			const FQuat ParentCS = ParentComponentRotation(Index, BoneTransform);
-			LocalDelta = ParentCS.Inverse().RotateVector(DeltaCS);
+			const FTransform ParentCS = GetParentComponentTransform(Index);
+			LocalDelta = ParentCS.InverseTransformVector(DeltaCS);
 		}
 		BoneTransform.AddToTranslation(LocalDelta);
+		SkeletalPoseOverlay->RefreshBoneTransforms();
 	};
 
 	const bool bQuadruped = VisualArchetype == EAethervaleVisualArchetype::NpcTimberWolf

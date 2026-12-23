@@ -9,6 +9,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "AethervaleCombatVfxActor.h"
+#include "AethervalePlayerCharacter.h"
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
@@ -1921,8 +1922,20 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Character forward points toward the leg pole targets"),
 		FVector::DotProduct(BoneLoc(TEXT("PoleTarget_L")) - KneeStand, Forward) > 0.0f);
 
+	// Verify nameplate offset clears skeletal mesh bounds top.
+	if (const USkinnedAsset* SkinnedAsset = Rig->GetOptionalSkeletalMeshComponent()->GetSkinnedAsset())
+	{
+		const FBoxSphereBounds LocalBounds = SkinnedAsset->GetBounds();
+		const float MeshTopRelativeToCapsule = -88.0f + LocalBounds.Origin.Z + LocalBounds.BoxExtent.Z;
+		TestTrue(TEXT("Skeletal nameplate sits above mesh bounds top"), Rig->GetNameplateOffsetZ() > MeshTopRelativeToCapsule);
+	}
+
+	// Tick across multiple frames (matching PIE) to catch any stale component-space transform feedback.
 	Rig->PlayEmote(EAethervaleEmote::Bow);
-	Rig->UpdateAnimation(1.1f, 0.0f);
+	for (int32 Step = 0; Step < 22; ++Step)
+	{
+		Rig->UpdateAnimation(0.05f, 0.0f);
+	}
 	TestEqual(TEXT("Bow emote stays active on the skeletal rig"), Rig->GetActiveEmote(), EAethervaleEmote::Bow);
 	const FVector HeadBow = BoneLoc(TEXT("Head")) - HeadStand;
 	const float BowForward = FVector::DotProduct(HeadBow, Forward);
@@ -1934,7 +1947,10 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 
 	Rig->UpdateAnimation(1.2f, 0.0f);
 	Rig->PlayEmote(EAethervaleEmote::Sit);
-	Rig->UpdateAnimation(0.6f, 0.0f);
+	for (int32 Step = 0; Step < 20; ++Step)
+	{
+		Rig->UpdateAnimation(0.03f, 0.0f);
+	}
 	TestEqual(TEXT("Sit emote stays active on the skeletal rig"), Rig->GetActiveEmote(), EAethervaleEmote::Sit);
 	const FVector HipsSitDelta = BoneLoc(TEXT("Hips")) - HipsStand;
 	TestTrue(TEXT("/sit drops the skeletal hips"), FVector::DotProduct(HipsSitDelta, Up) < -20.0f);
@@ -1952,5 +1968,89 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("/sit puts the skeletal foot in front of the knee"), FVector::DotProduct(FootSit - KneeSit, Forward) > -8.0f);
 	TestTrue(TEXT("/sit puts the skeletal foot in front of the hips"), FVector::DotProduct(FootSit - BoneLoc(TEXT("Hips")), Forward) > 15.0f);
 	TestTrue(TEXT("/sit puts the skeletal foot below the knee"), FVector::DotProduct(FootSit - KneeSit, Up) < -20.0f);
+
+	// Also verify multi-frame /bow and /sit on the skeletal Mage rig.
+	UAethervaleCharacterRigComponent* MageRig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	MageRig->ConfigureVisual(EAethervaleVisualArchetype::PlayerMage, 2, 1, 88.0f);
+	if (MageRig->IsUsingSkeletalMesh() && MageRig->GetSkeletalPoseOverlay())
+	{
+		MageRig->UpdateAnimation(0.05f, 0.0f);
+		UPoseableMeshComponent* MageOverlay = MageRig->GetSkeletalPoseOverlay();
+		const FVector MageHips0 = MageOverlay->GetBoneLocationByName(TEXT("Hips"), EBoneSpaces::ComponentSpace);
+		const FVector MageHead0 = MageOverlay->GetBoneLocationByName(TEXT("Head"), EBoneSpaces::ComponentSpace);
+		const FVector MageUp = (MageHead0 - MageHips0).GetSafeNormal();
+		FVector MageLeft = MageOverlay->GetBoneLocationByName(TEXT("Shoulder_L"), EBoneSpaces::ComponentSpace)
+			- MageOverlay->GetBoneLocationByName(TEXT("Shoulder_R"), EBoneSpaces::ComponentSpace);
+		MageLeft = (MageLeft - MageUp * FVector::DotProduct(MageLeft, MageUp)).GetSafeNormal();
+		const FVector MageFwd = FVector::CrossProduct(MageUp, MageLeft).GetSafeNormal();
+
+		MageRig->PlayEmote(EAethervaleEmote::Bow);
+		for (int32 Step = 0; Step < 22; ++Step)
+		{
+			MageRig->UpdateAnimation(0.05f, 0.0f);
+		}
+		const FVector MageHeadBow = MageOverlay->GetBoneLocationByName(TEXT("Head"), EBoneSpaces::ComponentSpace) - MageHead0;
+		TestTrue(TEXT("Mage /bow leans head forward across multiple frames"), FVector::DotProduct(MageHeadBow, MageFwd) > 15.0f);
+
+		MageRig->UpdateAnimation(1.2f, 0.0f);
+		MageRig->PlayEmote(EAethervaleEmote::Sit);
+		for (int32 Step = 0; Step < 20; ++Step)
+		{
+			MageRig->UpdateAnimation(0.03f, 0.0f);
+		}
+		const FVector MageHipsSit = MageOverlay->GetBoneLocationByName(TEXT("Hips"), EBoneSpaces::ComponentSpace);
+		const FVector MageHeadSit = MageOverlay->GetBoneLocationByName(TEXT("Head"), EBoneSpaces::ComponentSpace);
+		TestTrue(TEXT("Mage /sit drops hips across multiple frames"), FVector::DotProduct(MageHipsSit - MageHips0, MageUp) < -20.0f);
+		TestTrue(TEXT("Mage /sit keeps torso upright instead of collapsing sideways"),
+			FVector::DotProduct((MageHeadSit - MageHipsSit).GetSafeNormal(), MageUp) > 0.7f);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleViewportFixesTest,
+	"Aethervale.Input.ViewportFixes",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleViewportFixesTest::RunTest(const FString& Parameters)
+{
+	int32 Fwd = 0, Strafe = 0, Turn = 0;
+
+	// E is reserved for loot/interact and must not strafe right.
+	AAethervalePlayerCharacter::ComputeMovementInput(false, false, false, false, false, true, false, false, false, Fwd, Strafe, Turn);
+	TestEqual(TEXT("E does not move forward"), Fwd, 0);
+	TestEqual(TEXT("E does not strafe right"), Strafe, 0);
+	TestEqual(TEXT("E does not turn"), Turn, 0);
+
+	// Q strafes left; RMB+A strafes left; RMB+D strafes right.
+	AAethervalePlayerCharacter::ComputeMovementInput(false, false, false, false, true, false, false, false, false, Fwd, Strafe, Turn);
+	TestEqual(TEXT("Q strafes left"), Strafe, -1);
+
+	AAethervalePlayerCharacter::ComputeMovementInput(false, false, false, true, false, false, false, true, false, Fwd, Strafe, Turn);
+	TestEqual(TEXT("RMB+D strafes right"), Strafe, 1);
+	TestEqual(TEXT("RMB+D does not turn"), Turn, 0);
+
+	// Chat focus suppresses all movement keys and mouse movement.
+	AAethervalePlayerCharacter::ComputeMovementInput(true, false, true, true, true, true, true, true, true, Fwd, Strafe, Turn);
+	TestEqual(TEXT("Chat focus suppresses forward"), Fwd, 0);
+	TestEqual(TEXT("Chat focus suppresses strafe"), Strafe, 0);
+	TestEqual(TEXT("Chat focus suppresses turn"), Turn, 0);
+
+	// Nameplate display hides behind-camera, near-lens, and far nameplates, and clamps world size.
+	bool bVisible = false;
+	float WorldSize = 0.0f;
+	AAethervaleRemoteCharacter::ComputeNameplateDisplay(FVector::ZeroVector, FVector(1, 0, 0), FVector(-200, 0, 0), bVisible, WorldSize);
+	TestFalse(TEXT("Nameplate behind camera is hidden"), bVisible);
+
+	AAethervaleRemoteCharacter::ComputeNameplateDisplay(FVector::ZeroVector, FVector(1, 0, 0), FVector(80, 0, 0), bVisible, WorldSize);
+	TestFalse(TEXT("Nameplate right next to camera lens is hidden"), bVisible);
+
+	AAethervaleRemoteCharacter::ComputeNameplateDisplay(FVector::ZeroVector, FVector(1, 0, 0), FVector(5000, 0, 0), bVisible, WorldSize);
+	TestFalse(TEXT("Nameplate beyond max distance is hidden"), bVisible);
+
+	AAethervaleRemoteCharacter::ComputeNameplateDisplay(FVector::ZeroVector, FVector(1, 0, 0), FVector(600, 0, 0), bVisible, WorldSize);
+	TestTrue(TEXT("Nameplate at 6m is visible"), bVisible);
+	TestTrue(TEXT("Nameplate world size at 6m is clamped readable"), WorldSize >= 8.0f && WorldSize <= 16.0f);
+
 	return true;
 }

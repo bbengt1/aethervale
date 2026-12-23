@@ -23,13 +23,13 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 	NameplateText->SetupAttachment(RootComponent);
 	NameplateText->SetRelativeLocation(FVector(0.0f, 0.0f, 130.0f));
 	NameplateText->SetHorizontalAlignment(EHTA_Center);
-	NameplateText->SetWorldSize(24.0f);
+	NameplateText->SetWorldSize(14.0f);
 
 	QuestMarkerText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("QuestMarkerText"));
 	QuestMarkerText->SetupAttachment(RootComponent);
-	QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, 162.0f));
+	QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, 158.0f));
 	QuestMarkerText->SetHorizontalAlignment(EHTA_Center);
-	QuestMarkerText->SetWorldSize(52.0f);
+	QuestMarkerText->SetWorldSize(32.0f);
 	QuestMarkerText->SetVisibility(false);
 
 	CharacterRig = CreateDefaultSubobject<UAethervaleCharacterRigComponent>(TEXT("CharacterRig"));
@@ -77,13 +77,16 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 			CharacterRig->ApplyClassDefaultEquipment();
 		}
 	}
+	const float NameplateZ = CharacterRig
+		? CharacterRig->GetNameplateOffsetZ()
+		: UAethervaleCharacterRigComponent::GetRecommendedNameplateOffsetZ(VisualArch);
 	if (NameplateText)
 	{
-		NameplateText->SetRelativeLocation(FVector(
-			0.0f,
-			0.0f,
-			UAethervaleCharacterRigComponent::GetRecommendedNameplateOffsetZ(VisualArch)
-		));
+		NameplateText->SetRelativeLocation(FVector(0.0f, 0.0f, NameplateZ));
+	}
+	if (QuestMarkerText)
+	{
+		QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, NameplateZ + 28.0f));
 	}
 
 	RefreshNameplate();
@@ -217,7 +220,8 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
 	}
 
-	// Keep floating nameplate facing the local player camera upright (UTextRenderComponent front is +X).
+	// Keep floating nameplate facing the local player camera upright (UTextRenderComponent front is +X),
+	// hidden when behind or too close to the lens, and clamped in world size so near NPCs never blow up.
 	if (NameplateText)
 	{
 		if (const UWorld* World = GetWorld())
@@ -226,25 +230,57 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 			{
 				if (const APlayerCameraManager* CamMgr = PC->PlayerCameraManager)
 				{
-					const FVector ToCam = CamMgr->GetCameraLocation() - NameplateText->GetComponentLocation();
-					if (!ToCam.IsNearlyZero())
+					const FVector CamLoc = CamMgr->GetCameraLocation();
+					const FVector CamForward = CamMgr->GetCameraRotation().Vector();
+					const FVector NameplateLoc = NameplateText->GetComponentLocation();
+					bool bShowNameplate = true;
+					float DesiredWorldSize = 14.0f;
+					ComputeNameplateDisplay(CamLoc, CamForward, NameplateLoc, bShowNameplate, DesiredWorldSize);
+					NameplateText->SetVisibility(bShowNameplate);
+					if (bShowNameplate)
 					{
-						FRotator FaceRot = ToCam.Rotation();
-						FaceRot.Pitch = 0.0f;
-						FaceRot.Roll = 0.0f;
-						NameplateText->SetWorldRotation(FaceRot);
-						if (QuestMarkerText && QuestMarkerText->IsVisible())
+						NameplateText->SetWorldSize(DesiredWorldSize);
+						const FVector ToCam = CamLoc - NameplateLoc;
+						if (!ToCam.IsNearlyZero())
 						{
-							QuestMarkerText->SetWorldRotation(FaceRot);
-							const float NameplateZ = NameplateText ? NameplateText->GetRelativeLocation().Z : 130.0f;
-							const float BobZ = NameplateZ + 32.0f + FMath::Sin(static_cast<float>(FPlatformTime::Seconds()) * 3.0f) * 4.0f;
-							QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, BobZ));
+							FRotator FaceRot = ToCam.Rotation();
+							FaceRot.Pitch = 0.0f;
+							FaceRot.Roll = 0.0f;
+							NameplateText->SetWorldRotation(FaceRot);
+							if (QuestMarkerText && QuestMarkerText->IsVisible())
+							{
+								QuestMarkerText->SetWorldRotation(FaceRot);
+								const float NameplateZ = NameplateText->GetRelativeLocation().Z;
+								const float BobZ = NameplateZ + 28.0f + FMath::Sin(static_cast<float>(FPlatformTime::Seconds()) * 3.0f) * 4.0f;
+								QuestMarkerText->SetRelativeLocation(FVector(0.0f, 0.0f, BobZ));
+							}
 						}
 					}
 				}
 			}
 		}
 	}
+}
+
+void AAethervaleRemoteCharacter::ComputeNameplateDisplay(
+	const FVector& CamLoc,
+	const FVector& CamForward,
+	const FVector& NameplateLoc,
+	bool& bOutVisible,
+	float& OutWorldSize)
+{
+	const FVector FromCam = NameplateLoc - CamLoc;
+	const float DistCm = FromCam.Size();
+	const float ForwardDot = FVector::DotProduct(FromCam, CamForward.GetSafeNormal());
+	if (ForwardDot <= 0.0f || DistCm < 120.0f || DistCm > 4500.0f)
+	{
+		bOutVisible = false;
+		OutWorldSize = 0.0f;
+		return;
+	}
+
+	bOutVisible = true;
+	OutWorldSize = FMath::Clamp(DistCm * 0.02f, 8.0f, 16.0f);
 }
 
 bool AAethervaleRemoteCharacter::ResolveQuestMarker(

@@ -37,6 +37,9 @@ public:
 	/** Resolves overhead quest marker symbol and color (priority: gold ? > gold ! > silver ?). */
 	static bool ResolveQuestMarker(const TArray<FAethervaleQuestEntry>& Quests, FString& OutSymbol, FColor& OutColor);
 
+	/** Computes nameplate visibility and distance-clamped world size relative to the camera. */
+	static void ComputeNameplateDisplay(const FVector& CamLoc, const FVector& CamForward, const FVector& NameplateLoc, bool& bOutVisible, float& OutWorldSize);
+
 	int64 GetEntityId() const { return EntityId; }
 	const FString& GetDisplayName() const { return DisplayName; }
 	const FString& GetEntityKind() const { return EntityKind; }

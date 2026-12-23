@@ -222,9 +222,14 @@ void AAethervalePlayerController::ClearLootActors()
 	LootActors.Empty();
 }
 
+bool AAethervalePlayerController::IsChatInputFocused() const
+{
+	return ZoneChatWidget.IsValid() && ZoneChatWidget->IsChatInputFocused();
+}
+
 void AAethervalePlayerController::PollInWorldHotkeys()
 {
-	if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsChatInputFocused())
+	if (IsChatInputFocused())
 	{
 		return;
 	}

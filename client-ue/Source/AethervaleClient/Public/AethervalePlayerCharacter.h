@@ -53,6 +53,21 @@ public:
 	FVector GetPredictedWirePosition() const;
 	double GetPredictedWireYawRad() const;
 
+	/** Maps raw key/mouse state into movement axes (E is reserved for loot; chat focus suppresses all movement). */
+	static void ComputeMovementInput(
+		bool bW,
+		bool bS,
+		bool bA,
+		bool bD,
+		bool bQ,
+		bool bE,
+		bool bLmb,
+		bool bRmb,
+		bool bChatFocused,
+		int32& OutForward,
+		int32& OutStrafe,
+		int32& OutTurn);
+
 	FAethervaleMoveInputDelegate OnMoveInputReady;
 
 protected:

@@ -34,6 +34,9 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void PlayerTick(float DeltaTime) override;
 
+	/** True while the zone chat input box has keyboard focus. */
+	bool IsChatInputFocused() const;
+
 private:
 	void BindNetEvents(UAethervaleNetSubsystem* Net);
 	void ShowPhaseWidget(EAethervaleClientPhase NewPhase);

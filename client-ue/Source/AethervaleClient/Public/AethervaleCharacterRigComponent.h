@@ -135,6 +135,9 @@ public:
 	/** Recommended nameplate Z offset relative to the owning capsule center. */
 	static float GetRecommendedNameplateOffsetZ(EAethervaleVisualArchetype InArchetype);
 
+	/** Instance nameplate Z offset relative to the owning capsule center (accounts for skeletal mesh bounds). */
+	float GetNameplateOffsetZ() const;
+
 	/** Build or rebuild the articulated rig for the specified archetype and palette indices. */
 	void ConfigureVisual(
 		EAethervaleVisualArchetype InArchetype,
