@@ -727,6 +727,10 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 	{
 		SkelComp->RegisterComponent();
 	}
+	else
+	{
+		SkelComp->AllocateTransformData();
+	}
 
 	OptionalSkeletalMesh = SkelComp;
 	RenderMode = EAethervaleRigRenderMode::Skeletal;
@@ -2056,6 +2060,10 @@ void UAethervaleCharacterRigComponent::SetupSkeletalPoseOverlay(USkeletalMesh* L
 	if (AActor* OwnerActor = GetOwner(); OwnerActor && OwnerActor->GetWorld())
 	{
 		Poseable->RegisterComponent();
+	}
+	if (!Poseable->IsRegistered())
+	{
+		Poseable->AllocateTransformData();
 	}
 
 	const int32 NumMaterials = OptionalSkeletalMesh->GetNumMaterials();
