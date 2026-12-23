@@ -1894,11 +1894,6 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	if (Overlay)
 	{
 		const FQuat TorsoAfter = Overlay->GetBoneRotationByName(TEXT("Torso"), EBoneSpaces::ComponentSpace).Quaternion();
-		AddInfo(FString::Printf(TEXT("overlay registered=%d torso index=%d bones=%d angle=%.3f"),
-			Overlay->IsRegistered() ? 1 : 0,
-			Overlay->GetBoneIndex(TEXT("Torso")),
-			Overlay->GetNumBones(),
-			FMath::RadiansToDegrees(TorsoBefore.AngularDistance(TorsoAfter))));
 		TestTrue(TEXT("/bow changes the skeletal torso pose"), TorsoBefore.AngularDistance(TorsoAfter) > FMath::DegreesToRadians(8.0f));
 	}
 
