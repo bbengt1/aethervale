@@ -325,7 +325,7 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 	// AND its paired Animation Blueprint class load cleanly; otherwise fall back to procedural rig.
 	const FString OptionalPath = GetOptionalSkeletalMeshAssetPath(InArchetype);
 	const FString AnimBpPath = GetOptionalAnimBlueprintAssetPath(InArchetype);
-	if (!OptionalPath.IsEmpty() && !AnimBpPath.IsEmpty())
+	if (!bForceProceduralRig && !OptionalPath.IsEmpty() && !AnimBpPath.IsEmpty())
 	{
 		if (USkeletalMesh* LoadedSkel = LoadObject<USkeletalMesh>(nullptr, *OptionalPath, nullptr, LOAD_Quiet | LOAD_NoWarn))
 		{
@@ -2140,7 +2140,57 @@ void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
 		return;
 	}
 
-	auto AddBoneRotation = [this](const TCHAR* Bone, float Pitch, float Yaw, float Roll)
+	// Procedural offsets are authored in character space: +X forward, +Y right, +Z up.
+	// Quaternius bones have their own rest orientations, so rebuild each offset around the
+	// character axes in component space and convert it into the bone's parent space.
+	FVector CharacterForward = FVector::ForwardVector;
+	FVector CharacterRight = FVector::RightVector;
+	FVector CharacterUp = FVector::UpVector;
+	bool bHaveCharacterAxes = false;
+	{
+		const bool bQuad = VisualArchetype == EAethervaleVisualArchetype::NpcTimberWolf
+			|| VisualArchetype == EAethervaleVisualArchetype::NpcWildBoar;
+		const TCHAR* AxisHips = bQuad ? TEXT("Body") : TEXT("Hips");
+		const TCHAR* AxisHead = TEXT("Head");
+		const TCHAR* AxisLeft = bQuad ? TEXT("FrontUpperLeg_L") : TEXT("Shoulder_L");
+		const TCHAR* AxisRight = bQuad ? TEXT("FrontUpperLeg_R") : TEXT("Shoulder_R");
+		if (VisualArchetype == EAethervaleVisualArchetype::NpcWildBoar)
+		{
+			AxisHips = TEXT("Hips");
+			AxisLeft = TEXT("FrontUpLeg_L");
+			AxisRight = TEXT("FrontUpLeg_R");
+		}
+		if (SkeletalPoseOverlay->GetBoneIndex(FName(AxisHips)) != INDEX_NONE
+			&& SkeletalPoseOverlay->GetBoneIndex(FName(AxisHead)) != INDEX_NONE
+			&& SkeletalPoseOverlay->GetBoneIndex(FName(AxisLeft)) != INDEX_NONE
+			&& SkeletalPoseOverlay->GetBoneIndex(FName(AxisRight)) != INDEX_NONE)
+		{
+			const FVector HipsLoc = SkeletalPoseOverlay->GetBoneLocationByName(AxisHips, EBoneSpaces::ComponentSpace);
+			const FVector HeadLoc = SkeletalPoseOverlay->GetBoneLocationByName(AxisHead, EBoneSpaces::ComponentSpace);
+			const FVector LeftLoc = SkeletalPoseOverlay->GetBoneLocationByName(AxisLeft, EBoneSpaces::ComponentSpace);
+			const FVector RightLoc = SkeletalPoseOverlay->GetBoneLocationByName(AxisRight, EBoneSpaces::ComponentSpace);
+			FVector Up = (HeadLoc - HipsLoc).GetSafeNormal();
+			FVector Left = LeftLoc - RightLoc;
+			Left = (Left - Up * FVector::DotProduct(Left, Up)).GetSafeNormal();
+			if (!Up.IsNearlyZero() && !Left.IsNearlyZero())
+			{
+				// Pole targets sit in front of the knees, and Forward = Up x Left points that way.
+				CharacterUp = Up;
+				CharacterForward = FVector::CrossProduct(Up, Left).GetSafeNormal();
+				CharacterRight = FVector::CrossProduct(CharacterForward, CharacterUp).GetSafeNormal();
+				bHaveCharacterAxes = !CharacterForward.IsNearlyZero() && !CharacterRight.IsNearlyZero();
+			}
+		}
+	}
+
+	auto ParentComponentRotation = [this](int32 Index, const FTransform& Local) -> FQuat
+	{
+		const FQuat BoneCS = SkeletalPoseOverlay->GetBoneRotationByName(
+			SkeletalPoseOverlay->GetBoneName(Index), EBoneSpaces::ComponentSpace).Quaternion();
+		return (BoneCS * Local.GetRotation().Inverse()).GetNormalized();
+	};
+
+	auto AddBoneRotation = [this, &ParentComponentRotation, CharacterForward, CharacterRight, CharacterUp, bHaveCharacterAxes](const TCHAR* Bone, float Pitch, float Yaw, float Roll)
 	{
 		if (Pitch == 0.0f && Yaw == 0.0f && Roll == 0.0f)
 		{
@@ -2152,17 +2202,36 @@ void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
 			return;
 		}
 		FTransform& BoneTransform = SkeletalPoseOverlay->BoneSpaceTransforms[Index];
-		BoneTransform.SetRotation((FRotator(Pitch, Yaw, Roll).Quaternion() * BoneTransform.GetRotation()).GetNormalized());
+		FQuat Delta = FRotator(Pitch, Yaw, Roll).Quaternion();
+		if (bHaveCharacterAxes)
+		{
+			FVector Axis;
+			float Angle = 0.0f;
+			Delta.ToAxisAndAngle(Axis, Angle);
+			const FVector AxisCS = (CharacterForward * Axis.X + CharacterRight * Axis.Y + CharacterUp * Axis.Z).GetSafeNormal();
+			const FQuat DeltaCS(AxisCS, Angle);
+			const FQuat ParentCS = ParentComponentRotation(Index, BoneTransform);
+			Delta = (ParentCS.Inverse() * DeltaCS * ParentCS).GetNormalized();
+		}
+		BoneTransform.SetRotation((Delta * BoneTransform.GetRotation()).GetNormalized());
 	};
 
-	auto AddBoneLocation = [this](const TCHAR* Bone, const FVector& Delta)
+	auto AddBoneLocation = [this, &ParentComponentRotation, CharacterForward, CharacterRight, CharacterUp, bHaveCharacterAxes](const TCHAR* Bone, const FVector& Delta)
 	{
 		const int32 Index = SkeletalPoseOverlay->GetBoneIndex(FName(Bone));
 		if (Index == INDEX_NONE || !SkeletalPoseOverlay->BoneSpaceTransforms.IsValidIndex(Index))
 		{
 			return;
 		}
-		SkeletalPoseOverlay->BoneSpaceTransforms[Index].AddToTranslation(Delta);
+		FTransform& BoneTransform = SkeletalPoseOverlay->BoneSpaceTransforms[Index];
+		FVector LocalDelta = Delta;
+		if (bHaveCharacterAxes)
+		{
+			const FVector DeltaCS = CharacterForward * Delta.X + CharacterRight * Delta.Y + CharacterUp * Delta.Z;
+			const FQuat ParentCS = ParentComponentRotation(Index, BoneTransform);
+			LocalDelta = ParentCS.Inverse().RotateVector(DeltaCS);
+		}
+		BoneTransform.AddToTranslation(LocalDelta);
 	};
 
 	const bool bQuadruped = VisualArchetype == EAethervaleVisualArchetype::NpcTimberWolf

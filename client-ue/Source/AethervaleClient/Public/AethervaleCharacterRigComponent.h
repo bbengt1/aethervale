@@ -143,6 +143,9 @@ public:
 		float CapsuleHalfHeightCm = 88.0f
 	);
 
+	/** Tests that assert procedural-rig behavior call this before ConfigureVisual so installed packs do not switch the rig to skeletal. */
+	void SetForceProceduralRig(bool bForce) { bForceProceduralRig = bForce; }
+
 	/** Update horizontal locomotion speed (cm/s) for Idle/Walk/Run transitions. */
 	void SetHorizontalSpeedCmPerSec(float SpeedCmPerSec);
 
@@ -317,6 +320,7 @@ private:
 	float DeathBlendAlpha = 0.0f;
 	bool bIsDead = false;
 	bool bBuiltOnce = false;
+	bool bForceProceduralRig = false;
 
 	// Shared engine primitive references (softly loaded with null checks)
 	UPROPERTY(Transient)

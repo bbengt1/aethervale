@@ -417,12 +417,14 @@ bool FAethervaleCharacterRigVisualsTest::RunTest(const FString& Parameters)
 
 	for (EAethervaleVisualArchetype Arch : AllArchetypes)
 	{
+		Rig->SetForceProceduralRig(true);
 		Rig->ConfigureVisual(Arch, 2, 4, 88.0f);
 		TestTrue(TEXT("Archetype built articulated parts"), Rig->GetBuiltPartCount() >= 10);
 		TestNearlyEqual(TEXT("Rig grounded at -CapsuleHalfHeight"), static_cast<double>(Rig->GetRelativeLocation().Z), -88.0, 1e-3);
 	}
 
 	// 3. Animation state machine transitions (Idle -> Walk -> Run -> Attack -> Cast -> Death -> Respawn)
+	Rig->SetForceProceduralRig(true);
 	Rig->ConfigureVisual(EAethervaleVisualArchetype::PlayerMage, 4, 3, 88.0f);
 	Rig->UpdateAnimation(0.05f, 0.0f);
 	TestEqual(TEXT("Idle at 0 cm/s"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Idle));
@@ -683,6 +685,7 @@ bool FAethervaleQuestsAndVendorsM10Test::RunTest(const FString& Parameters)
 	TestNotNull(TEXT("GuardRig created"), GuardRig);
 	if (GuardRig)
 	{
+		GuardRig->SetForceProceduralRig(true);
 		GuardRig->ConfigureVisual(EAethervaleVisualArchetype::NpcQuestGiver, 0, 3);
 		TestTrue(TEXT("Captain Aldric rig built parts"), GuardRig->GetBuiltPartCount() >= 10);
 	}
@@ -690,6 +693,7 @@ bool FAethervaleQuestsAndVendorsM10Test::RunTest(const FString& Parameters)
 	TestNotNull(TEXT("VendorRig created"), VendorRig);
 	if (VendorRig)
 	{
+		VendorRig->SetForceProceduralRig(true);
 		VendorRig->ConfigureVisual(EAethervaleVisualArchetype::NpcVendor, 2, 3);
 		TestTrue(TEXT("Merchant Mara rig built parts"), VendorRig->GetBuiltPartCount() >= 10);
 	}
@@ -1467,6 +1471,7 @@ bool FAethervaleSkeletalAtomicFallbackTest::RunTest(const FString& Parameters)
 	for (EAethervaleVisualArchetype Arch : AllArchetypes)
 	{
 		UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+		Rig->SetForceProceduralRig(true);
 		Rig->ConfigureVisual(Arch, 1, 4, 88.0f);
 		TestEqual(TEXT("Headless fallback uses Procedural render mode"), Rig->GetRenderMode(), EAethervaleRigRenderMode::Procedural);
 		TestFalse(TEXT("Headless fallback does not claim skeletal mesh"), Rig->IsUsingSkeletalMesh());
@@ -1684,6 +1689,7 @@ bool FAethervaleBehaviorIdleEmoteFallbackTest::RunTest(const FString& Parameters
 	for (EAethervaleVisualArchetype Arch : Archs)
 	{
 		UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+		Rig->SetForceProceduralRig(true);
 		Rig->ConfigureVisual(Arch, 1, 3, 88.0f);
 		Rig->SetBehaviorSeed(7);
 		TestTrue(TEXT("Fallback rig stays procedural without packs"), Rig->GetRenderMode() == EAethervaleRigRenderMode::Procedural);
@@ -1708,6 +1714,8 @@ bool FAethervaleBehaviorIdleEmoteFallbackTest::RunTest(const FString& Parameters
 	// Determinism: same seed => same delay.
 	UAethervaleCharacterRigComponent* A = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
 	UAethervaleCharacterRigComponent* B = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	A->SetForceProceduralRig(true);
+	B->SetForceProceduralRig(true);
 	A->ConfigureVisual(EAethervaleVisualArchetype::PlayerMage, 1, 3, 88.0f);
 	B->ConfigureVisual(EAethervaleVisualArchetype::PlayerMage, 1, 3, 88.0f);
 	A->SetBehaviorSeed(99);
@@ -1716,6 +1724,7 @@ bool FAethervaleBehaviorIdleEmoteFallbackTest::RunTest(const FString& Parameters
 
 	// Emotes on the procedural fallback rig.
 	UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	Rig->SetForceProceduralRig(true);
 	Rig->ConfigureVisual(EAethervaleVisualArchetype::PlayerWarrior, 1, 3, 88.0f);
 	Rig->PlayEmote(EAethervaleEmote::Sit);
 	Rig->UpdateAnimation(0.1f, 0.0f);
@@ -1749,6 +1758,7 @@ bool FAethervaleBehaviorIdleEmoteFallbackTest::RunTest(const FString& Parameters
 
 	// Friendly NPC turn-to-face without an owner is a safe no-op that blends back to spawn yaw.
 	UAethervaleCharacterRigComponent* Npc = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	Npc->SetForceProceduralRig(true);
 	Npc->ConfigureVisual(EAethervaleVisualArchetype::NpcQuestGiver, 1, 3, 88.0f);
 	Npc->BeginFaceTarget(FVector(100.0f, 0.0f, 0.0f));
 	TestTrue(TEXT("Facing engaged"), Npc->IsFacingTarget());
@@ -1772,6 +1782,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FAethervaleBehaviorEmotePoseDirectionTest::RunTest(const FString& Parameters)
 {
 	UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
+	Rig->SetForceProceduralRig(true);
 	Rig->ConfigureVisual(EAethervaleVisualArchetype::PlayerMage, 1, 3, 88.0f);
 	Rig->UpdateAnimation(0.1f, 0.0f);
 
@@ -1885,80 +1896,60 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 
 	Rig->UpdateAnimation(0.05f, 0.0f);
 	UPoseableMeshComponent* Overlay = Rig->GetSkeletalPoseOverlay();
-	if (Overlay)
+	TestNotNull(TEXT("Pose overlay exists before emotes"), Overlay);
+	if (!Overlay)
 	{
-		const FTransform CT = Overlay->GetComponentTransform();
-		const FVector CL = CT.GetLocation();
-		const FRotator CR = CT.Rotator();
-		AddInfo(FString::Printf(TEXT("overlay comp loc (%.2f, %.2f, %.2f) rot (%.2f, %.2f, %.2f) registered=%d"), CL.X, CL.Y, CL.Z, CR.Pitch, CR.Yaw, CR.Roll, Overlay->IsRegistered() ? 1 : 0));
-		const int32 NumBones = Overlay->GetNumBones();
-		for (int32 i = 0; i < NumBones; ++i)
-		{
-			if (!Overlay->BoneSpaceTransforms.IsValidIndex(i))
-			{
-				continue;
-			}
-			const FTransform& Local = Overlay->BoneSpaceTransforms[i];
-			const FVector L = Local.GetLocation();
-			const FRotator R = Local.Rotator();
-			AddInfo(FString::Printf(TEXT("local %d %s parent=%d loc(%.2f, %.2f, %.2f) rot(%.1f, %.1f, %.1f)"),
-				i, *Overlay->GetBoneName(i).ToString(), -1,
-				L.X, L.Y, L.Z, R.Pitch, R.Yaw, R.Roll));
-		}
-		for (int32 i = 0; i < NumBones; ++i)
-		{
-			const FName Name = Overlay->GetBoneName(i);
-			const FVector Loc = Overlay->GetBoneLocationByName(Name, EBoneSpaces::ComponentSpace);
-			const FVector World = Overlay->GetBoneLocationByName(Name, EBoneSpaces::WorldSpace);
-			AddInfo(FString::Printf(TEXT("bone %d %s comp(%.2f, %.2f, %.2f) world(%.2f, %.2f, %.2f)"), i, *Name.ToString(), Loc.X, Loc.Y, Loc.Z, World.X, World.Y, World.Z));
-		}
+		return false;
 	}
-	auto LogBone = [this, Overlay](const TCHAR* Label, const TCHAR* Bone)
+
+	auto BoneLoc = [Overlay](const TCHAR* Bone)
 	{
-		if (!Overlay)
-		{
-			return;
-		}
-		const FVector Loc = Overlay->GetBoneLocationByName(Bone, EBoneSpaces::ComponentSpace);
-		const FQuat Rot = Overlay->GetBoneRotationByName(Bone, EBoneSpaces::ComponentSpace).Quaternion();
-		const FVector AxisX = Rot.GetAxisX();
-		const FVector AxisY = Rot.GetAxisY();
-		const FVector AxisZ = Rot.GetAxisZ();
-		AddInfo(FString::Printf(TEXT("%s %s (%.2f, %.2f, %.2f) X(%.2f, %.2f, %.2f) Y(%.2f, %.2f, %.2f) Z(%.2f, %.2f, %.2f)"),
-			Label, Bone, Loc.X, Loc.Y, Loc.Z,
-			AxisX.X, AxisX.Y, AxisX.Z, AxisY.X, AxisY.Y, AxisY.Z, AxisZ.X, AxisZ.Y, AxisZ.Z));
+		return Overlay->GetBoneLocationByName(Bone, EBoneSpaces::ComponentSpace);
 	};
-	for (const TCHAR* Bone : {TEXT("Hips"), TEXT("Torso"), TEXT("Head"), TEXT("UpperLeg_L"), TEXT("LowerLeg_L"), TEXT("Foot_L"), TEXT("UpperArm_R")})
+	auto ShinDirection = [Overlay]()
 	{
-		LogBone(TEXT("stand"), Bone);
-	}
-	const FQuat TorsoBefore = Overlay ? Overlay->GetBoneRotationByName(TEXT("Torso"), EBoneSpaces::ComponentSpace).Quaternion() : FQuat::Identity;
-	const FQuat LegBefore = Overlay ? Overlay->GetBoneRotationByName(TEXT("UpperLeg_L"), EBoneSpaces::ComponentSpace).Quaternion() : FQuat::Identity;
+		return Overlay->GetBoneRotationByName(TEXT("LowerLeg_L"), EBoneSpaces::ComponentSpace).Quaternion().GetAxisZ().GetSafeNormal();
+	};
+
+	const FVector HipsStand = BoneLoc(TEXT("Hips"));
+	const FVector HeadStand = BoneLoc(TEXT("Head"));
+	const FVector KneeStand = BoneLoc(TEXT("LowerLeg_L"));
+	FVector Up = (HeadStand - HipsStand).GetSafeNormal();
+	FVector Left = BoneLoc(TEXT("Shoulder_L")) - BoneLoc(TEXT("Shoulder_R"));
+	Left = (Left - Up * FVector::DotProduct(Left, Up)).GetSafeNormal();
+	const FVector Forward = FVector::CrossProduct(Up, Left).GetSafeNormal();
+	TestTrue(TEXT("Character forward points toward the leg pole targets"),
+		FVector::DotProduct(BoneLoc(TEXT("PoleTarget_L")) - KneeStand, Forward) > 0.0f);
 
 	Rig->PlayEmote(EAethervaleEmote::Bow);
 	Rig->UpdateAnimation(1.1f, 0.0f);
 	TestEqual(TEXT("Bow emote stays active on the skeletal rig"), Rig->GetActiveEmote(), EAethervaleEmote::Bow);
-	if (Overlay)
-	{
-		const FQuat TorsoAfter = Overlay->GetBoneRotationByName(TEXT("Torso"), EBoneSpaces::ComponentSpace).Quaternion();
-		TestTrue(TEXT("/bow changes the skeletal torso pose"), TorsoBefore.AngularDistance(TorsoAfter) > FMath::DegreesToRadians(8.0f));
-		for (const TCHAR* Bone : {TEXT("Hips"), TEXT("Torso"), TEXT("Head"), TEXT("UpperLeg_L"), TEXT("LowerLeg_L"), TEXT("Foot_L")})
-		{
-			LogBone(TEXT("bow"), Bone);
-		}
-	}
+	const FVector HeadBow = BoneLoc(TEXT("Head")) - HeadStand;
+	const float BowForward = FVector::DotProduct(HeadBow, Forward);
+	const float BowLeft = FVector::DotProduct(HeadBow, Left);
+	const float BowUp = FVector::DotProduct(HeadBow, Up);
+	TestTrue(TEXT("/bow moves the skeletal head forward"), BowForward > 15.0f);
+	TestTrue(TEXT("/bow does not lean the skeletal head sideways"), FMath::Abs(BowLeft) < BowForward);
+	TestTrue(TEXT("/bow lowers the skeletal head"), BowUp < -5.0f);
 
 	Rig->UpdateAnimation(1.2f, 0.0f);
 	Rig->PlayEmote(EAethervaleEmote::Sit);
 	Rig->UpdateAnimation(0.6f, 0.0f);
-	if (Overlay)
-	{
-		const FQuat LegAfter = Overlay->GetBoneRotationByName(TEXT("UpperLeg_L"), EBoneSpaces::ComponentSpace).Quaternion();
-		TestTrue(TEXT("/sit changes the skeletal thigh pose"), LegBefore.AngularDistance(LegAfter) > FMath::DegreesToRadians(20.0f));
-		for (const TCHAR* Bone : {TEXT("Hips"), TEXT("Torso"), TEXT("Head"), TEXT("UpperLeg_L"), TEXT("LowerLeg_L"), TEXT("Foot_L")})
-		{
-			LogBone(TEXT("sit"), Bone);
-		}
-	}
+	TestEqual(TEXT("Sit emote stays active on the skeletal rig"), Rig->GetActiveEmote(), EAethervaleEmote::Sit);
+	const FVector HipsSitDelta = BoneLoc(TEXT("Hips")) - HipsStand;
+	TestTrue(TEXT("/sit drops the skeletal hips"), FVector::DotProduct(HipsSitDelta, Up) < -20.0f);
+
+	const FVector KneeSit = BoneLoc(TEXT("LowerLeg_L"));
+	const FVector ThighSit = KneeSit - BoneLoc(TEXT("UpperLeg_L"));
+	TestTrue(TEXT("/sit swings the skeletal thigh forward"), FVector::DotProduct(ThighSit, Forward) > 20.0f);
+	TestTrue(TEXT("/sit does not swing the skeletal thigh sideways"), FMath::Abs(FVector::DotProduct(ThighSit, Left)) < 20.0f);
+
+	// Foot_L is an IK target parented to the root, so the shin direction comes from the lower-leg bone axis.
+	// That axis points down the shin while standing.
+	const FVector Shin = ShinDirection();
+	const FVector FootSit = KneeSit + Shin * FVector::Dist(KneeStand, BoneLoc(TEXT("Foot_L")));
+	TestTrue(TEXT("/sit keeps the skeletal shin pointing down"), FVector::DotProduct(Shin, Up) < -0.7f);
+	TestTrue(TEXT("/sit puts the skeletal foot in front of the knee"), FVector::DotProduct(FootSit - KneeSit, Forward) > -8.0f);
+	TestTrue(TEXT("/sit puts the skeletal foot below the knee"), FVector::DotProduct(FootSit - KneeSit, Up) < -20.0f);
 	return true;
 }
