@@ -28,3 +28,6 @@ Content/**/.aethervale_pack_*.json
 Content/**/*.tar.zst
 Content/**/*.tar.gz
 Content/**/*.zip
+
+# Quaternius Universal Base Characters, outfits, and Library 1 clips (assets-universal-v1)
+Content/QuaterniusTrial/
