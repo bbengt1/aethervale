@@ -231,6 +231,11 @@ void UAethervaleCharacterRigComponent::ClearBuiltParts()
 	DynamicMaterials.Reset();
 	OriginalMaterialColors.Reset();
 
+	if (OptionalSkeletalMesh && UniversalOverlayDelegateHandle.IsValid())
+	{
+		OptionalSkeletalMesh->UnregisterOnBoneTransformsFinalizedDelegate(UniversalOverlayDelegateHandle);
+	}
+	UniversalOverlayDelegateHandle.Reset();
 	OptionalSkeletalMesh = nullptr;
 	SkeletalPoseOverlay = nullptr;
 	PlayingSkeletalClip.Reset();
@@ -705,6 +710,7 @@ void UAethervaleCharacterRigComponent::TriggerCombatAction(bool bIsSpellCast)
 	ActionDurationSec = bIsSpellCast ? 0.55f : 0.45f;
 	ActionTimerSec = ActionDurationSec;
 	CurrentAnimState = bIsSpellCast ? EAethervaleAnimState::Cast : EAethervaleAnimState::Attack;
+	PlayingSkeletalClip.Empty();
 }
 
 void UAethervaleCharacterRigComponent::TriggerHitReact()
@@ -714,6 +720,7 @@ void UAethervaleCharacterRigComponent::TriggerHitReact()
 		return;
 	}
 	HitReactTimerSec = HitReactDurationSec;
+	PlayingSkeletalClip.Reset();
 }
 
 void UAethervaleCharacterRigComponent::SetDead(bool bInDead)
@@ -747,9 +754,9 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 	}
 
 	UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
-	USkeletalMeshComponent* SkelComp = NewObject<USkeletalMeshComponent>(
+	UAethervaleSkeletalMeshComponent* SkelComp = NewObject<UAethervaleSkeletalMeshComponent>(
 		OuterObj,
-		MakeUniqueObjectName(OuterObj, USkeletalMeshComponent::StaticClass(), TEXT("OptionalSkeletalMesh"))
+		MakeUniqueObjectName(OuterObj, UAethervaleSkeletalMeshComponent::StaticClass(), TEXT("OptionalSkeletalMesh"))
 	);
 	if (!SkelComp)
 	{
@@ -797,8 +804,11 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 	if (UsesUniversalCharacter(VisualArchetype))
 	{
 		// The Library 1 clips already pose this rig, and a poseable leader does not skin the
-		// modular outfit pieces correctly, so draw the skeletal mesh itself and skip the overlay.
+		// modular outfit pieces correctly, so draw the skeletal mesh itself and apply procedural
+		// emote bone overlays directly on the leader's finalized component-space transforms.
 		BuildUniversalOutfitParts();
+		UniversalOverlayDelegateHandle = OptionalSkeletalMesh->RegisterOnBoneTransformsFinalizedDelegate(
+			FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateUObject(this, &UAethervaleCharacterRigComponent::OnUniversalBoneTransformsFinalized));
 	}
 	else
 	{
@@ -1694,6 +1704,7 @@ void UAethervaleCharacterRigComponent::PlayEmote(EAethervaleEmote Emote)
 	}
 	ActiveEmote = Emote;
 	EmoteTimeSec = 0.0f;
+	PlayingSkeletalClip.Empty();
 	ActiveIdleVariation = EAethervaleIdleVariation::None;
 	IdleVariationTimerSec = 0.0f;
 	IdleElapsedSec = 0.0f;
@@ -1714,6 +1725,7 @@ void UAethervaleCharacterRigComponent::TriggerGesture(EAethervaleGesture Gesture
 	ActiveGesture = Gesture;
 	GestureDurationSec = (Gesture == EAethervaleGesture::Loot) ? 1.1f : 0.8f;
 	GestureTimerSec = GestureDurationSec;
+	PlayingSkeletalClip.Reset();
 }
 
 void UAethervaleCharacterRigComponent::BeginFaceTarget(const FVector& WorldLocation)
@@ -2062,7 +2074,8 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 	bool bInDead,
 	bool bInHitReact,
 	EAethervaleGesture InGesture,
-	bool& bOutLoop)
+	bool& bOutLoop,
+	EAethervaleEmote InEmote)
 {
 	bOutLoop = false;
 	const TCHAR* Prefix = SkeletalClipPrefix(InArchetype);
@@ -2081,6 +2094,21 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			bOutLoop = false;
 			return FString(Base) + TEXT("UAL1_StandardDeath01.UAL1_StandardDeath01");
 		}
+		if (bInHitReact)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardHit_Chest.UAL1_StandardHit_Chest");
+		}
+		if (InState == EAethervaleAnimState::Attack)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardSword_Attack.UAL1_StandardSword_Attack");
+		}
+		if (InState == EAethervaleAnimState::Cast)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardSpell_Simple_Shoot.UAL1_StandardSpell_Simple_Shoot");
+		}
 		if (InState == EAethervaleAnimState::Run)
 		{
 			return FString(Base) + TEXT("UAL1_StandardJog_Fwd_Loop.UAL1_StandardJog_Fwd_Loop");
@@ -2093,6 +2121,30 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 		{
 			bOutLoop = false;
 			return FString(Base) + TEXT("UAL1_StandardPickUp_Table.UAL1_StandardPickUp_Table");
+		}
+		if (InGesture == EAethervaleGesture::Interact)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardInteract.UAL1_StandardInteract");
+		}
+		switch (InEmote)
+		{
+		case EAethervaleEmote::Dance:
+			bOutLoop = true;
+			return FString(Base) + TEXT("UAL1_StandardDance_Loop.UAL1_StandardDance_Loop");
+		case EAethervaleEmote::Sit:
+			bOutLoop = true;
+			return FString(Base) + TEXT("UAL1_StandardSitting_Idle_Loop.UAL1_StandardSitting_Idle_Loop");
+		default:
+			// /wave, /cheer, and /bow stay on the base idle clip and apply direct Universal Base
+			// bone transforms on the leader USkeletalMeshComponent so modular outfit followers
+			// stay attached and animate with the arms and torso.
+			break;
+		}
+		if (InArchetype == EAethervaleVisualArchetype::NpcQuestGiver
+			|| InArchetype == EAethervaleVisualArchetype::NpcVendor)
+		{
+			return FString(Base) + TEXT("UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop");
 		}
 		return FString(Base) + TEXT("UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop");
 	}
@@ -2507,7 +2559,8 @@ void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
 		bIsDead,
 		HitReactTimerSec > 0.0f,
 		ActiveGesture,
-		bLoop);
+		bLoop,
+		ActiveEmote);
 	if (ClipPath.IsEmpty() || ClipPath == PlayingSkeletalClip)
 	{
 		return;
@@ -2524,8 +2577,205 @@ void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
 	PlayingSkeletalClip = ClipPath;
 }
 
+bool UAethervaleCharacterRigComponent::ShouldApplyUniversalBoneOverlay() const
+{
+	if (!UsesUniversalCharacter(VisualArchetype) || !OptionalSkeletalMesh || bIsDead || ActionTimerSec > 0.0f)
+	{
+		return false;
+	}
+	if (CurrentSpeedCmPerSec >= WalkSpeedThresholdCm)
+	{
+		return false;
+	}
+	return ActiveEmote == EAethervaleEmote::Wave
+		|| ActiveEmote == EAethervaleEmote::Cheer
+		|| ActiveEmote == EAethervaleEmote::Bow;
+}
+
+void UAethervaleCharacterRigComponent::OnUniversalBoneTransformsFinalized()
+{
+	if (bApplyingUniversalOverlay || !ShouldApplyUniversalBoneOverlay())
+	{
+		return;
+	}
+	ApplyUniversalBoneOverlay();
+}
+
+void UAethervaleCharacterRigComponent::ApplyUniversalBoneOverlay()
+{
+	if (bApplyingUniversalOverlay || !OptionalSkeletalMesh)
+	{
+		return;
+	}
+	USkeletalMesh* SkelMesh = OptionalSkeletalMesh->GetSkeletalMeshAsset();
+	if (!SkelMesh)
+	{
+		return;
+	}
+	const TArray<FTransform>& ReadCS = OptionalSkeletalMesh->GetComponentSpaceTransforms();
+	const FReferenceSkeleton& RefSkel = SkelMesh->GetRefSkeleton();
+	const int32 NumBones = ReadCS.Num();
+	if (NumBones <= 0 || NumBones > RefSkel.GetNum())
+	{
+		return;
+	}
+
+	TArray<FTransform>& EditCS = OptionalSkeletalMesh->GetEditableComponentSpaceTransforms();
+	EditCS = ReadCS;
+
+	TArray<FTransform> LocalTransforms;
+	LocalTransforms.SetNumUninitialized(NumBones);
+	for (int32 i = 0; i < NumBones; ++i)
+	{
+		const int32 ParentIdx = RefSkel.GetParentIndex(i);
+		LocalTransforms[i] = (ParentIdx != INDEX_NONE && ParentIdx < i)
+			? EditCS[i].GetRelativeTransform(EditCS[ParentIdx])
+			: EditCS[i];
+	}
+
+	// Derive character-space axes directly from the live Universal Base pose.
+	FVector CharacterUp(0.0f, 0.0f, 1.0f);
+	FVector CharacterForward(0.0f, 1.0f, 0.0f);
+	FVector CharacterRight(-1.0f, 0.0f, 0.0f);
+	const int32 PelvisIdx = RefSkel.FindBoneIndex(FName(TEXT("pelvis")));
+	const int32 HeadIdx = RefSkel.FindBoneIndex(FName(TEXT("Head")));
+	const int32 ArmLIdx = RefSkel.FindBoneIndex(FName(TEXT("upperarm_l")));
+	const int32 ArmRIdx = RefSkel.FindBoneIndex(FName(TEXT("upperarm_r")));
+	if (PelvisIdx != INDEX_NONE && HeadIdx != INDEX_NONE && ArmLIdx != INDEX_NONE && ArmRIdx != INDEX_NONE
+		&& PelvisIdx < NumBones && HeadIdx < NumBones && ArmLIdx < NumBones && ArmRIdx < NumBones)
+	{
+		const FVector Up = (EditCS[HeadIdx].GetLocation() - EditCS[PelvisIdx].GetLocation()).GetSafeNormal();
+		FVector Right = EditCS[ArmRIdx].GetLocation() - EditCS[ArmLIdx].GetLocation();
+		Right -= Up * FVector::DotProduct(Right, Up);
+		if (!Up.IsNearlyZero() && Right.Normalize())
+		{
+			const FVector Forward = FVector::CrossProduct(Right, Up).GetSafeNormal();
+			if (!Forward.IsNearlyZero())
+			{
+				CharacterUp = Up;
+				CharacterRight = Right;
+				CharacterForward = Forward;
+			}
+		}
+	}
+
+	auto AddBoneRotation = [&](const TCHAR* BoneName, float PitchDeg, float YawDeg, float RollDeg)
+	{
+		const int32 BoneIdx = RefSkel.FindBoneIndex(FName(BoneName));
+		if (BoneIdx == INDEX_NONE || BoneIdx >= NumBones)
+		{
+			return;
+		}
+		const FQuat DeltaRot = FRotator(PitchDeg, YawDeg, RollDeg).Quaternion();
+		FVector Axis;
+		float Angle = 0.0f;
+		DeltaRot.ToAxisAndAngle(Axis, Angle);
+		const FVector AxisCS = (CharacterForward * Axis.X + CharacterRight * Axis.Y + CharacterUp * Axis.Z).GetSafeNormal();
+		if (AxisCS.IsNearlyZero() || FMath::IsNearlyZero(Angle))
+		{
+			return;
+		}
+		const FQuat DeltaCS(AxisCS, Angle);
+		const int32 ParentIdx = RefSkel.GetParentIndex(BoneIdx);
+		const FQuat ParentCS = (ParentIdx != INDEX_NONE && ParentIdx < BoneIdx)
+			? EditCS[ParentIdx].GetRotation()
+			: FQuat::Identity;
+		const FQuat LocalDelta = (ParentCS.Inverse() * DeltaCS * ParentCS).GetNormalized();
+		LocalTransforms[BoneIdx].SetRotation((LocalDelta * LocalTransforms[BoneIdx].GetRotation()).GetNormalized());
+		EditCS[BoneIdx] = (ParentIdx != INDEX_NONE && ParentIdx < BoneIdx)
+			? (LocalTransforms[BoneIdx] * EditCS[ParentIdx])
+			: LocalTransforms[BoneIdx];
+		for (int32 ChildIdx = BoneIdx + 1; ChildIdx < NumBones; ++ChildIdx)
+		{
+			const int32 ChildParent = RefSkel.GetParentIndex(ChildIdx);
+			if (ChildParent >= BoneIdx)
+			{
+				EditCS[ChildIdx] = LocalTransforms[ChildIdx] * EditCS[ChildParent];
+			}
+		}
+	};
+
+	const float T = EmoteTimeSec;
+	auto OneShotEnv = [T](float Duration)
+	{
+		const float Alpha = FMath::Clamp(T / FMath::Max(0.01f, Duration), 0.0f, 1.0f);
+		return FMath::Sin(Alpha * PI);
+	};
+
+	switch (ActiveEmote)
+	{
+	case EAethervaleEmote::Wave:
+	{
+		const float Env = OneShotEnv(2.0f);
+		AddBoneRotation(TEXT("spine_02"), 4.0f * Env, 6.0f * Env, -5.0f * Env);
+		AddBoneRotation(TEXT("Head"), 5.0f * Env, -4.0f * Env, 6.0f * Env);
+		AddBoneRotation(TEXT("upperarm_r"), 145.0f * Env, 0.0f, 28.0f * Env);
+		AddBoneRotation(TEXT("lowerarm_r"), 25.0f * Env, 0.0f, -35.0f * Env + 24.0f * FMath::Sin(T * 12.0f) * Env);
+		break;
+	}
+	case EAethervaleEmote::Cheer:
+	{
+		const float Env = OneShotEnv(2.0f);
+		const float Pump = FMath::Sin(T * 10.0f) * Env;
+		AddBoneRotation(TEXT("spine_01"), 6.0f * Env, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("spine_02"), 8.0f * Env, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("spine_03"), 6.0f * Env, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("Head"), 12.0f * Env, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("upperarm_l"), 155.0f * Env, 0.0f, -22.0f * Env + 8.0f * Pump);
+		AddBoneRotation(TEXT("upperarm_r"), 155.0f * Env, 0.0f, 22.0f * Env - 8.0f * Pump);
+		AddBoneRotation(TEXT("lowerarm_l"), 20.0f * Env + 16.0f * Pump, 0.0f, 12.0f * Env);
+		AddBoneRotation(TEXT("lowerarm_r"), 20.0f * Env + 16.0f * Pump, 0.0f, -12.0f * Env);
+		break;
+	}
+	case EAethervaleEmote::Bow:
+	{
+		const float Env = OneShotEnv(2.2f);
+		AddBoneRotation(TEXT("spine_01"), -16.0f * Env, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("spine_02"), -18.0f * Env, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("spine_03"), -14.0f * Env, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("Head"), -15.0f * Env, 0.0f, 0.0f);
+		break;
+	}
+	default:
+		return;
+	}
+
+	bApplyingUniversalOverlay = true;
+	if (UAethervaleSkeletalMeshComponent* AetherSkel = Cast<UAethervaleSkeletalMeshComponent>(OptionalSkeletalMesh.Get()))
+	{
+		AetherSkel->CommitEditableComponentSpaceTransforms();
+	}
+	else
+	{
+		OptionalSkeletalMesh->FinalizeBoneTransform();
+		OptionalSkeletalMesh->MarkRenderDynamicDataDirty();
+		OptionalSkeletalMesh->UpdateChildTransforms();
+	}
+	bApplyingUniversalOverlay = false;
+	for (USceneComponent* Built : BuiltParts)
+	{
+		if (USkeletalMeshComponent* OutfitPart = Cast<USkeletalMeshComponent>(Built))
+		{
+			if (OutfitPart != OptionalSkeletalMesh)
+			{
+				OutfitPart->MarkRenderDynamicDataDirty();
+			}
+		}
+	}
+}
+
 void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
 {
+	if (UsesUniversalCharacter(VisualArchetype))
+	{
+		if (OptionalSkeletalMesh && ShouldApplyUniversalBoneOverlay())
+		{
+			// Re-evaluate the base clip into component space; FinalizeBoneTransform triggers
+			// OnUniversalBoneTransformsFinalized once on the clean clip pose.
+			OptionalSkeletalMesh->RefreshBoneTransforms();
+		}
+		return;
+	}
 	if (!OptionalSkeletalMesh || !SkeletalPoseOverlay)
 	{
 		return;

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "AethervaleClientTypes.h"
 #include "AethervaleCharacterRigComponent.generated.h"
 
@@ -102,6 +103,22 @@ enum class EAethervaleRigRenderMode : uint8
  * Modular articulated 3D character & creature rig with movement/combat/death animation
  * state machine and null-safe optional SkeletalMesh asset override support (ADR-0010 Phase 9A).
  */
+UCLASS()
+class AETHERVALECLIENT_API UAethervaleSkeletalMeshComponent : public USkeletalMeshComponent
+{
+	GENERATED_BODY()
+
+public:
+	/** Commit edits made to GetEditableComponentSpaceTransforms() into the active read buffer. */
+	void CommitEditableComponentSpaceTransforms()
+	{
+		bNeedToFlipSpaceBaseBuffers = true;
+		FinalizeBoneTransform();
+		MarkRenderDynamicDataDirty();
+		UpdateChildTransforms();
+	}
+};
+
 UCLASS(ClassGroup = (Aethervale), meta = (BlueprintSpawnableComponent))
 class AETHERVALECLIENT_API UAethervaleCharacterRigComponent : public USceneComponent
 {
@@ -251,7 +268,8 @@ public:
 		bool bInDead,
 		bool bInHitReact,
 		EAethervaleGesture InGesture,
-		bool& bOutLoop);
+		bool& bOutLoop,
+		EAethervaleEmote InEmote = EAethervaleEmote::None);
 	int32 GetBuiltPartCount() const { return BuiltParts.Num(); }
 	bool IsDead() const { return bIsDead; }
 
@@ -302,6 +320,9 @@ private:
 
 	/** Keep modular outfit pieces on the same clip, time, and play rate as the body. */
 	void ApplySkeletalBehaviorOverlay();
+	bool ShouldApplyUniversalBoneOverlay() const;
+	void OnUniversalBoneTransformsFinalized();
+	void ApplyUniversalBoneOverlay();
 	void UpdateFacing(float DeltaSeconds);
 	EAethervaleIdleVariation PickIdleVariation();
 
@@ -357,6 +378,8 @@ private:
 	TObjectPtr<class UPoseableMeshComponent> SkeletalPoseOverlay;
 
 	FString PlayingSkeletalClip;
+	FDelegateHandle UniversalOverlayDelegateHandle;
+	bool bApplyingUniversalOverlay = false;
 
 	// Joint hierarchy for procedural animation
 	UPROPERTY(Transient)
