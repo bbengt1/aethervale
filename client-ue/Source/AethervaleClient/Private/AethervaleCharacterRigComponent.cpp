@@ -753,6 +753,13 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 
 	SkelComp->SetupAttachment(this);
 	SkelComp->SetSkeletalMesh(LoadedMesh);
+	if (UsesUniversalCharacter(VisualArchetype))
+	{
+		// The Universal Base Characters / UAL1 rig faces +Y in component space, while the actor's
+		// forward is +X. Without this the body faces 90 degrees off its movement direction, so it
+		// looks like it runs sideways and the behind-the-character camera sees its side.
+		SkelComp->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+	}
 	if (LoadedAnimBpClass)
 	{
 		SkelComp->SetAnimInstanceClass(LoadedAnimBpClass);
