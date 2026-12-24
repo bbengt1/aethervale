@@ -904,6 +904,23 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 	else
 	{
 		DeathBlendAlpha = 0.0f;
+		auto ResolveLocomotionState = [this]() -> EAethervaleAnimState
+		{
+			if (CurrentSpeedCmPerSec < WalkSpeedThresholdCm)
+			{
+				return EAethervaleAnimState::Idle;
+			}
+			// Backpedaling always uses the Walk clip played in reverse (even when bRunEnabled
+			// is true and speed exceeds RunSpeedThresholdCm) instead of the forward jog clip.
+			if (bMovingBackward)
+			{
+				return EAethervaleAnimState::Walk;
+			}
+			return (CurrentSpeedCmPerSec >= RunSpeedThresholdCm)
+				? EAethervaleAnimState::Run
+				: EAethervaleAnimState::Walk;
+		};
+
 		if (ActionTimerSec > 0.0f)
 		{
 			ActionTimerSec = FMath::Max(0.0f, ActionTimerSec - DeltaSeconds);
@@ -913,25 +930,12 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 			}
 			else
 			{
-				CurrentAnimState = (CurrentSpeedCmPerSec >= RunSpeedThresholdCm)
-					? EAethervaleAnimState::Run
-					: ((CurrentSpeedCmPerSec >= WalkSpeedThresholdCm) ? EAethervaleAnimState::Walk : EAethervaleAnimState::Idle);
+				CurrentAnimState = ResolveLocomotionState();
 			}
 		}
 		else
 		{
-			if (CurrentSpeedCmPerSec >= RunSpeedThresholdCm)
-			{
-				CurrentAnimState = EAethervaleAnimState::Run;
-			}
-			else if (CurrentSpeedCmPerSec >= WalkSpeedThresholdCm)
-			{
-				CurrentAnimState = EAethervaleAnimState::Walk;
-			}
-			else
-			{
-				CurrentAnimState = EAethervaleAnimState::Idle;
-			}
+			CurrentAnimState = ResolveLocomotionState();
 		}
 	}
 
