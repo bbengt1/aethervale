@@ -1,6 +1,7 @@
 #include "AethervalePlayerCharacter.h"
 
 #include "AethervaleCharacterRigComponent.h"
+#include "AethervalePlayerController.h"
 #include "AethervaleCoords.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -154,10 +155,63 @@ double AAethervalePlayerCharacter::GetPredictedWireYawRad() const
 	return Predictor.YawRad();
 }
 
+void AAethervalePlayerCharacter::ComputeMovementInput(
+	bool bW,
+	bool bS,
+	bool bA,
+	bool bD,
+	bool bQ,
+	bool bE,
+	bool bLmb,
+	bool bRmb,
+	bool bChatFocused,
+	int32& OutForward,
+	int32& OutStrafe,
+	int32& OutTurn)
+{
+	(void)bE; // E is bound to loot/interact in AAethervalePlayerController::PollInWorldHotkeys.
+	OutForward = 0;
+	OutStrafe = 0;
+	OutTurn = 0;
+	if (bChatFocused)
+	{
+		return;
+	}
+
+	if (bW || (bLmb && bRmb))
+	{
+		OutForward += 1;
+	}
+	if (bS)
+	{
+		OutForward -= 1;
+	}
+	if (bRmb && bD)
+	{
+		OutStrafe += 1;
+	}
+	if (bQ || (bRmb && bA))
+	{
+		OutStrafe -= 1;
+	}
+	if (!bRmb)
+	{
+		if (bA)
+		{
+			OutTurn -= 1;
+		}
+		if (bD)
+		{
+			OutTurn += 1;
+		}
+	}
+}
+
 void AAethervalePlayerCharacter::UpdateWoWCamera(float DeltaSeconds, bool bIsMoving)
 {
 	APlayerController* PC = Cast<APlayerController>(GetController());
-	if (!PC || !bInputActive)
+	const AAethervalePlayerController* AetherPC = Cast<AAethervalePlayerController>(PC);
+	if (!PC || !bInputActive || (AetherPC && AetherPC->IsChatInputFocused()))
 	{
 		return;
 	}
@@ -245,46 +299,33 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 
 	// Clamp huge hitch frames so movement never bursts a flood of MoveInput packets.
 	const float SafeDeltaSeconds = FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
+	const AAethervalePlayerController* AetherPC = Cast<AAethervalePlayerController>(PC);
+	const bool bChatFocused = AetherPC && AetherPC->IsChatInputFocused();
 
-	if (PC->WasInputKeyJustPressed(EKeys::LeftShift) || PC->WasInputKeyJustPressed(EKeys::RightShift))
+	if (!bChatFocused && (PC->WasInputKeyJustPressed(EKeys::LeftShift) || PC->WasInputKeyJustPressed(EKeys::RightShift)))
 	{
 		bRunEnabled = !bRunEnabled;
 	}
 
-	const bool bLmb = PC->IsInputKeyDown(EKeys::LeftMouseButton);
-	const bool bRmb = PC->IsInputKeyDown(EKeys::RightMouseButton);
+	const bool bLmb = !bChatFocused && PC->IsInputKeyDown(EKeys::LeftMouseButton);
+	const bool bRmb = !bChatFocused && PC->IsInputKeyDown(EKeys::RightMouseButton);
 
 	int32 Forward = 0;
 	int32 Strafe = 0;
 	int32 Turn = 0;
-
-	if (PC->IsInputKeyDown(EKeys::W) || (bLmb && bRmb))
-	{
-		Forward += 1;
-	}
-	if (PC->IsInputKeyDown(EKeys::S))
-	{
-		Forward -= 1;
-	}
-	if (PC->IsInputKeyDown(EKeys::E) || (bRmb && PC->IsInputKeyDown(EKeys::D)))
-	{
-		Strafe += 1;
-	}
-	if (PC->IsInputKeyDown(EKeys::Q) || (bRmb && PC->IsInputKeyDown(EKeys::A)))
-	{
-		Strafe -= 1;
-	}
-	if (!bRmb)
-	{
-		if (PC->IsInputKeyDown(EKeys::A))
-		{
-			Turn -= 1;
-		}
-		if (PC->IsInputKeyDown(EKeys::D))
-		{
-			Turn += 1;
-		}
-	}
+	ComputeMovementInput(
+		PC->IsInputKeyDown(EKeys::W),
+		PC->IsInputKeyDown(EKeys::S),
+		PC->IsInputKeyDown(EKeys::A),
+		PC->IsInputKeyDown(EKeys::D),
+		PC->IsInputKeyDown(EKeys::Q),
+		PC->IsInputKeyDown(EKeys::E),
+		bLmb,
+		bRmb,
+		bChatFocused,
+		Forward,
+		Strafe,
+		Turn);
 
 	if (Turn != 0)
 	{
