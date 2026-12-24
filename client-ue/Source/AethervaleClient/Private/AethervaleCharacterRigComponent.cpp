@@ -1352,20 +1352,31 @@ void UAethervaleCharacterRigComponent::BuildSkeletalEquipmentParts()
 	const FVector HeadBase = HeadSocket.IsNone() ? FVector(0.0f, 0.0f, 170.0f) : FVector::ZeroVector;
 	const FVector TrinketBase = TrinketSocket.IsNone() ? FVector(0.0f, 18.0f, 95.0f) : FVector::ZeroVector;
 
-	AddEquipmentPart(TEXT("EquipSwordHilt"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, -6.0f), FRotator::ZeroRotator, FVector(0.04f, 0.04f, 0.18f), LeatherColor, SwordParts);
-	AddEquipmentPart(TEXT("EquipSwordGuard"), Skel, HandSocket, CubeMesh, HandBase + FVector(0.0f, 0.0f, 4.0f), FRotator::ZeroRotator, FVector(0.05f, 0.24f, 0.04f), GoldColor, SwordParts);
-	AddEquipmentPart(TEXT("EquipSwordBlade"), Skel, HandSocket, CubeMesh, HandBase + FVector(0.0f, 0.0f, 44.0f), FRotator::ZeroRotator, FVector(0.04f, 0.09f, 0.76f), SteelColor, SwordParts);
+	// Held gear is built along its local +Z. On the Universal Base hand_r bone, +Z runs down the
+	// fingers, so an unrotated weapon hangs straight down past the boots. Turn it so +Z points out
+	// of the fist along the bone's -X, which faces character-forward in the idle pose, and keep the
+	// guard across the bone's +Y. Old-rig sockets already orient gear, so they stay unrotated.
+	const bool bUniversalHandBone = HandSocket == FName(TEXT("hand_r"));
+	const FQuat GripQuat = bUniversalHandBone
+		? FRotationMatrix::MakeFromZY(FVector(-1.0f, 0.0f, 0.0f), FVector(0.0f, 1.0f, 0.0f)).ToQuat()
+		: FQuat::Identity;
+	const FRotator GripRot = GripQuat.Rotator();
+	auto GripLoc = [&GripQuat, &HandBase](const FVector& Offset) { return HandBase + GripQuat.RotateVector(Offset); };
+
+	AddEquipmentPart(TEXT("EquipSwordHilt"), Skel, HandSocket, CylinderMesh, GripLoc(FVector(0.0f, 0.0f, -6.0f)), GripRot, FVector(0.04f, 0.04f, 0.18f), LeatherColor, SwordParts);
+	AddEquipmentPart(TEXT("EquipSwordGuard"), Skel, HandSocket, CubeMesh, GripLoc(FVector(0.0f, 0.0f, 4.0f)), GripRot, FVector(0.05f, 0.24f, 0.04f), GoldColor, SwordParts);
+	AddEquipmentPart(TEXT("EquipSwordBlade"), Skel, HandSocket, CubeMesh, GripLoc(FVector(0.0f, 0.0f, 44.0f)), GripRot, FVector(0.04f, 0.09f, 0.76f), SteelColor, SwordParts);
 	SwordMaterialIndices.Add(DynamicMaterials.Num() - 1);
 
-	AddEquipmentPart(TEXT("EquipStaffShaft"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, 30.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 1.56f), LeatherColor, StaffParts);
-	AddEquipmentPart(TEXT("EquipStaffCrystal"), Skel, HandSocket, SphereMesh, HandBase + FVector(0.0f, 0.0f, 116.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.22f), FLinearColor(0.32f, 0.90f, 1.0f, 1.0f), StaffParts);
+	AddEquipmentPart(TEXT("EquipStaffShaft"), Skel, HandSocket, CylinderMesh, GripLoc(FVector(0.0f, 0.0f, 30.0f)), GripRot, FVector(0.05f, 0.05f, 1.56f), LeatherColor, StaffParts);
+	AddEquipmentPart(TEXT("EquipStaffCrystal"), Skel, HandSocket, SphereMesh, GripLoc(FVector(0.0f, 0.0f, 116.0f)), GripRot, FVector(0.18f, 0.18f, 0.22f), FLinearColor(0.32f, 0.90f, 1.0f, 1.0f), StaffParts);
 	StaffMaterialIndices.Add(DynamicMaterials.Num() - 1);
 
-	AddEquipmentPart(TEXT("EquipMaceShaft"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, 18.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 0.56f), LeatherColor, MaceParts);
-	AddEquipmentPart(TEXT("EquipMaceHead"), Skel, HandSocket, SphereMesh, HandBase + FVector(0.0f, 0.0f, 50.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.20f), GoldColor, MaceParts);
+	AddEquipmentPart(TEXT("EquipMaceShaft"), Skel, HandSocket, CylinderMesh, GripLoc(FVector(0.0f, 0.0f, 18.0f)), GripRot, FVector(0.05f, 0.05f, 0.56f), LeatherColor, MaceParts);
+	AddEquipmentPart(TEXT("EquipMaceHead"), Skel, HandSocket, SphereMesh, GripLoc(FVector(0.0f, 0.0f, 50.0f)), GripRot, FVector(0.18f, 0.18f, 0.20f), GoldColor, MaceParts);
 
-	AddEquipmentPart(TEXT("EquipHammerShaft"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, 20.0f), FRotator::ZeroRotator, FVector(0.055f, 0.055f, 0.64f), LeatherColor, HammerParts);
-	AddEquipmentPart(TEXT("EquipHammerHead"), Skel, HandSocket, CubeMesh, HandBase + FVector(0.0f, 0.0f, 56.0f), FRotator::ZeroRotator, FVector(0.16f, 0.34f, 0.18f), SunsteelColor, HammerParts);
+	AddEquipmentPart(TEXT("EquipHammerShaft"), Skel, HandSocket, CylinderMesh, GripLoc(FVector(0.0f, 0.0f, 20.0f)), GripRot, FVector(0.055f, 0.055f, 0.64f), LeatherColor, HammerParts);
+	AddEquipmentPart(TEXT("EquipHammerHead"), Skel, HandSocket, CubeMesh, GripLoc(FVector(0.0f, 0.0f, 56.0f)), GripRot, FVector(0.16f, 0.34f, 0.18f), SunsteelColor, HammerParts);
 
 	AddEquipmentPart(TEXT("EquipHelmDome"), Skel, HeadSocket, SphereMesh, HeadBase + FVector(-1.0f, 0.0f, 6.0f), FRotator::ZeroRotator, FVector(0.29f, 0.27f, 0.22f), HideColor, HelmParts);
 	AddEquipmentPart(TEXT("EquipHelmBand"), Skel, HeadSocket, CylinderMesh, HeadBase + FVector(0.0f, 0.0f, 2.0f), FRotator::ZeroRotator, FVector(0.28f, 0.26f, 0.05f), HideDark, HelmParts);
