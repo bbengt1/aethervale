@@ -1353,12 +1353,13 @@ void UAethervaleCharacterRigComponent::BuildSkeletalEquipmentParts()
 	const FVector TrinketBase = TrinketSocket.IsNone() ? FVector(0.0f, 18.0f, 95.0f) : FVector::ZeroVector;
 
 	// Held gear is built along its local +Z. On the Universal Base hand_r bone, +Z runs down the
-	// fingers, so an unrotated weapon hangs straight down past the boots. Turn it so +Z points out
-	// of the fist along the bone's -X, which faces character-forward in the idle pose, and keep the
-	// guard across the bone's +Y. Old-rig sockets already orient gear, so they stay unrotated.
+	// fingers, so an unrotated weapon hangs straight down past the boots. The bone's -X points out
+	// to the character's left, not forward, so aim +Z along the idle-pose direction that is
+	// character-forward and keep the guard across the character's left-right axis.
+	// Old-rig sockets already orient gear, so they stay unrotated.
 	const bool bUniversalHandBone = HandSocket == FName(TEXT("hand_r"));
 	const FQuat GripQuat = bUniversalHandBone
-		? FRotationMatrix::MakeFromZY(FVector(-1.0f, 0.0f, 0.0f), FVector(0.0f, 1.0f, 0.0f)).ToQuat()
+		? FRotationMatrix::MakeFromZY(FVector(-0.018f, 0.849f, 0.528f), FVector(-0.985f, 0.076f, -0.155f)).ToQuat()
 		: FQuat::Identity;
 	const FRotator GripRot = GripQuat.Rotator();
 	auto GripLoc = [&GripQuat, &HandBase](const FVector& Offset) { return HandBase + GripQuat.RotateVector(Offset); };
