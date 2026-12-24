@@ -70,6 +70,21 @@
         "Aethervale Project — Training Dummy skeletal rig & ABP_TimberWolf / ABP_WildBoar builder (MIT)"
       ],
       "local_builder": "client-ue/Scripts/build_m12_characters_and_anims.py"
+    },
+    {
+      "id": "characters-universal-base",
+      "version": "1.0.0",
+      "format": "tar.zst",
+      "url": "https://github.com/bbengt1/aethervale/releases/download/assets-universal-v1/characters-universal-base-1.0.0.tar.zst",
+      "sha256": "a51388eb8d85a6067549d43576f697ddaf4949f1f529914e68c11402d0bc53b2",
+      "bytes": 129613091,
+      "extract_to": "client-ue/Content/",
+      "license": "CC0-1.0",
+      "attribution": [
+        "Quaternius — Universal Base Characters (CC0-1.0)",
+        "Quaternius — Modular Character Outfits - Fantasy (CC0-1.0)",
+        "Quaternius — Universal Animation Library 1 (CC0-1.0)"
+      ]
     }
   ]
 }

@@ -22,6 +22,11 @@ namespace
 	constexpr float HitReactDurationSec = 0.42f;
 }
 
+namespace
+{
+	bool UsesUniversalCharacter(EAethervaleVisualArchetype Arch);
+}
+
 UAethervaleCharacterRigComponent::UAethervaleCharacterRigComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
@@ -80,14 +85,20 @@ FString UAethervaleCharacterRigComponent::GetOptionalSkeletalMeshAssetPath(EAeth
 {
 	switch (InArchetype)
 	{
-	case EAethervaleVisualArchetype::PlayerWarrior: return TEXT("/Game/Characters/SK_Warrior.SK_Warrior");
-	case EAethervaleVisualArchetype::PlayerMage: return TEXT("/Game/Characters/SK_Mage.SK_Mage");
-	case EAethervaleVisualArchetype::PlayerCleric: return TEXT("/Game/Characters/SK_Cleric.SK_Cleric");
+	case EAethervaleVisualArchetype::PlayerWarrior:
+	case EAethervaleVisualArchetype::PlayerMage:
+	case EAethervaleVisualArchetype::PlayerCleric:
+		// Quaternius Universal Base Characters (free Standard, CC0): Superhero Male body.
+		return TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/SuperHero_Male.SuperHero_Male");
 	case EAethervaleVisualArchetype::NpcTrainingDummy: return TEXT("/Game/Characters/SK_TrainingDummy.SK_TrainingDummy");
 	case EAethervaleVisualArchetype::NpcTimberWolf: return TEXT("/Game/Characters/SK_TimberWolf.SK_TimberWolf");
 	case EAethervaleVisualArchetype::NpcWildBoar: return TEXT("/Game/Characters/SK_WildBoar.SK_WildBoar");
-	case EAethervaleVisualArchetype::NpcQuestGiver: return TEXT("/Game/Characters/SK_QuestGiver.SK_QuestGiver");
-	case EAethervaleVisualArchetype::NpcVendor: return TEXT("/Game/Characters/SK_Vendor.SK_Vendor");
+	case EAethervaleVisualArchetype::NpcQuestGiver:
+		// Universal Base Characters: Superhero Male body, dressed as a Male Peasant below.
+		return TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/SuperHero_Male.SuperHero_Male");
+	case EAethervaleVisualArchetype::NpcVendor:
+		// Universal Base Characters: Superhero Female body, dressed as a Female Peasant below.
+		return TEXT("/Game/QuaterniusTrial/Base/Superhero_Female_FullBody/SkeletalMeshes/Superhero_Female.Superhero_Female");
 	default: return FString();
 	}
 }
@@ -101,7 +112,8 @@ FString UAethervaleCharacterRigComponent::GetOptionalAnimBlueprintAssetPath(EAet
 	case EAethervaleVisualArchetype::PlayerCleric:
 	case EAethervaleVisualArchetype::NpcQuestGiver:
 	case EAethervaleVisualArchetype::NpcVendor:
-		return TEXT("/Game/Characters/ABP_Humanoid.ABP_Humanoid_C");
+		// Universal Base characters play Library 1 clips in single-node mode and need no AnimBP.
+		return FString();
 	case EAethervaleVisualArchetype::NpcTimberWolf:
 		return TEXT("/Game/Characters/ABP_TimberWolf.ABP_TimberWolf_C");
 	case EAethervaleVisualArchetype::NpcWildBoar:
@@ -325,11 +337,14 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 	// AND its paired Animation Blueprint class load cleanly; otherwise fall back to procedural rig.
 	const FString OptionalPath = GetOptionalSkeletalMeshAssetPath(InArchetype);
 	const FString AnimBpPath = GetOptionalAnimBlueprintAssetPath(InArchetype);
-	if (!bForceProceduralRig && !OptionalPath.IsEmpty() && !AnimBpPath.IsEmpty())
+	const bool bUniversal = UsesUniversalCharacter(InArchetype);
+	// Universal Base characters play Library 1 clips directly in single-node mode, so they do not
+	// need ABP_Humanoid from the older character pack. Only the mesh and its skeleton are required.
+	if (!bForceProceduralRig && !OptionalPath.IsEmpty() && (!AnimBpPath.IsEmpty() || bUniversal))
 	{
 		if (USkeletalMesh* LoadedSkel = LoadObject<USkeletalMesh>(nullptr, *OptionalPath, nullptr, LOAD_Quiet | LOAD_NoWarn))
 		{
-			UClass* LoadedAnimClass = LoadClass<UAnimInstance>(nullptr, *AnimBpPath, nullptr, LOAD_Quiet | LOAD_NoWarn, nullptr);
+			UClass* LoadedAnimClass = AnimBpPath.IsEmpty() ? nullptr : LoadClass<UAnimInstance>(nullptr, *AnimBpPath, nullptr, LOAD_Quiet | LOAD_NoWarn, nullptr);
 			if (TryActivateSkeletalRig(LoadedSkel, LoadedAnimClass))
 			{
 				bBuiltOnce = true;
@@ -700,7 +715,9 @@ void UAethervaleCharacterRigComponent::SetDead(bool bInDead)
 
 bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass)
 {
-	if (!ShouldUseSkeletalPath(LoadedMesh, LoadedAnimBpClass))
+	const bool bUniversalMeshOnly = UsesUniversalCharacter(VisualArchetype)
+		&& LoadedMesh != nullptr && LoadedMesh->GetSkeleton() != nullptr;
+	if (!bUniversalMeshOnly && !ShouldUseSkeletalPath(LoadedMesh, LoadedAnimBpClass))
 	{
 		return false;
 	}
@@ -717,7 +734,10 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 
 	SkelComp->SetupAttachment(this);
 	SkelComp->SetSkeletalMesh(LoadedMesh);
-	SkelComp->SetAnimInstanceClass(LoadedAnimBpClass);
+	if (LoadedAnimBpClass)
+	{
+		SkelComp->SetAnimInstanceClass(LoadedAnimBpClass);
+	}
 	SkelComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	SkelComp->SetCastShadow(true);
 	SkelComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
@@ -736,11 +756,23 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 	RenderMode = EAethervaleRigRenderMode::Skeletal;
 	BuiltParts.Add(OptionalSkeletalMesh);
 
-	ApplyPaletteTintToSkeletalMesh();
+	if (!UsesUniversalCharacter(VisualArchetype))
+	{
+		ApplyPaletteTintToSkeletalMesh();
+	}
 	BuildSkeletalEquipmentParts();
 	RefreshEquipmentVisuals();
 	RefreshDeathTint();
-	SetupSkeletalPoseOverlay(LoadedMesh);
+	if (UsesUniversalCharacter(VisualArchetype))
+	{
+		// The Library 1 clips already pose this rig, and a poseable leader does not skin the
+		// modular outfit pieces correctly, so draw the skeletal mesh itself and skip the overlay.
+		BuildUniversalOutfitParts();
+	}
+	else
+	{
+		SetupSkeletalPoseOverlay(LoadedMesh);
+	}
 	UpdateSkeletalPlayback();
 	return true;
 }
@@ -1306,7 +1338,12 @@ void UAethervaleCharacterRigComponent::BuildSkeletalEquipmentParts()
 	const FLinearColor SunsteelColor(0.98f, 0.82f, 0.36f, 1.0f);
 
 	USkeletalMeshComponent* Skel = OptionalSkeletalMesh;
-	const FName HandSocket = Skel->DoesSocketExist(FName(TEXT("socket_hand_r"))) ? FName(TEXT("socket_hand_r")) : NAME_None;
+	FName HandSocket = Skel->DoesSocketExist(FName(TEXT("socket_hand_r"))) ? FName(TEXT("socket_hand_r")) : NAME_None;
+	if (HandSocket.IsNone() && UsesUniversalCharacter(VisualArchetype) && Skel->GetBoneIndex(FName(TEXT("hand_r"))) != INDEX_NONE)
+	{
+		// The Universal Base rig has no equipment sockets; attach held gear to the right hand bone.
+		HandSocket = FName(TEXT("hand_r"));
+	}
 	const FName HeadSocket = Skel->DoesSocketExist(FName(TEXT("socket_head"))) ? FName(TEXT("socket_head")) : NAME_None;
 	const FName TrinketSocket = Skel->DoesSocketExist(FName(TEXT("socket_trinket"))) ? FName(TEXT("socket_trinket")) : NAME_None;
 
@@ -1315,20 +1352,35 @@ void UAethervaleCharacterRigComponent::BuildSkeletalEquipmentParts()
 	const FVector HeadBase = HeadSocket.IsNone() ? FVector(0.0f, 0.0f, 170.0f) : FVector::ZeroVector;
 	const FVector TrinketBase = TrinketSocket.IsNone() ? FVector(0.0f, 18.0f, 95.0f) : FVector::ZeroVector;
 
-	AddEquipmentPart(TEXT("EquipSwordHilt"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, -6.0f), FRotator::ZeroRotator, FVector(0.04f, 0.04f, 0.18f), LeatherColor, SwordParts);
-	AddEquipmentPart(TEXT("EquipSwordGuard"), Skel, HandSocket, CubeMesh, HandBase + FVector(0.0f, 0.0f, 4.0f), FRotator::ZeroRotator, FVector(0.05f, 0.24f, 0.04f), GoldColor, SwordParts);
-	AddEquipmentPart(TEXT("EquipSwordBlade"), Skel, HandSocket, CubeMesh, HandBase + FVector(0.0f, 0.0f, 44.0f), FRotator::ZeroRotator, FVector(0.04f, 0.09f, 0.76f), SteelColor, SwordParts);
+	// Held gear is built along its local +Z. On the Universal Base hand_r bone, +Z runs down the
+	// fingers, so an unrotated weapon hangs straight down past the boots. The bone's -X points out
+	// to the character's left, not forward, so aim +Z along the idle-pose direction that is
+	// character-forward and keep the guard across the character's left-right axis.
+	// Old-rig sockets already orient gear, so they stay unrotated.
+	const bool bUniversalHandBone = HandSocket == FName(TEXT("hand_r"));
+	const FQuat GripQuat = bUniversalHandBone
+		? FRotationMatrix::MakeFromZY(FVector(-0.018f, 0.849f, 0.528f), FVector(-0.985f, 0.076f, -0.155f)).ToQuat()
+		: FQuat::Identity;
+	const FRotator GripRot = GripQuat.Rotator();
+	// hand_r sits at the wrist joint; the knuckles are about 12 cm further along the bone's +Z,
+	// which runs down the fingers. Shift held gear halfway down so the grip sits in the palm.
+	const FVector PalmOffset = bUniversalHandBone ? FVector(0.0f, 0.0f, 6.0f) : FVector::ZeroVector;
+	auto GripLoc = [&GripQuat, &HandBase, &PalmOffset](const FVector& Offset) { return HandBase + PalmOffset + GripQuat.RotateVector(Offset); };
+
+	AddEquipmentPart(TEXT("EquipSwordHilt"), Skel, HandSocket, CylinderMesh, GripLoc(FVector(0.0f, 0.0f, -6.0f)), GripRot, FVector(0.04f, 0.04f, 0.18f), LeatherColor, SwordParts);
+	AddEquipmentPart(TEXT("EquipSwordGuard"), Skel, HandSocket, CubeMesh, GripLoc(FVector(0.0f, 0.0f, 4.0f)), GripRot, FVector(0.05f, 0.24f, 0.04f), GoldColor, SwordParts);
+	AddEquipmentPart(TEXT("EquipSwordBlade"), Skel, HandSocket, CubeMesh, GripLoc(FVector(0.0f, 0.0f, 44.0f)), GripRot, FVector(0.04f, 0.09f, 0.76f), SteelColor, SwordParts);
 	SwordMaterialIndices.Add(DynamicMaterials.Num() - 1);
 
-	AddEquipmentPart(TEXT("EquipStaffShaft"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, 30.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 1.56f), LeatherColor, StaffParts);
-	AddEquipmentPart(TEXT("EquipStaffCrystal"), Skel, HandSocket, SphereMesh, HandBase + FVector(0.0f, 0.0f, 116.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.22f), FLinearColor(0.32f, 0.90f, 1.0f, 1.0f), StaffParts);
+	AddEquipmentPart(TEXT("EquipStaffShaft"), Skel, HandSocket, CylinderMesh, GripLoc(FVector(0.0f, 0.0f, 30.0f)), GripRot, FVector(0.05f, 0.05f, 1.56f), LeatherColor, StaffParts);
+	AddEquipmentPart(TEXT("EquipStaffCrystal"), Skel, HandSocket, SphereMesh, GripLoc(FVector(0.0f, 0.0f, 116.0f)), GripRot, FVector(0.18f, 0.18f, 0.22f), FLinearColor(0.32f, 0.90f, 1.0f, 1.0f), StaffParts);
 	StaffMaterialIndices.Add(DynamicMaterials.Num() - 1);
 
-	AddEquipmentPart(TEXT("EquipMaceShaft"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, 18.0f), FRotator::ZeroRotator, FVector(0.05f, 0.05f, 0.56f), LeatherColor, MaceParts);
-	AddEquipmentPart(TEXT("EquipMaceHead"), Skel, HandSocket, SphereMesh, HandBase + FVector(0.0f, 0.0f, 50.0f), FRotator::ZeroRotator, FVector(0.18f, 0.18f, 0.20f), GoldColor, MaceParts);
+	AddEquipmentPart(TEXT("EquipMaceShaft"), Skel, HandSocket, CylinderMesh, GripLoc(FVector(0.0f, 0.0f, 18.0f)), GripRot, FVector(0.05f, 0.05f, 0.56f), LeatherColor, MaceParts);
+	AddEquipmentPart(TEXT("EquipMaceHead"), Skel, HandSocket, SphereMesh, GripLoc(FVector(0.0f, 0.0f, 50.0f)), GripRot, FVector(0.18f, 0.18f, 0.20f), GoldColor, MaceParts);
 
-	AddEquipmentPart(TEXT("EquipHammerShaft"), Skel, HandSocket, CylinderMesh, HandBase + FVector(0.0f, 0.0f, 20.0f), FRotator::ZeroRotator, FVector(0.055f, 0.055f, 0.64f), LeatherColor, HammerParts);
-	AddEquipmentPart(TEXT("EquipHammerHead"), Skel, HandSocket, CubeMesh, HandBase + FVector(0.0f, 0.0f, 56.0f), FRotator::ZeroRotator, FVector(0.16f, 0.34f, 0.18f), SunsteelColor, HammerParts);
+	AddEquipmentPart(TEXT("EquipHammerShaft"), Skel, HandSocket, CylinderMesh, GripLoc(FVector(0.0f, 0.0f, 20.0f)), GripRot, FVector(0.055f, 0.055f, 0.64f), LeatherColor, HammerParts);
+	AddEquipmentPart(TEXT("EquipHammerHead"), Skel, HandSocket, CubeMesh, GripLoc(FVector(0.0f, 0.0f, 56.0f)), GripRot, FVector(0.16f, 0.34f, 0.18f), SunsteelColor, HammerParts);
 
 	AddEquipmentPart(TEXT("EquipHelmDome"), Skel, HeadSocket, SphereMesh, HeadBase + FVector(-1.0f, 0.0f, 6.0f), FRotator::ZeroRotator, FVector(0.29f, 0.27f, 0.22f), HideColor, HelmParts);
 	AddEquipmentPart(TEXT("EquipHelmBand"), Skel, HeadSocket, CylinderMesh, HeadBase + FVector(0.0f, 0.0f, 2.0f), FRotator::ZeroRotator, FVector(0.28f, 0.26f, 0.05f), HideDark, HelmParts);
@@ -1929,6 +1981,15 @@ FVector UAethervaleCharacterRigComponent::GetLeftLowerLegDirection() const
 
 namespace
 {
+	bool UsesUniversalCharacter(EAethervaleVisualArchetype Arch)
+	{
+		return Arch == EAethervaleVisualArchetype::PlayerWarrior
+			|| Arch == EAethervaleVisualArchetype::PlayerMage
+			|| Arch == EAethervaleVisualArchetype::PlayerCleric
+			|| Arch == EAethervaleVisualArchetype::NpcQuestGiver
+			|| Arch == EAethervaleVisualArchetype::NpcVendor;
+	}
+
 	const TCHAR* SkeletalClipPrefix(EAethervaleVisualArchetype InArchetype)
 	{
 		switch (InArchetype)
@@ -1963,6 +2024,32 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 	if (!Prefix)
 	{
 		return FString();
+	}
+
+	if (UsesUniversalCharacter(InArchetype))
+	{
+		// Universal Animation Library 1 (free Standard, CC0) clips on the shared 65-bone rig.
+		const TCHAR* Base = TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/");
+		bOutLoop = true;
+		if (bInDead || InState == EAethervaleAnimState::Death)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardDeath01.UAL1_StandardDeath01");
+		}
+		if (InState == EAethervaleAnimState::Run)
+		{
+			return FString(Base) + TEXT("UAL1_StandardJog_Fwd_Loop.UAL1_StandardJog_Fwd_Loop");
+		}
+		if (InState == EAethervaleAnimState::Walk)
+		{
+			return FString(Base) + TEXT("UAL1_StandardWalk_Loop.UAL1_StandardWalk_Loop");
+		}
+		if (InGesture == EAethervaleGesture::Loot)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardPickUp_Table.UAL1_StandardPickUp_Table");
+		}
+		return FString(Base) + TEXT("UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop");
 	}
 
 	const bool bWolf = InArchetype == EAethervaleVisualArchetype::NpcTimberWolf;
@@ -2032,6 +2119,87 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 
 	bOutLoop = true;
 	return MakeSkeletalClipPath(Prefix, TEXT("Idle"));
+}
+
+void UAethervaleCharacterRigComponent::BuildUniversalOutfitParts()
+{
+	if (!OptionalSkeletalMesh)
+	{
+		return;
+	}
+
+	// Eyes and eyebrows from the base character, plus the Modular Character Outfits Fantasy
+	// Male Ranger pieces. Every piece shares the body's 65-bone rig and follows it by leader pose.
+	TArray<const TCHAR*> PartPaths;
+	if (VisualArchetype == EAethervaleVisualArchetype::NpcVendor)
+	{
+		PartPaths = {
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Female_FullBody/SkeletalMeshes/Eyes.Eyes"),
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Female_FullBody/SkeletalMeshes/Eyebrows.Eyebrows"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Female_Peasant/SkeletalMeshes/Female_Peasant_Arms.Female_Peasant_Arms"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Female_Peasant/SkeletalMeshes/Female_Peasant_Body.Female_Peasant_Body"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Female_Peasant/SkeletalMeshes/Female_Peasant_Feet.Female_Peasant_Feet"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Female_Peasant/SkeletalMeshes/Female_Peasant_Legs.Female_Peasant_Legs"),
+		};
+	}
+	else if (VisualArchetype == EAethervaleVisualArchetype::NpcQuestGiver)
+	{
+		PartPaths = {
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyes.Eyes"),
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyebrows.Eyebrows"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Peasant/SkeletalMeshes/Male_Peasant_Arms.Male_Peasant_Arms"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Peasant/SkeletalMeshes/Male_Peasant_Body.Male_Peasant_Body"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Peasant/SkeletalMeshes/Male_Peasant_Feet.Male_Peasant_Feet"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Peasant/SkeletalMeshes/Male_Peasant_Legs.Male_Peasant_Legs"),
+		};
+	}
+	else
+	{
+		PartPaths = {
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyes.Eyes"),
+			TEXT("/Game/QuaterniusTrial/Base/Superhero_Male_FullBody/SkeletalMeshes/Eyebrows.Eyebrows"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Acc_Pauldron.Male_Ranger_Acc_Pauldron"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Arms.Male_Ranger_Arms"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Arms_Bracer.Male_Ranger_Arms_Bracer"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Body.Male_Ranger_Body"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Body_Belts.Male_Ranger_Body_Belts"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Feet_Boots.Male_Ranger_Feet_Boots"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Feet_KneePads.Male_Ranger_Feet_KneePads"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Head_Hood.Male_Ranger_Head_Hood"),
+			TEXT("/Game/QuaterniusTrial/Outfit/Male_Ranger/SkeletalMeshes/Male_Ranger_Legs.Male_Ranger_Legs"),
+		};
+	}
+	USkinnedMeshComponent* Leader = OptionalSkeletalMesh.Get();
+	UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
+	for (const TCHAR* Path : PartPaths)
+	{
+		USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, Path, nullptr, LOAD_Quiet | LOAD_NoWarn);
+		if (!Mesh)
+		{
+			continue;
+		}
+		USkeletalMeshComponent* Part = NewObject<USkeletalMeshComponent>(
+			OuterObj,
+			MakeUniqueObjectName(OuterObj, USkeletalMeshComponent::StaticClass(), TEXT("UniversalOutfitPart")));
+		Part->SetupAttachment(Leader);
+		Part->SetSkeletalMesh(Mesh);
+		Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Part->SetCastShadow(true);
+		if (AActor* OwnerActor = GetOwner(); OwnerActor && OwnerActor->GetWorld())
+		{
+			Part->RegisterComponent();
+		}
+		Part->SetRelativeTransform(FTransform::Identity);
+		Part->SetLeaderPoseComponent(Leader);
+		for (int32 SlotIdx = 0; SlotIdx < Part->GetNumMaterials(); ++SlotIdx)
+		{
+			if (UMaterialInterface* Mat = Part->GetMaterial(SlotIdx))
+			{
+				Mat->CheckMaterialUsage(MATUSAGE_SkeletalMesh);
+			}
+		}
+		BuiltParts.Add(Part);
+	}
 }
 
 void UAethervaleCharacterRigComponent::SetupSkeletalPoseOverlay(USkeletalMesh* LoadedMesh)
