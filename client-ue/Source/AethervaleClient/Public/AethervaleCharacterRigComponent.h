@@ -152,6 +152,9 @@ public:
 	/** Update horizontal locomotion speed (cm/s) for Idle/Walk/Run transitions. */
 	void SetHorizontalSpeedCmPerSec(float SpeedCmPerSec);
 
+	/** True while the character is translating opposite its facing (walking backward). */
+	void SetMovingBackward(bool bBackward) { bMovingBackward = bBackward; }
+
 	/** Trigger a one-shot Attack or Cast combat animation. */
 	void TriggerCombatAction(bool bIsSpellCast);
 
@@ -296,6 +299,8 @@ private:
 	void UpdateSkeletalPlayback();
 	void SetupSkeletalPoseOverlay(USkeletalMesh* LoadedMesh);
 	void BuildUniversalOutfitParts();
+
+	/** Keep modular outfit pieces on the same clip, time, and play rate as the body. */
 	void ApplySkeletalBehaviorOverlay();
 	void UpdateFacing(float DeltaSeconds);
 	EAethervaleIdleVariation PickIdleVariation();
@@ -316,6 +321,7 @@ private:
 	float GroundOffsetZ = -88.0f;
 
 	float CurrentSpeedCmPerSec = 0.0f;
+	bool bMovingBackward = false;
 	float AnimTimeSec = 0.0f;
 	float ActionTimerSec = 0.0f;
 	float ActionDurationSec = 0.45f;

@@ -429,6 +429,7 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 		const float TargetSpeed = FMath::Max(InstantSpeed, ExpectedKeySpeed);
 		SmoothedHorizontalSpeedCm = FMath::FInterpTo(SmoothedHorizontalSpeedCm, TargetSpeed, SafeDeltaSeconds, 12.0f);
 		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
+		CharacterRig->SetMovingBackward(Forward < 0);
 	}
 }
 
