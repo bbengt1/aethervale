@@ -1362,7 +1362,10 @@ void UAethervaleCharacterRigComponent::BuildSkeletalEquipmentParts()
 		? FRotationMatrix::MakeFromZY(FVector(-0.018f, 0.849f, 0.528f), FVector(-0.985f, 0.076f, -0.155f)).ToQuat()
 		: FQuat::Identity;
 	const FRotator GripRot = GripQuat.Rotator();
-	auto GripLoc = [&GripQuat, &HandBase](const FVector& Offset) { return HandBase + GripQuat.RotateVector(Offset); };
+	// hand_r sits at the wrist joint; the knuckles are about 12 cm further along the bone's +Z,
+	// which runs down the fingers. Shift held gear halfway down so the grip sits in the palm.
+	const FVector PalmOffset = bUniversalHandBone ? FVector(0.0f, 0.0f, 6.0f) : FVector::ZeroVector;
+	auto GripLoc = [&GripQuat, &HandBase, &PalmOffset](const FVector& Offset) { return HandBase + PalmOffset + GripQuat.RotateVector(Offset); };
 
 	AddEquipmentPart(TEXT("EquipSwordHilt"), Skel, HandSocket, CylinderMesh, GripLoc(FVector(0.0f, 0.0f, -6.0f)), GripRot, FVector(0.04f, 0.04f, 0.18f), LeatherColor, SwordParts);
 	AddEquipmentPart(TEXT("EquipSwordGuard"), Skel, HandSocket, CubeMesh, GripLoc(FVector(0.0f, 0.0f, 4.0f)), GripRot, FVector(0.05f, 0.24f, 0.04f), GoldColor, SwordParts);
