@@ -24,5 +24,10 @@ public class AethervaleClient : ModuleRules
 			"SlateCore",
 			"AethervaleCore"
 		});
+
+		PrivateDependencyModuleNames.AddRange(new string[]
+		{
+			"RenderCore"
+		});
 	}
 }

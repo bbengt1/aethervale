@@ -4,6 +4,11 @@
 #include "AethervaleClientTypes.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/AnimSingleNodeInstance.h"
+#include "Rendering/MultiSizeIndexContainer.h"
+#include "Rendering/SkeletalMeshLODRenderData.h"
+#include "Rendering/SkeletalMeshRenderData.h"
+#include "Rendering/SkinWeightVertexBuffer.h"
 #include "Components/PoseableMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -899,6 +904,23 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 	else
 	{
 		DeathBlendAlpha = 0.0f;
+		auto ResolveLocomotionState = [this]() -> EAethervaleAnimState
+		{
+			if (CurrentSpeedCmPerSec < WalkSpeedThresholdCm)
+			{
+				return EAethervaleAnimState::Idle;
+			}
+			// Backpedaling always uses the Walk clip played in reverse (even when bRunEnabled
+			// is true and speed exceeds RunSpeedThresholdCm) instead of the forward jog clip.
+			if (bMovingBackward)
+			{
+				return EAethervaleAnimState::Walk;
+			}
+			return (CurrentSpeedCmPerSec >= RunSpeedThresholdCm)
+				? EAethervaleAnimState::Run
+				: EAethervaleAnimState::Walk;
+		};
+
 		if (ActionTimerSec > 0.0f)
 		{
 			ActionTimerSec = FMath::Max(0.0f, ActionTimerSec - DeltaSeconds);
@@ -908,25 +930,12 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 			}
 			else
 			{
-				CurrentAnimState = (CurrentSpeedCmPerSec >= RunSpeedThresholdCm)
-					? EAethervaleAnimState::Run
-					: ((CurrentSpeedCmPerSec >= WalkSpeedThresholdCm) ? EAethervaleAnimState::Walk : EAethervaleAnimState::Idle);
+				CurrentAnimState = ResolveLocomotionState();
 			}
 		}
 		else
 		{
-			if (CurrentSpeedCmPerSec >= RunSpeedThresholdCm)
-			{
-				CurrentAnimState = EAethervaleAnimState::Run;
-			}
-			else if (CurrentSpeedCmPerSec >= WalkSpeedThresholdCm)
-			{
-				CurrentAnimState = EAethervaleAnimState::Walk;
-			}
-			else
-			{
-				CurrentAnimState = EAethervaleAnimState::Idle;
-			}
+			CurrentAnimState = ResolveLocomotionState();
 		}
 	}
 
@@ -953,6 +962,13 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 			AnimInst->SyncBehaviorState(ActiveEmote, ActiveIdleVariation, ActiveGesture, FacingYawOffsetDeg);
 		}
 		UpdateSkeletalPlayback();
+		if (UsesUniversalCharacter(VisualArchetype) && OptionalSkeletalMesh)
+		{
+			// UAL1 has no backward walk clip, so walking backward plays the walk in reverse
+			// instead of the forward walk sliding backward (the moonwalk).
+			const bool bReverse = bMovingBackward && !bIsDead && CurrentAnimState == EAethervaleAnimState::Walk;
+			OptionalSkeletalMesh->SetPlayRate(bReverse ? -1.0f : 1.0f);
+		}
 		ApplySkeletalBehaviorOverlay();
 		return;
 	}
@@ -2150,6 +2166,166 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 	return MakeSkeletalClipPath(Prefix, TEXT("Idle"));
 }
 
+namespace
+{
+	// Return a transient copy of a Universal Base body mesh with triangles weighted to
+	// outfit-covered bones collapsed so the wider base body does not poke through the
+	// clothing. Hiding bones via HideBoneByName cascades to child bones (hiding heads and
+	// hands), whereas masking only covered-bone triangles leaves heads, necks, hands, and
+	// bare forearms intact and keeps LeaderPoseComponent working normally.
+	USkeletalMesh* GetMaskedUniversalBodyMesh(USkeletalMesh* SourceMesh, EAethervaleVisualArchetype Archetype)
+	{
+		if (!SourceMesh)
+		{
+			return nullptr;
+		}
+		FSkeletalMeshRenderData* SourceRenderData = SourceMesh->GetResourceForRendering();
+		if (!SourceRenderData || SourceRenderData->LODRenderData.Num() == 0)
+		{
+			return SourceMesh;
+		}
+
+		// Male Peasant wears short sleeves, so leave lowerarm_l/r visible; Ranger and
+		// Female Peasant have full sleeves.
+		const bool bCoverForearms = (Archetype != EAethervaleVisualArchetype::NpcQuestGiver);
+		const FName CacheKey(*FString::Printf(
+			TEXT("%s_%s"),
+			*SourceMesh->GetPathName(),
+			bCoverForearms ? TEXT("FullSleeves") : TEXT("ShortSleeves")));
+
+		static TMap<FName, TWeakObjectPtr<USkeletalMesh>> MaskedMeshCache;
+		if (const TWeakObjectPtr<USkeletalMesh>* Found = MaskedMeshCache.Find(CacheKey))
+		{
+			if (USkeletalMesh* Existing = Found->Get())
+			{
+				return Existing;
+			}
+		}
+
+		USkeletalMesh* MaskedMesh = DuplicateObject<USkeletalMesh>(SourceMesh, GetTransientPackage());
+		if (!MaskedMesh)
+		{
+			return SourceMesh;
+		}
+#if WITH_EDITOR
+		if (!MaskedMesh->GetResourceForRendering())
+		{
+			MaskedMesh->Build();
+		}
+#endif
+		FSkeletalMeshRenderData* RenderData = MaskedMesh->GetResourceForRendering();
+		if (!RenderData || RenderData->LODRenderData.Num() == 0)
+		{
+			return SourceMesh;
+		}
+
+		TArray<FName> CoveredBoneNames = {
+			TEXT("pelvis"), TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"),
+			TEXT("clavicle_l"), TEXT("clavicle_r"),
+			TEXT("upperarm_l"), TEXT("upperarm_r"),
+			TEXT("thigh_l"), TEXT("thigh_r"),
+			TEXT("calf_l"), TEXT("calf_r"),
+			TEXT("foot_l"), TEXT("foot_r"),
+			TEXT("ball_l"), TEXT("ball_r"),
+			TEXT("ball_leaf_l"), TEXT("ball_leaf_r"),
+		};
+		if (bCoverForearms)
+		{
+			CoveredBoneNames.Add(TEXT("lowerarm_l"));
+			CoveredBoneNames.Add(TEXT("lowerarm_r"));
+		}
+
+		const FReferenceSkeleton& RefSkeleton = MaskedMesh->GetRefSkeleton();
+		TSet<int32> CoveredBoneIndices;
+		for (const FName& BoneName : CoveredBoneNames)
+		{
+			const int32 BoneIdx = RefSkeleton.FindBoneIndex(BoneName);
+			if (BoneIdx != INDEX_NONE)
+			{
+				CoveredBoneIndices.Add(BoneIdx);
+			}
+		}
+		if (CoveredBoneIndices.Num() == 0)
+		{
+			return SourceMesh;
+		}
+
+		MaskedMesh->ReleaseResources();
+		MaskedMesh->ReleaseResourcesFence.Wait();
+
+		int32 TotalMaskedTriangles = 0;
+		for (FSkeletalMeshLODRenderData& LODData : RenderData->LODRenderData)
+		{
+			if (!LODData.MultiSizeIndexContainer.IsIndexBufferValid()
+				|| LODData.SkinWeightVertexBuffer.GetNumVertices() == 0)
+			{
+				continue;
+			}
+			TArray<uint32> Indices;
+			LODData.MultiSizeIndexContainer.GetIndexBuffer(Indices);
+			const FSkinWeightVertexBuffer& SkinWeights = LODData.SkinWeightVertexBuffer;
+			const uint32 MaxInfluences = SkinWeights.GetMaxBoneInfluences();
+			const uint32 NumVerts = SkinWeights.GetNumVertices();
+
+			int32 LODMasked = 0;
+			for (const FSkelMeshRenderSection& Section : LODData.RenderSections)
+			{
+				for (uint32 Tri = 0; Tri < Section.NumTriangles; ++Tri)
+				{
+					const uint32 BaseIdx = Section.BaseIndex + Tri * 3;
+					if (BaseIdx + 2 >= static_cast<uint32>(Indices.Num()))
+					{
+						break;
+					}
+					uint64 CoveredWeight = 0;
+					uint64 TotalWeight = 0;
+					for (uint32 Corner = 0; Corner < 3; ++Corner)
+					{
+						const uint32 VertIdx = Indices[BaseIdx + Corner];
+						if (VertIdx >= NumVerts)
+						{
+							continue;
+						}
+						for (uint32 Inf = 0; Inf < MaxInfluences; ++Inf)
+						{
+							const uint16 Weight = SkinWeights.GetBoneWeight(VertIdx, Inf);
+							if (Weight == 0)
+							{
+								continue;
+							}
+							const uint32 LocalBone = SkinWeights.GetBoneIndex(VertIdx, Inf);
+							TotalWeight += Weight;
+							if (Section.BoneMap.IsValidIndex(LocalBone)
+								&& CoveredBoneIndices.Contains(static_cast<int32>(Section.BoneMap[LocalBone])))
+							{
+								CoveredWeight += Weight;
+							}
+						}
+					}
+					if (TotalWeight > 0 && CoveredWeight * 2 >= TotalWeight)
+					{
+						Indices[BaseIdx] = 0;
+						Indices[BaseIdx + 1] = 0;
+						Indices[BaseIdx + 2] = 0;
+						++LODMasked;
+					}
+				}
+			}
+			if (LODMasked > 0)
+			{
+				LODData.MultiSizeIndexContainer.CopyIndexBuffer(Indices);
+				TotalMaskedTriangles += LODMasked;
+			}
+		}
+
+		MaskedMesh->InitResources();
+		UE_LOG(LogTemp, Log, TEXT("AethervaleCharacterRigComponent: Masked %d covered triangles on %s (%s)"),
+			TotalMaskedTriangles, *SourceMesh->GetName(), bCoverForearms ? TEXT("FullSleeves") : TEXT("ShortSleeves"));
+		MaskedMeshCache.Add(CacheKey, MaskedMesh);
+		return MaskedMesh;
+	}
+}
+
 void UAethervaleCharacterRigComponent::BuildUniversalOutfitParts()
 {
 	if (!OptionalSkeletalMesh)
@@ -2219,7 +2395,7 @@ void UAethervaleCharacterRigComponent::BuildUniversalOutfitParts()
 			Part->RegisterComponent();
 		}
 		Part->SetRelativeTransform(FTransform::Identity);
-		Part->SetLeaderPoseComponent(Leader);
+		Part->SetLeaderPoseComponent(Leader, /*bForceUpdate=*/true);
 		for (int32 SlotIdx = 0; SlotIdx < Part->GetNumMaterials(); ++SlotIdx)
 		{
 			if (UMaterialInterface* Mat = Part->GetMaterial(SlotIdx))
@@ -2229,7 +2405,30 @@ void UAethervaleCharacterRigComponent::BuildUniversalOutfitParts()
 		}
 		BuiltParts.Add(Part);
 	}
+
+	if (USkeletalMesh* BaseBodyMesh = OptionalSkeletalMesh->GetSkeletalMeshAsset())
+	{
+		if (USkeletalMesh* MaskedMesh = GetMaskedUniversalBodyMesh(BaseBodyMesh, VisualArchetype))
+		{
+			if (MaskedMesh != BaseBodyMesh)
+			{
+				OptionalSkeletalMesh->SetSkeletalMesh(MaskedMesh);
+				// Re-bind leader pose followers after swapping the leader skeletal mesh asset.
+				for (USceneComponent* Built : BuiltParts)
+				{
+					if (USkeletalMeshComponent* OutfitPart = Cast<USkeletalMeshComponent>(Built))
+					{
+						if (OutfitPart != OptionalSkeletalMesh)
+						{
+							OutfitPart->SetLeaderPoseComponent(OptionalSkeletalMesh, /*bForceUpdate=*/true);
+						}
+					}
+				}
+			}
+		}
+	}
 }
+
 
 void UAethervaleCharacterRigComponent::SetupSkeletalPoseOverlay(USkeletalMesh* LoadedMesh)
 {

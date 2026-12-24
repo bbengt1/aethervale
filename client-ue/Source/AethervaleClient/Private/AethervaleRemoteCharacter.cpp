@@ -210,14 +210,18 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 	{
 		const FVector CurrentPos = GetActorLocation();
 		float InstantSpeed = 0.0f;
+		bool bMovingBackward = false;
 		if (bHasLastWorldPos)
 		{
 			InstantSpeed = FVector::Dist2D(CurrentPos, LastWorldPos) / DeltaSeconds;
+			const FVector Delta2D = (CurrentPos - LastWorldPos).GetSafeNormal2D();
+			bMovingBackward = InstantSpeed > 10.0f && FVector::DotProduct(Delta2D, GetActorForwardVector().GetSafeNormal2D()) < -0.5f;
 		}
 		LastWorldPos = CurrentPos;
 		bHasLastWorldPos = true;
 		SmoothedHorizontalSpeedCm = FMath::FInterpTo(SmoothedHorizontalSpeedCm, InstantSpeed, DeltaSeconds, 10.0f);
 		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
+		CharacterRig->SetMovingBackward(bMovingBackward);
 	}
 
 	// Keep floating nameplate facing the local player camera upright (UTextRenderComponent front is +X),
