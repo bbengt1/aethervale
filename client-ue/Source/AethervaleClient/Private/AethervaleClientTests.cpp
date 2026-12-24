@@ -1876,18 +1876,18 @@ bool FAethervaleSkeletalClipPathTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Sit loops"), bLoop);
 
 	TestEqual(
-		TEXT("Universal wave emote plays Interact"),
+		TEXT("Universal wave emote keeps Idle_Loop base for direct bone overlay"),
 		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::Wave),
-		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardInteract.UAL1_StandardInteract")));
-	TestFalse(TEXT("Wave does not loop"), bLoop);
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop")));
+	TestTrue(TEXT("Wave base clip loops"), bLoop);
 
 	TestEqual(
-		TEXT("Universal cheer emote plays Spell_Simple_Enter"),
+		TEXT("Universal cheer emote keeps Idle_Loop base for direct bone overlay"),
 		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::Cheer),
-		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardSpell_Simple_Enter.UAL1_StandardSpell_Simple_Enter")));
-	TestFalse(TEXT("Cheer does not loop"), bLoop);
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop")));
+	TestTrue(TEXT("Cheer base clip loops"), bLoop);
 
 	TestEqual(
 		TEXT("Universal attack plays Sword_Attack"),
@@ -1904,10 +1904,104 @@ bool FAethervaleSkeletalClipPathTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Cast does not loop"), bLoop);
 
 	TestEqual(
+		TEXT("Universal hit react plays Hit_Chest"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, true, EAethervaleGesture::None, bLoop),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardHit_Chest.UAL1_StandardHit_Chest")));
+	TestFalse(TEXT("HitReact does not loop"), bLoop);
+
+	TestEqual(
+		TEXT("Universal interact gesture plays Interact"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::Interact, bLoop),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardInteract.UAL1_StandardInteract")));
+	TestFalse(TEXT("Interact does not loop"), bLoop);
+
+	TestEqual(
+		TEXT("Friendly NPC idle loops Idle_Talking_Loop"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::NpcQuestGiver, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop")));
+	TestTrue(TEXT("Friendly NPC talking idle loops"), bLoop);
+
+	TestEqual(
+		TEXT("Vendor NPC idle loops Idle_Talking_Loop"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::NpcVendor, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop")));
+	TestTrue(TEXT("Vendor NPC talking idle loops"), bLoop);
+
+	TestEqual(
 		TEXT("Training dummy has no skeletal clip"),
 		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			EAethervaleVisualArchetype::NpcTrainingDummy, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),
 		FString());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleUniversalEmoteBoneOverlayTest,
+	"Aethervale.Behavior.UniversalEmoteBoneOverlay",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleUniversalEmoteBoneOverlayTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!World)
+	{
+		return true;
+	}
+	World->InitializeActorsForPlay(FURL());
+	AActor* Host = World->SpawnActor<AActor>();
+	UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(Host);
+	Host->SetRootComponent(Rig);
+	Rig->RegisterComponent();
+	Rig->ConfigureVisual(EAethervaleVisualArchetype::PlayerWarrior, 0, 1, 88.0f);
+	USkeletalMeshComponent* Leader = Rig->GetOptionalSkeletalMeshComponent();
+	if (!Leader || !Rig->IsUsingSkeletalMesh())
+	{
+		World->DestroyWorld(false);
+		return true;
+	}
+
+	Leader->TickAnimation(0.05f, false);
+	Leader->RefreshBoneTransforms();
+	const int32 HandRIdx = Leader->GetBoneIndex(FName(TEXT("hand_r")));
+	const int32 HandLIdx = Leader->GetBoneIndex(FName(TEXT("hand_l")));
+	if (HandRIdx == INDEX_NONE || HandLIdx == INDEX_NONE)
+	{
+		World->DestroyWorld(false);
+		return true;
+	}
+
+	const float IdleHandRZ = Leader->GetComponentSpaceTransforms()[HandRIdx].GetLocation().Z;
+	const float IdleHandLZ = Leader->GetComponentSpaceTransforms()[HandLIdx].GetLocation().Z;
+
+	Rig->PlayEmote(EAethervaleEmote::Wave);
+	Rig->UpdateAnimation(1.0f, 0.0f);
+	const float WaveHandRZ = Leader->GetComponentSpaceTransforms()[HandRIdx].GetLocation().Z;
+	TestTrue(
+		FString::Printf(TEXT("/wave should raise hand_r (idle=%.1f, wave=%.1f)"), IdleHandRZ, WaveHandRZ),
+		WaveHandRZ > IdleHandRZ + 20.0f);
+
+	Rig->PlayEmote(EAethervaleEmote::Cheer);
+	Rig->UpdateAnimation(1.0f, 0.0f);
+	const float CheerHandRZ = Leader->GetComponentSpaceTransforms()[HandRIdx].GetLocation().Z;
+	const float CheerHandLZ = Leader->GetComponentSpaceTransforms()[HandLIdx].GetLocation().Z;
+	TestTrue(
+		FString::Printf(TEXT("/cheer should raise hand_r (idle=%.1f, cheer=%.1f)"), IdleHandRZ, CheerHandRZ),
+		CheerHandRZ > IdleHandRZ + 20.0f);
+	TestTrue(
+		FString::Printf(TEXT("/cheer should raise hand_l (idle=%.1f, cheer=%.1f)"), IdleHandLZ, CheerHandLZ),
+		CheerHandLZ > IdleHandLZ + 20.0f);
+
+	Rig->PlayEmote(EAethervaleEmote::Dance);
+	Rig->UpdateAnimation(0.5f, 0.0f);
+	TestTrue(
+		TEXT("/dance should switch PlayingSkeletalClip to Dance_Loop"),
+		Rig->GetPlayingSkeletalClip().Contains(TEXT("UAL1_StandardDance_Loop")));
+
+	World->DestroyWorld(false);
 	return true;
 }
 
