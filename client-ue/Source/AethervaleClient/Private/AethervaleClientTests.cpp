@@ -1862,6 +1862,48 @@ bool FAethervaleSkeletalClipPathTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("PickUp does not loop"), bLoop);
 
 	TestEqual(
+		TEXT("Universal dance emote loops Dance_Loop"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::Dance),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardDance_Loop.UAL1_StandardDance_Loop")));
+	TestTrue(TEXT("Dance loops"), bLoop);
+
+	TestEqual(
+		TEXT("Universal sit emote loops Sitting_Idle_Loop"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::Sit),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardSitting_Idle_Loop.UAL1_StandardSitting_Idle_Loop")));
+	TestTrue(TEXT("Sit loops"), bLoop);
+
+	TestEqual(
+		TEXT("Universal wave emote plays Interact"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::Wave),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardInteract.UAL1_StandardInteract")));
+	TestFalse(TEXT("Wave does not loop"), bLoop);
+
+	TestEqual(
+		TEXT("Universal cheer emote plays Spell_Simple_Enter"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::Cheer),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardSpell_Simple_Enter.UAL1_StandardSpell_Simple_Enter")));
+	TestFalse(TEXT("Cheer does not loop"), bLoop);
+
+	TestEqual(
+		TEXT("Universal attack plays Sword_Attack"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Attack, false, false, EAethervaleGesture::None, bLoop),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardSword_Attack.UAL1_StandardSword_Attack")));
+	TestFalse(TEXT("Attack does not loop"), bLoop);
+
+	TestEqual(
+		TEXT("Universal cast plays Spell_Simple_Shoot"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerMage, EAethervaleAnimState::Cast, false, false, EAethervaleGesture::None, bLoop),
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardSpell_Simple_Shoot.UAL1_StandardSpell_Simple_Shoot")));
+	TestFalse(TEXT("Cast does not loop"), bLoop);
+
+	TestEqual(
 		TEXT("Training dummy has no skeletal clip"),
 		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			EAethervaleVisualArchetype::NpcTrainingDummy, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),

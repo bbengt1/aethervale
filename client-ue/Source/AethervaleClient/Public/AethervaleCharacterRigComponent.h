@@ -251,7 +251,8 @@ public:
 		bool bInDead,
 		bool bInHitReact,
 		EAethervaleGesture InGesture,
-		bool& bOutLoop);
+		bool& bOutLoop,
+		EAethervaleEmote InEmote = EAethervaleEmote::None);
 	int32 GetBuiltPartCount() const { return BuiltParts.Num(); }
 	bool IsDead() const { return bIsDead; }
 

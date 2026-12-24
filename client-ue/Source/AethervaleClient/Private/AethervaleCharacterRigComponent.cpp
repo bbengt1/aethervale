@@ -705,6 +705,7 @@ void UAethervaleCharacterRigComponent::TriggerCombatAction(bool bIsSpellCast)
 	ActionDurationSec = bIsSpellCast ? 0.55f : 0.45f;
 	ActionTimerSec = ActionDurationSec;
 	CurrentAnimState = bIsSpellCast ? EAethervaleAnimState::Cast : EAethervaleAnimState::Attack;
+	PlayingSkeletalClip.Empty();
 }
 
 void UAethervaleCharacterRigComponent::TriggerHitReact()
@@ -1694,6 +1695,7 @@ void UAethervaleCharacterRigComponent::PlayEmote(EAethervaleEmote Emote)
 	}
 	ActiveEmote = Emote;
 	EmoteTimeSec = 0.0f;
+	PlayingSkeletalClip.Empty();
 	ActiveIdleVariation = EAethervaleIdleVariation::None;
 	IdleVariationTimerSec = 0.0f;
 	IdleElapsedSec = 0.0f;
@@ -2062,7 +2064,8 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 	bool bInDead,
 	bool bInHitReact,
 	EAethervaleGesture InGesture,
-	bool& bOutLoop)
+	bool& bOutLoop,
+	EAethervaleEmote InEmote)
 {
 	bOutLoop = false;
 	const TCHAR* Prefix = SkeletalClipPrefix(InArchetype);
@@ -2081,6 +2084,21 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			bOutLoop = false;
 			return FString(Base) + TEXT("UAL1_StandardDeath01.UAL1_StandardDeath01");
 		}
+		if (bInHitReact)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardHit_Chest.UAL1_StandardHit_Chest");
+		}
+		if (InState == EAethervaleAnimState::Attack)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardSword_Attack.UAL1_StandardSword_Attack");
+		}
+		if (InState == EAethervaleAnimState::Cast)
+		{
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardSpell_Simple_Shoot.UAL1_StandardSpell_Simple_Shoot");
+		}
 		if (InState == EAethervaleAnimState::Run)
 		{
 			return FString(Base) + TEXT("UAL1_StandardJog_Fwd_Loop.UAL1_StandardJog_Fwd_Loop");
@@ -2093,6 +2111,26 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 		{
 			bOutLoop = false;
 			return FString(Base) + TEXT("UAL1_StandardPickUp_Table.UAL1_StandardPickUp_Table");
+		}
+		switch (InEmote)
+		{
+		case EAethervaleEmote::Dance:
+			bOutLoop = true;
+			return FString(Base) + TEXT("UAL1_StandardDance_Loop.UAL1_StandardDance_Loop");
+		case EAethervaleEmote::Sit:
+			bOutLoop = true;
+			return FString(Base) + TEXT("UAL1_StandardSitting_Idle_Loop.UAL1_StandardSitting_Idle_Loop");
+		case EAethervaleEmote::Wave:
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardInteract.UAL1_StandardInteract");
+		case EAethervaleEmote::Cheer:
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardSpell_Simple_Enter.UAL1_StandardSpell_Simple_Enter");
+		case EAethervaleEmote::Bow:
+			bOutLoop = false;
+			return FString(Base) + TEXT("UAL1_StandardPickUp_Table.UAL1_StandardPickUp_Table");
+		default:
+			break;
 		}
 		return FString(Base) + TEXT("UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop");
 	}
@@ -2507,7 +2545,8 @@ void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
 		bIsDead,
 		HitReactTimerSec > 0.0f,
 		ActiveGesture,
-		bLoop);
+		bLoop,
+		ActiveEmote);
 	if (ClipPath.IsEmpty() || ClipPath == PlayingSkeletalClip)
 	{
 		return;
