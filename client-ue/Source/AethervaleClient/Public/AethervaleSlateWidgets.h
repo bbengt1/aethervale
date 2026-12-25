@@ -18,6 +18,9 @@ class SAethervaleUnitFrame;
 class SAethervaleMinimap;
 class SAethervaleWorldMap;
 class SAethervaleQuestTracker;
+class SAethervaleCharacterSheet;
+class SAethervaleBagGrid;
+class SAethervaleChatPanel;
 
 DECLARE_DELEGATE_FourParams(FAethervaleLoginSubmit, const FString& /*Host*/, int32 /*Port*/, const FString& /*Email*/, const FString& /*Password*/);
 DECLARE_DELEGATE_FourParams(FAethervaleCharCreateSubmit, const FString& /*Name*/, const FString& /*ClassId*/, int32 /*PrimaryColor*/, int32 /*AccentColor*/);
@@ -144,6 +147,11 @@ public:
 	void SetNearbyLoot(bool bHasLoot, const FString& LootSummary);
 	void SetInventory(const FAethervaleInventoryData& Inventory);
 	void ToggleInventory();
+	void SetBagOpen(bool bOpen);
+	bool IsBagOpen() const;
+	void ToggleCharacterSheet();
+	void SetCharacterSheetOpen(bool bOpen);
+	bool IsCharacterSheetOpen() const;
 	void SetQuests(const TArray<FAethervaleQuestEntry>& Quests);
 	void OpenQuestDialog(int64 NpcEntityId, const FString& NpcName);
 	void CloseQuestDialog();
@@ -189,6 +197,11 @@ private:
 	TSharedPtr<SAethervaleMinimap> MinimapWidget;
 	TSharedPtr<SAethervaleWorldMap> WorldMapWidget;
 	TSharedPtr<SAethervaleQuestTracker> QuestTrackerWidget;
+	TSharedPtr<SAethervaleDraggableFrame> CharacterSheetDragFrame;
+	TSharedPtr<SAethervaleDraggableFrame> BagGridDragFrame;
+	TSharedPtr<SAethervaleCharacterSheet> CharacterSheetWidget;
+	TSharedPtr<SAethervaleBagGrid> BagGridWidget;
+	TSharedPtr<SAethervaleChatPanel> ChatPanelWidget;
 	TSharedPtr<SAethervaleUnitFrame> PlayerUnitFrame;
 	TSharedPtr<SAethervaleUnitFrame> TargetUnitFrame;
 	TSharedPtr<SAethervaleCastBar> SpellCastBar;

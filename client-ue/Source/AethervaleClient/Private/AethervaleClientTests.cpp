@@ -4,7 +4,11 @@
 #include "UI/AethervaleActionBar.h"
 #include "UI/AethervaleMinimap.h"
 #include "UI/AethervaleWorldMap.h"
-#include "UI/AethervaleQuestTracker.h" 
+#include "UI/AethervaleQuestTracker.h"
+#include "UI/AethervaleItemTooltip.h"
+#include "UI/AethervaleCharacterSheet.h"
+#include "UI/AethervaleBagGrid.h"
+#include "UI/AethervaleChatPanel.h" 
 #include "UI/AethervaleCastBar.h"
 #include "UI/AethervaleDraggableFrame.h"
 #include "UI/AethervaleUITheme.h"
@@ -2491,6 +2495,145 @@ bool FAethervaleZoneChatPhase13BIntegrationTest::RunTest(const FString& Paramete
 
 	TArray<FAethervaleMapBlip> EmptyBlips;
 	Hud->UpdateMapState(FVector2D(1.5f, -2.5f), 0.0f, EmptyBlips);
+	Hud->ResetHudLayout();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleItemTooltipFormattingTest,
+	"Aethervale.UI.ItemTooltipFormatting",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleItemTooltipFormattingTest::RunTest(const FString& Parameters)
+{
+	const FAethervaleItemTooltipData Potion = FAethervaleItemTooltipHelper::ResolveItem(TEXT("minor_healing_potion"));
+	TestEqual(TEXT("Potion display name"), Potion.DisplayName, TEXT("Minor Healing Potion"));
+	TestTrue(TEXT("Potion is consumable"), Potion.bIsConsumable);
+	TestFalse(TEXT("Potion is not equippable"), Potion.bIsEquippable);
+
+	const FAethervaleItemTooltipData Jerkin = FAethervaleItemTooltipHelper::ResolveItem(TEXT("wolfhide_jerkin"));
+	TestEqual(TEXT("Jerkin display name"), Jerkin.DisplayName, TEXT("Wolfhide Jerkin"));
+	TestTrue(TEXT("Jerkin is equippable"), Jerkin.bIsEquippable);
+	TestEqual(TEXT("Jerkin canonical rarity"), static_cast<int32>(Jerkin.Rarity), static_cast<int32>(EAethervaleItemRarity::Common));
+
+	const FAethervaleItemTooltipData ManaDraught = FAethervaleItemTooltipHelper::ResolveItem(TEXT("minor_mana_draught"));
+	TestTrue(TEXT("minor_mana_draught is consumable via FItemCatalog"), ManaDraught.bIsConsumable);
+	TestTrue(TEXT("minor_mana_draught tooltip mentions Mana"), ManaDraught.StatSummary.Contains(TEXT("Mana")));
+
+	const FAethervaleItemTooltipData Mace = FAethervaleItemTooltipHelper::ResolveItem(TEXT("sanctified_mace"));
+	TestTrue(TEXT("sanctified_mace is equippable via FItemCatalog"), Mace.bIsEquippable);
+	TestEqual(TEXT("sanctified_mace category is Weapon"), Mace.Category, FString(TEXT("Weapon")));
+
+	const FAethervaleItemTooltipData FangBlade = FAethervaleItemTooltipHelper::ResolveItem(TEXT("direwolf_fang_blade"));
+	TestTrue(TEXT("direwolf_fang_blade is equippable via FItemCatalog"), FangBlade.bIsEquippable);
+
+	const FAethervaleItemTooltipData Warhammer = FAethervaleItemTooltipHelper::ResolveItem(TEXT("sunsteel_warhammer"));
+	TestTrue(TEXT("sunsteel_warhammer is equippable via FItemCatalog"), Warhammer.bIsEquippable);
+
+	const FString Formatted = FAethervaleItemTooltipHelper::FormatTooltipText(TEXT("minor_healing_potion"), 3);
+	TestTrue(TEXT("Tooltip includes quantity"), Formatted.Contains(TEXT("x3")));
+	TestTrue(TEXT("Tooltip includes category"), Formatted.Contains(TEXT("Consumable")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleChatPanelTabFilteringTest,
+	"Aethervale.UI.ChatPanelTabFiltering",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleChatPanelTabFilteringTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("Combat classified"), static_cast<int32>(SAethervaleChatPanel::ClassifyChatLine(TEXT("[Combat] Fireball hits Wolf for 32"))), static_cast<int32>(EAethervaleChatTab::Combat));
+	TestEqual(TEXT("System classified"), static_cast<int32>(SAethervaleChatPanel::ClassifyChatLine(TEXT("[System] Entered Zone 1"))), static_cast<int32>(EAethervaleChatTab::System));
+	TestEqual(TEXT("Zone classified"), static_cast<int32>(SAethervaleChatPanel::ClassifyChatLine(TEXT("[Zone] mrmage: hello"))), static_cast<int32>(EAethervaleChatTab::Zone));
+
+	TSharedRef<SAethervaleChatPanel> Chat = SNew(SAethervaleChatPanel);
+	Chat->AppendMessage(TEXT("[System] Welcome to Aethervale."));
+	Chat->AppendMessage(TEXT("[Zone] mrmage: Anyone for wolves?"));
+	Chat->AppendMessage(TEXT("[Combat] Fireball hits Timber Wolf for 39."));
+	Chat->AppendMessage(TEXT("[Combat] Arcane Barrage hits Timber Wolf for 43."));
+
+	TestEqual(TEXT("All tab shows 4 lines"), Chat->GetVisibleLineCount(), 4);
+	Chat->SetActiveTab(EAethervaleChatTab::Combat);
+	TestEqual(TEXT("Combat tab shows 2 lines"), Chat->GetVisibleLineCount(), 2);
+	Chat->SetActiveTab(EAethervaleChatTab::System);
+	TestEqual(TEXT("System tab shows 1 line"), Chat->GetVisibleLineCount(), 1);
+	Chat->SetActiveTab(EAethervaleChatTab::Zone);
+	TestEqual(TEXT("Zone tab shows 1 line"), Chat->GetVisibleLineCount(), 1);
+	TestFalse(TEXT("Chat input not focused by default"), Chat->IsChatInputFocused());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleCharacterSheetAndBagGridTest,
+	"Aethervale.UI.CharacterSheetAndBagGridStateDiff",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleCharacterSheetAndBagGridTest::RunTest(const FString& Parameters)
+{
+	TSharedRef<SAethervaleCharacterSheet> Sheet = SNew(SAethervaleCharacterSheet);
+	TSharedRef<SAethervaleBagGrid> Bag = SNew(SAethervaleBagGrid);
+
+	FAethervaleInventoryData Inv;
+	Inv.Gold = 45;
+	Inv.BagCapacity = 16;
+	Inv.Equipment.Weapon = TEXT("oak_staff");
+	Inv.Equipment.Chest = TEXT("wolfhide_jerkin");
+	Inv.Stats.MaxHp = 130;
+	Inv.Stats.BonusHp = 30;
+	Inv.Stats.BonusPower = 6;
+	Inv.Stats.BonusArmor = 6;
+
+	FAethervaleBagSlot Slot0;
+	Slot0.Slot = 0;
+	Slot0.ItemId = TEXT("minor_healing_potion");
+	Slot0.Quantity = 3;
+	Inv.Bag.Add(Slot0);
+
+	Sheet->UpdateInventory(Inv);
+	const int32 SheetRebuilds = Sheet->GetRebuildCount();
+	Sheet->UpdateInventory(Inv);
+	TestEqual(TEXT("CharacterSheet skips redundant rebuild"), Sheet->GetRebuildCount(), SheetRebuilds);
+
+	Bag->UpdateInventory(Inv);
+	const int32 BagRebuilds = Bag->GetRebuildCount();
+	Bag->UpdateInventory(Inv);
+	TestEqual(TEXT("BagGrid skips redundant rebuild"), Bag->GetRebuildCount(), BagRebuilds);
+
+	Inv.Gold = 50;
+	Sheet->UpdateInventory(Inv);
+	Bag->UpdateInventory(Inv);
+	TestEqual(TEXT("CharacterSheet rebuilds on gold change"), Sheet->GetRebuildCount(), SheetRebuilds + 1);
+	TestEqual(TEXT("BagGrid rebuilds on gold change"), Bag->GetRebuildCount(), BagRebuilds + 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleZoneChatPhase13CIntegrationTest,
+	"Aethervale.UI.ZoneChatPhase13CIntegration",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleZoneChatPhase13CIntegrationTest::RunTest(const FString& Parameters)
+{
+	TSharedRef<SAethervaleZoneChatWidget> Hud = SNew(SAethervaleZoneChatWidget);
+	TestFalse(TEXT("CharacterSheet closed initially"), Hud->IsCharacterSheetOpen());
+	TestFalse(TEXT("BagGrid closed initially"), Hud->IsBagOpen());
+
+	Hud->ToggleCharacterSheet();
+	TestTrue(TEXT("CharacterSheet opens"), Hud->IsCharacterSheetOpen());
+	Hud->ToggleInventory();
+	TestTrue(TEXT("BagGrid opens"), Hud->IsBagOpen());
+
+	FAethervaleEntityState Self;
+	Self.Name = TEXT("Alden");
+	Self.ClassId = TEXT("mage");
+	Self.Level = 4;
+	Self.Hp = 90;
+	Self.MaxHp = 100;
+	Hud->SetPlayerVitals(Self);
+	Hud->SetPlayerVitals(Self);
+
+	Hud->AppendChatMessage(TEXT("[System] Phase 13C ready."));
 	Hud->ResetHudLayout();
 	return true;
 }
