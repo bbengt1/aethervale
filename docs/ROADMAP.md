@@ -1,18 +1,18 @@
 # Aethervale Roadmap
 
-Active and planned milestones beyond Milestone 12 (NPC & Character Realism, completed 2026-12-25 on `main` @ `d54c4d0`).
+Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
-## Active
+## Recently Completed
 
 ### Milestone 13 — World of Warcraft-Style UI & UX Overhaul
 
-**Status:** Active (selected by Brent on December 25, 2026; spec in [ADR-0014](ADR-0014-wow-style-ui-and-ux-overhaul.md) and [MILESTONE-13.md](MILESTONE-13.md)).
+**Status:** Complete (signed off by Brent on December 25, 2026 on `main` @ `e999017`; spec in [ADR-0014](ADR-0014-wow-style-ui-and-ux-overhaul.md), [MILESTONE-13.md](MILESTONE-13.md), and [QA-MILESTONE-13-CHECKLIST.md](QA-MILESTONE-13-CHECKLIST.md)).
 
-**Prerequisites (Met):**
-- Character packs finished, including Universal Base rigs, skeletal locomotion, and emotes (Milestone 12 complete).
-- Play mechanics verified: camera views, character movement, emotes, casting, and combat.
+**Delivered:** Pure C++ Slate WoW-style UI pass covering ornate Player/Target unit frames, action bar with `OnPaint` cooldown sweeps, cast bar, buff/debuff timers, live Zone 1 minimap and World Map (`M`), collapsible quest tracker, polished 3D nameplates, rich `FItemCatalog`-backed tooltips, tabbed chat (`All`/`Zone`/`Combat`/`System`), draggable Character Sheet (`C`) and Bag Grid (`B`/`I`), full obsidian/gold-trimmed Login, Character Select, Quest, and Vendor dialogs, and movable frames with `AethervaleHudLayout.json` persistence and `/resetui`. Zero server or protocol changes (`protocol_version = 6`, SQLite `v4` unchanged).
 
-**Scope:** Pure C++ Slate WoW-style UI pass covering ornate Player/Target unit frames, action bar with cooldown sweeps, cast bar, buff/debuff timers, live Zone 1 minimap and World Map (`M`), collapsible quest tracker, polished nameplates, rich tooltips, tabbed chat, Character Sheet (`C`), Bag Grid (`B`), styled Quest/Vendor dialogs, and movable frames with saved layout. No server or protocol changes (`protocol_version = 6`, SQLite `v4` unchanged).
+### Milestone 12 — NPC & Character Realism
+
+**Status:** Complete (signed off by Brent on December 25, 2026 on `main` @ `d54c4d0`).
 
 ---
 
@@ -20,7 +20,7 @@ Active and planned milestones beyond Milestone 12 (NPC & Character Realism, comp
 
 ### Milestone 14 (Candidate) — World Expansion & Atmosphere
 
-**Status:** Planned (documented per Brent's request on December 25, 2026; not yet scheduled).
+**Status:** Planned (documented per Brent's request on December 25, 2026; awaiting Brent's go-ahead to scope & schedule).
 
 **Scope:**
 - **Zone 2 & Multi-Zone Transitions:** Second playable zone with a distinct biome, new hostile mobs, friendly NPCs, and quests, connected to Zone 1 via an authoritative server-validated zone portal/transition.

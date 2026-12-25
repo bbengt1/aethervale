@@ -1,6 +1,6 @@
 # ADR-0014: World of Warcraft-Style UI & UX Overhaul (Pure C++ Slate)
 
-- **Status:** Proposed (Milestone 13 — Option A selected by Brent on 2026-12-25)
+- **Status:** Accepted & Implemented (Milestone 13 completed 2026-12-25 on `main` @ `e999017`)
 - **Date:** 2026-12-25
 - **Supersedes / Extends:** Extends [ADR-0009](ADR-0009-unreal-engine-5-9-client-migration.md) Slate UI layer and [ADR-0011](ADR-0011-quests-friendly-npcs-vendors-and-economy.md) Quest/Vendor UI
 - **Protocol / Server Impact:** None (`protocol_version = 6` and SQLite `v4` unchanged)
