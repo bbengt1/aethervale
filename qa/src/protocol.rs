@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -467,6 +467,20 @@ pub enum ServerMessage {
         client_time_ms: u64,
         server_tick: u64,
     },
+    ZoneTransfer {
+        from_zone_id: u32,
+        to_zone_id: u32,
+        zone_name: String,
+        position: Vec3,
+        yaw: f32,
+        world_time_hours: f32,
+        day_length_seconds: f32,
+    },
+    WorldTimeSync {
+        time_of_day_hours: f32,
+        day_length_seconds: f32,
+        server_tick: u64,
+    },
     Error {
         code: String,
         message: String,
@@ -591,7 +605,7 @@ mod tests {
     fn server_messages_deserialize_from_v04_spec_examples() {
         let samples = [
             r#"{ "type": "HelloAck", "protocol_version": 6, "server_tick_rate": 20 }"#,
-            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 6 }"#,
+            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 7 }"#,
             r#"{ "type": "AuthOk", "account_id": 1, "email": "brent@example.com", "max_characters": 5, "characters": [ { "character_id": 7, "name": "Brent", "class_id": "warrior", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } ] }"#,
             r#"{ "type": "AuthReject", "reason": "invalid_credentials" }"#,
             r#"{ "type": "AuthLoggedOut" }"#,

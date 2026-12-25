@@ -19,9 +19,7 @@ pub mod zone;
 
 use crate::config::ServerConfig;
 use crate::persistence::{AccountStore, CharacterStore, SqliteStore};
-use crate::protocol::STARTER_ZONE_ID;
 use crate::session::InMemorySessionStore;
-use crate::terrain::{HeightmapTerrain, TerrainSampler};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -50,12 +48,13 @@ pub async fn start_server(config: ServerConfig) -> std::io::Result<RunningServer
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let sessions = Arc::new(InMemorySessionStore::new(config.max_players));
     let respawn_scale = config.effective_respawn_scale();
-    let terrain: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_1_spec());
-    let (zone_handle, zone_task) = zone::spawn_zone(
-        STARTER_ZONE_ID,
+    let day_length_secs = config.effective_day_length_secs();
+    let start_time_hours = config.effective_start_time_hours();
+    let (zone_handle, zone_task) = zone::spawn_zone_manager(
         respawn_scale,
+        day_length_secs,
+        start_time_hours,
         Arc::clone(&characters),
-        terrain,
         shutdown_rx.clone(),
     );
     let cfg = Arc::new(config);

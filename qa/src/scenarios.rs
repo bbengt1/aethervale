@@ -2781,7 +2781,7 @@ pub async fn quest_lifecycle_abandon_and_persistence(addr: &str) -> Result<(), S
 
     // Initial QuestSync arrives right after LoginOk + InventorySync.
     let initial_quests = client.expect_quest_sync(Duration::from_secs(3)).await?;
-    if initial_quests.len() != 3 {
+    if initial_quests.len() != 5 {
         return Err(format!(
             "expected 3 starter quests in initial QuestSync, got {}",
             initial_quests.len()

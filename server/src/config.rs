@@ -1,8 +1,9 @@
 //! Server configuration loaded from CLI flags and environment variables.
 
 use crate::protocol::{
-    DEFAULT_AUTH_RATE_LIMIT, DEFAULT_BIND_ADDR, DEFAULT_DB_PATH, DEFAULT_HANDSHAKE_TIMEOUT_MS,
-    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_PLAYERS, DEFAULT_RESPAWN_SCALE, MIN_RESPAWN_SCALE,
+    DEFAULT_AUTH_RATE_LIMIT, DEFAULT_BIND_ADDR, DEFAULT_DAY_LENGTH_SECS, DEFAULT_DB_PATH,
+    DEFAULT_HANDSHAKE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_PLAYERS,
+    DEFAULT_RESPAWN_SCALE, DEFAULT_START_TIME_HOURS, MIN_DAY_LENGTH_SECS, MIN_RESPAWN_SCALE,
 };
 use clap::{Parser, ValueEnum};
 use std::time::Duration;
@@ -76,6 +77,22 @@ pub struct ServerConfig {
         default_value_t = DEFAULT_AUTH_RATE_LIMIT
     )]
     pub auth_rate_limit: usize,
+
+    /// Real-time seconds per full 24-hour in-game day (default 1200.0 = 20 minutes).
+    #[arg(
+        long,
+        env = "AETHERVALE_DAY_LENGTH_SECS",
+        default_value_t = DEFAULT_DAY_LENGTH_SECS
+    )]
+    pub day_length_secs: f32,
+
+    /// Initial server world time of day in hours `[0.0, 24.0)` (default 10.0).
+    #[arg(
+        long,
+        env = "AETHERVALE_START_TIME_HOURS",
+        default_value_t = DEFAULT_START_TIME_HOURS
+    )]
+    pub start_time_hours: f32,
 }
 
 impl Default for ServerConfig {
@@ -89,6 +106,8 @@ impl Default for ServerConfig {
             respawn_scale: DEFAULT_RESPAWN_SCALE,
             argon2_profile: Argon2Profile::Prod,
             auth_rate_limit: DEFAULT_AUTH_RATE_LIMIT,
+            day_length_secs: DEFAULT_DAY_LENGTH_SECS,
+            start_time_hours: DEFAULT_START_TIME_HOURS,
         }
     }
 }
@@ -107,6 +126,22 @@ impl ServerConfig {
             self.respawn_scale.max(MIN_RESPAWN_SCALE)
         } else {
             DEFAULT_RESPAWN_SCALE
+        }
+    }
+
+    pub fn effective_day_length_secs(&self) -> f32 {
+        if self.day_length_secs.is_finite() {
+            self.day_length_secs.max(MIN_DAY_LENGTH_SECS)
+        } else {
+            DEFAULT_DAY_LENGTH_SECS
+        }
+    }
+
+    pub fn effective_start_time_hours(&self) -> f32 {
+        if self.start_time_hours.is_finite() {
+            self.start_time_hours.rem_euclid(24.0)
+        } else {
+            DEFAULT_START_TIME_HOURS
         }
     }
 }

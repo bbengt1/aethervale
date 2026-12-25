@@ -18,7 +18,7 @@ struct FFrameDecodeResult {
 /// Pure C++20 implementation of Aethervale protocol/messages.md v0.5 framing & C->S builders.
 class AETHERVALECORE_API FProtocolV5 {
 public:
-	static constexpr uint32_t PROTOCOL_VERSION = 6;
+	static constexpr uint32_t PROTOCOL_VERSION = 7;
 	static constexpr std::string_view CLIENT_VERSION = "0.10.0-ue";
 	static constexpr uint32_t MAX_FRAME_BYTES = 65536;
 

@@ -7,7 +7,6 @@
 
 use crate::protocol::{
     AuthRejectReason, CharacterActionRejectReason, CharacterAppearance, CharacterClass,
-    STARTER_ZONE_ID,
 };
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -55,6 +54,7 @@ pub trait SessionStore: Send + Sync {
         session_id: SessionId,
         account_id: i64,
         character_id: i64,
+        zone_id: u32,
         name: String,
         class_id: CharacterClass,
         appearance: CharacterAppearance,
@@ -139,6 +139,7 @@ impl SessionStore for InMemorySessionStore {
         session_id: SessionId,
         account_id: i64,
         character_id: i64,
+        zone_id: u32,
         name: String,
         class_id: CharacterClass,
         appearance: CharacterAppearance,
@@ -159,7 +160,7 @@ impl SessionStore for InMemorySessionStore {
                 account_id,
                 character_id,
                 entity_id,
-                zone_id: STARTER_ZONE_ID,
+                zone_id,
                 name,
                 class_id,
                 appearance,
@@ -224,6 +225,7 @@ mod tests {
                 s1,
                 10,
                 100,
+                1,
                 "Brent".into(),
                 CharacterClass::Warrior,
                 CharacterAppearance::default(),
@@ -239,6 +241,7 @@ mod tests {
                     s2,
                     20,
                     200,
+                    1,
                     "Stacey".into(),
                     CharacterClass::Cleric,
                     CharacterAppearance::default()
@@ -260,6 +263,7 @@ mod tests {
                 s2,
                 20,
                 200,
+                1,
                 "Stacey".into(),
                 CharacterClass::Cleric,
                 CharacterAppearance::default(),
