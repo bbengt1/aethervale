@@ -1812,10 +1812,7 @@ async fn m12_spawn_equipment_and_live_equipment_update_over_tcp() {
 async fn m14_portal_transfer_zone2_relogin_and_world_time_over_tcp() {
     use aethervale_server::protocol::{PORTAL_Z1_TO_Z2, STARTER_ZONE_ID, ZONE_2_ID};
 
-    let tmp_db = std::env::temp_dir().join(format!(
-        "aethervale_m14_it_{}.db",
-        std::process::id()
-    ));
+    let tmp_db = std::env::temp_dir().join(format!("aethervale_m14_it_{}.db", std::process::id()));
     let _ = std::fs::remove_file(&tmp_db);
 
     let mut cfg = test_config();
@@ -1831,7 +1828,10 @@ async fn m14_portal_transfer_zone2_relogin_and_world_time_over_tcp() {
         password: "Password123!".into(),
     })
     .await;
-    assert!(matches!(c1.recv().await, Some(ServerMessage::AuthOk { .. })));
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
     c1.send(&ClientMessage::CharacterCreate {
         name: "Traveler".into(),
         class_id: "warrior".into(),
@@ -1905,12 +1905,18 @@ async fn m14_portal_transfer_zone2_relogin_and_world_time_over_tcp() {
         password: "Password123!".into(),
     })
     .await;
-    assert!(matches!(c1.recv().await, Some(ServerMessage::AuthOk { .. })));
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
     c1.send(&ClientMessage::CharacterEnterWorld {
         character_id: char_id,
     })
     .await;
-    assert!(matches!(c1.recv().await, Some(ServerMessage::LoginOk { .. })));
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::LoginOk { .. })
+    ));
 
     let mut c2 = TestClient::connect(server.local_addr).await;
     let _c2_id = c2.hello_and_login("Watcher").await;
@@ -1965,7 +1971,8 @@ async fn m14_portal_transfer_zone2_relogin_and_world_time_over_tcp() {
     // Disconnect and restart server: Traveler must relogin directly in Zone 2!
     drop(c1);
     drop(c2);
-    let _ = server.shutdown_tx.send(true); let _ = server.join_handle.await;
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
 
     let server2 = start_server(cfg).await.expect("restart server");
     let mut c1_re = TestClient::connect(server2.local_addr).await;
@@ -1996,6 +2003,7 @@ async fn m14_portal_transfer_zone2_relogin_and_world_time_over_tcp() {
         other => panic!("expected LoginOk in Zone 2, got {other:?}"),
     }
 
-    let _ = server2.shutdown_tx.send(true); let _ = server2.join_handle.await;
+    let _ = server2.shutdown_tx.send(true);
+    let _ = server2.join_handle.await;
     let _ = std::fs::remove_file(&tmp_db);
 }

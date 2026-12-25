@@ -96,8 +96,7 @@ pub const QUEST_CATALOG: &[QuestDef] = &[
         id: "heart_of_the_basalt",
         zone_id: ZONE_2_ID,
         title: "Heart of the Basalt",
-        description:
-            "Venture to the northern basalt ruins and defeat the Hollow Ravager.",
+        description: "Venture to the northern basalt ruins and defeat the Hollow Ravager.",
         giver_archetype: ARCHETYPE_QUEST_GIVER,
         objective_kind: QuestObjectiveKind::KillNpc,
         target_archetype: ARCHETYPE_HOLLOW_RAVAGER,
@@ -245,7 +244,10 @@ pub fn lookup_vendor_item(item_id: &str) -> Option<&'static VendorStockEntry> {
 }
 
 /// Look up a vendor stock entry by `item_id` for a specific zone.
-pub fn lookup_vendor_item_for_zone(zone_id: u32, item_id: &str) -> Option<&'static VendorStockEntry> {
+pub fn lookup_vendor_item_for_zone(
+    zone_id: u32,
+    item_id: &str,
+) -> Option<&'static VendorStockEntry> {
     vendor_stock_for_zone(zone_id)
         .iter()
         .find(|entry| entry.item_id == item_id)

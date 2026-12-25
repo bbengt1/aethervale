@@ -9,30 +9,29 @@
 use crate::items::{compute_character_stats, lookup_item, roll_mob_loot, ItemKind};
 use crate::persistence::{CharacterRecord, CharacterStore};
 use crate::protocol::{
-    normalize_yaw, xp_to_next, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterStats,
-    CombatEventKind, DespawnReason, EntityKind, EntitySnapshot, EntityState, EquipSlot,
-    EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem, MoveInputData, QuestStatus,
-    ResourceType, ServerMessage, StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE,
+    normalize_yaw, xp_to_next, zone_name, BagSlotEntry, CharacterAppearance, CharacterClass,
+    CharacterStats, CombatEventKind, DespawnReason, EntityKind, EntitySnapshot, EntityState,
+    EquipSlot, EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem, MoveInputData,
+    QuestStatus, ResourceType, ServerMessage, StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE,
     ABILITY_ARCANE_BARRIER, ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL, ABILITY_FLASH_HEAL,
     ABILITY_FROST_NOVA, ABILITY_HEROIC_STRIKE, ABILITY_HOLY_BURN, ABILITY_NPC_ATTACK,
-    ABILITY_SECOND_WIND, ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND, ARCHETYPE_PLAYER,
+    ABILITY_SECOND_WIND, ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND,
+    ARCHETYPE_ASHEN_STALKER, ARCHETYPE_HOLLOW_RAVAGER, ARCHETYPE_MOSSBACK_GOLEM, ARCHETYPE_PLAYER,
     ARCHETYPE_QUEST_GIVER, ARCHETYPE_TIMBER_WOLF, ARCHETYPE_TRAINING_DUMMY, ARCHETYPE_VENDOR,
-    ARCHETYPE_ASHEN_STALKER, ARCHETYPE_HOLLOW_RAVAGER, ARCHETYPE_MOSSBACK_GOLEM,
     ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED, BAG_CAPACITY,
     CONSUMABLE_COOLDOWN_TICKS, EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING,
     EFFECT_FROZEN, EFFECT_SHIELD_WALL, GCD_MS, GCD_TICKS, INTERACT_RANGE, LOOT_DESPAWN_TICKS,
     LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_RESOURCE,
     MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED,
-    NPC_MELEE_RANGE, OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, REGEN_INTERVAL_TICKS,
-    zone_name, PORTAL_COOLDOWN_TICKS, PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z2_TO_Z1,
-    RUN_SPEED, SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, TICK_DT, TICK_INTERVAL_MS,
+    NPC_MELEE_RANGE, OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, PORTAL_COOLDOWN_TICKS,
+    PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z2_TO_Z1, REGEN_INTERVAL_TICKS, RUN_SPEED,
+    SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, TICK_DT, TICK_INTERVAL_MS,
     TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID,
     ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::quests::{
     build_quest_sync_entries, build_vendor_catalog_items_for_zone, lookup_quest,
-    lookup_vendor_item_for_zone,
-    PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
+    lookup_vendor_item_for_zone, PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
 };
 use crate::terrain::{FlatTerrain, HeightmapTerrain, TerrainSampler};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -4215,8 +4214,8 @@ impl ZoneManager {
                 ));
                 return;
             };
-            let dist = (player.position.x - portal.portal_x)
-                .hypot(player.position.z - portal.portal_z);
+            let dist =
+                (player.position.x - portal.portal_x).hypot(player.position.z - portal.portal_z);
             if dist > PORTAL_INTERACT_RANGE {
                 let _ = player.outbound.try_send(ServerMessage::error(
                     ErrorCode::OutOfRange,
@@ -5957,7 +5956,13 @@ mod tests {
             Arc::new(HeightmapTerrain::from_zone_2_spec()),
         );
         let (tx, mut rx) = mpsc::channel(128);
-        let mut rec = CharacterRecord::new_starter(1, 1, "AshenHero".into(), CharacterClass::Warrior, CharacterAppearance::default());
+        let mut rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "AshenHero".into(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
         rec.zone_id = ZONE_2_ID;
         rec.pos_x = -4.0;
         rec.pos_z = -4.0;
@@ -6008,10 +6013,22 @@ mod tests {
         let (tx1, mut rx1) = mpsc::channel(256);
         let (tx2, mut rx2) = mpsc::channel(256);
 
-        let mut r1 = CharacterRecord::new_starter(1, 1, "Traveler".into(), CharacterClass::Warrior, CharacterAppearance::default());
+        let mut r1 = CharacterRecord::new_starter(
+            1,
+            1,
+            "Traveler".into(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
         r1.pos_x = 58.0;
         r1.pos_z = -52.0;
-        let mut r2 = CharacterRecord::new_starter(2, 2, "Watcher".into(), CharacterClass::Mage, CharacterAppearance::default());
+        let mut r2 = CharacterRecord::new_starter(
+            2,
+            2,
+            "Watcher".into(),
+            CharacterClass::Mage,
+            CharacterAppearance::default(),
+        );
         r2.pos_x = 0.0;
         r2.pos_z = 0.0;
 
@@ -6111,11 +6128,20 @@ mod tests {
             rx1.try_recv().unwrap(),
             ServerMessage::ChatBroadcast { .. }
         ));
-        assert!(rx2.try_recv().is_err(), "Zone 1 player must not see Zone 2 chat");
+        assert!(
+            rx2.try_recv().is_err(),
+            "Zone 1 player must not see Zone 2 chat"
+        );
 
         // Move Traveler to portal_z2_to_z1 immediately -> OnCooldown.
         {
-            let p = mgr.zones.get_mut(&ZONE_2_ID).unwrap().players.get_mut(&1).unwrap();
+            let p = mgr
+                .zones
+                .get_mut(&ZONE_2_ID)
+                .unwrap()
+                .players
+                .get_mut(&1)
+                .unwrap();
             p.position.x = -14.0;
             p.position.z = 12.0;
         }
@@ -6165,7 +6191,13 @@ mod tests {
             Arc::new(HeightmapTerrain::from_zone_2_spec()),
         );
         let (tx, mut rx) = mpsc::channel(2048);
-        let rec = CharacterRecord::new_starter(1, 1, "ClockWatcher".into(), CharacterClass::Cleric, CharacterAppearance::default());
+        let rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "ClockWatcher".into(),
+            CharacterClass::Cleric,
+            CharacterAppearance::default(),
+        );
         mgr.handle_join(1, "ClockWatcher".into(), rec, false, tx);
         while rx.try_recv().is_ok() {}
 
