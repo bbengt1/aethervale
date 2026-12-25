@@ -10,6 +10,8 @@ use serde::Deserialize;
 const ZONE_1_SPEC_JSON: &str = include_str!("../../protocol/terrain/zone_1.json");
 const ZONE_1_HEIGHTMAP_JSON: &str = include_str!("../../protocol/terrain/zone_1_heightmap.json");
 const ZONE_1_HEIGHTMAP_R16: &[u8] = include_bytes!("../../protocol/terrain/zone_1_heightmap.r16");
+const ZONE_2_HEIGHTMAP_JSON: &str = include_str!("../../protocol/terrain/zone_2_heightmap.json");
+const ZONE_2_HEIGHTMAP_R16: &[u8] = include_bytes!("../../protocol/terrain/zone_2_heightmap.r16");
 
 /// Maximum allowed discrepancy (meters) between evaluated heights and `golden_samples`.
 #[cfg(test)]
@@ -118,10 +120,9 @@ pub struct HeightmapTerrain {
 }
 
 impl HeightmapTerrain {
-    /// Load Zone 1's canonical heightmap embedded from `protocol/terrain/zone_1_heightmap.{r16,json}`.
-    pub fn zone_1() -> Self {
-        let spec: HeightmapSpec = serde_json::from_str(ZONE_1_HEIGHTMAP_JSON)
-            .expect("embedded protocol/terrain/zone_1_heightmap.json must be valid JSON");
+    fn from_embedded(spec_json: &str, raw_r16: &[u8], label: &str) -> Self {
+        let spec: HeightmapSpec = serde_json::from_str(spec_json)
+            .unwrap_or_else(|e| panic!("embedded {label} JSON must be valid: {e}"));
         assert_eq!(
             spec.format, "u16_le",
             "unsupported heightmap format '{}'",
@@ -133,19 +134,26 @@ impl HeightmapTerrain {
             .and_then(|n| n.checked_mul(2))
             .expect("heightmap dimensions overflow");
         assert_eq!(
-            ZONE_1_HEIGHTMAP_R16.len(),
+            raw_r16.len(),
             expected_bytes,
-            "zone_1_heightmap.r16 byte length mismatch: expected {expected_bytes}, got {}",
-            ZONE_1_HEIGHTMAP_R16.len()
+            "{label} byte length mismatch: expected {expected_bytes}, got {}",
+            raw_r16.len()
         );
         let mut samples = Vec::with_capacity(spec.width * spec.height);
-        for i in (0..ZONE_1_HEIGHTMAP_R16.len()).step_by(2) {
-            samples.push(u16::from_le_bytes([
-                ZONE_1_HEIGHTMAP_R16[i],
-                ZONE_1_HEIGHTMAP_R16[i + 1],
-            ]));
+        for i in (0..raw_r16.len()).step_by(2) {
+            samples.push(u16::from_le_bytes([raw_r16[i], raw_r16[i + 1]]));
         }
         Self { spec, samples }
+    }
+
+    /// Load Zone 1's canonical heightmap embedded from `protocol/terrain/zone_1_heightmap.{r16,json}`.
+    pub fn zone_1() -> Self {
+        Self::from_embedded(ZONE_1_HEIGHTMAP_JSON, ZONE_1_HEIGHTMAP_R16, "zone_1_heightmap")
+    }
+
+    /// Load Zone 2's canonical heightmap embedded from `protocol/terrain/zone_2_heightmap.{r16,json}`.
+    pub fn zone_2() -> Self {
+        Self::from_embedded(ZONE_2_HEIGHTMAP_JSON, ZONE_2_HEIGHTMAP_R16, "zone_2_heightmap")
     }
 
     #[allow(dead_code)]
@@ -380,5 +388,33 @@ mod tests {
         let corner = terrain.height_at(100.0, -100.0);
         assert!(clamped.is_finite());
         assert!((clamped - corner).abs() <= 1e-6);
+    }
+
+    #[test]
+    fn heightmap_zone_2_golden_samples_match_within_2mm() {
+        let terrain = HeightmapTerrain::zone_2();
+        assert_eq!(terrain.spec().schema_version, 2);
+        assert_eq!(terrain.spec().zone_id, 2);
+        assert_eq!(terrain.spec().width, 256);
+        assert_eq!(terrain.spec().height, 256);
+        assert_eq!(
+            terrain.spec().golden_samples.len(),
+            15,
+            "expected 15 golden samples in zone_2_heightmap.json"
+        );
+        for sample in &terrain.spec().golden_samples {
+            let actual = terrain.height_at(sample.x, sample.z);
+            let diff = (actual - sample.y).abs();
+            assert!(
+                diff <= GOLDEN_TOLERANCE_M,
+                "zone 2 heightmap golden sample '{}' at ({}, {}) mismatch: expected {}, got {} (diff={})",
+                sample.label,
+                sample.x,
+                sample.z,
+                sample.y,
+                actual,
+                diff
+            );
+        }
     }
 }

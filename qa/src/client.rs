@@ -237,6 +237,13 @@ impl HeadlessClient {
         .await
     }
 
+    pub async fn use_portal(&mut self, portal_id: &str) -> Result<(), String> {
+        self.send(&ClientMessage::PortalUse {
+            portal_id: portal_id.to_string(),
+        })
+        .await
+    }
+
     /// Wait for the next `QuestSync` frame.
     pub async fn expect_quest_sync(&mut self, wait: Duration) -> Result<Vec<QuestEntry>, String> {
         self.recv_until(wait, |msg| match msg {
