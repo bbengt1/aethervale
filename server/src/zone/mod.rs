@@ -3804,6 +3804,7 @@ impl WorldState {
     /// new `(zone_id, x, y, z, yaw)`, sends `ZoneTransfer`, `WorldTimeSync`,
     /// destination `Spawn`s/`LootSpawn`s/`InventorySync`/`QuestSync`, and
     /// broadcasts their `Spawn` to existing players in this zone.
+    #[allow(clippy::too_many_arguments)]
     fn accept_transferred_player(
         &mut self,
         mut player: ZonePlayer,
@@ -6095,7 +6096,10 @@ mod tests {
                     assert!((position.z - 9.0).abs() < 1e-4);
                     saw_transfer = true;
                 }
-                ServerMessage::Spawn { entity_id, .. } if entity_id == 1_000_100 => {
+                ServerMessage::Spawn {
+                    entity_id: 1_000_100,
+                    ..
+                } => {
                     saw_lyra = true;
                 }
                 _ => {}

@@ -49,6 +49,7 @@ pub trait SessionStore: Send + Sync {
     fn logout_account<'a>(&'a self, session_id: SessionId) -> BoxFuture<'a, ()>;
 
     /// Admits an authenticated session's character into the starter zone.
+    #[allow(clippy::too_many_arguments)]
     fn enter_world<'a>(
         &'a self,
         session_id: SessionId,
