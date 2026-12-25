@@ -224,7 +224,7 @@ Authoritative Zone 1 friendly NPCs, starter quests, and vendor stock (see ADR-00
 
 Each TCP connection moves through four states:
 
-1. **`Connected`** — Expects `Hello` (`protocol_version = 6`) within **5 seconds**. Any other
+1. **`Connected`** — Expects `Hello` (`protocol_version = 7`) within **5 seconds**. Any other
    message returns `Error { "code": "not_logged_in" }` and closes the connection.
 2. **`Handshaked`** — Accepts `AuthRegister`, `AuthLogin`, and `Ping`. Any character-lobby or
    gameplay message returns `Error { "code": "not_logged_in" }`. Duplicate `Hello` returns
@@ -244,18 +244,18 @@ Each TCP connection moves through four states:
 
 ### `Hello` — C -> S
 ```json
-{ "type": "Hello", "protocol_version": 6, "client_version": "0.10.0" }
+{ "type": "Hello", "protocol_version": 7, "client_version": "0.10.0" }
 ```
 
 ### `HelloAck` — S -> C
 ```json
-{ "type": "HelloAck", "protocol_version": 6, "server_tick_rate": 20 }
+{ "type": "HelloAck", "protocol_version": 7, "server_tick_rate": 20 }
 ```
 
 ### `HelloReject` — S -> C
 Sent immediately before closing the connection.
 ```json
-{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 6 }
+{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 7 }
 ```
 
 ### `AuthRegister` — C -> S
@@ -895,3 +895,73 @@ Canonical v0.6 error codes and connection behavior:
 | `Error("insufficient_gold")` | Ignore action (not enough gold for `VendorBuy`) | **Keep open** |
 | `Error("unknown_item")` | Ignore action (item not sold by vendor) | **Keep open** |
 | Out-of-bounds movement, stale `MoveInput.seq`, or `MoveInput` while dead | Clamp / ignore silently (no `Error`) | **Keep open** |
+
+
+---
+
+## v0.7 Additions — Multi-Zone World Expansion & Shared 24-Hour World Clock (Milestone 14, `ADR-0015`)
+
+`PROTOCOL_VERSION` is bumped from `6` to `7`. Clients sending `protocol_version < 7` receive `HelloReject { "reason": "unsupported_protocol_version", "supported_version": 7 }` and are disconnected. SQLite schema `user_version` remains `4` (`characters.zone_id` is already persisted).
+
+### Zones & Bidirectional Runestone Portals
+
+| Zone ID | Name | Terrain Files |
+|---|---|---|
+| `1` | `Aethervale Starter Valley` | `protocol/terrain/zone_1.json`, `zone_1_heightmap.{json,r16}`, `zone_1_tiles.json` |
+| `2` | `Ashenwood Hollow` | `protocol/terrain/zone_2.json`, `zone_2_heightmap.{json,r16}`, `zone_2_tiles.json` |
+
+- `PORTAL_INTERACT_RANGE = 4.5` m (horizontal XZ distance from portal center).
+- `PORTAL_COOLDOWN_MS = 2000` (`40` ticks at 20 Hz).
+- `portal_z1_to_z2`: Zone 1 `(58.0, y, -52.0)` → Zone 2 arrival `(-9.0, y, 9.0)`, yaw `0.0` (`5.83 m` clearance from `portal_z2_to_z1`).
+- `portal_z2_to_z1`: Zone 2 `(-14.0, y, 12.0)` → Zone 1 arrival `(54.0, y, -48.0)`, yaw `0.0`.
+
+### `PortalUse` (C → S)
+
+```json
+{ "type": "PortalUse", "portal_id": "portal_z1_to_z2" }
+```
+
+Error codes:
+- `invalid_portal`: `portal_id` does not belong to the player's current zone.
+- `out_of_range`: horizontal distance exceeds `4.5` m.
+- `on_cooldown`: within `2000` ms (`40` ticks) of the player's previous transfer.
+- `dead`: player `state != "alive"`.
+
+### `ZoneTransfer` (S → C)
+
+Sent to the transferring player upon a valid `PortalUse`:
+
+```json
+{
+  "type": "ZoneTransfer",
+  "from_zone_id": 1,
+  "to_zone_id": 2,
+  "zone_name": "Ashenwood Hollow",
+  "position": { "x": -9.0, "y": 0.0, "z": 9.0 },
+  "yaw": 0.0,
+  "world_time_hours": 18.5,
+  "day_length_seconds": 1200.0
+}
+```
+
+Transfer guarantees:
+1. Remaining players in `from_zone_id` receive `Despawn { entity_id, reason: "zone_transfer" }`; NPC aggro on the transferring player is cleared.
+2. Transferring player's queued pre-transfer `MoveInput`s are cleared and `(zone_id, x, y, z, yaw)` is immediately persisted to SQLite.
+3. Transferring player receives `ZoneTransfer`, `WorldTimeSync`, destination `Spawn`s (players + NPCs), `LootSpawn`s, `InventorySync`, and `QuestSync`.
+4. Existing players in `to_zone_id` receive `Spawn` for the arriving player.
+5. Strict per-zone broadcast isolation: `StateSnapshot`, `ChatBroadcast`, `CombatEvent`, `EntityDeath`, `EntityRespawn`, `LootSpawn`, `LootDespawn`, and `EquipmentUpdate` only go to players in that zone.
+
+### `WorldTimeSync` (S → C)
+
+```json
+{
+  "type": "WorldTimeSync",
+  "time_of_day_hours": 18.5,
+  "day_length_seconds": 1200.0,
+  "server_tick": 4200
+}
+```
+
+- Sent immediately after `LoginOk` and `ZoneTransfer`, and broadcast to all connected players every `1200` ticks (`60 s`).
+- Server advances `world_time_hours` in `[0.0, 24.0)` by `TICK_DT * 24.0 / day_length_seconds` each tick.
+- Configurable via `--day-length-secs` / `AETHERVALE_DAY_LENGTH_SECS` (default `1200.0`, min `10.0`) and `--start-time-hours` / `AETHERVALE_START_TIME_HOURS` (default `10.0`).

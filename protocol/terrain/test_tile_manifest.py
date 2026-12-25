@@ -77,6 +77,22 @@ class TestTileManifest(unittest.TestCase):
         self.assertEqual(tiles["origin_x"], hm["origin_x"])
         self.assertEqual(tiles["origin_z"], hm["origin_z"])
 
+    def test_zone_2_tiles_manifest_matches_zone_2_heightmap(self) -> None:
+        summary = vtm.validate_tile_manifest(TERRAIN_DIR / "zone_2_tiles.json")
+        self.assertEqual(summary["zone_id"], 2)
+        self.assertEqual(summary["tile_count"], 1)
+        self.assertEqual(summary["tile_samples"], 256)
+        self.assertAlmostEqual(summary["cell_span_meters"], 255.0)
+
+        hm = json.loads((TERRAIN_DIR / "zone_2_heightmap.json").read_text(encoding="utf-8"))
+        tiles = json.loads((TERRAIN_DIR / "zone_2_tiles.json").read_text(encoding="utf-8"))
+        self.assertEqual(tiles["tiles"][0]["sha256"], hm["heightmap_sha256"])
+        self.assertEqual(tiles["min_height"], hm["min_height"])
+        self.assertEqual(tiles["height_scale"], hm["height_scale"])
+        self.assertEqual(tiles["water_level"], hm["water_level"])
+        self.assertEqual(tiles["origin_x"], hm["origin_x"])
+        self.assertEqual(tiles["origin_z"], hm["origin_z"])
+
     def test_multi_tile_2x2_identical_seams_pass(self) -> None:
         n = 8
         entries = []

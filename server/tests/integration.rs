@@ -120,6 +120,7 @@ fn test_config() -> ServerConfig {
         respawn_scale: 0.05,
         argon2_profile: Argon2Profile::Fast,
         auth_rate_limit: 100,
+        ..ServerConfig::default()
     }
 }
 
@@ -1550,7 +1551,7 @@ async fn m10_quests_vendor_and_persistence_across_reconnect() {
     for _ in 0..20 {
         match c.recv().await.expect("initial join frame") {
             ServerMessage::QuestSync { quests } => {
-                assert_eq!(quests.len(), 3);
+                assert_eq!(quests.len(), 5);
                 assert!(quests
                     .iter()
                     .all(|q| q.status == aethervale_server::protocol::QuestStatus::Available));
@@ -1805,4 +1806,204 @@ async fn m12_spawn_equipment_and_live_equipment_update_over_tcp() {
     let _ = server.shutdown_tx.send(true);
     let _ = server.join_handle.await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn m14_portal_transfer_zone2_relogin_and_world_time_over_tcp() {
+    use aethervale_server::protocol::{PORTAL_Z1_TO_Z2, STARTER_ZONE_ID, ZONE_2_ID};
+
+    let tmp_db = std::env::temp_dir().join(format!("aethervale_m14_it_{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&tmp_db);
+
+    let mut cfg = test_config();
+    cfg.db_path = tmp_db.to_str().unwrap().to_string();
+    cfg.start_time_hours = 18.5;
+    cfg.day_length_secs = 600.0;
+    let server = start_server(cfg.clone()).await.expect("start_server");
+
+    let mut c1 = TestClient::connect(server.local_addr).await;
+    c1.hello().await;
+    c1.send(&ClientMessage::AuthRegister {
+        email: "m14_traveler@example.com".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+    c1.send(&ClientMessage::CharacterCreate {
+        name: "Traveler".into(),
+        class_id: "warrior".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    let char_id = match c1.recv().await.expect("CharacterCreated") {
+        ServerMessage::CharacterCreated { character } => character.character_id,
+        other => panic!("expected CharacterCreated, got {other:?}"),
+    };
+    c1.send(&ClientMessage::CharacterEnterWorld {
+        character_id: char_id,
+    })
+    .await;
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::LoginOk {
+            zone_id: STARTER_ZONE_ID,
+            ..
+        })
+    ));
+
+    // Verify WorldTimeSync arrives right after LoginOk.
+    let time_msg = c1
+        .recv_matching(|m| matches!(m, ServerMessage::WorldTimeSync { .. }))
+        .await;
+    match time_msg {
+        ServerMessage::WorldTimeSync {
+            time_of_day_hours,
+            day_length_seconds,
+            ..
+        } => {
+            assert!((time_of_day_hours - 18.5).abs() < 0.1);
+            assert!((day_length_seconds - 600.0).abs() < 1e-3);
+        }
+        other => panic!("expected WorldTimeSync, got {other:?}"),
+    }
+
+    // Out-of-range portal attempt from Zone 1 camp -> OutOfRange.
+    c1.send(&ClientMessage::PortalUse {
+        portal_id: PORTAL_Z1_TO_Z2.to_string(),
+    })
+    .await;
+    let err = c1
+        .recv_matching(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        err,
+        ServerMessage::Error {
+            code: ErrorCode::OutOfRange,
+            ..
+        }
+    ));
+
+    // Disconnect c1, place Traveler next to portal_z1_to_z2 (58.0, y, -52.0) in SQLite, then reconnect.
+    drop(c1);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    {
+        let conn = rusqlite::Connection::open(&tmp_db).expect("open tmp db");
+        conn.execute(
+            "UPDATE characters SET pos_x = 58.0, pos_z = -52.0 WHERE id = ?1",
+            [char_id],
+        )
+        .expect("move traveler to portal");
+    }
+
+    let mut c1 = TestClient::connect(server.local_addr).await;
+    c1.hello().await;
+    c1.send(&ClientMessage::AuthLogin {
+        email: "m14_traveler@example.com".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+    c1.send(&ClientMessage::CharacterEnterWorld {
+        character_id: char_id,
+    })
+    .await;
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::LoginOk { .. })
+    ));
+
+    let mut c2 = TestClient::connect(server.local_addr).await;
+    let _c2_id = c2.hello_and_login("Watcher").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Traveler uses portal_z1_to_z2 -> transfers to Zone 2 (-9.0, y, 9.0).
+    c1.send(&ClientMessage::PortalUse {
+        portal_id: PORTAL_Z1_TO_Z2.to_string(),
+    })
+    .await;
+
+    let transfer = c1
+        .recv_matching(|m| matches!(m, ServerMessage::ZoneTransfer { .. }))
+        .await;
+    match transfer {
+        ServerMessage::ZoneTransfer {
+            from_zone_id,
+            to_zone_id,
+            zone_name,
+            position,
+            ..
+        } => {
+            assert_eq!(from_zone_id, STARTER_ZONE_ID);
+            assert_eq!(to_zone_id, ZONE_2_ID);
+            assert_eq!(zone_name, "Ashenwood Hollow");
+            assert!((position.x - (-9.0)).abs() < 1e-3);
+            assert!((position.z - 9.0).abs() < 1e-3);
+        }
+        other => panic!("expected ZoneTransfer, got {other:?}"),
+    }
+
+    // Watcher in Zone 1 sees Despawn(ZoneTransfer).
+    let despawn = c2
+        .recv_matching(|m| {
+            matches!(
+                m,
+                ServerMessage::Despawn {
+                    reason: DespawnReason::ZoneTransfer,
+                    ..
+                }
+            )
+        })
+        .await;
+    assert!(matches!(
+        despawn,
+        ServerMessage::Despawn {
+            reason: DespawnReason::ZoneTransfer,
+            ..
+        }
+    ));
+
+    // Disconnect and restart server: Traveler must relogin directly in Zone 2!
+    drop(c1);
+    drop(c2);
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
+
+    let server2 = start_server(cfg).await.expect("restart server");
+    let mut c1_re = TestClient::connect(server2.local_addr).await;
+    c1_re.hello().await;
+    c1_re
+        .send(&ClientMessage::AuthLogin {
+            email: "m14_traveler@example.com".into(),
+            password: "Password123!".into(),
+        })
+        .await;
+    assert!(matches!(
+        c1_re.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+    c1_re
+        .send(&ClientMessage::CharacterEnterWorld {
+            character_id: char_id,
+        })
+        .await;
+    match c1_re.recv().await.expect("LoginOk") {
+        ServerMessage::LoginOk {
+            zone_id, position, ..
+        } => {
+            assert_eq!(zone_id, ZONE_2_ID);
+            assert!((position.x - (-9.0)).abs() < 1e-2);
+            assert!((position.z - 9.0).abs() < 1e-2);
+        }
+        other => panic!("expected LoginOk in Zone 2, got {other:?}"),
+    }
+
+    let _ = server2.shutdown_tx.send(true);
+    let _ = server2.join_handle.await;
+    let _ = std::fs::remove_file(&tmp_db);
 }

@@ -19,6 +19,14 @@ pub const ZONE_1_HEIGHTMAP_JSON: &str =
 pub const ZONE_1_HEIGHTMAP_R16: &[u8] =
     include_bytes!("../../../protocol/terrain/zone_1_heightmap.r16");
 
+/// Embedded Zone 2 ("Ashenwood Hollow") heightmap metadata (`protocol/terrain/zone_2_heightmap.json`).
+pub const ZONE_2_HEIGHTMAP_JSON: &str =
+    include_str!("../../../protocol/terrain/zone_2_heightmap.json");
+
+/// Embedded Zone 2 ("Ashenwood Hollow") raw 16-bit little-endian heightmap (`protocol/terrain/zone_2_heightmap.r16`).
+pub const ZONE_2_HEIGHTMAP_R16: &[u8] =
+    include_bytes!("../../../protocol/terrain/zone_2_heightmap.r16");
+
 /// Pluggable terrain elevation seam (ADR-0004).
 ///
 /// Milestone 3 uses `AnalyticalTerrain` from `protocol/terrain/zone_1.json`.
@@ -279,6 +287,18 @@ impl HeightmapTerrain {
         ZONE_1_HEIGHTMAP.get_or_init(Self::from_zone_1_spec)
     }
 
+    /// Loads the embedded Zone 2 ("Ashenwood Hollow") heightmap.
+    pub fn from_zone_2_spec() -> Self {
+        Self::from_parts(ZONE_2_HEIGHTMAP_JSON, ZONE_2_HEIGHTMAP_R16)
+            .expect("embedded protocol/terrain/zone_2_heightmap.{json,r16} must be valid")
+    }
+
+    /// Returns a shared singleton reference to the Zone 2 heightmap terrain sampler.
+    pub fn zone_2() -> &'static Self {
+        static ZONE_2_HEIGHTMAP: OnceLock<HeightmapTerrain> = OnceLock::new();
+        ZONE_2_HEIGHTMAP.get_or_init(Self::from_zone_2_spec)
+    }
+
     /// Exposes the parsed heightmap spec.
     pub fn spec(&self) -> &HeightmapTerrainSpec {
         &self.spec
@@ -415,5 +435,26 @@ mod tests {
             terrain.height_at(100.0, -100.0)
         );
         assert_eq!(terrain.height_at(f32::NAN, f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn zone_2_heightmap_matches_all_15_golden_samples_within_1mm() {
+        let terrain = HeightmapTerrain::from_zone_2_spec();
+        assert_eq!(terrain.spec().zone_id, 2);
+        assert_eq!(terrain.spec().golden_samples.len(), 15);
+        for sample in &terrain.spec().golden_samples {
+            let actual = terrain.height_at(sample.x as f32, sample.z as f32);
+            let err = (actual as f64 - sample.y).abs();
+            assert!(
+                err <= 0.001,
+                "zone 2 golden sample '{}' at ({}, {}) mismatch: expected {}, got {} (err={}m)",
+                sample.label,
+                sample.x,
+                sample.z,
+                sample.y,
+                actual,
+                err
+            );
+        }
     }
 }

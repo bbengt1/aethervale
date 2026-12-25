@@ -758,6 +758,7 @@ async fn handle_connection<S: SessionStore>(
                                 session_id,
                                 account_id,
                                 char_record.id,
+                                char_record.zone_id,
                                 char_record.name.clone(),
                                 char_record.class_id,
                                 char_record.appearance,
@@ -834,6 +835,7 @@ async fn handle_connection<S: SessionStore>(
                     | ClientMessage::VendorCatalogRequest { .. }
                     | ClientMessage::VendorBuy { .. }
                     | ClientMessage::VendorSell { .. }
+                    | ClientMessage::PortalUse { .. }
                     | ClientMessage::ChatSend { .. }
                     | ClientMessage::ReturnToCharacterSelect => {
                         let _ = outbound_tx
@@ -952,6 +954,9 @@ async fn handle_connection<S: SessionStore>(
                     } => {
                         zone.send_vendor_sell(entity_id, npc_entity_id, bag_slot, quantity)
                             .await;
+                    }
+                    ClientMessage::PortalUse { portal_id } => {
+                        zone.send_portal_use(entity_id, portal_id).await;
                     }
                     ClientMessage::ChatSend { channel, text } => {
                         match validate_chat(&channel, &text) {

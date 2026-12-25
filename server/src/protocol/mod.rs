@@ -7,8 +7,8 @@
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Locked v0.6 protocol version (Milestone 10: Quests, Friendly NPCs, Vendors & Gold Economy).
-pub const PROTOCOL_VERSION: u32 = 6;
+/// Locked v0.7 protocol version (Milestone 14: World Expansion, Multi-Zone Portals & World Clock).
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// Maximum number of characters allowed per account (ADR-0005).
 pub const MAX_CHARACTERS_PER_ACCOUNT: usize = 5;
@@ -67,8 +67,36 @@ pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 5_000;
 /// Default maximum players in the starter zone.
 pub const DEFAULT_MAX_PLAYERS: usize = 100;
 
-/// Starter zone identifier.
+/// Starter zone identifier ("Aethervale Starter Valley").
 pub const STARTER_ZONE_ID: u32 = 1;
+/// Zone 2 identifier ("Ashenwood Hollow").
+pub const ZONE_2_ID: u32 = 2;
+
+/// Canonical zone display names.
+pub const ZONE_1_NAME: &str = "Aethervale Starter Valley";
+pub const ZONE_2_NAME: &str = "Ashenwood Hollow";
+
+/// Returns the canonical display name for a known `zone_id`.
+pub fn zone_name(zone_id: u32) -> Option<&'static str> {
+    match zone_id {
+        STARTER_ZONE_ID => Some(ZONE_1_NAME),
+        ZONE_2_ID => Some(ZONE_2_NAME),
+        _ => None,
+    }
+}
+
+/// Authoritative world day/night clock defaults (ADR-0015, v0.7).
+pub const DEFAULT_DAY_LENGTH_SECS: f32 = 1200.0;
+pub const MIN_DAY_LENGTH_SECS: f32 = 10.0;
+pub const DEFAULT_START_TIME_HOURS: f32 = 10.0;
+pub const WORLD_TIME_SYNC_INTERVAL_TICKS: u64 = 1_200; // 60 s at 20 Hz
+
+/// Bidirectional Runestone Portal constants (ADR-0015, v0.7).
+pub const PORTAL_INTERACT_RANGE: f32 = 4.5;
+pub const PORTAL_COOLDOWN_MS: u64 = 2_000;
+pub const PORTAL_COOLDOWN_TICKS: u64 = 40; // 2.0 s at 20 Hz
+pub const PORTAL_Z1_TO_Z2: &str = "portal_z1_to_z2";
+pub const PORTAL_Z2_TO_Z1: &str = "portal_z2_to_z1";
 
 /// Movement speeds (m/s).
 pub const RUN_SPEED: f32 = 7.0;
@@ -162,6 +190,9 @@ pub const ARCHETYPE_TIMBER_WOLF: &str = "timber_wolf";
 pub const ARCHETYPE_WILD_BOAR: &str = "wild_boar";
 pub const ARCHETYPE_QUEST_GIVER: &str = "quest_giver";
 pub const ARCHETYPE_VENDOR: &str = "vendor";
+pub const ARCHETYPE_ASHEN_STALKER: &str = "ashen_stalker";
+pub const ARCHETYPE_MOSSBACK_GOLEM: &str = "mossback_golem";
+pub const ARCHETYPE_HOLLOW_RAVAGER: &str = "hollow_ravager";
 
 /// Friendly NPC interaction range in meters (`ADR-0011`, `protocol/messages.md` v0.6).
 pub const INTERACT_RANGE: f32 = 5.0;
@@ -388,6 +419,7 @@ pub enum DespawnReason {
     Disconnected,
     Timeout,
     ReturnedToCharacterSelect,
+    ZoneTransfer,
 }
 
 /// Canonical v0.2 error codes.
@@ -416,6 +448,8 @@ pub enum ErrorCode {
     QuestNotReady,
     InsufficientGold,
     UnknownItem,
+    InvalidPortal,
+    Dead,
 }
 
 /// Canonical equipment slot (`ADR-0008`).
@@ -676,6 +710,9 @@ pub enum ClientMessage {
         bag_slot: u8,
         quantity: u32,
     },
+    PortalUse {
+        portal_id: String,
+    },
     ChatSend {
         channel: String,
         text: String,
@@ -833,6 +870,20 @@ pub enum ServerMessage {
         npc_entity_id: u64,
         npc_name: String,
         items: Vec<VendorCatalogItem>,
+    },
+    ZoneTransfer {
+        from_zone_id: u32,
+        to_zone_id: u32,
+        zone_name: String,
+        position: Vec3,
+        yaw: f32,
+        world_time_hours: f32,
+        day_length_seconds: f32,
+    },
+    WorldTimeSync {
+        time_of_day_hours: f32,
+        day_length_seconds: f32,
+        server_tick: u64,
     },
     ChatBroadcast {
         channel: String,
@@ -1423,5 +1474,37 @@ mod tests {
         assert!(update_json.contains(r#""server_tick":1042"#));
         let decoded_update: ServerMessage = serde_json::from_str(&update_json).unwrap();
         assert_eq!(decoded_update, update);
+    }
+
+    #[test]
+    fn v07_portal_zone_transfer_and_world_time_sync_roundtrip() {
+        let portal = ClientMessage::PortalUse {
+            portal_id: PORTAL_Z1_TO_Z2.to_string(),
+        };
+        let frame = encode_frame(&portal).unwrap();
+        let decoded = decode_client_payload(&frame[4..]).unwrap();
+        assert_eq!(decoded, portal);
+
+        let transfer = ServerMessage::ZoneTransfer {
+            from_zone_id: STARTER_ZONE_ID,
+            to_zone_id: ZONE_2_ID,
+            zone_name: ZONE_2_NAME.to_string(),
+            position: Vec3::new(-9.0, 0.0, 9.0),
+            yaw: 0.0,
+            world_time_hours: 18.5,
+            day_length_seconds: 1200.0,
+        };
+        let frame = encode_frame(&transfer).unwrap();
+        let decoded = decode_server_payload(&frame[4..]).unwrap();
+        assert_eq!(decoded, transfer);
+
+        let time_sync = ServerMessage::WorldTimeSync {
+            time_of_day_hours: 18.5,
+            day_length_seconds: 1200.0,
+            server_tick: 4200,
+        };
+        let frame = encode_frame(&time_sync).unwrap();
+        let decoded = decode_server_payload(&frame[4..]).unwrap();
+        assert_eq!(decoded, time_sync);
     }
 }

@@ -1,0 +1,200 @@
+{
+  "schema_version": 2,
+  "zone_id": 2,
+  "name": "Ashenwood Hollow",
+  "heightmap_file": "zone_2_heightmap.r16",
+  "heightmap_sha256": "d936e30eb28ef885758bddfc068edeff321e98948be083ea05413cc6706c2750",
+  "format": "u16_le",
+  "width": 256,
+  "height": 256,
+  "origin_x": -128.0,
+  "origin_z": -128.0,
+  "vertex_spacing": 1.0,
+  "min_height": -10.0,
+  "height_scale": 0.001,
+  "bounds": {
+    "min_x": -100.0,
+    "max_x": 100.0,
+    "min_z": -100.0,
+    "max_z": 100.0
+  },
+  "water_level": -0.6,
+  "paths": [
+    {
+      "name": "sanctuary_to_northern_ruins",
+      "width": 3.6,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -20.0
+        ],
+        [
+          0.0,
+          -40.0
+        ],
+        [
+          0.0,
+          -58.0
+        ]
+      ]
+    },
+    {
+      "name": "sanctuary_to_east_stalkers",
+      "width": 3.2,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          14.0,
+          -10.0
+        ],
+        [
+          24.0,
+          -18.0
+        ],
+        [
+          36.0,
+          -32.0
+        ]
+      ]
+    },
+    {
+      "name": "sanctuary_to_west_golems",
+      "width": 3.0,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          -14.0,
+          12.0
+        ],
+        [
+          -24.0,
+          18.0
+        ],
+        [
+          -34.0,
+          24.0
+        ]
+      ]
+    },
+    {
+      "name": "sanctuary_to_south_glade",
+      "width": 3.0,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          10.0,
+          14.0
+        ],
+        [
+          18.0,
+          26.0
+        ]
+      ]
+    }
+  ],
+  "golden_samples": [
+    {
+      "label": "sanctuary_origin",
+      "x": 0.0,
+      "z": 0.0,
+      "y": 0.0
+    },
+    {
+      "label": "portal_z2_to_z1",
+      "x": -14.0,
+      "z": 12.0,
+      "y": 0.0
+    },
+    {
+      "label": "portal_z2_arrival",
+      "x": -9.0,
+      "z": 9.0,
+      "y": 0.0
+    },
+    {
+      "label": "ranger_lyra",
+      "x": -5.0,
+      "z": -4.0,
+      "y": 0.0
+    },
+    {
+      "label": "quartermaster_bram",
+      "x": 5.0,
+      "z": -4.0,
+      "y": 0.0
+    },
+    {
+      "label": "ashen_stalker_1",
+      "x": 24.0,
+      "z": -18.0,
+      "y": 4.571
+    },
+    {
+      "label": "ashen_stalker_2",
+      "x": -26.0,
+      "z": -22.0,
+      "y": 2.427
+    },
+    {
+      "label": "ashen_stalker_3",
+      "x": 18.0,
+      "z": 26.0,
+      "y": 3.976
+    },
+    {
+      "label": "mossback_golem_1",
+      "x": -34.0,
+      "z": 24.0,
+      "y": 4.923
+    },
+    {
+      "label": "mossback_golem_2",
+      "x": 36.0,
+      "z": -32.0,
+      "y": 7.191
+    },
+    {
+      "label": "hollow_ravager_ruins",
+      "x": 0.0,
+      "z": -58.0,
+      "y": 6.921
+    },
+    {
+      "label": "mossy_creek_basin",
+      "x": -42.0,
+      "z": -12.0,
+      "y": -2.467
+    },
+    {
+      "label": "basalt_rim_north",
+      "x": 0.0,
+      "z": -88.0,
+      "y": 9.822
+    },
+    {
+      "label": "subtexel_mid",
+      "x": 16.45,
+      "z": -27.35,
+      "y": 5.380345
+    },
+    {
+      "label": "subtexel_creek_bank",
+      "x": -36.25,
+      "z": -9.8,
+      "y": -1.68985
+    }
+  ]
+}

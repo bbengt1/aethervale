@@ -9,28 +9,31 @@
 use crate::items::{compute_character_stats, lookup_item, roll_mob_loot, ItemKind};
 use crate::persistence::{CharacterRecord, CharacterStore};
 use crate::protocol::{
-    normalize_yaw, xp_to_next, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterStats,
-    CombatEventKind, DespawnReason, EntityKind, EntitySnapshot, EntityState, EquipSlot,
-    EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem, MoveInputData, QuestStatus,
-    ResourceType, ServerMessage, StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE,
+    normalize_yaw, xp_to_next, zone_name, BagSlotEntry, CharacterAppearance, CharacterClass,
+    CharacterStats, CombatEventKind, DespawnReason, EntityKind, EntitySnapshot, EntityState,
+    EquipSlot, EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem, MoveInputData,
+    QuestStatus, ResourceType, ServerMessage, StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE,
     ABILITY_ARCANE_BARRIER, ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL, ABILITY_FLASH_HEAL,
     ABILITY_FROST_NOVA, ABILITY_HEROIC_STRIKE, ABILITY_HOLY_BURN, ABILITY_NPC_ATTACK,
-    ABILITY_SECOND_WIND, ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND, ARCHETYPE_PLAYER,
+    ABILITY_SECOND_WIND, ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND,
+    ARCHETYPE_ASHEN_STALKER, ARCHETYPE_HOLLOW_RAVAGER, ARCHETYPE_MOSSBACK_GOLEM, ARCHETYPE_PLAYER,
     ARCHETYPE_QUEST_GIVER, ARCHETYPE_TIMBER_WOLF, ARCHETYPE_TRAINING_DUMMY, ARCHETYPE_VENDOR,
     ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED, BAG_CAPACITY,
     CONSUMABLE_COOLDOWN_TICKS, EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING,
     EFFECT_FROZEN, EFFECT_SHIELD_WALL, GCD_MS, GCD_TICKS, INTERACT_RANGE, LOOT_DESPAWN_TICKS,
     LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_RESOURCE,
     MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED,
-    NPC_MELEE_RANGE, OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, REGEN_INTERVAL_TICKS,
-    RUN_SPEED, SPAWN_OFFSET_MAX_RADIUS, TICK_DT, TICK_INTERVAL_MS,
-    TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    NPC_MELEE_RANGE, OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, PORTAL_COOLDOWN_TICKS,
+    PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z2_TO_Z1, REGEN_INTERVAL_TICKS, RUN_SPEED,
+    SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, TICK_DT, TICK_INTERVAL_MS,
+    TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID,
+    ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::quests::{
-    build_quest_sync_entries, build_vendor_catalog_items, lookup_quest, lookup_vendor_item,
-    PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
+    build_quest_sync_entries, build_vendor_catalog_items_for_zone, lookup_quest,
+    lookup_vendor_item_for_zone, PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
 };
-use crate::terrain::{FlatTerrain, TerrainSampler};
+use crate::terrain::{FlatTerrain, HeightmapTerrain, TerrainSampler};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -112,6 +115,10 @@ pub enum ZoneCommand {
         npc_entity_id: u64,
         bag_slot: u8,
         quantity: u32,
+    },
+    PortalUse {
+        entity_id: u64,
+        portal_id: String,
     },
     Chat {
         entity_id: u64,
@@ -378,6 +385,20 @@ impl ZoneHandle {
             .is_err()
         {
             warn!(entity_id, "failed to forward VendorSell: zone closed");
+        }
+    }
+
+    pub async fn send_portal_use(&self, entity_id: u64, portal_id: String) {
+        if self
+            .tx
+            .send(ZoneCommand::PortalUse {
+                entity_id,
+                portal_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward PortalUse: zone closed");
         }
     }
 
@@ -1332,6 +1353,230 @@ fn step_towards(
     travel / TICK_DT
 }
 
+/// Builds the canonical Zone 2 ("Ashenwood Hollow", L3–L5) NPC roster (ADR-0015).
+fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeMap<u64, ZoneNpc> {
+    let at = |x: f32, z: f32| Vec3::new(x, terrain.height_at(x, z), z);
+    let stalker_respawn = scale_ticks(360, respawn_scale); // 18 s
+    let golem_respawn = scale_ticks(480, respawn_scale); // 24 s
+    let boss_respawn = scale_ticks(600, respawn_scale); // 30 s
+
+    let specs = vec![
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 100,
+            archetype: ARCHETYPE_QUEST_GIVER,
+            name: "Ranger Lyra",
+            home_position: at(-5.0, -4.0),
+            position: at(-5.0, -4.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 101,
+            archetype: ARCHETYPE_VENDOR,
+            name: "Quartermaster Bram",
+            home_position: at(5.0, -4.0),
+            position: at(5.0, -4.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 102,
+            archetype: ARCHETYPE_ASHEN_STALKER,
+            name: "Ashen Stalker",
+            home_position: at(24.0, -18.0),
+            position: at(24.0, -18.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 5.4,
+            hp: 130,
+            max_hp: 130,
+            level: 3,
+            melee_damage: 14,
+            attack_interval_ticks: 38, // 1900 ms
+            respawn_ticks: stalker_respawn,
+            xp_reward: 75,
+            passive: false,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 103,
+            archetype: ARCHETYPE_ASHEN_STALKER,
+            name: "Ashen Stalker",
+            home_position: at(-26.0, -22.0),
+            position: at(-26.0, -22.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 5.4,
+            hp: 130,
+            max_hp: 130,
+            level: 3,
+            melee_damage: 14,
+            attack_interval_ticks: 38,
+            respawn_ticks: stalker_respawn,
+            xp_reward: 75,
+            passive: false,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 104,
+            archetype: ARCHETYPE_ASHEN_STALKER,
+            name: "Ashen Stalker",
+            home_position: at(18.0, 26.0),
+            position: at(18.0, 26.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 5.4,
+            hp: 130,
+            max_hp: 130,
+            level: 3,
+            melee_damage: 14,
+            attack_interval_ticks: 38,
+            respawn_ticks: stalker_respawn,
+            xp_reward: 75,
+            passive: false,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 105,
+            archetype: ARCHETYPE_MOSSBACK_GOLEM,
+            name: "Mossback Golem",
+            home_position: at(-34.0, 24.0),
+            position: at(-34.0, 24.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 4.2,
+            hp: 185,
+            max_hp: 185,
+            level: 4,
+            melee_damage: 18,
+            attack_interval_ticks: 48, // 2400 ms
+            respawn_ticks: golem_respawn,
+            xp_reward: 105,
+            passive: false,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 106,
+            archetype: ARCHETYPE_MOSSBACK_GOLEM,
+            name: "Mossback Golem",
+            home_position: at(36.0, -32.0),
+            position: at(36.0, -32.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 4.2,
+            hp: 185,
+            max_hp: 185,
+            level: 4,
+            melee_damage: 18,
+            attack_interval_ticks: 48,
+            respawn_ticks: golem_respawn,
+            xp_reward: 105,
+            passive: false,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 107,
+            archetype: ARCHETYPE_HOLLOW_RAVAGER,
+            name: "Hollow Ravager",
+            home_position: at(0.0, -58.0),
+            position: at(0.0, -58.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 5.0,
+            hp: 290,
+            max_hp: 290,
+            level: 5,
+            melee_damage: 24,
+            attack_interval_ticks: 44, // 2200 ms
+            respawn_ticks: boss_respawn,
+            xp_reward: 180,
+            passive: false,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+        },
+    ];
+
+    specs.into_iter().map(|n| (n.entity_id, n)).collect()
+}
+
+fn build_zone_npcs(
+    zone_id: u32,
+    respawn_scale: f32,
+    terrain: &dyn TerrainSampler,
+) -> BTreeMap<u64, ZoneNpc> {
+    match zone_id {
+        ZONE_2_ID => build_zone_2_npcs(respawn_scale, terrain),
+        _ => build_starter_npcs(respawn_scale, terrain),
+    }
+}
+
 /// Authoritative in-memory world state for a single zone.
 struct WorldState {
     zone_id: u32,
@@ -1352,7 +1597,7 @@ impl WorldState {
         store: Arc<dyn CharacterStore>,
         terrain: Arc<dyn TerrainSampler>,
     ) -> Self {
-        let npcs = build_starter_npcs(respawn_scale, terrain.as_ref());
+        let npcs = build_zone_npcs(zone_id, respawn_scale, terrain.as_ref());
         Self {
             zone_id,
             tick: 0,
@@ -2771,6 +3016,16 @@ impl WorldState {
             return;
         };
 
+        if def.zone_id != self.zone_id {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::QuestNotAvailable,
+                    format!("quest '{}' is not offered in this zone", def.id),
+                ));
+            }
+            return;
+        }
+
         let mut save_record = None;
         if let Some(player) = self.players.get_mut(&entity_id) {
             if player.quests.contains_key(def.id) {
@@ -2855,6 +3110,16 @@ impl WorldState {
             }
             return;
         };
+
+        if def.zone_id != self.zone_id {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::InvalidTarget,
+                    format!("quest '{}' cannot be turned in to this NPC", def.id),
+                ));
+            }
+            return;
+        }
 
         // Atomic validation before mutating quest status, XP, gold, or bag.
         {
@@ -2941,7 +3206,7 @@ impl WorldState {
             let _ = player.outbound.try_send(ServerMessage::VendorCatalog {
                 npc_entity_id,
                 npc_name: npc_name.to_string(),
-                items: build_vendor_catalog_items(),
+                items: build_vendor_catalog_items_for_zone(self.zone_id),
             });
         }
     }
@@ -2972,7 +3237,7 @@ impl WorldState {
             return;
         }
 
-        let Some(stock) = lookup_vendor_item(&item_id) else {
+        let Some(stock) = lookup_vendor_item_for_zone(self.zone_id, &item_id) else {
             if let Some(player) = self.players.get(&entity_id) {
                 let _ = player.outbound.try_send(ServerMessage::error(
                     ErrorCode::UnknownItem,
@@ -3511,6 +3776,140 @@ impl WorldState {
         }
     }
 
+    /// Removes a player from this zone for a portal transfer, clearing NPC aggro
+    /// and broadcasting `Despawn { reason: ZoneTransfer }` to remaining players.
+    fn take_player_for_transfer(&mut self, entity_id: u64) -> Option<ZonePlayer> {
+        let player = self.players.remove(&entity_id)?;
+        for npc in self.npcs.values_mut() {
+            if npc.target_id == Some(entity_id) {
+                npc.target_id = None;
+                if npc.ai == NpcAiState::Chasing {
+                    npc.ai = NpcAiState::Leashing;
+                }
+            }
+        }
+        for other in self.players.values_mut() {
+            if other.target_id == Some(entity_id) {
+                other.target_id = None;
+            }
+        }
+        self.broadcast(&ServerMessage::Despawn {
+            entity_id,
+            reason: DespawnReason::ZoneTransfer,
+        });
+        Some(player)
+    }
+
+    /// Inserts a transferring player into this destination zone, persists their
+    /// new `(zone_id, x, y, z, yaw)`, sends `ZoneTransfer`, `WorldTimeSync`,
+    /// destination `Spawn`s/`LootSpawn`s/`InventorySync`/`QuestSync`, and
+    /// broadcasts their `Spawn` to existing players in this zone.
+    #[allow(clippy::too_many_arguments)]
+    fn accept_transferred_player(
+        &mut self,
+        mut player: ZonePlayer,
+        from_zone_id: u32,
+        dest_x: f32,
+        dest_z: f32,
+        dest_yaw: f32,
+        world_time_hours: f32,
+        day_length_seconds: f32,
+    ) {
+        let dest_y = self.terrain.height_at(dest_x, dest_z);
+        player.position = Vec3::new(dest_x, dest_y, dest_z);
+        player.yaw = normalize_yaw(dest_yaw);
+        player.speed = 0.0;
+        player.target_id = None;
+        if let Some(last_input) = player.pending_inputs.back() {
+            player.last_processed_seq = last_input.seq;
+        }
+        player.pending_inputs.clear();
+        player.move_input_overflowed = false;
+        player.dirty = false;
+
+        let rec = player.to_character_record(self.zone_id);
+        self.spawn_save(rec);
+
+        let dest_zone_name = zone_name(self.zone_id)
+            .unwrap_or("Unknown Zone")
+            .to_string();
+
+        // 1. Send ZoneTransfer + immediate WorldTimeSync.
+        let _ = player.outbound.try_send(ServerMessage::ZoneTransfer {
+            from_zone_id,
+            to_zone_id: self.zone_id,
+            zone_name: dest_zone_name,
+            position: player.position,
+            yaw: player.yaw,
+            world_time_hours,
+            day_length_seconds,
+        });
+        let _ = player.outbound.try_send(ServerMessage::WorldTimeSync {
+            time_of_day_hours: world_time_hours,
+            day_length_seconds,
+            server_tick: self.tick,
+        });
+
+        // 2. Send Spawn for every existing player in destination zone.
+        for existing in self.players.values() {
+            let _ = player.outbound.try_send(ServerMessage::Spawn {
+                entity_id: existing.entity_id,
+                kind: EntityKind::Player,
+                archetype: ARCHETYPE_PLAYER.to_string(),
+                name: existing.name.clone(),
+                class_id: Some(existing.class_id),
+                appearance: Some(existing.appearance),
+                position: existing.position,
+                yaw: existing.yaw,
+                hp: existing.hp,
+                max_hp: existing.max_hp,
+                resource_type: Some(existing.class_id.resource_type()),
+                resource: Some(existing.resource),
+                max_resource: Some(existing.max_resource),
+                level: existing.level,
+                state: existing.state,
+                equipment: Some(existing.equipment.clone()),
+            });
+        }
+
+        // 3. Send Spawn for every NPC in destination zone.
+        for npc in self.npcs.values() {
+            let _ = player.outbound.try_send(npc.to_spawn_message());
+        }
+
+        // 4. Send LootSpawn for every active loot drop in destination zone.
+        for drop in self.loot_drops.values() {
+            let _ = player.outbound.try_send(drop.to_spawn_message());
+        }
+
+        // 5. Confirm InventorySync and QuestSync after transfer (ADR-0015).
+        player.send_inventory_sync();
+        player.send_quest_sync();
+
+        // 6. Broadcast transferring player's Spawn to existing players in destination zone.
+        let newcomer_spawn = ServerMessage::Spawn {
+            entity_id: player.entity_id,
+            kind: EntityKind::Player,
+            archetype: ARCHETYPE_PLAYER.to_string(),
+            name: player.name.clone(),
+            class_id: Some(player.class_id),
+            appearance: Some(player.appearance),
+            position: player.position,
+            yaw: player.yaw,
+            hp: player.hp,
+            max_hp: player.max_hp,
+            resource_type: Some(player.class_id.resource_type()),
+            resource: Some(player.resource),
+            max_resource: Some(player.max_resource),
+            level: player.level,
+            state: player.state,
+            equipment: Some(player.equipment.clone()),
+        };
+        self.broadcast(&newcomer_spawn);
+
+        self.players.insert(player.entity_id, player);
+    }
+
     /// Flushes all active player records synchronously on graceful server shutdown.
     async fn flush_all_on_shutdown(&mut self) {
         for player in self.players.values() {
@@ -3639,6 +4038,14 @@ pub fn spawn_zone(
                         } => {
                             world.handle_vendor_sell(entity_id, npc_entity_id, bag_slot, quantity);
                         }
+                        ZoneCommand::PortalUse { entity_id, .. } => {
+                            if let Some(player) = world.players.get(&entity_id) {
+                                let _ = player.outbound.try_send(ServerMessage::error(
+                                    ErrorCode::InvalidPortal,
+                                    "portals require multi-zone manager",
+                                ));
+                            }
+                        }
                         ZoneCommand::Chat { entity_id, text } => {
                             world.handle_chat(entity_id, text);
                         }
@@ -3659,6 +4066,492 @@ pub fn spawn_zone(
                 _ = interval.tick() => {
                     world.step_tick();
                     tick_counter.store(world.tick, Ordering::Relaxed);
+                }
+            }
+        }
+    });
+
+    (handle, task)
+}
+
+/// Static definition of a bidirectional Runestone Portal (ADR-0015).
+#[derive(Debug, Clone, Copy)]
+struct PortalDef {
+    portal_id: &'static str,
+    from_zone_id: u32,
+    portal_x: f32,
+    portal_z: f32,
+    to_zone_id: u32,
+    arrival_x: f32,
+    arrival_z: f32,
+    arrival_yaw: f32,
+}
+
+const PORTALS: &[PortalDef] = &[
+    PortalDef {
+        portal_id: PORTAL_Z1_TO_Z2,
+        from_zone_id: STARTER_ZONE_ID,
+        portal_x: 58.0,
+        portal_z: -52.0,
+        to_zone_id: ZONE_2_ID,
+        arrival_x: -9.0,
+        arrival_z: 9.0,
+        arrival_yaw: 0.0,
+    },
+    PortalDef {
+        portal_id: PORTAL_Z2_TO_Z1,
+        from_zone_id: ZONE_2_ID,
+        portal_x: -14.0,
+        portal_z: 12.0,
+        to_zone_id: STARTER_ZONE_ID,
+        arrival_x: 54.0,
+        arrival_z: -48.0,
+        arrival_yaw: 0.0,
+    },
+];
+
+fn lookup_portal(from_zone_id: u32, portal_id: &str) -> Option<&'static PortalDef> {
+    PORTALS
+        .iter()
+        .find(|p| p.from_zone_id == from_zone_id && p.portal_id == portal_id)
+}
+
+/// Multi-zone authoritative coordinator (ADR-0015, Phase 14A).
+///
+/// Owns `zone_id -> WorldState` for all active zones (Zone 1: *Aethervale
+/// Starter Valley*, Zone 2: *Ashenwood Hollow*), enforces strict per-zone
+/// broadcast isolation, handles atomic bidirectional portal transfers, and
+/// ticks the shared 24-hour `world_time_hours` clock.
+struct ZoneManager {
+    zones: BTreeMap<u32, WorldState>,
+    entity_zones: HashMap<u64, u32>,
+    portal_cooldown_until_tick: HashMap<u64, u64>,
+    tick: u64,
+    world_time_hours: f32,
+    day_length_seconds: f32,
+}
+
+impl ZoneManager {
+    fn new(
+        respawn_scale: f32,
+        day_length_seconds: f32,
+        start_time_hours: f32,
+        store: Arc<dyn CharacterStore>,
+        zone_1_terrain: Arc<dyn TerrainSampler>,
+        zone_2_terrain: Arc<dyn TerrainSampler>,
+    ) -> Self {
+        let mut zones = BTreeMap::new();
+        zones.insert(
+            STARTER_ZONE_ID,
+            WorldState::new(
+                STARTER_ZONE_ID,
+                respawn_scale,
+                Arc::clone(&store),
+                zone_1_terrain,
+            ),
+        );
+        zones.insert(
+            ZONE_2_ID,
+            WorldState::new(ZONE_2_ID, respawn_scale, store, zone_2_terrain),
+        );
+        Self {
+            zones,
+            entity_zones: HashMap::new(),
+            portal_cooldown_until_tick: HashMap::new(),
+            tick: 0,
+            world_time_hours: start_time_hours.rem_euclid(24.0),
+            day_length_seconds,
+        }
+    }
+
+    fn handle_join(
+        &mut self,
+        entity_id: u64,
+        name: String,
+        record: CharacterRecord,
+        is_new_character: bool,
+        outbound: mpsc::Sender<ServerMessage>,
+    ) {
+        let target_zone_id = if self.zones.contains_key(&record.zone_id) {
+            record.zone_id
+        } else {
+            STARTER_ZONE_ID
+        };
+        if let Some(zone) = self.zones.get_mut(&target_zone_id) {
+            zone.handle_join(entity_id, name, record, is_new_character, outbound.clone());
+            let _ = outbound.try_send(ServerMessage::WorldTimeSync {
+                time_of_day_hours: self.world_time_hours,
+                day_length_seconds: self.day_length_seconds,
+                server_tick: self.tick,
+            });
+            self.entity_zones.insert(entity_id, target_zone_id);
+        }
+    }
+
+    fn handle_portal_use(&mut self, entity_id: u64, portal_id: String) {
+        let Some(&from_zone_id) = self.entity_zones.get(&entity_id) else {
+            return;
+        };
+
+        // 1. Validate player state, portal id, range, and cooldown.
+        let portal = {
+            let Some(source_zone) = self.zones.get(&from_zone_id) else {
+                return;
+            };
+            let Some(player) = source_zone.players.get(&entity_id) else {
+                return;
+            };
+            if player.state != EntityState::Alive {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::Dead,
+                    "cannot use portal while dead",
+                ));
+                return;
+            }
+            let Some(portal) = lookup_portal(from_zone_id, &portal_id) else {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::InvalidPortal,
+                    format!("unknown portal '{portal_id}' for zone {from_zone_id}"),
+                ));
+                return;
+            };
+            let dist =
+                (player.position.x - portal.portal_x).hypot(player.position.z - portal.portal_z);
+            if dist > PORTAL_INTERACT_RANGE {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    format!(
+                        "too far from portal '{}' ({dist:.2}m > {PORTAL_INTERACT_RANGE:.1}m)",
+                        portal.portal_id
+                    ),
+                ));
+                return;
+            }
+            if let Some(&until_tick) = self.portal_cooldown_until_tick.get(&entity_id) {
+                if self.tick < until_tick {
+                    let _ = player.outbound.try_send(ServerMessage::error(
+                        ErrorCode::OnCooldown,
+                        "portal transfer is on cooldown",
+                    ));
+                    return;
+                }
+            }
+            portal
+        };
+
+        // 2. Remove from source zone.
+        let Some(player) = self
+            .zones
+            .get_mut(&from_zone_id)
+            .and_then(|z| z.take_player_for_transfer(entity_id))
+        else {
+            return;
+        };
+
+        // 3. Insert into destination zone and record cooldown.
+        if let Some(dest_zone) = self.zones.get_mut(&portal.to_zone_id) {
+            dest_zone.accept_transferred_player(
+                player,
+                from_zone_id,
+                portal.arrival_x,
+                portal.arrival_z,
+                portal.arrival_yaw,
+                self.world_time_hours,
+                self.day_length_seconds,
+            );
+            self.entity_zones.insert(entity_id, portal.to_zone_id);
+            self.portal_cooldown_until_tick
+                .insert(entity_id, self.tick + PORTAL_COOLDOWN_TICKS);
+            debug!(
+                entity_id,
+                from_zone_id,
+                to_zone_id = portal.to_zone_id,
+                portal_id = portal.portal_id,
+                "player transferred across zones"
+            );
+        }
+    }
+
+    fn handle_command(&mut self, cmd: ZoneCommand) {
+        match cmd {
+            ZoneCommand::Join {
+                entity_id,
+                name,
+                record,
+                is_new_character,
+                outbound,
+                reply,
+            } => {
+                debug!(
+                    zone_id = record.zone_id,
+                    entity_id,
+                    %name,
+                    "player joined zone manager"
+                );
+                self.handle_join(entity_id, name, *record, is_new_character, outbound);
+                let _ = reply.send(());
+            }
+            ZoneCommand::PortalUse {
+                entity_id,
+                portal_id,
+            } => {
+                self.handle_portal_use(entity_id, portal_id);
+            }
+            ZoneCommand::MoveInput { entity_id, input } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_move_input(entity_id, input);
+                    }
+                }
+            }
+            ZoneCommand::TargetSelect {
+                entity_id,
+                target_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_target_select(entity_id, target_id);
+                    }
+                }
+            }
+            ZoneCommand::AbilityUse {
+                entity_id,
+                ability_id,
+                target_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_ability_use(entity_id, ability_id, target_id);
+                    }
+                }
+            }
+            ZoneCommand::LootPickup { entity_id, loot_id } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_loot_pickup(entity_id, loot_id);
+                    }
+                }
+            }
+            ZoneCommand::ItemEquip {
+                entity_id,
+                bag_slot,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_item_equip(entity_id, bag_slot);
+                    }
+                }
+            }
+            ZoneCommand::ItemUnequip {
+                entity_id,
+                equip_slot,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_item_unequip(entity_id, equip_slot);
+                    }
+                }
+            }
+            ZoneCommand::ItemUse {
+                entity_id,
+                bag_slot,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_item_use(entity_id, bag_slot);
+                    }
+                }
+            }
+            ZoneCommand::ItemDrop {
+                entity_id,
+                bag_slot,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_item_drop(entity_id, bag_slot);
+                    }
+                }
+            }
+            ZoneCommand::QuestAccept {
+                entity_id,
+                npc_entity_id,
+                quest_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_quest_accept(entity_id, npc_entity_id, quest_id);
+                    }
+                }
+            }
+            ZoneCommand::QuestAbandon {
+                entity_id,
+                quest_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_quest_abandon(entity_id, quest_id);
+                    }
+                }
+            }
+            ZoneCommand::QuestTurnIn {
+                entity_id,
+                npc_entity_id,
+                quest_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_quest_turn_in(entity_id, npc_entity_id, quest_id);
+                    }
+                }
+            }
+            ZoneCommand::VendorCatalogRequest {
+                entity_id,
+                npc_entity_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get(&zid) {
+                        z.handle_vendor_catalog_request(entity_id, npc_entity_id);
+                    }
+                }
+            }
+            ZoneCommand::VendorBuy {
+                entity_id,
+                npc_entity_id,
+                item_id,
+                quantity,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_vendor_buy(entity_id, npc_entity_id, item_id, quantity);
+                    }
+                }
+            }
+            ZoneCommand::VendorSell {
+                entity_id,
+                npc_entity_id,
+                bag_slot,
+                quantity,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_vendor_sell(entity_id, npc_entity_id, bag_slot, quantity);
+                    }
+                }
+            }
+            ZoneCommand::Chat { entity_id, text } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get(&zid) {
+                        z.handle_chat(entity_id, text);
+                    }
+                }
+            }
+            ZoneCommand::Leave {
+                entity_id,
+                reason,
+                reply,
+            } => {
+                self.portal_cooldown_until_tick.remove(&entity_id);
+                let rec = if let Some(zid) = self.entity_zones.remove(&entity_id) {
+                    debug!(zone_id = zid, entity_id, ?reason, "player left zone");
+                    let spawn_save = reply.is_none();
+                    self.zones
+                        .get_mut(&zid)
+                        .and_then(|z| z.handle_leave(entity_id, reason, spawn_save))
+                } else {
+                    None
+                };
+                if let Some(tx) = reply {
+                    let _ = tx.send(rec);
+                }
+            }
+        }
+    }
+
+    fn step_tick(&mut self) {
+        self.tick += 1;
+        self.world_time_hours =
+            (self.world_time_hours + TICK_DT * 24.0 / self.day_length_seconds).rem_euclid(24.0);
+
+        for zone in self.zones.values_mut() {
+            zone.step_tick();
+        }
+
+        #[allow(clippy::manual_is_multiple_of)]
+        if self.tick % WORLD_TIME_SYNC_INTERVAL_TICKS == 0 {
+            let sync = ServerMessage::WorldTimeSync {
+                time_of_day_hours: self.world_time_hours,
+                day_length_seconds: self.day_length_seconds,
+                server_tick: self.tick,
+            };
+            for zone in self.zones.values() {
+                zone.broadcast(&sync);
+            }
+        }
+    }
+
+    async fn flush_all_on_shutdown(&mut self) {
+        for zone in self.zones.values_mut() {
+            zone.flush_all_on_shutdown().await;
+        }
+    }
+}
+
+/// Spawns the multi-zone 20 Hz `ZoneManager` actor (Zone 1 + Zone 2) and returns its `ZoneHandle`.
+pub fn spawn_zone_manager(
+    respawn_scale: f32,
+    day_length_seconds: f32,
+    start_time_hours: f32,
+    store: Arc<dyn CharacterStore>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> (ZoneHandle, tokio::task::JoinHandle<()>) {
+    let (tx, mut rx) = mpsc::channel::<ZoneCommand>(1024);
+    let current_tick = Arc::new(AtomicU64::new(0));
+    let tick_counter = Arc::clone(&current_tick);
+
+    let handle = ZoneHandle {
+        zone_id: STARTER_ZONE_ID,
+        tx,
+        current_tick,
+    };
+
+    let task = tokio::spawn(async move {
+        let z1_terrain: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_1_spec());
+        let z2_terrain: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_2_spec());
+        let mut manager = ZoneManager::new(
+            respawn_scale,
+            day_length_seconds,
+            start_time_hours,
+            store,
+            z1_terrain,
+            z2_terrain,
+        );
+        let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
+        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+        info!(
+            zones = manager.zones.len(),
+            respawn_scale,
+            day_length_seconds,
+            start_time_hours = manager.world_time_hours,
+            "multi-zone simulation started at 20 Hz"
+        );
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        manager.flush_all_on_shutdown().await;
+                        info!(tick = manager.tick, "multi-zone simulation shutting down");
+                        break;
+                    }
+                }
+                Some(cmd) = rx.recv() => {
+                    manager.handle_command(cmd);
+                }
+                _ = interval.tick() => {
+                    manager.step_tick();
+                    tick_counter.store(manager.tick, Ordering::Relaxed);
                 }
             }
         }
@@ -4430,7 +5323,7 @@ mod tests {
                 ServerMessage::InventorySync { .. } => saw_inv = true,
                 ServerMessage::QuestSync { quests } => {
                     assert!(saw_inv, "QuestSync must arrive after InventorySync");
-                    assert_eq!(quests.len(), 3);
+                    assert_eq!(quests.len(), 5);
                     assert!(quests.iter().all(|q| q.status == QuestStatus::Available));
                     saw_quest_sync = true;
                 }
@@ -5040,5 +5933,295 @@ mod tests {
             }
             other => panic!("expected EquipmentUpdate on unequip, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn m14_zone_2_npc_roster_quests_and_vendor_are_zone_scoped() {
+        let terrain = HeightmapTerrain::from_zone_2_spec();
+        let npcs = build_zone_2_npcs(1.0, &terrain);
+        assert_eq!(npcs.len(), 8);
+        assert_eq!(npcs[&1_000_100].name, "Ranger Lyra");
+        assert_eq!(npcs[&1_000_100].archetype, ARCHETYPE_QUEST_GIVER);
+        assert_eq!(npcs[&1_000_101].name, "Quartermaster Bram");
+        assert_eq!(npcs[&1_000_101].archetype, ARCHETYPE_VENDOR);
+        assert_eq!(npcs[&1_000_102].archetype, ARCHETYPE_ASHEN_STALKER);
+        assert_eq!(npcs[&1_000_105].archetype, ARCHETYPE_MOSSBACK_GOLEM);
+        assert_eq!(npcs[&1_000_107].archetype, ARCHETYPE_HOLLOW_RAVAGER);
+        assert_eq!(npcs[&1_000_107].max_hp, 290);
+        assert_eq!(npcs[&1_000_107].level, 5);
+
+        let mut z2 = WorldState::new(
+            ZONE_2_ID,
+            1.0,
+            Arc::new(SqliteCharacterStore::open(":memory:").unwrap()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        let (tx, mut rx) = mpsc::channel(128);
+        let mut rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "AshenHero".into(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        rec.zone_id = ZONE_2_ID;
+        rec.pos_x = -4.0;
+        rec.pos_z = -4.0;
+        z2.handle_join(1, "AshenHero".into(), rec, false, tx);
+        while rx.try_recv().is_ok() {}
+
+        // Zone 1 quest cannot be accepted in Zone 2.
+        z2.handle_quest_accept(1, 1_000_100, "cull_the_pack".into());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::QuestNotAvailable,
+                ..
+            }
+        ));
+
+        // Zone 2 quest succeeds at Ranger Lyra.
+        z2.handle_quest_accept(1, 1_000_100, "shadows_of_ashenwood".into());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::QuestSync { .. }
+        ));
+
+        // Move near Quartermaster Bram and request vendor catalog -> Tier-2 stock.
+        z2.players.get_mut(&1).unwrap().position.x = 5.0;
+        z2.players.get_mut(&1).unwrap().position.z = -3.0;
+        z2.handle_vendor_catalog_request(1, 1_000_101);
+        match rx.try_recv().unwrap() {
+            ServerMessage::VendorCatalog { items, .. } => {
+                assert!(items.iter().any(|i| i.item_id == "ashen_greatsword"));
+                assert!(!items.iter().any(|i| i.item_id == "iron_shortsword"));
+            }
+            other => panic!("expected VendorCatalog, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn m14_bidirectional_portal_transfer_isolation_and_cooldown() {
+        let mut mgr = ZoneManager::new(
+            1.0,
+            1200.0,
+            18.5,
+            Arc::new(SqliteCharacterStore::open(":memory:").unwrap()),
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+
+        let (tx1, mut rx1) = mpsc::channel(256);
+        let (tx2, mut rx2) = mpsc::channel(256);
+
+        let mut r1 = CharacterRecord::new_starter(
+            1,
+            1,
+            "Traveler".into(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        r1.pos_x = 58.0;
+        r1.pos_z = -52.0;
+        let mut r2 = CharacterRecord::new_starter(
+            2,
+            2,
+            "Watcher".into(),
+            CharacterClass::Mage,
+            CharacterAppearance::default(),
+        );
+        r2.pos_x = 0.0;
+        r2.pos_z = 0.0;
+
+        mgr.handle_join(1, "Traveler".into(), r1, false, tx1);
+        mgr.handle_join(2, "Watcher".into(), r2, false, tx2);
+
+        // Traveler received WorldTimeSync on join.
+        let mut saw_time = false;
+        while let Ok(msg) = rx1.try_recv() {
+            if let ServerMessage::WorldTimeSync {
+                time_of_day_hours,
+                day_length_seconds,
+                ..
+            } = msg
+            {
+                assert!((time_of_day_hours - 18.5).abs() < 1e-4);
+                assert!((day_length_seconds - 1200.0).abs() < 1e-4);
+                saw_time = true;
+            }
+        }
+        assert!(saw_time, "expected WorldTimeSync on join");
+        while rx2.try_recv().is_ok() {}
+
+        // Wrong portal id -> InvalidPortal.
+        mgr.handle_portal_use(1, PORTAL_Z2_TO_Z1.to_string());
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InvalidPortal,
+                ..
+            }
+        ));
+
+        // Out of range from Watcher -> OutOfRange.
+        mgr.handle_portal_use(2, PORTAL_Z1_TO_Z2.to_string());
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::OutOfRange,
+                ..
+            }
+        ));
+
+        // Valid transfer Zone 1 -> Zone 2.
+        mgr.handle_portal_use(1, PORTAL_Z1_TO_Z2.to_string());
+        assert_eq!(mgr.entity_zones[&1], ZONE_2_ID);
+        assert_eq!(mgr.entity_zones[&2], STARTER_ZONE_ID);
+
+        let mut saw_transfer = false;
+        let mut saw_lyra = false;
+        while let Ok(msg) = rx1.try_recv() {
+            match msg {
+                ServerMessage::ZoneTransfer {
+                    from_zone_id,
+                    to_zone_id,
+                    zone_name,
+                    position,
+                    ..
+                } => {
+                    assert_eq!(from_zone_id, STARTER_ZONE_ID);
+                    assert_eq!(to_zone_id, ZONE_2_ID);
+                    assert_eq!(zone_name, "Ashenwood Hollow");
+                    assert!((position.x - (-9.0)).abs() < 1e-4);
+                    assert!((position.z - 9.0).abs() < 1e-4);
+                    saw_transfer = true;
+                }
+                ServerMessage::Spawn {
+                    entity_id: 1_000_100,
+                    ..
+                } => {
+                    saw_lyra = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_transfer, "expected ZoneTransfer");
+        assert!(saw_lyra, "expected Zone 2 Ranger Lyra Spawn");
+
+        // Watcher in Zone 1 got Despawn(ZoneTransfer) for Traveler.
+        let mut watcher_saw_despawn = false;
+        while let Ok(msg) = rx2.try_recv() {
+            if matches!(
+                msg,
+                ServerMessage::Despawn {
+                    entity_id: 1,
+                    reason: DespawnReason::ZoneTransfer
+                }
+            ) {
+                watcher_saw_despawn = true;
+            }
+        }
+        assert!(watcher_saw_despawn);
+
+        // Chat isolation: Traveler in Zone 2 chats; Watcher in Zone 1 must NOT receive it.
+        mgr.handle_command(ZoneCommand::Chat {
+            entity_id: 1,
+            text: "hello ashenwood".into(),
+        });
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::ChatBroadcast { .. }
+        ));
+        assert!(
+            rx2.try_recv().is_err(),
+            "Zone 1 player must not see Zone 2 chat"
+        );
+
+        // Move Traveler to portal_z2_to_z1 immediately -> OnCooldown.
+        {
+            let p = mgr
+                .zones
+                .get_mut(&ZONE_2_ID)
+                .unwrap()
+                .players
+                .get_mut(&1)
+                .unwrap();
+            p.position.x = -14.0;
+            p.position.z = 12.0;
+        }
+        mgr.handle_portal_use(1, PORTAL_Z2_TO_Z1.to_string());
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::OnCooldown,
+                ..
+            }
+        ));
+
+        // Advance past cooldown (40 ticks) and transfer back to Zone 1.
+        for _ in 0..PORTAL_COOLDOWN_TICKS {
+            mgr.step_tick();
+        }
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+
+        mgr.handle_portal_use(1, PORTAL_Z2_TO_Z1.to_string());
+        assert_eq!(mgr.entity_zones[&1], STARTER_ZONE_ID);
+        let mut saw_back = false;
+        while let Ok(msg) = rx1.try_recv() {
+            if let ServerMessage::ZoneTransfer {
+                from_zone_id: ZONE_2_ID,
+                to_zone_id: STARTER_ZONE_ID,
+                position,
+                ..
+            } = msg
+            {
+                assert!((position.x - 54.0).abs() < 1e-4);
+                assert!((position.z - (-48.0)).abs() < 1e-4);
+                saw_back = true;
+            }
+        }
+        assert!(saw_back, "expected Zone 2 -> Zone 1 transfer");
+    }
+
+    #[test]
+    fn m14_world_time_clock_advances_and_emits_periodic_sync() {
+        let mut mgr = ZoneManager::new(
+            1.0,
+            60.0, // 1 full day per 60s -> 24h / 1200 ticks = 0.02h/tick
+            23.5,
+            Arc::new(SqliteCharacterStore::open(":memory:").unwrap()),
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        let (tx, mut rx) = mpsc::channel(2048);
+        let rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "ClockWatcher".into(),
+            CharacterClass::Cleric,
+            CharacterAppearance::default(),
+        );
+        mgr.handle_join(1, "ClockWatcher".into(), rec, false, tx);
+        while rx.try_recv().is_ok() {}
+
+        for _ in 0..WORLD_TIME_SYNC_INTERVAL_TICKS {
+            mgr.step_tick();
+        }
+        // After 1200 ticks (60s) with 60s day length, clock wraps back near 23.5.
+        assert!((mgr.world_time_hours - 23.5).abs() < 0.01);
+        let mut saw_periodic = false;
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(
+                msg,
+                ServerMessage::WorldTimeSync {
+                    server_tick: WORLD_TIME_SYNC_INTERVAL_TICKS,
+                    ..
+                }
+            ) {
+                saw_periodic = true;
+            }
+        }
+        assert!(saw_periodic, "expected periodic WorldTimeSync at tick 1200");
     }
 }

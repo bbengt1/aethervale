@@ -3,6 +3,7 @@
 
 use crate::protocol::{
     CharacterClass, CharacterStats, EquipSlot, EquipmentLoadout, LootItem, ResourceType,
+    ARCHETYPE_ASHEN_STALKER, ARCHETYPE_HOLLOW_RAVAGER, ARCHETYPE_MOSSBACK_GOLEM,
     ARCHETYPE_TIMBER_WOLF, ARCHETYPE_WILD_BOAR,
 };
 
@@ -275,6 +276,183 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         heal_hp: 0,
         restore_mana: 0,
     },
+    // --- Zone 2 (Ashenwood Hollow) Tier-2 items (ADR-0015, v0.7) ---
+    ItemDef {
+        id: "greater_healing_potion",
+        name: "Greater Healing Potion",
+        kind: ItemKind::Consumable,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 20,
+        sell_value: 8,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 90,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "greater_mana_draught",
+        name: "Greater Mana Draught",
+        kind: ItemKind::Consumable,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 20,
+        sell_value: 8,
+        slot: None,
+        class_restriction: None,
+        requires_mana: true,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 75,
+    },
+    ItemDef {
+        id: "ashen_fang",
+        name: "Ashen Stalker Fang",
+        kind: ItemKind::Junk,
+        rarity: ItemRarity::Common,
+        max_stack: 20,
+        sell_value: 10,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "mossy_core",
+        name: "Mossback Stone Core",
+        kind: ItemKind::Junk,
+        rarity: ItemRarity::Common,
+        max_stack: 20,
+        sell_value: 14,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "basalt_shard",
+        name: "Heart of Basalt Shard",
+        kind: ItemKind::Junk,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 20,
+        sell_value: 24,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "ashen_greatsword",
+        name: "Ashen Greatsword",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 1,
+        sell_value: 28,
+        slot: Some(EquipSlot::Weapon),
+        class_restriction: Some(CharacterClass::Warrior),
+        requires_mana: false,
+        bonus_hp: 18,
+        bonus_power: 10,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "hollow_oak_staff",
+        name: "Hollow Oak Staff",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 1,
+        sell_value: 28,
+        slot: Some(EquipSlot::Weapon),
+        class_restriction: Some(CharacterClass::Mage),
+        requires_mana: false,
+        bonus_hp: 14,
+        bonus_power: 11,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "dawnbreaker_mace",
+        name: "Dawnbreaker Mace",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 1,
+        sell_value: 28,
+        slot: Some(EquipSlot::Weapon),
+        class_restriction: Some(CharacterClass::Cleric),
+        requires_mana: false,
+        bonus_hp: 16,
+        bonus_power: 10,
+        bonus_armor: 2,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "ashen_scale_cuirass",
+        name: "Ashen Scale Cuirass",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Uncommon,
+        max_stack: 1,
+        sell_value: 32,
+        slot: Some(EquipSlot::Chest),
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 34,
+        bonus_power: 0,
+        bonus_armor: 5,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "basalt_warden_helm",
+        name: "Basalt Warden Helm",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Rare,
+        max_stack: 1,
+        sell_value: 40,
+        slot: Some(EquipSlot::Head),
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 30,
+        bonus_power: 4,
+        bonus_armor: 6,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "basalt_signet",
+        name: "Basalt Signet",
+        kind: ItemKind::Equipment,
+        rarity: ItemRarity::Rare,
+        max_stack: 1,
+        sell_value: 45,
+        slot: Some(EquipSlot::Trinket),
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 28,
+        bonus_power: 9,
+        bonus_armor: 4,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
 ];
 
 /// Looks up an item definition by its canonical `item_id`.
@@ -331,6 +509,14 @@ fn class_uncommon_weapon(class_id: CharacterClass) -> &'static str {
         CharacterClass::Warrior => "direwolf_fang_blade",
         CharacterClass::Mage => "runed_frost_staff",
         CharacterClass::Cleric => "sunsteel_warhammer",
+    }
+}
+
+fn class_tier2_weapon(class_id: CharacterClass) -> &'static str {
+    match class_id {
+        CharacterClass::Warrior => "ashen_greatsword",
+        CharacterClass::Mage => "hollow_oak_staff",
+        CharacterClass::Cleric => "dawnbreaker_mace",
     }
 }
 
@@ -398,6 +584,77 @@ pub fn roll_mob_loot(
                 ],
             ))
         }
+        ARCHETYPE_ASHEN_STALKER => {
+            let gold = 11 + (tick.wrapping_add(npc_entity_id) % 8) as u32;
+            let bonus_item = if roll < 35 {
+                "greater_healing_potion"
+            } else if roll < 55 {
+                "greater_mana_draught"
+            } else if roll < 80 {
+                "ashen_scale_cuirass"
+            } else {
+                class_tier2_weapon(killer_class)
+            };
+            Some((
+                gold,
+                vec![
+                    LootItem {
+                        item_id: "ashen_fang".to_string(),
+                        quantity: 1,
+                    },
+                    LootItem {
+                        item_id: bonus_item.to_string(),
+                        quantity: 1,
+                    },
+                ],
+            ))
+        }
+        ARCHETYPE_MOSSBACK_GOLEM => {
+            let gold = 16 + (tick.wrapping_add(npc_entity_id) % 10) as u32;
+            let bonus_item = if roll < 25 {
+                "greater_healing_potion"
+            } else if roll < 55 {
+                "ashen_scale_cuirass"
+            } else if roll < 85 {
+                class_tier2_weapon(killer_class)
+            } else {
+                "basalt_warden_helm"
+            };
+            Some((
+                gold,
+                vec![
+                    LootItem {
+                        item_id: "mossy_core".to_string(),
+                        quantity: 1,
+                    },
+                    LootItem {
+                        item_id: bonus_item.to_string(),
+                        quantity: 1,
+                    },
+                ],
+            ))
+        }
+        ARCHETYPE_HOLLOW_RAVAGER => {
+            let gold = 35 + (tick.wrapping_add(npc_entity_id) % 16) as u32;
+            let bonus_item = if roll < 50 {
+                "basalt_warden_helm"
+            } else {
+                "basalt_signet"
+            };
+            Some((
+                gold,
+                vec![
+                    LootItem {
+                        item_id: "basalt_shard".to_string(),
+                        quantity: 1,
+                    },
+                    LootItem {
+                        item_id: bonus_item.to_string(),
+                        quantity: 1,
+                    },
+                ],
+            ))
+        }
         _ => None,
     }
 }
@@ -407,8 +664,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_13_unique_valid_items() {
-        assert_eq!(ITEM_CATALOG.len(), 13);
+    fn catalog_has_24_unique_valid_items() {
+        assert_eq!(ITEM_CATALOG.len(), 24);
         let mut ids = std::collections::HashSet::new();
         for item in ITEM_CATALOG {
             assert!(ids.insert(item.id), "duplicate item_id: {}", item.id);
