@@ -1,6 +1,6 @@
 # Milestone 12: NPC & Character Realism — Skeletal Animation, Equipment Visuals & Behavior Polish
 
-- **Status:** Approved (spec approved by Brent on 2026-12-21; implementation not yet started)
+- **Status:** Complete (signed off by Brent on 2026-12-25; `main` @ `a928a61`, PRs #75–#90)
 - **Prerequisite:** Milestone 11 complete, including post-M11 movement polish (`main` @ `cc3e130`)
 - **Architecture:** [ADR-0013](ADR-0013-npc-and-character-realism.md)
 - **Protocol / Server:** `protocol_version = 6` unchanged, with the approved minimal additive v0.6.1
