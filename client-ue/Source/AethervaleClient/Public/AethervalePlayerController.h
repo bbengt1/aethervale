@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
 #include "AethervaleClientTypes.h"
+#include "AethervaleCharacterRigComponent.h"
 #include "CombatState.h"
 #include "HeightmapSampler.h"
 #include "AethervalePlayerController.generated.h"
