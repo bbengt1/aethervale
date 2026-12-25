@@ -177,6 +177,10 @@ void SAethervaleBagGrid::ToggleBag()
 
 FReply SAethervaleBagGrid::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
+	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
+	{
+		return FReply::Unhandled();
+	}
 	return FReply::Handled();
 }
 
@@ -258,7 +262,9 @@ void SAethervaleBagGrid::RebuildGrid()
 				{
 					if (!bOccupied)
 					{
-						return FReply::Handled();
+						return MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton
+							? FReply::Unhandled()
+							: FReply::Handled();
 					}
 					if (MouseEvent.GetEffectingButton() == EKeys::RightMouseButton)
 					{
