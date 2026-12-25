@@ -148,12 +148,20 @@ impl HeightmapTerrain {
 
     /// Load Zone 1's canonical heightmap embedded from `protocol/terrain/zone_1_heightmap.{r16,json}`.
     pub fn zone_1() -> Self {
-        Self::from_embedded(ZONE_1_HEIGHTMAP_JSON, ZONE_1_HEIGHTMAP_R16, "zone_1_heightmap")
+        Self::from_embedded(
+            ZONE_1_HEIGHTMAP_JSON,
+            ZONE_1_HEIGHTMAP_R16,
+            "zone_1_heightmap",
+        )
     }
 
     /// Load Zone 2's canonical heightmap embedded from `protocol/terrain/zone_2_heightmap.{r16,json}`.
     pub fn zone_2() -> Self {
-        Self::from_embedded(ZONE_2_HEIGHTMAP_JSON, ZONE_2_HEIGHTMAP_R16, "zone_2_heightmap")
+        Self::from_embedded(
+            ZONE_2_HEIGHTMAP_JSON,
+            ZONE_2_HEIGHTMAP_R16,
+            "zone_2_heightmap",
+        )
     }
 
     #[allow(dead_code)]

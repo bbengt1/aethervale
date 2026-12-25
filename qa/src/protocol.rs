@@ -62,10 +62,26 @@ pub const ZONE_2_NAME: &str = "Ashenwood Hollow";
 pub const ZONE_2_NPC_COUNT: usize = 8;
 pub const PORTAL_Z1_TO_Z2: &str = "portal_z1_to_z2";
 pub const PORTAL_Z2_TO_Z1: &str = "portal_z2_to_z1";
-pub const ZONE_1_PORTAL_POS: Vec3 = Vec3 { x: 58.0, y: 0.0, z: -52.0 };
-pub const ZONE_2_PORTAL_POS: Vec3 = Vec3 { x: -14.0, y: 0.0, z: 12.0 };
-pub const ZONE_2_ARRIVAL_POS: Vec3 = Vec3 { x: -9.0, y: 0.0, z: 9.0 };
-pub const ZONE_1_ARRIVAL_POS: Vec3 = Vec3 { x: 54.0, y: 0.0, z: -48.0 };
+pub const ZONE_1_PORTAL_POS: Vec3 = Vec3 {
+    x: 58.0,
+    y: 0.0,
+    z: -52.0,
+};
+pub const ZONE_2_PORTAL_POS: Vec3 = Vec3 {
+    x: -14.0,
+    y: 0.0,
+    z: 12.0,
+};
+pub const ZONE_2_ARRIVAL_POS: Vec3 = Vec3 {
+    x: -9.0,
+    y: 0.0,
+    z: 9.0,
+};
+pub const ZONE_1_ARRIVAL_POS: Vec3 = Vec3 {
+    x: 54.0,
+    y: 0.0,
+    z: -48.0,
+};
 
 pub fn xp_to_next(level: u32) -> u32 {
     level * 100

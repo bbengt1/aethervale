@@ -3781,7 +3781,6 @@ pub async fn m12_equipment_spawn_and_updates(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
-
 /// Scenario 22 (Milestone 14 / v0.7): Bidirectional Runestone Portals, error codes,
 /// WorldTimeSync, strict per-zone broadcast/chat isolation, Zone 2 NPCs/quests/vendor,
 /// SQLite `zone_id = 2` persistence across reconnect, and portal cooldown.
@@ -3877,7 +3876,13 @@ pub async fn m14_world_expansion_portals_isolation_and_persistence(
                 position,
                 world_time_hours,
                 ..
-            } => Some((from_zone_id, to_zone_id, zone_name, position, world_time_hours)),
+            } => Some((
+                from_zone_id,
+                to_zone_id,
+                zone_name,
+                position,
+                world_time_hours,
+            )),
             _ => None,
         })
         .await
@@ -4002,7 +4007,9 @@ pub async fn m14_world_expansion_portals_isolation_and_persistence(
         .expect_vendor_catalog(bram.entity_id, Duration::from_secs(2))
         .await?;
     if v_name != "Quartermaster Bram"
-        || !v_items.iter().any(|i| i.item_id == "greater_healing_potion")
+        || !v_items
+            .iter()
+            .any(|i| i.item_id == "greater_healing_potion")
         || !v_items.iter().any(|i| i.item_id == "ashen_greatsword")
     {
         return Err(format!(
