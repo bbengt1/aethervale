@@ -1,6 +1,6 @@
 # ADR-0015: World Expansion & Atmosphere (Multi-Zone, Day/Night Cycle & Audio)
 
-- **Status:** Proposed (Milestone 14 — awaiting Brent's spec approval)
+- **Status:** Accepted (Milestone 14 — approved by Brent on 2026-12-25)
 - **Date:** 2026-12-25
 - **Supersedes / Extends:** Extends [ADR-0004](ADR-0004-authoritative-terrain-heightmap.md) (shared terrain schema), [ADR-0005](ADR-0005-persistence-and-accounts.md) (`characters.zone_id` persistence), [ADR-0012](ADR-0012-ue59-world-and-atmosphere-upgrade.md) (`AAethervaleAtmosphereActor`), and [ADR-0014](ADR-0014-wow-style-ui-and-ux-overhaul.md) (HUD/minimap)
 - **Protocol / Server Impact:** Protocol bump to **`protocol_version = 7`** (v0.7); SQLite `user_version = 4` remains **unchanged** (`characters.zone_id` already exists).
@@ -30,7 +30,7 @@ Bump `protocol_version` from `6` to `7` so server and client negotiate multi-zon
     "from_zone_id": 1,
     "to_zone_id": 2,
     "zone_name": "Ashenwood Hollow",
-    "position": { "x": -10.0, "y": 0.0, "z": 10.0 },
+    "position": { "x": -9.0, "y": 0.0, "z": 9.0 },
     "yaw": 0.0,
     "world_time_hours": 18.5,
     "day_length_seconds": 1200.0
@@ -57,7 +57,7 @@ Refactor single-zone ownership in `server/src/zone/` into a `ZoneManager` hostin
 - **Shared Deterministic Terrain Pipeline:** Zone 2 uses the exact same schema as Zone 1 (`protocol/terrain/zone_2.json`, `zone_2_heightmap.r16`, `zone_2_tiles.json`, validated by `validate_tile_manifest.py` and sampled by `aethervale::HeightmapSampler` on both server and client).
 - **Zone 2 Content Roster (*Ashenwood Hollow*, levels 3–5):**
   - **Bidirectional Runestone Portals:**
-    - `portal_z1_to_z2` in Zone 1 northeast road `(58.0, y, -52.0)` -> arrives in Zone 2 at `(-10.0, y, 10.0)`.
+    - `portal_z1_to_z2` in Zone 1 northeast road `(58.0, y, -52.0)` -> arrives in Zone 2 at `(-9.0, y, 9.0)` (`5.83 m` from `portal_z2_to_z1`, safely outside the `4.5 m` interact radius).
     - `portal_z2_to_z1` in Zone 2 sanctuary `(-14.0, y, 12.0)` -> arrives in Zone 1 at `(54.0, y, -48.0)` (outside the 4.5 m trigger radius to prevent bounce loops).
   - **Friendly Sanctuary NPCs:** *Ranger Lyra* (2 new Zone 2 quests: *"Shadows of Ashenwood"* and *"Heart of the Basalt"*) and *Quartermaster Bram* (Zone 2 vendor stocking Tier-2 consumables & gear).
   - **Hostile Mobs:** *Ashen Stalker* (L3), *Mossback Golem* (L4), and *Hollow Ravager* (L5 named mini-boss in the northern ruins) with Zone 2 loot drops and XP rewards.

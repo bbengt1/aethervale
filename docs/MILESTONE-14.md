@@ -1,6 +1,6 @@
 # Milestone 14: World Expansion & Atmosphere
 
-- **Status:** Proposed (awaiting Brent's spec approval)
+- **Status:** Active (approved by Brent on 2026-12-25)
 - **Prerequisite:** Milestone 13 complete (`main` @ `271d78c`)
 - **Architecture:** [ADR-0015](ADR-0015-world-expansion-and-atmosphere.md)
 - **Protocol / Server:** Protocol bump to **`protocol_version = 7`** (v0.7); SQLite `user_version = 4` unchanged

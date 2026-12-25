@@ -6,7 +6,7 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ### Milestone 14 — World Expansion & Atmosphere
 
-**Status:** Proposed (spec drafted per Brent's request on December 25, 2026; awaiting spec approval in [ADR-0015](ADR-0015-world-expansion-and-atmosphere.md) and [MILESTONE-14.md](MILESTONE-14.md)).
+**Status:** Active (approved by Brent on December 25, 2026; spec in [ADR-0015](ADR-0015-world-expansion-and-atmosphere.md) and [MILESTONE-14.md](MILESTONE-14.md)).
 
 **Scope:**
 - **Zone 2 (*Ashenwood Hollow*) & Multi-Zone Transitions:** Second playable zone with a distinct misty highland/ruins biome, new L3–L5 hostile mobs, friendly sanctuary NPCs, quests, and vendor, connected to Zone 1 via authoritative bidirectional Runestone Portals (`protocol_version = 7`, SQLite `user_version = 4` unchanged).
