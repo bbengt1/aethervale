@@ -14,6 +14,7 @@
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "AethervaleSlateWidgets.h"
+#include "UI/AethervaleUITheme.h"
 
 AAethervalePlayerController::AAethervalePlayerController()
 {
@@ -80,6 +81,10 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 	if (CurrentPhase == EAethervaleClientPhase::InWorld)
 	{
 		PollInWorldHotkeys();
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->TickSpellCast(DeltaTime);
+		}
 		RefreshInWorldHud();
 		UpdateNpcInteraction();
 	}
@@ -298,70 +303,76 @@ void AAethervalePlayerController::RefreshInWorldHud()
 
 	ZoneChatWidget->SetPlayerVitals(LocalSelfState);
 
-	// Target Unit Frame
+	// Target Unit Frame (ADR-0014 Phase 13A)
+	AAethervaleRemoteCharacter* ActiveTarget = nullptr;
 	if (CurrentTargetId > 0)
 	{
 		if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(CurrentTargetId))
 		{
-			if (AAethervaleRemoteCharacter* Target = Found->Get())
-			{
-				const FString TargetLine = FString::Printf(
-					TEXT("Target: %s [Lv %d %s] | HP %d/%d | %s"),
-					*Target->GetDisplayName(),
-					Target->GetLevel(),
-					*Target->GetEntityKind(),
-					Target->GetHp(),
-					Target->GetMaxHp(),
-					*Target->GetEntityState().ToUpper()
-				);
-				const float TargetHpPct = (Target->GetMaxHp() > 0) ? (static_cast<float>(Target->GetHp()) / static_cast<float>(Target->GetMaxHp())) : 0.0f;
-				ZoneChatWidget->SetTargetVitals(true, TargetLine, TargetHpPct);
-			}
-			else
-			{
-				CurrentTargetId = 0;
-				ZoneChatWidget->SetTargetVitals(false, FString());
-			}
+			ActiveTarget = Found->Get();
+		}
+		if (ActiveTarget)
+		{
+			ZoneChatWidget->SetTargetEntityVitals(
+				true,
+				ActiveTarget->GetDisplayName(),
+				ActiveTarget->GetLevel(),
+				ActiveTarget->GetEntityKind(),
+				ActiveTarget->GetArchetype(),
+				ActiveTarget->GetHp(),
+				ActiveTarget->GetMaxHp(),
+				ActiveTarget->GetEntityState(),
+				ActiveTarget->GetEffects());
 		}
 		else
 		{
 			CurrentTargetId = 0;
-			ZoneChatWidget->SetTargetVitals(false, FString());
+			ZoneChatWidget->SetTargetEntityVitals(false, FString(), 0, FString(), FString(), 0, 0, FString(), {});
 		}
 	}
 	else
 	{
-		ZoneChatWidget->SetTargetVitals(false, FString());
+		ZoneChatWidget->SetTargetEntityVitals(false, FString(), 0, FString(), FString(), 0, 0, FString(), {});
 	}
 
-	// 4-Slot Ability Hotbar with live server-tick cooldown countdown
-	TArray<FString> Labels;
-	Labels.Reserve(4);
-	for (size_t i = 0; i < 4; ++i)
+	// Ornate Action Bar with custom OnPaint cooldown sweep & state tinting
+	double TargetDistanceMeters = 0.0;
+	if (ActiveTarget)
 	{
-		if (i < ClassAbilities.size())
+		if (const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 		{
-			const aethervale::FAbilitySpec& Spec = ClassAbilities[i];
-			const double RemSec = CooldownTracker.GetRemainingSeconds(
-				Spec.id,
-				static_cast<uint64_t>(FMath::Max<int64>(0, CurrentServerTick))
-			);
-			const FString Name(UTF8_TO_TCHAR(Spec.display_name.c_str()));
-			if (RemSec > 0.05)
-			{
-				Labels.Add(FString::Printf(TEXT("[%d] %s (%.1fs)"), static_cast<int32>(i + 1), *Name, RemSec));
-			}
-			else
-			{
-				Labels.Add(FString::Printf(TEXT("[%d] %s"), static_cast<int32>(i + 1), *Name));
-			}
-		}
-		else
-		{
-			Labels.Add(FString::Printf(TEXT("[%d] —"), static_cast<int32>(i + 1)));
+			TargetDistanceMeters = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), ActiveTarget->GetLatestWirePosition());
 		}
 	}
-	ZoneChatWidget->SetHotbarLabels(Labels);
+
+	const FLinearColor ClassAccent = FAethervaleUITheme::GetClassColor(LocalSelfState.ClassId);
+	TArray<FAethervaleActionSlotView> SlotViews;
+	SlotViews.Reserve(SAethervaleActionBar::NumSlots);
+	for (int32 i = 0; i < SAethervaleActionBar::NumSlots; ++i)
+	{
+		FAethervaleActionSlotView View;
+		View.Keybind = FString::Printf(TEXT("%d"), i + 1);
+		View.AccentColor = ClassAccent;
+		if (static_cast<size_t>(i) < ClassAbilities.size())
+		{
+			const aethervale::FAbilitySpec& Spec = ClassAbilities[static_cast<size_t>(i)];
+			View.bAssigned = true;
+			View.AbilityId = UTF8_TO_TCHAR(Spec.id.c_str());
+			View.DisplayName = UTF8_TO_TCHAR(Spec.display_name.c_str());
+			View.ShortGlyph = View.DisplayName.Left(2).ToUpper();
+			View.RemainingCooldownSec = CooldownTracker.GetRemainingSeconds(
+				Spec.id,
+				static_cast<uint64_t>(FMath::Max<int64>(0, CurrentServerTick)));
+			View.TotalCooldownSec = static_cast<double>(Spec.cooldown_ms) / 1000.0;
+			View.bRequiresTarget = Spec.requires_target;
+			View.bHasValidTarget = (!Spec.requires_target) || (ActiveTarget != nullptr && ActiveTarget->GetHp() > 0);
+			const double MaxRange = LocalSelfState.ClassId.Equals(TEXT("warrior"), ESearchCase::IgnoreCase) ? 4.5 : 22.0;
+			View.bOutOfRange = Spec.requires_target && ActiveTarget != nullptr && TargetDistanceMeters > MaxRange;
+			View.bOutOfResource = (LocalSelfState.ResourceType.Equals(TEXT("mana"), ESearchCase::IgnoreCase) && LocalSelfState.Resource < 10);
+		}
+		SlotViews.Add(View);
+	}
+	ZoneChatWidget->SetActionBarSlots(SlotViews);
 
 	// Nearby Loot Prompt (within 6.0 m)
 	const int64 NearestLootId = FindNearestLootDropId(6.0);
@@ -525,6 +536,17 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 
 void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 {
+	const FString Trimmed = Text.TrimStartAndEnd();
+	if (Trimmed.Equals(TEXT("/resetui"), ESearchCase::IgnoreCase))
+	{
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->ResetHudLayout();
+			ZoneChatWidget->AppendChatMessage(TEXT("[System] HUD layout reset to defaults."));
+		}
+		return;
+	}
+
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -688,6 +710,11 @@ void AAethervalePlayerController::HandleUseAbilitySlot(int32 SlotIndex)
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
 			Net->SendAbilityUse(AbilityId, TargetOpt);
+			if (ZoneChatWidget.IsValid() && !LocalSelfState.ClassId.Equals(TEXT("warrior"), ESearchCase::IgnoreCase))
+			{
+				const FString DisplayName(UTF8_TO_TCHAR(Spec.display_name.c_str()));
+				ZoneChatWidget->StartSpellCast(DisplayName, 0.55f);
+			}
 		}
 	}
 }

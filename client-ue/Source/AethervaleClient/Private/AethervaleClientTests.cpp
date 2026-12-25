@@ -1,6 +1,13 @@
 #include "Components/PoseableMeshComponent.h"
 #include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
+#include "UI/AethervaleActionBar.h"
+#include "UI/AethervaleCastBar.h"
+#include "UI/AethervaleDraggableFrame.h"
+#include "UI/AethervaleUITheme.h"
+#include "UI/AethervaleUnitFrame.h"
+#include "AethervaleSlateWidgets.h"
+
 
 #include "AethervaleCoords.h"
 #include "AethervaleNetSubsystem.h"
@@ -2193,5 +2200,159 @@ bool FAethervaleViewportFixesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Nameplate at 6m is visible"), bVisible);
 	TestTrue(TEXT("Nameplate world size at 6m is clamped readable"), WorldSize >= 8.0f && WorldSize <= 16.0f);
 
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleUIThemeHelpersTest,
+	"Aethervale.UI.ThemeHelpers",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleUIThemeHelpersTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("Warrior monogram"), FAethervaleUITheme::GetClassMonogram(TEXT("warrior")), FString(TEXT("W")));
+	TestEqual(TEXT("Mage monogram"), FAethervaleUITheme::GetClassMonogram(TEXT("mage")), FString(TEXT("M")));
+	TestEqual(TEXT("Cleric monogram"), FAethervaleUITheme::GetClassMonogram(TEXT("cleric")), FString(TEXT("C")));
+
+	TestTrue(TEXT("Warrior class color differs from Mage"),
+		!FAethervaleUITheme::GetClassColor(TEXT("warrior")).Equals(FAethervaleUITheme::GetClassColor(TEXT("mage"))));
+	TestTrue(TEXT("Rage resource color differs from Mana"),
+		!FAethervaleUITheme::GetResourceColor(TEXT("rage")).Equals(FAethervaleUITheme::GetResourceColor(TEXT("mana"))));
+	TestTrue(TEXT("Quest giver hostility color is friendly green"),
+		FAethervaleUITheme::GetHostilityColor(TEXT("npc"), TEXT("quest_giver")).Equals(FAethervaleUITheme::HealthFriendly()));
+	TestTrue(TEXT("Hostile mob color is hostile red"),
+		FAethervaleUITheme::GetHostilityColor(TEXT("mob"), TEXT("goblin")).Equals(FAethervaleUITheme::HealthHostile()));
+	TestTrue(TEXT("Epic rarity differs from Common rarity"),
+		!FAethervaleUITheme::GetItemRarityColor(TEXT("epic")).Equals(FAethervaleUITheme::GetItemRarityColor(TEXT("common"))));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleHudLayoutPersistenceTest,
+	"Aethervale.UI.HudLayoutPersistenceAndClamping",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleHudLayoutPersistenceTest::RunTest(const FString& Parameters)
+{
+	const FVector2D ClampedFarRight = FAethervaleHudLayoutStore::ClampFrameOffsetToViewport(
+		FVector2D(5000.0, 5000.0),
+		FVector2D(16.0, 16.0),
+		FVector2D(300.0, 90.0),
+		FVector2D(1920.0, 1080.0));
+	TestTrue(TEXT("Right edge clamped within viewport"), 16.0 + ClampedFarRight.X + 300.0 <= 1920.01);
+	TestTrue(TEXT("Bottom edge clamped within viewport"), 16.0 + ClampedFarRight.Y + 90.0 <= 1080.01);
+
+	const FVector2D ClampedFarLeft = FAethervaleHudLayoutStore::ClampFrameOffsetToViewport(
+		FVector2D(-5000.0, -5000.0),
+		FVector2D(100.0, 100.0),
+		FVector2D(300.0, 90.0),
+		FVector2D(1920.0, 1080.0));
+	TestTrue(TEXT("Left edge clamped >= 0"), 100.0 + ClampedFarLeft.X >= -0.01);
+	TestTrue(TEXT("Top edge clamped >= 0"), 100.0 + ClampedFarLeft.Y >= -0.01);
+
+	TMap<FString, FVector2D> Original;
+	Original.Add(TEXT("player_frame"), FVector2D(42.5, 18.0));
+	Original.Add(TEXT("action_bar"), FVector2D(-120.0, -24.5));
+
+	const FString Json = FAethervaleHudLayoutStore::SerializeHudLayoutJson(Original);
+	TMap<FString, FVector2D> Parsed;
+	TestTrue(TEXT("Valid layout JSON deserializes"), FAethervaleHudLayoutStore::DeserializeHudLayoutJson(Json, Parsed));
+	TestEqual(TEXT("Parsed entry count"), Parsed.Num(), 2);
+	TestTrue(TEXT("player_frame offset matches"), Parsed[TEXT("player_frame")].Equals(FVector2D(42.5, 18.0), 0.01));
+	TestTrue(TEXT("action_bar offset matches"), Parsed[TEXT("action_bar")].Equals(FVector2D(-120.0, -24.5), 0.01));
+
+	TMap<FString, FVector2D> BadOut;
+	TestFalse(TEXT("Malformed JSON rejected"), FAethervaleHudLayoutStore::DeserializeHudLayoutJson(TEXT("{not valid json"), BadOut));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleActionBarCooldownSweepTest,
+	"Aethervale.UI.ActionBarCooldownSweepMath",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleActionBarCooldownSweepTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("Ready ability has 0 sweep"), SAethervaleActionSlot::ComputeCooldownSweepFraction(0.0, 6.0), 0.0f);
+	TestEqual(TEXT("Negative remaining has 0 sweep"), SAethervaleActionSlot::ComputeCooldownSweepFraction(-1.0, 6.0), 0.0f);
+	TestEqual(TEXT("Zero total cooldown has 0 sweep"), SAethervaleActionSlot::ComputeCooldownSweepFraction(2.0, 0.0), 0.0f);
+	TestEqual(TEXT("Half cooldown has 0.5 sweep"), SAethervaleActionSlot::ComputeCooldownSweepFraction(3.0, 6.0), 0.5f);
+	TestEqual(TEXT("Full cooldown has 1.0 sweep"), SAethervaleActionSlot::ComputeCooldownSweepFraction(6.0, 6.0), 1.0f);
+	TestEqual(TEXT("Over-duration clamps to 1.0"), SAethervaleActionSlot::ComputeCooldownSweepFraction(9.0, 6.0), 1.0f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase13AWidgetsHeadlessTest,
+	"Aethervale.UI.Phase13AWidgetsHeadless",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervalePhase13AWidgetsHeadlessTest::RunTest(const FString& Parameters)
+{
+	TSharedRef<SAethervaleUnitFrame> PlayerFrame = SNew(SAethervaleUnitFrame).bIsPlayerFrame(true);
+	FAethervaleEntityState Self;
+	Self.Name = TEXT("Aldric");
+	Self.ClassId = TEXT("mage");
+	Self.Level = 5;
+	Self.Hp = 85;
+	Self.MaxHp = 100;
+	Self.ResourceType = TEXT("mana");
+	Self.Resource = 60;
+	Self.MaxResource = 120;
+	Self.Xp = 250;
+	Self.XpToNext = 500;
+	Self.Effects.Add({ TEXT("arcane_intellect"), 12000 });
+	Self.Effects.Add({ TEXT("burn_dot"), 4500 });
+	PlayerFrame->UpdatePlayerState(Self);
+	TestEqual(TEXT("Unit frame renders 2 effect badges"), PlayerFrame->GetVisibleEffectBadgeCount(), 2);
+
+	Self.Effects[0].RemainingMs = 11000;
+	Self.Effects[1].RemainingMs = 3500;
+	PlayerFrame->UpdatePlayerState(Self);
+	TestEqual(TEXT("Unit frame retains 2 effect badges on timer tick"), PlayerFrame->GetVisibleEffectBadgeCount(), 2);
+
+	TSharedRef<SAethervaleCastBar> CastBar = SNew(SAethervaleCastBar);
+	TestFalse(TEXT("Cast bar starts idle"), CastBar->IsCasting());
+	CastBar->StartCast(TEXT("Fireball"), 1.0f);
+	TestTrue(TEXT("Cast bar active after StartCast"), CastBar->IsCasting());
+	CastBar->TickCast(0.5f);
+	TestTrue(TEXT("Cast bar at ~50%"), FMath::IsNearlyEqual(CastBar->GetProgressFraction(), 0.5f, 0.01f));
+	CastBar->TickCast(0.6f);
+	TestFalse(TEXT("Cast bar completes and collapses"), CastBar->IsCasting());
+
+	TSharedRef<SAethervaleActionBar> ActionBar = SNew(SAethervaleActionBar);
+	TestEqual(TEXT("Action bar creates 5 slots"), ActionBar->GetSlotCount(), SAethervaleActionBar::NumSlots);
+	TArray<FAethervaleActionSlotView> Views;
+	FAethervaleActionSlotView Slot0;
+	Slot0.Keybind = TEXT("1");
+	Slot0.DisplayName = TEXT("Fireball");
+	Slot0.ShortGlyph = TEXT("FI");
+	Slot0.RemainingCooldownSec = 1.5;
+	Slot0.TotalCooldownSec = 3.0;
+	Slot0.bAssigned = true;
+	Views.Add(Slot0);
+	ActionBar->UpdateSlots(Views);
+
+	TSharedRef<SAethervaleDraggableFrame> DragFrame = SNew(SAethervaleDraggableFrame)
+		.FrameId(TEXT("test_frame"))
+		.InitialOffset(FVector2D(30.0, 20.0))
+		[
+			PlayerFrame
+		];
+	TestTrue(TEXT("Initial offset applied"), DragFrame->GetFrameOffset().Equals(FVector2D(30.0, 20.0), 0.01));
+	DragFrame->ResetOffset();
+	TestTrue(TEXT("ResetOffset zeroes offset"), DragFrame->GetFrameOffset().Equals(FVector2D::ZeroVector, 0.01));
+
+	TSharedRef<SAethervaleZoneChatWidget> Hud = SNew(SAethervaleZoneChatWidget);
+	Hud->SetPlayerVitals(Self);
+	Hud->SetActionBarSlots(Views);
+	Hud->StartSpellCast(TEXT("Frostbolt"), 0.8f);
+	Hud->TickSpellCast(0.2f);
+	Hud->CancelSpellCast();
 	return true;
 }

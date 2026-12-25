@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
 #include "AethervaleClientTypes.h"
+#include "UI/AethervaleActionBar.h"
 
 class SBorder;
 class SEditableTextBox;
@@ -10,6 +11,9 @@ class SProgressBar;
 class SScrollBox;
 class STextBlock;
 class SVerticalBox;
+class SAethervaleCastBar;
+class SAethervaleDraggableFrame;
+class SAethervaleUnitFrame;
 
 DECLARE_DELEGATE_FourParams(FAethervaleLoginSubmit, const FString& /*Host*/, int32 /*Port*/, const FString& /*Email*/, const FString& /*Password*/);
 DECLARE_DELEGATE_FourParams(FAethervaleCharCreateSubmit, const FString& /*Name*/, const FString& /*ClassId*/, int32 /*PrimaryColor*/, int32 /*AccentColor*/);
@@ -112,7 +116,22 @@ public:
 	void SetHudStatus(const FString& StatusLine);
 	void SetPlayerVitals(const FAethervaleEntityState& SelfState);
 	void SetTargetVitals(bool bHasTarget, const FString& TargetLine, float TargetHpFraction = 1.0f);
+	void SetTargetEntityVitals(
+		bool bHasTarget,
+		const FString& DisplayName,
+		int32 Level,
+		const FString& EntityKind,
+		const FString& Archetype,
+		int32 Hp,
+		int32 MaxHp,
+		const FString& StateText,
+		const TArray<FAethervaleStatusEffect>& Effects);
 	void SetHotbarLabels(const TArray<FString>& Labels);
+	void SetActionBarSlots(const TArray<FAethervaleActionSlotView>& SlotViews);
+	void StartSpellCast(const FString& SpellName, float DurationSec);
+	void TickSpellCast(float DeltaSeconds);
+	void CancelSpellCast();
+	void ResetHudLayout();
 	void SetNearbyLoot(bool bHasLoot, const FString& LootSummary);
 	void SetInventory(const FAethervaleInventoryData& Inventory);
 	void ToggleInventory();
@@ -150,13 +169,17 @@ private:
 	TSharedPtr<SScrollBox> ChatScrollBox;
 	TSharedPtr<SEditableTextBox> ChatInputBox;
 	TSharedPtr<STextBlock> HudStatusBlock;
-	TSharedPtr<SProgressBar> PlayerHpBar;
-	TSharedPtr<SProgressBar> PlayerResourceBar;
-	TSharedPtr<SProgressBar> TargetHpBar;
-	TSharedPtr<STextBlock> PlayerVitalsBlock;
-	TSharedPtr<SBorder> TargetFrameContainer;
-	TSharedPtr<STextBlock> TargetVitalsBlock;
-	TArray<TSharedPtr<STextBlock>> HotbarSlotLabels;
+	void HandleFrameOffsetCommitted(const FString& FrameId, FVector2D NewOffset);
+
+	TSharedPtr<SAethervaleDraggableFrame> PlayerDragFrame;
+	TSharedPtr<SAethervaleDraggableFrame> TargetDragFrame;
+	TSharedPtr<SAethervaleDraggableFrame> CastBarDragFrame;
+	TSharedPtr<SAethervaleDraggableFrame> ActionBarDragFrame;
+	TSharedPtr<SAethervaleUnitFrame> PlayerUnitFrame;
+	TSharedPtr<SAethervaleUnitFrame> TargetUnitFrame;
+	TSharedPtr<SAethervaleCastBar> SpellCastBar;
+	TSharedPtr<SAethervaleActionBar> ActionBarWidget;
+	TMap<FString, FVector2D> SavedLayoutOffsets;
 	TSharedPtr<SBorder> LootPromptContainer;
 	TSharedPtr<STextBlock> LootPromptBlock;
 	TSharedPtr<SBorder> InventoryContainer;

@@ -1,4 +1,8 @@
 #include "AethervaleSlateWidgets.h"
+#include "UI/AethervaleCastBar.h"
+#include "UI/AethervaleDraggableFrame.h"
+#include "UI/AethervaleUITheme.h"
+#include "UI/AethervaleUnitFrame.h"
 #include "ItemCatalog.h"
 #include <string>
 
@@ -345,106 +349,92 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 	OnVendorBuyClicked = InArgs._OnVendorBuyClicked;
 	OnVendorSellClicked = InArgs._OnVendorSellClicked;
 
-	HotbarSlotLabels.SetNum(4);
+	FAethervaleHudLayoutStore::LoadFromFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
+	auto GetSavedOffset = [this](const TCHAR* Id) -> FVector2D
+	{
+		if (const FVector2D* Found = SavedLayoutOffsets.Find(FString(Id)))
+		{
+			return *Found;
+		}
+		return FVector2D::ZeroVector;
+	};
 
 	ChildSlot
 	[
 		SNew(SOverlay)
-		// Top-left Player Unit Frame & status bar
+		// Top-left Status Bar + Ornate Draggable Player Unit Frame (ADR-0014 Phase 13A)
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Top)
 		.Padding(FMargin(16.0f))
 		[
-			SNew(SBorder)
-			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FLinearColor(0.05f, 0.07f, 0.10f, 0.82f))
-			.Padding(FMargin(10.0f, 8.0f))
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 0.0f, 0.0f, 6.0f)
 			[
-				SNew(SVerticalBox)
-				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
-				[
+				FAethervaleUITheme::MakeOrnatePanel(
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.0f, 0.0f, 10.0f, 0.0f)
 					[
 						SAssignNew(HudStatusBlock, STextBlock)
+						.Font(FAethervaleUITheme::MakeFont(9, false))
+						.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
 						.Text(FText::FromString(TEXT("Zone 1: Aethervale | Connected")))
 					]
-					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 6.0f, 0.0f)
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
 					[
 						SNew(SButton)
+						.ContentPadding(FMargin(6.0f, 2.0f))
 						.OnClicked_Lambda([this]() { ToggleInventory(); return FReply::Handled(); })
-						[ SNew(STextBlock).Text(FText::FromString(TEXT("Bag [I]"))) ]
+						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Bag [I]"))) ]
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(6.0f, 2.0f))
+						.OnClicked_Lambda([this]() { ResetHudLayout(); return FReply::Handled(); })
+						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Reset UI"))) ]
 					]
 					+ SHorizontalBox::Slot().AutoWidth()
 					[
 						SNew(SButton)
+						.ContentPadding(FMargin(6.0f, 2.0f))
 						.OnClicked_Lambda([this]() { OnReturnToCharSelect.ExecuteIfBound(); return FReply::Handled(); })
-						[ SNew(STextBlock).Text(FText::FromString(TEXT("Char Select"))) ]
-					]
-				]
-				+ SVerticalBox::Slot().AutoHeight()
+						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Char Select"))) ]
+					],
+					FMargin(8.0f, 4.0f),
+					FAethervaleUITheme::GoldTrimMuted(),
+					FAethervaleUITheme::ObsidianBg())
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.HAlign(HAlign_Left)
+			[
+				SAssignNew(PlayerDragFrame, SAethervaleDraggableFrame)
+				.FrameId(TEXT("player_frame"))
+				.InitialOffset(GetSavedOffset(TEXT("player_frame")))
+				.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
 				[
-					SAssignNew(PlayerVitalsBlock, STextBlock)
-					.Text(FText::FromString(TEXT("Lv 1 | HP 100/100 | Resource 0/100 | XP 0/100")))
-				]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 2.0f)
-				[
-					SNew(SBox).HeightOverride(10.0f)
-					[
-						SAssignNew(PlayerHpBar, SProgressBar)
-						.Percent(1.0f)
-						.FillColorAndOpacity(FLinearColor(0.16f, 0.78f, 0.30f, 1.0f))
-					]
-				]
-				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 2.0f)
-				[
-					SNew(SBox).HeightOverride(8.0f)
-					[
-						SAssignNew(PlayerResourceBar, SProgressBar)
-						.Percent(1.0f)
-						.FillColorAndOpacity(FLinearColor(0.22f, 0.52f, 0.96f, 1.0f))
-					]
+					SAssignNew(PlayerUnitFrame, SAethervaleUnitFrame)
+					.bIsPlayerFrame(true)
 				]
 			]
 		]
-		// Top-center Target Unit Frame
+		// Top-center Ornate Draggable Target Unit Frame
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Center)
 		.VAlign(VAlign_Top)
-		.Padding(FMargin(16.0f))
+		.Padding(FMargin(16.0f, 52.0f, 16.0f, 16.0f))
 		[
-			SAssignNew(TargetFrameContainer, SBorder)
-			.Visibility(EVisibility::Collapsed)
-			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FLinearColor(0.18f, 0.06f, 0.06f, 0.86f))
-			.Padding(FMargin(12.0f, 8.0f))
+			SAssignNew(TargetDragFrame, SAethervaleDraggableFrame)
+			.FrameId(TEXT("target_frame"))
+			.InitialOffset(GetSavedOffset(TEXT("target_frame")))
+			.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
 			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.0f, 0.0f, 10.0f, 0.0f)
-				[
-					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight()
-					[
-						SAssignNew(TargetVitalsBlock, STextBlock)
-						.Text(FText::FromString(TEXT("No Target")))
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)
-					[
-						SNew(SBox).HeightOverride(10.0f).MinDesiredWidth(240.0f)
-						[
-							SAssignNew(TargetHpBar, SProgressBar)
-							.Percent(1.0f)
-							.FillColorAndOpacity(FLinearColor(0.86f, 0.20f, 0.18f, 1.0f))
-						]
-					]
-				]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton)
-					.OnClicked_Lambda([this]() { OnClearTargetClicked.ExecuteIfBound(); return FReply::Handled(); })
-					[ SNew(STextBlock).Text(FText::FromString(TEXT("X"))) ]
-				]
+				SAssignNew(TargetUnitFrame, SAethervaleUnitFrame)
+				.bIsPlayerFrame(false)
+				.OnClearTargetClicked_Lambda([this]() { OnClearTargetClicked.ExecuteIfBound(); })
 			]
 		]
 		// Top-right Compact Quest Tracker Overlay (ADR-0011)
@@ -667,38 +657,25 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					]
 				]
 			]
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.0f, 0.0f, 0.0f, 8.0f)
+			[
+				SAssignNew(CastBarDragFrame, SAethervaleDraggableFrame)
+				.FrameId(TEXT("cast_bar"))
+				.InitialOffset(GetSavedOffset(TEXT("cast_bar")))
+				.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
+				[
+					SAssignNew(SpellCastBar, SAethervaleCastBar)
+				]
+			]
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
 			[
-				SNew(SBorder)
-				.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-				.BorderBackgroundColor(FLinearColor(0.05f, 0.07f, 0.10f, 0.84f))
-				.Padding(FMargin(8.0f))
+				SAssignNew(ActionBarDragFrame, SAethervaleDraggableFrame)
+				.FrameId(TEXT("action_bar"))
+				.InitialOffset(GetSavedOffset(TEXT("action_bar")))
+				.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
 				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().AutoWidth().Padding(3.0f, 0.0f)
-					[
-						SNew(SButton)
-						.OnClicked_Lambda([this]() { OnAbilitySlotClicked.ExecuteIfBound(0); return FReply::Handled(); })
-						[ SAssignNew(HotbarSlotLabels[0], STextBlock).Text(FText::FromString(TEXT("[1] Ability 1"))) ]
-					]
-					+ SHorizontalBox::Slot().AutoWidth().Padding(3.0f, 0.0f)
-					[
-						SNew(SButton)
-						.OnClicked_Lambda([this]() { OnAbilitySlotClicked.ExecuteIfBound(1); return FReply::Handled(); })
-						[ SAssignNew(HotbarSlotLabels[1], STextBlock).Text(FText::FromString(TEXT("[2] Ability 2"))) ]
-					]
-					+ SHorizontalBox::Slot().AutoWidth().Padding(3.0f, 0.0f)
-					[
-						SNew(SButton)
-						.OnClicked_Lambda([this]() { OnAbilitySlotClicked.ExecuteIfBound(2); return FReply::Handled(); })
-						[ SAssignNew(HotbarSlotLabels[2], STextBlock).Text(FText::FromString(TEXT("[3] Ability 3"))) ]
-					]
-					+ SHorizontalBox::Slot().AutoWidth().Padding(3.0f, 0.0f)
-					[
-						SNew(SButton)
-						.OnClicked_Lambda([this]() { OnAbilitySlotClicked.ExecuteIfBound(3); return FReply::Handled(); })
-						[ SAssignNew(HotbarSlotLabels[3], STextBlock).Text(FText::FromString(TEXT("[4] Ability 4"))) ]
-					]
+					SAssignNew(ActionBarWidget, SAethervaleActionBar)
+					.OnSlotClicked_Lambda([this](int32 SlotIdx) { OnAbilitySlotClicked.ExecuteIfBound(SlotIdx); })
 				]
 			]
 		]
@@ -735,6 +712,10 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 			]
 		]
 	];
+	if (TargetUnitFrame.IsValid())
+	{
+		TargetUnitFrame->SetVisibility(EVisibility::Collapsed);
+	}
 }
 
 void SAethervaleZoneChatWidget::AppendChatMessage(const FString& Line)
@@ -762,85 +743,103 @@ void SAethervaleZoneChatWidget::SetHudStatus(const FString& StatusLine)
 
 void SAethervaleZoneChatWidget::SetPlayerVitals(const FAethervaleEntityState& SelfState)
 {
-	if (!PlayerVitalsBlock.IsValid())
+	if (PlayerUnitFrame.IsValid())
 	{
-		return;
-	}
-	FString EffStr;
-	for (const FAethervaleStatusEffect& Eff : SelfState.Effects)
-	{
-		if (!EffStr.IsEmpty())
-		{
-			EffStr += TEXT(", ");
-		}
-		EffStr += FString::Printf(TEXT("%s(%.1fs)"), *Eff.EffectId, static_cast<double>(Eff.RemainingMs) / 1000.0);
-	}
-	const FString ResLabel = SelfState.ResourceType.IsEmpty() ? TEXT("Res") : SelfState.ResourceType.ToUpper();
-	FString Line = FString::Printf(
-		TEXT("%s [Lv %d %s] | HP %d/%d | %s %d/%d | XP %d/%d"),
-		*SelfState.Name,
-		SelfState.Level,
-		*SelfState.ClassId,
-		SelfState.Hp,
-		SelfState.MaxHp,
-		*ResLabel,
-		SelfState.Resource,
-		SelfState.MaxResource,
-		SelfState.Xp,
-		SelfState.XpToNext
-	);
-	if (!EffStr.IsEmpty())
-	{
-		Line += FString::Printf(TEXT(" | Buffs: %s"), *EffStr);
-	}
-	PlayerVitalsBlock->SetText(FText::FromString(Line));
-
-	if (PlayerHpBar.IsValid())
-	{
-		const float HpPct = (SelfState.MaxHp > 0)
-			? FMath::Clamp(static_cast<float>(SelfState.Hp) / static_cast<float>(SelfState.MaxHp), 0.0f, 1.0f)
-			: 0.0f;
-		PlayerHpBar->SetPercent(HpPct);
-	}
-	if (PlayerResourceBar.IsValid())
-	{
-		const float ResPct = (SelfState.MaxResource > 0)
-			? FMath::Clamp(static_cast<float>(SelfState.Resource) / static_cast<float>(SelfState.MaxResource), 0.0f, 1.0f)
-			: 0.0f;
-		PlayerResourceBar->SetPercent(ResPct);
-		const bool bIsRage = SelfState.ResourceType.Equals(TEXT("rage"), ESearchCase::IgnoreCase);
-		PlayerResourceBar->SetFillColorAndOpacity(bIsRage
-			? FLinearColor(0.90f, 0.34f, 0.14f, 1.0f)
-			: FLinearColor(0.22f, 0.52f, 0.96f, 1.0f));
+		PlayerUnitFrame->UpdatePlayerState(SelfState);
 	}
 }
 
 void SAethervaleZoneChatWidget::SetTargetVitals(bool bHasTarget, const FString& TargetLine, float TargetHpFraction)
 {
-	if (TargetFrameContainer.IsValid())
+	if (TargetUnitFrame.IsValid())
 	{
-		TargetFrameContainer->SetVisibility(bHasTarget ? EVisibility::Visible : EVisibility::Collapsed);
+		TargetUnitFrame->UpdateTargetSummaryFallback(bHasTarget, TargetLine, TargetHpFraction);
 	}
-	if (TargetVitalsBlock.IsValid() && bHasTarget)
+}
+
+void SAethervaleZoneChatWidget::SetTargetEntityVitals(
+	bool bHasTarget,
+	const FString& DisplayName,
+	int32 Level,
+	const FString& EntityKind,
+	const FString& Archetype,
+	int32 Hp,
+	int32 MaxHp,
+	const FString& StateText,
+	const TArray<FAethervaleStatusEffect>& Effects)
+{
+	if (TargetUnitFrame.IsValid())
 	{
-		TargetVitalsBlock->SetText(FText::FromString(TargetLine));
-	}
-	if (TargetHpBar.IsValid() && bHasTarget)
-	{
-		TargetHpBar->SetPercent(FMath::Clamp(TargetHpFraction, 0.0f, 1.0f));
+		TargetUnitFrame->UpdateTargetState(bHasTarget, DisplayName, Level, EntityKind, Archetype, Hp, MaxHp, StateText, Effects);
 	}
 }
 
 void SAethervaleZoneChatWidget::SetHotbarLabels(const TArray<FString>& Labels)
 {
-	const int32 Count = FMath::Min(HotbarSlotLabels.Num(), Labels.Num());
-	for (int32 i = 0; i < Count; ++i)
+	if (!ActionBarWidget.IsValid())
 	{
-		if (HotbarSlotLabels[i].IsValid())
-		{
-			HotbarSlotLabels[i]->SetText(FText::FromString(Labels[i]));
-		}
+		return;
 	}
+	TArray<FAethervaleActionSlotView> Views;
+	Views.Reserve(Labels.Num());
+	for (int32 i = 0; i < Labels.Num(); ++i)
+	{
+		FAethervaleActionSlotView SlotView;
+		SlotView.Keybind = FString::Printf(TEXT("%d"), i + 1);
+		SlotView.DisplayName = Labels[i];
+		SlotView.ShortGlyph = Labels[i].Left(2).ToUpper();
+		SlotView.bAssigned = !Labels[i].IsEmpty();
+		Views.Add(SlotView);
+	}
+	ActionBarWidget->UpdateSlots(Views);
+}
+
+void SAethervaleZoneChatWidget::SetActionBarSlots(const TArray<FAethervaleActionSlotView>& SlotViews)
+{
+	if (ActionBarWidget.IsValid())
+	{
+		ActionBarWidget->UpdateSlots(SlotViews);
+	}
+}
+
+void SAethervaleZoneChatWidget::StartSpellCast(const FString& SpellName, float DurationSec)
+{
+	if (SpellCastBar.IsValid())
+	{
+		SpellCastBar->StartCast(SpellName, DurationSec);
+	}
+}
+
+void SAethervaleZoneChatWidget::TickSpellCast(float DeltaSeconds)
+{
+	if (SpellCastBar.IsValid())
+	{
+		SpellCastBar->TickCast(DeltaSeconds);
+	}
+}
+
+void SAethervaleZoneChatWidget::CancelSpellCast()
+{
+	if (SpellCastBar.IsValid())
+	{
+		SpellCastBar->CancelCast();
+	}
+}
+
+void SAethervaleZoneChatWidget::ResetHudLayout()
+{
+	SavedLayoutOffsets.Reset();
+	if (PlayerDragFrame.IsValid()) { PlayerDragFrame->ResetOffset(); }
+	if (TargetDragFrame.IsValid()) { TargetDragFrame->ResetOffset(); }
+	if (CastBarDragFrame.IsValid()) { CastBarDragFrame->ResetOffset(); }
+	if (ActionBarDragFrame.IsValid()) { ActionBarDragFrame->ResetOffset(); }
+	FAethervaleHudLayoutStore::SaveToFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
+}
+
+void SAethervaleZoneChatWidget::HandleFrameOffsetCommitted(const FString& FrameId, FVector2D NewOffset)
+{
+	SavedLayoutOffsets.Add(FrameId, NewOffset);
+	FAethervaleHudLayoutStore::SaveToFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
 }
 
 void SAethervaleZoneChatWidget::SetNearbyLoot(bool bHasLoot, const FString& LootSummary)
