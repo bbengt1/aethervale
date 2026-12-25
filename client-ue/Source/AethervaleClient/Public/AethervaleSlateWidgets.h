@@ -131,6 +131,7 @@ public:
 	void StartSpellCast(const FString& SpellName, float DurationSec);
 	void TickSpellCast(float DeltaSeconds);
 	void CancelSpellCast();
+	bool IsSpellCasting() const;
 	void ResetHudLayout();
 	void SetNearbyLoot(bool bHasLoot, const FString& LootSummary);
 	void SetInventory(const FAethervaleInventoryData& Inventory);

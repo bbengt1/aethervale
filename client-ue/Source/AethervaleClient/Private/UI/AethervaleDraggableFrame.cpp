@@ -144,14 +144,47 @@ void SAethervaleDraggableFrame::ResetOffset()
 
 void SAethervaleDraggableFrame::ClampToGeometry(const FGeometry& MyGeometry, const FVector2D& ViewportSize)
 {
+	const float Scale = FMath::Max(0.01f, MyGeometry.Scale);
 	const FVector2D FrameSize = MyGeometry.GetLocalSize();
-	const FVector2D CurrentPos = MyGeometry.GetAbsolutePosition() / FMath::Max(0.01f, MyGeometry.Scale);
+	if (FrameSize.X <= 0.5 || FrameSize.Y <= 0.5 || ViewportSize.X <= 1.0 || ViewportSize.Y <= 1.0)
+	{
+		return;
+	}
+	FVector2D WinOrigin = FVector2D::ZeroVector;
+	if (FSlateApplication::IsInitialized())
+	{
+		if (const TSharedPtr<SWindow> Window = FSlateApplication::Get().FindWidgetWindow(AsShared()))
+		{
+			WinOrigin = Window->GetPositionInScreen() / Scale;
+		}
+	}
+	const FVector2D CurrentPos = (MyGeometry.GetAbsolutePosition() / Scale) - WinOrigin;
 	const FVector2D DefaultAnchorPos = CurrentPos - CurrentOffset;
 	const FVector2D Clamped = FAethervaleHudLayoutStore::ClampFrameOffsetToViewport(
 		CurrentOffset, DefaultAnchorPos, FrameSize, ViewportSize);
 	if (!Clamped.Equals(CurrentOffset, 0.5f))
 	{
 		SetFrameOffset(Clamped);
+	}
+}
+
+void SAethervaleDraggableFrame::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
+	if (bDragging || !FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	if (const TSharedPtr<SWindow> Window = FSlateApplication::Get().FindWidgetWindow(AsShared()))
+	{
+		const float Scale = FMath::Max(0.01f, AllottedGeometry.Scale);
+		const FVector2D WinSize = Window->GetClientSizeInScreen() / Scale;
+		if (WinSize.X > 1.0 && WinSize.Y > 1.0 && !WinSize.Equals(LastClampedViewportSize, 1.0))
+		{
+			LastClampedViewportSize = WinSize;
+			ClampToGeometry(AllottedGeometry, WinSize);
+		}
 	}
 }
 

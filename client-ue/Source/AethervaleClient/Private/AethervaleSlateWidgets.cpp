@@ -747,6 +747,10 @@ void SAethervaleZoneChatWidget::SetPlayerVitals(const FAethervaleEntityState& Se
 	{
 		PlayerUnitFrame->UpdatePlayerState(SelfState);
 	}
+	if (SelfState.Hp <= 0 || SelfState.State.Equals(TEXT("dead"), ESearchCase::IgnoreCase))
+	{
+		CancelSpellCast();
+	}
 }
 
 void SAethervaleZoneChatWidget::SetTargetVitals(bool bHasTarget, const FString& TargetLine, float TargetHpFraction)
@@ -824,6 +828,11 @@ void SAethervaleZoneChatWidget::CancelSpellCast()
 	{
 		SpellCastBar->CancelCast();
 	}
+}
+
+bool SAethervaleZoneChatWidget::IsSpellCasting() const
+{
+	return SpellCastBar.IsValid() && SpellCastBar->IsCasting();
 }
 
 void SAethervaleZoneChatWidget::ResetHudLayout()

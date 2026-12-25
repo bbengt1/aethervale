@@ -54,6 +54,7 @@ public:
 	void ResetOffset();
 	void ClampToGeometry(const FGeometry& MyGeometry, const FVector2D& ViewportSize);
 
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
@@ -63,6 +64,7 @@ private:
 	FVector2D CurrentOffset = FVector2D::ZeroVector;
 	FVector2D DragStartOffset = FVector2D::ZeroVector;
 	FVector2D DragStartScreenPos = FVector2D::ZeroVector;
+	FVector2D LastClampedViewportSize = FVector2D::ZeroVector;
 	bool bDragging = false;
 	FAethervaleFrameOffsetCommitted OnOffsetCommitted;
 };

@@ -2353,6 +2353,10 @@ bool FAethervalePhase13AWidgetsHeadlessTest::RunTest(const FString& Parameters)
 	Hud->SetActionBarSlots(Views);
 	Hud->StartSpellCast(TEXT("Frostbolt"), 0.8f);
 	Hud->TickSpellCast(0.2f);
-	Hud->CancelSpellCast();
+	TestTrue(TEXT("HUD cast bar active mid-cast"), Hud->IsSpellCasting());
+	Self.Hp = 0;
+	Self.State = TEXT("dead");
+	Hud->SetPlayerVitals(Self);
+	TestFalse(TEXT("Player death clears active cast bar"), Hud->IsSpellCasting());
 	return true;
 }
