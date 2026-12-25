@@ -1,0 +1,282 @@
+#include "UI/AethervaleWorldMap.h"
+
+#include "AethervaleTerrainActor.h"
+#include "Rendering/DrawElements.h"
+#include "UI/AethervaleUITheme.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/SLeafWidget.h"
+#include "Widgets/Text/STextBlock.h"
+
+class SAethervaleWorldMap::SWorldMapCanvas : public SLeafWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SWorldMapCanvas) {}
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs)
+	{
+		CachedPaths = AAethervaleTerrainActor::LoadZone1Paths(nullptr);
+	}
+
+	void SetState(FVector2D InPlayerXZ, float InYawDeg, const TArray<FAethervaleMapBlip>& InBlips)
+	{
+		PlayerXZ = InPlayerXZ;
+		PlayerYawDeg = InYawDeg;
+		Blips = InBlips;
+	}
+
+	virtual FVector2D ComputeDesiredSize(float) const override
+	{
+		return FVector2D(600.0f, 440.0f);
+	}
+
+	virtual int32 OnPaint(
+		const FPaintArgs& Args,
+		const FGeometry& AllottedGeometry,
+		const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements,
+		int32 LayerId,
+		const FWidgetStyle& InWidgetStyle,
+		bool bParentEnabled) const override
+	{
+		const FVector2D Size = AllottedGeometry.GetLocalSize();
+		const FSlateBrush* Brush = FAethervaleUITheme::WhiteBrush();
+		const FVector2D ZoneMin(FAethervaleMapProjection::Zone1MinCoord, FAethervaleMapProjection::Zone1MinCoord);
+		const FVector2D ZoneMax(FAethervaleMapProjection::Zone1MaxCoord, FAethervaleMapProjection::Zone1MaxCoord);
+
+		// 1. Aged parchment-obsidian valley canvas
+		FSlateDrawElement::MakeBox(
+			OutDrawElements,
+			LayerId,
+			AllottedGeometry.ToPaintGeometry(Size, FSlateLayoutTransform()),
+			Brush,
+			ESlateDrawEffect::None,
+			FLinearColor(0.09f, 0.13f, 0.09f, 0.98f));
+
+		// Subtle 4x4 grid lines
+		++LayerId;
+		const FLinearColor GridColor(0.32f, 0.36f, 0.28f, 0.24f);
+		for (int32 i = 1; i < 4; ++i)
+		{
+			const float Frac = static_cast<float>(i) / 4.0f;
+			TArray<FVector2D> HL = { FVector2D(0.0, Size.Y * Frac), FVector2D(Size.X, Size.Y * Frac) };
+			TArray<FVector2D> VL = { FVector2D(Size.X * Frac, 0.0), FVector2D(Size.X * Frac, Size.Y) };
+			FSlateDrawElement::MakeLines(OutDrawElements, LayerId, AllottedGeometry.ToPaintGeometry(), HL, ESlateDrawEffect::None, GridColor, true, 1.0f);
+			FSlateDrawElement::MakeLines(OutDrawElements, LayerId, AllottedGeometry.ToPaintGeometry(), VL, ESlateDrawEffect::None, GridColor, true, 1.0f);
+		}
+
+		// 2. Dirt roads
+		++LayerId;
+		const FLinearColor RoadColor(0.58f, 0.47f, 0.31f, 0.85f);
+		for (const FAethervaleTerrainPath& Path : CachedPaths)
+		{
+			if (Path.PointsWireXZ.Num() < 2)
+			{
+				continue;
+			}
+			TArray<FVector2D> Pts;
+			Pts.Reserve(Path.PointsWireXZ.Num());
+			for (const FVector2D& Pt : Path.PointsWireXZ)
+			{
+				Pts.Add(FAethervaleMapProjection::ProjectWorldToZoneMap(Pt, ZoneMin, ZoneMax, Size));
+			}
+			FSlateDrawElement::MakeLines(OutDrawElements, LayerId, AllottedGeometry.ToPaintGeometry(), Pts, ESlateDrawEffect::None, RoadColor, true, 3.0f);
+		}
+
+		// 3. Landmarks & labels
+		++LayerId;
+		const FSlateFontInfo LandmarkFont = FAethervaleUITheme::MakeFont(9, true);
+		for (const FAethervaleMapLandmark& Lm : FAethervaleMapProjection::GetZone1Landmarks())
+		{
+			const FVector2D Pos = FAethervaleMapProjection::ProjectWorldToZoneMap(Lm.WireXZ, ZoneMin, ZoneMax, Size);
+			const float RadPx = FMath::Max(8.0f, Lm.RadiusMeters * static_cast<float>(Size.X / 200.0));
+			const FLinearColor LmColor = Lm.bIsWater
+				? FLinearColor(0.11f, 0.36f, 0.62f, 0.90f)
+				: FLinearColor(0.42f, 0.33f, 0.21f, 0.55f);
+
+			FSlateDrawElement::MakeBox(
+				OutDrawElements,
+				LayerId,
+				AllottedGeometry.ToPaintGeometry(
+					FVector2D(RadPx * 2.0f, RadPx * 1.4f),
+					FSlateLayoutTransform(Pos - FVector2D(RadPx, RadPx * 0.7f))),
+				Brush,
+				ESlateDrawEffect::None,
+				LmColor);
+
+			FSlateDrawElement::MakeText(
+				OutDrawElements,
+				LayerId + 1,
+				AllottedGeometry.ToPaintGeometry(FVector2D(140.0f, 18.0f), FSlateLayoutTransform(Pos + FVector2D(-38.0f, RadPx * 0.8f))),
+				FText::FromString(Lm.Label),
+				LandmarkFont,
+				ESlateDrawEffect::None,
+				FAethervaleUITheme::TextPrimary());
+		}
+
+		// 4. Live entity blips & quest markers
+		LayerId += 2;
+		const FSlateFontInfo MarkerFont = FAethervaleUITheme::MakeFont(12, true);
+		for (const FAethervaleMapBlip& Blip : Blips)
+		{
+			if (!Blip.bIsAlive)
+			{
+				continue;
+			}
+			const FVector2D Pos = FAethervaleMapProjection::ProjectWorldToZoneMap(Blip.WireXZ, ZoneMin, ZoneMax, Size);
+			const FLinearColor Color = FAethervaleUITheme::GetHostilityColor(Blip.EntityKind, Blip.Archetype);
+			FSlateDrawElement::MakeBox(
+				OutDrawElements,
+				LayerId,
+				AllottedGeometry.ToPaintGeometry(FVector2D(7.0f, 7.0f), FSlateLayoutTransform(Pos - FVector2D(3.5f, 3.5f))),
+				Brush,
+				ESlateDrawEffect::None,
+				Color);
+
+			if (!Blip.QuestMarker.IsEmpty())
+			{
+				FSlateDrawElement::MakeText(
+					OutDrawElements,
+					LayerId + 1,
+					AllottedGeometry.ToPaintGeometry(FVector2D(18.0f, 18.0f), FSlateLayoutTransform(Pos + FVector2D(-5.0f, -18.0f))),
+					FText::FromString(Blip.QuestMarker),
+					MarkerFont,
+					ESlateDrawEffect::None,
+					FAethervaleUITheme::GoldTrimBright());
+			}
+		}
+
+		// 5. Player facing arrow
+		LayerId += 2;
+		const FVector2D PPos = FAethervaleMapProjection::ProjectWorldToZoneMap(PlayerXZ, ZoneMin, ZoneMax, Size);
+		const float Rad = FMath::DegreesToRadians(PlayerYawDeg);
+		const FVector2D Fwd(FMath::Cos(Rad), FMath::Sin(Rad));
+		const FVector2D Right(-Fwd.Y, Fwd.X);
+		TArray<FVector2D> Arrow = {
+			PPos + Fwd * 10.0f,
+			PPos - Fwd * 6.0f + Right * 6.0f,
+			PPos - Fwd * 3.0f,
+			PPos - Fwd * 6.0f - Right * 6.0f,
+			PPos + Fwd * 10.0f
+		};
+		FSlateDrawElement::MakeLines(
+			OutDrawElements,
+			LayerId,
+			AllottedGeometry.ToPaintGeometry(),
+			Arrow,
+			ESlateDrawEffect::None,
+			FAethervaleUITheme::GoldTrimBright(),
+			true,
+			2.5f);
+
+		return LayerId;
+	}
+
+private:
+	FVector2D PlayerXZ = FVector2D::ZeroVector;
+	float PlayerYawDeg = 0.0f;
+	TArray<FAethervaleMapBlip> Blips;
+	TArray<FAethervaleTerrainPath> CachedPaths;
+};
+
+void SAethervaleWorldMap::Construct(const FArguments& InArgs)
+{
+	OnCloseClicked = InArgs._OnCloseClicked;
+	SetVisibility(EVisibility::Collapsed);
+
+	ChildSlot
+	[
+		FAethervaleUITheme::MakeOrnatePanel(
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Font(FAethervaleUITheme::MakeFont(13, true))
+					.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+					.Text(FText::FromString(TEXT("Zone 1: Aethervale Starter Valley")))
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				[
+					SNew(SButton)
+					.ContentPadding(FMargin(8.0f, 2.0f))
+					.OnClicked_Lambda([this]()
+					{
+						SetMapOpen(false);
+						OnCloseClicked.ExecuteIfBound();
+						return FReply::Handled();
+					})
+					[
+						SNew(STextBlock)
+						.Font(FAethervaleUITheme::MakeFont(9, true))
+						.Text(FText::FromString(TEXT("Close [M]")))
+					]
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SBorder)
+				.BorderImage(FAethervaleUITheme::WhiteBrush())
+				.BorderBackgroundColor(FAethervaleUITheme::GoldTrimMuted())
+				.Padding(FMargin(1.5f))
+				[
+					SNew(SBox)
+					.WidthOverride(600.0f)
+					.HeightOverride(440.0f)
+					[
+						SAssignNew(CanvasWidget, SWorldMapCanvas)
+					]
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 6.0f, 0.0f, 0.0f)
+			[
+				SNew(STextBlock)
+				.Font(FAethervaleUITheme::MakeFont(8, false))
+				.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextMuted()))
+				.Text(FText::FromString(TEXT("Legend:  Gold Arrow = You  |  Green = Friendly NPC  |  Red = Hostile Mob  |  Blue = Player  |  ! / ? = Quest")))
+			],
+			FMargin(12.0f, 10.0f),
+			FAethervaleUITheme::GoldTrimBright(),
+			FAethervaleUITheme::ObsidianBg())
+	];
+}
+
+void SAethervaleWorldMap::UpdateMapState(
+	FVector2D InPlayerWireXZ,
+	float InPlayerYawDeg,
+	const TArray<FAethervaleMapBlip>& InBlips)
+{
+	if (CanvasWidget.IsValid())
+	{
+		CanvasWidget->SetState(InPlayerWireXZ, InPlayerYawDeg, InBlips);
+	}
+}
+
+void SAethervaleWorldMap::ToggleMap()
+{
+	SetMapOpen(!bMapOpen);
+}
+
+void SAethervaleWorldMap::SetMapOpen(bool bOpen)
+{
+	bMapOpen = bOpen;
+	SetVisibility(bMapOpen ? EVisibility::Visible : EVisibility::Collapsed);
+}
+
+FReply SAethervaleWorldMap::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	return FReply::Handled();
+}

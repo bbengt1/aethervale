@@ -23,7 +23,16 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 	NameplateText->SetupAttachment(RootComponent);
 	NameplateText->SetRelativeLocation(FVector(0.0f, 0.0f, 130.0f));
 	NameplateText->SetHorizontalAlignment(EHTA_Center);
+	NameplateText->SetVerticalAlignment(EVRTA_TextCenter);
 	NameplateText->SetWorldSize(14.0f);
+
+	NameplateShadowText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("NameplateShadowText"));
+	NameplateShadowText->SetupAttachment(NameplateText);
+	NameplateShadowText->SetRelativeLocation(FVector(-1.5f, 1.0f, -1.2f));
+	NameplateShadowText->SetHorizontalAlignment(EHTA_Center);
+	NameplateShadowText->SetVerticalAlignment(EVRTA_TextCenter);
+	NameplateShadowText->SetWorldSize(14.0f);
+	NameplateShadowText->SetTextRenderColor(FColor(8, 10, 14, 235));
 
 	QuestMarkerText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("QuestMarkerText"));
 	QuestMarkerText->SetupAttachment(RootComponent);
@@ -163,14 +172,18 @@ void AAethervaleRemoteCharacter::RefreshNameplate()
 		return;
 	}
 
-	FString Label = IsAlive()
-		? FString::Printf(TEXT("%s [L%d] %d/%d"), *DisplayName, Level, Hp, MaxHp)
-		: FString::Printf(TEXT("%s [DEAD]"), *DisplayName);
-	if (bIsTargeted)
-	{
-		Label = FString::Printf(TEXT("> %s <"), *Label);
-	}
+	const FString HeaderLine = bIsTargeted
+		? FString::Printf(TEXT("> %s <"), *DisplayName)
+		: DisplayName;
+	const FString DetailLine = IsAlive()
+		? FString::Printf(TEXT("[Lv %d] %d / %d"), Level, Hp, MaxHp)
+		: FString::Printf(TEXT("[Lv %d] DEAD"), Level);
+	const FString Label = FString::Printf(TEXT("%s\n%s"), *HeaderLine, *DetailLine);
 	NameplateText->SetText(FText::FromString(Label));
+	if (NameplateShadowText)
+	{
+		NameplateShadowText->SetText(FText::FromString(Label));
+	}
 
 	if (bIsTargeted)
 	{
@@ -241,9 +254,17 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 					float DesiredWorldSize = 14.0f;
 					ComputeNameplateDisplay(CamLoc, CamForward, NameplateLoc, bShowNameplate, DesiredWorldSize);
 					NameplateText->SetVisibility(bShowNameplate);
+					if (NameplateShadowText)
+					{
+						NameplateShadowText->SetVisibility(bShowNameplate);
+					}
 					if (bShowNameplate)
 					{
 						NameplateText->SetWorldSize(DesiredWorldSize);
+						if (NameplateShadowText)
+						{
+							NameplateShadowText->SetWorldSize(DesiredWorldSize);
+						}
 						const FVector ToCam = CamLoc - NameplateLoc;
 						if (!ToCam.IsNearlyZero())
 						{

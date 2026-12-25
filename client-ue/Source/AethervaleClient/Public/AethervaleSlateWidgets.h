@@ -4,6 +4,7 @@
 #include "Widgets/SCompoundWidget.h"
 #include "AethervaleClientTypes.h"
 #include "UI/AethervaleActionBar.h"
+#include "UI/AethervaleMinimap.h"
 
 class SBorder;
 class SEditableTextBox;
@@ -14,6 +15,9 @@ class SVerticalBox;
 class SAethervaleCastBar;
 class SAethervaleDraggableFrame;
 class SAethervaleUnitFrame;
+class SAethervaleMinimap;
+class SAethervaleWorldMap;
+class SAethervaleQuestTracker;
 
 DECLARE_DELEGATE_FourParams(FAethervaleLoginSubmit, const FString& /*Host*/, int32 /*Port*/, const FString& /*Email*/, const FString& /*Password*/);
 DECLARE_DELEGATE_FourParams(FAethervaleCharCreateSubmit, const FString& /*Name*/, const FString& /*ClassId*/, int32 /*PrimaryColor*/, int32 /*AccentColor*/);
@@ -133,6 +137,10 @@ public:
 	void CancelSpellCast();
 	bool IsSpellCasting() const;
 	void ResetHudLayout();
+	void UpdateMapState(FVector2D PlayerWireXZ, float PlayerYawDeg, const TArray<FAethervaleMapBlip>& Blips);
+	void ToggleWorldMap();
+	void SetWorldMapOpen(bool bOpen);
+	bool IsWorldMapOpen() const;
 	void SetNearbyLoot(bool bHasLoot, const FString& LootSummary);
 	void SetInventory(const FAethervaleInventoryData& Inventory);
 	void ToggleInventory();
@@ -176,6 +184,11 @@ private:
 	TSharedPtr<SAethervaleDraggableFrame> TargetDragFrame;
 	TSharedPtr<SAethervaleDraggableFrame> CastBarDragFrame;
 	TSharedPtr<SAethervaleDraggableFrame> ActionBarDragFrame;
+	TSharedPtr<SAethervaleDraggableFrame> MinimapDragFrame;
+	TSharedPtr<SAethervaleDraggableFrame> QuestTrackerDragFrame;
+	TSharedPtr<SAethervaleMinimap> MinimapWidget;
+	TSharedPtr<SAethervaleWorldMap> WorldMapWidget;
+	TSharedPtr<SAethervaleQuestTracker> QuestTrackerWidget;
 	TSharedPtr<SAethervaleUnitFrame> PlayerUnitFrame;
 	TSharedPtr<SAethervaleUnitFrame> TargetUnitFrame;
 	TSharedPtr<SAethervaleCastBar> SpellCastBar;

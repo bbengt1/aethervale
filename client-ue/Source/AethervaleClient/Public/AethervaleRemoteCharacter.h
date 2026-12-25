@@ -60,6 +60,9 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
 	TObjectPtr<UTextRenderComponent> NameplateText;
 
+	UPROPERTY(VisibleAnywhere, Category = "Aethervale")
+	TObjectPtr<UTextRenderComponent> NameplateShadowText;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
 	TObjectPtr<UTextRenderComponent> QuestMarkerText;
 

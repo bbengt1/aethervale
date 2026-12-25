@@ -3,6 +3,9 @@
 #include "UI/AethervaleDraggableFrame.h"
 #include "UI/AethervaleUITheme.h"
 #include "UI/AethervaleUnitFrame.h"
+#include "UI/AethervaleMinimap.h"
+#include "UI/AethervaleWorldMap.h"
+#include "UI/AethervaleQuestTracker.h"
 #include "ItemCatalog.h"
 #include <string>
 
@@ -437,34 +440,46 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 				.OnClearTargetClicked_Lambda([this]() { OnClearTargetClicked.ExecuteIfBound(); })
 			]
 		]
-		// Top-right Compact Quest Tracker Overlay (ADR-0011)
+		// Top-right Ornate Minimap + Collapsible Quest Tracker (ADR-0014 Phase 13B)
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Right)
 		.VAlign(VAlign_Top)
-		.Padding(FMargin(16.0f, 64.0f, 16.0f, 16.0f))
+		.Padding(FMargin(16.0f))
 		[
-			SAssignNew(QuestTrackerContainer, SBorder)
-			.Visibility(EVisibility::Collapsed)
-			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FLinearColor(0.05f, 0.08f, 0.13f, 0.84f))
-			.Padding(FMargin(10.0f))
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.HAlign(HAlign_Right)
+			.Padding(0.0f, 0.0f, 0.0f, 8.0f)
 			[
-				SNew(SBox)
-				.WidthOverride(280.0f)
+				SAssignNew(MinimapDragFrame, SAethervaleDraggableFrame)
+				.FrameId(TEXT("minimap"))
+				.InitialOffset(GetSavedOffset(TEXT("minimap")))
+				.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
 				[
-					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
-					[
-						SNew(STextBlock)
-						.Text(FText::FromString(TEXT("Quests")))
-						.ColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.82f, 0.30f, 1.0f)))
-					]
-					+ SVerticalBox::Slot().AutoHeight()
-					[
-						SAssignNew(QuestTrackerListBox, SVerticalBox)
-					]
+					SAssignNew(MinimapWidget, SAethervaleMinimap)
+					.OnToggleWorldMapClicked_Lambda([this]() { ToggleWorldMap(); })
 				]
 			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.HAlign(HAlign_Right)
+			[
+				SAssignNew(QuestTrackerDragFrame, SAethervaleDraggableFrame)
+				.FrameId(TEXT("quest_tracker"))
+				.InitialOffset(GetSavedOffset(TEXT("quest_tracker")))
+				.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
+				[
+					SAssignNew(QuestTrackerWidget, SAethervaleQuestTracker)
+				]
+			]
+		]
+		// Center Full-Zone World Map Overlay [M] (ADR-0014 Phase 13B)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		[
+			SAssignNew(WorldMapWidget, SAethervaleWorldMap)
 		]
 		// Center-left Quest Dialog Modal (Captain Aldric)
 		+ SOverlay::Slot()
@@ -842,6 +857,8 @@ void SAethervaleZoneChatWidget::ResetHudLayout()
 	if (TargetDragFrame.IsValid()) { TargetDragFrame->ResetOffset(); }
 	if (CastBarDragFrame.IsValid()) { CastBarDragFrame->ResetOffset(); }
 	if (ActionBarDragFrame.IsValid()) { ActionBarDragFrame->ResetOffset(); }
+	if (MinimapDragFrame.IsValid()) { MinimapDragFrame->ResetOffset(); }
+	if (QuestTrackerDragFrame.IsValid()) { QuestTrackerDragFrame->ResetOffset(); }
 	FAethervaleHudLayoutStore::SaveToFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
 }
 
@@ -996,6 +1013,10 @@ void SAethervaleZoneChatWidget::HandleChatCommitted(const FText& Text, ETextComm
 void SAethervaleZoneChatWidget::SetQuests(const TArray<FAethervaleQuestEntry>& Quests)
 {
 	CachedQuests = Quests;
+	if (QuestTrackerWidget.IsValid())
+	{
+		QuestTrackerWidget->UpdateQuests(Quests);
+	}
 	RebuildQuestTracker();
 	if (bQuestDialogOpen)
 	{
@@ -1303,4 +1324,40 @@ void SAethervaleZoneChatWidget::RebuildVendorRows()
 			];
 		}
 	}
+}
+
+void SAethervaleZoneChatWidget::UpdateMapState(
+	FVector2D PlayerWireXZ,
+	float PlayerYawDeg,
+	const TArray<FAethervaleMapBlip>& Blips)
+{
+	if (MinimapWidget.IsValid())
+	{
+		MinimapWidget->UpdateMapState(PlayerWireXZ, PlayerYawDeg, Blips);
+	}
+	if (WorldMapWidget.IsValid())
+	{
+		WorldMapWidget->UpdateMapState(PlayerWireXZ, PlayerYawDeg, Blips);
+	}
+}
+
+void SAethervaleZoneChatWidget::ToggleWorldMap()
+{
+	if (WorldMapWidget.IsValid())
+	{
+		WorldMapWidget->ToggleMap();
+	}
+}
+
+void SAethervaleZoneChatWidget::SetWorldMapOpen(bool bOpen)
+{
+	if (WorldMapWidget.IsValid())
+	{
+		WorldMapWidget->SetMapOpen(bOpen);
+	}
+}
+
+bool SAethervaleZoneChatWidget::IsWorldMapOpen() const
+{
+	return WorldMapWidget.IsValid() && WorldMapWidget->IsMapOpen();
 }
