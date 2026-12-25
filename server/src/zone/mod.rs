@@ -6096,7 +6096,10 @@ mod tests {
                     assert!((position.z - 9.0).abs() < 1e-4);
                     saw_transfer = true;
                 }
-                ServerMessage::Spawn { entity_id: 1_000_100, .. } => {
+                ServerMessage::Spawn {
+                    entity_id: 1_000_100,
+                    ..
+                } => {
                     saw_lyra = true;
                 }
                 _ => {}
