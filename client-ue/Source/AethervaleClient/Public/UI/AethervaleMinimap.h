@@ -1,0 +1,99 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Widgets/SCompoundWidget.h"
+
+struct AETHERVALECLIENT_API FAethervaleMapBlip
+{
+	FVector2D WireXZ = FVector2D::ZeroVector;
+	FString Label;
+	FString EntityKind;   // "player", "npc", "mob"
+	FString Archetype;
+	FString QuestMarker;  // "", "!", "?"
+	bool bIsAlive = true;
+	bool bIsTargeted = false;
+};
+
+struct AETHERVALECLIENT_API FAethervaleMapLandmark
+{
+	FVector2D WireXZ = FVector2D::ZeroVector;
+	FString Label;
+	bool bIsWater = false;
+	float RadiusMeters = 6.0f;
+};
+
+/**
+ * Pure C++ map projection & landmark helpers shared by SAethervaleMinimap and SAethervaleWorldMap.
+ */
+struct AETHERVALECLIENT_API FAethervaleMapProjection
+{
+	static constexpr double MinZoomMeters = 20.0;
+	static constexpr double MaxZoomMeters = 100.0;
+	static constexpr double DefaultZoomMeters = 48.0;
+	static constexpr double Zone1MinCoord = -100.0;
+	static constexpr double Zone1MaxCoord = 100.0;
+
+	static double ClampZoomMeters(double ZoomMeters);
+
+	/**
+	 * Project a world Wire (X, Z) point into local pixel coordinates on the player-centered minimap.
+	 * North is -Z (up on screen), East is +X (right on screen).
+	 */
+	static FVector2D ProjectWorldToMinimap(
+		FVector2D TargetWireXZ,
+		FVector2D PlayerWireXZ,
+		double ZoomRadiusMeters,
+		FVector2D CanvasSizePx,
+		bool& bOutInsideBounds);
+
+	/**
+	 * Project a world Wire (X, Z) point into full-zone World Map pixel coordinates.
+	 */
+	static FVector2D ProjectWorldToZoneMap(
+		FVector2D TargetWireXZ,
+		FVector2D ZoneMinXZ,
+		FVector2D ZoneMaxXZ,
+		FVector2D CanvasSizePx);
+
+	static const TArray<FAethervaleMapLandmark>& GetZone1Landmarks();
+};
+
+class STextBlock;
+
+/**
+ * Top-right ornate WoW-style Zone 1 Minimap (ADR-0014 Phase 13B):
+ * - Slate OnPaint radar with pond, starter camp, and Zone 1 dirt roads
+ * - Player facing arrow, friendly NPC !/? quest markers, hostile/player blips
+ * - + / - zoom controls and [M] World Map button
+ */
+class AETHERVALECLIENT_API SAethervaleMinimap : public SCompoundWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SAethervaleMinimap) {}
+		SLATE_EVENT(FSimpleDelegate, OnToggleWorldMapClicked)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs);
+
+	void UpdateMapState(
+		FVector2D InPlayerWireXZ,
+		float InPlayerYawDeg,
+		const TArray<FAethervaleMapBlip>& InBlips);
+
+	void ZoomIn();
+	void ZoomOut();
+	double GetZoomRadiusMeters() const { return ZoomRadiusMeters; }
+
+private:
+	class SMinimapCanvas;
+
+	FSimpleDelegate OnToggleWorldMapClicked;
+	double ZoomRadiusMeters = FAethervaleMapProjection::DefaultZoomMeters;
+	FVector2D PlayerWireXZ = FVector2D::ZeroVector;
+	float PlayerYawDeg = 0.0f;
+	TArray<FAethervaleMapBlip> Blips;
+
+	TSharedPtr<SMinimapCanvas> CanvasWidget;
+	TSharedPtr<STextBlock> CoordsBlock;
+	TSharedPtr<STextBlock> ZoomBlock;
+};

@@ -264,7 +264,21 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	}
 
 	if (WasInputKeyJustPressed(EKeys::Tab)) { HandleCycleTarget(); }
-	if (WasInputKeyJustPressed(EKeys::Escape)) { HandleClearTarget(); }
+	if (WasInputKeyJustPressed(EKeys::Escape))
+	{
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsWorldMapOpen())
+		{
+			ZoneChatWidget->SetWorldMapOpen(false);
+		}
+		else
+		{
+			HandleClearTarget();
+		}
+	}
+	if (WasInputKeyJustPressed(EKeys::M) && ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ToggleWorldMap();
+	}
 	if (WasInputKeyJustPressed(EKeys::One)) { HandleUseAbilitySlot(0); }
 	if (WasInputKeyJustPressed(EKeys::Two)) { HandleUseAbilitySlot(1); }
 	if (WasInputKeyJustPressed(EKeys::Three)) { HandleUseAbilitySlot(2); }
@@ -359,7 +373,22 @@ void AAethervalePlayerController::RefreshInWorldHud()
 			View.bAssigned = true;
 			View.AbilityId = UTF8_TO_TCHAR(Spec.id.c_str());
 			View.DisplayName = UTF8_TO_TCHAR(Spec.display_name.c_str());
-			View.ShortGlyph = View.DisplayName.Left(2).ToUpper();
+			{
+				TArray<FString> Words;
+				View.DisplayName.ParseIntoArrayWS(Words);
+				if (Words.Num() >= 2 && Words[0].Len() > 0 && Words[1].Len() > 0)
+				{
+					View.ShortGlyph = (Words[0].Left(1) + Words[1].Left(1)).ToUpper();
+					if (View.DisplayName.Len() > 9)
+					{
+						View.DisplayName = Words.Last();
+					}
+				}
+				else
+				{
+					View.ShortGlyph = View.DisplayName.Left(2).ToUpper();
+				}
+			}
 			View.RemainingCooldownSec = CooldownTracker.GetRemainingSeconds(
 				Spec.id,
 				static_cast<uint64_t>(FMath::Max<int64>(0, CurrentServerTick)));
@@ -373,6 +402,52 @@ void AAethervalePlayerController::RefreshInWorldHud()
 		SlotViews.Add(View);
 	}
 	ZoneChatWidget->SetActionBarSlots(SlotViews);
+
+	// Update Minimap & World Map (ADR-0014 Phase 13B)
+	if (const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
+		const FVector2D PlayerXZ(PlayerPos.X, PlayerPos.Z);
+		const float PlayerYawDeg = LocalChar->GetActorRotation().Yaw;
+
+		// Determine active quest marker (! available, ? completed) for quest givers
+		FString QuestGiverMarker;
+		for (const FAethervaleQuestEntry& Q : CachedQuests)
+		{
+			if (Q.Status == TEXT("completed") || (Q.Status == TEXT("active") && Q.Progress >= Q.Required))
+			{
+				QuestGiverMarker = TEXT("?");
+				break;
+			}
+			if (Q.Status == TEXT("available") && QuestGiverMarker.IsEmpty())
+			{
+				QuestGiverMarker = TEXT("!");
+			}
+		}
+
+		TArray<FAethervaleMapBlip> MapBlips;
+		MapBlips.Reserve(RemoteEntities.Num());
+		for (const auto& Pair : RemoteEntities)
+		{
+			if (const AAethervaleRemoteCharacter* Remote = Pair.Value.Get())
+			{
+				const FVector RPos = Remote->GetLatestWirePosition();
+				FAethervaleMapBlip Blip;
+				Blip.WireXZ = FVector2D(RPos.X, RPos.Z);
+				Blip.Label = Remote->GetDisplayName();
+				Blip.EntityKind = Remote->GetEntityKind();
+				Blip.Archetype = Remote->GetArchetype();
+				Blip.bIsAlive = Remote->IsAlive();
+				Blip.bIsTargeted = (Remote->GetEntityId() == CurrentTargetId);
+				if (Remote->IsQuestGiver())
+				{
+					Blip.QuestMarker = QuestGiverMarker;
+				}
+				MapBlips.Add(MoveTemp(Blip));
+			}
+		}
+		ZoneChatWidget->UpdateMapState(PlayerXZ, PlayerYawDeg, MapBlips);
+	}
 
 	// Nearby Loot Prompt (within 6.0 m)
 	const int64 NearestLootId = FindNearestLootDropId(6.0);
@@ -537,6 +612,14 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 {
 	const FString Trimmed = Text.TrimStartAndEnd();
+	if (Trimmed.Equals(TEXT("/map"), ESearchCase::IgnoreCase))
+	{
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->ToggleWorldMap();
+		}
+		return;
+	}
 	if (Trimmed.Equals(TEXT("/resetui"), ESearchCase::IgnoreCase))
 	{
 		if (ZoneChatWidget.IsValid())

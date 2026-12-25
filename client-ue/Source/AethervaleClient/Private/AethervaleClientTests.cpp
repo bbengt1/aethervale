@@ -2,6 +2,9 @@
 #include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
 #include "UI/AethervaleActionBar.h"
+#include "UI/AethervaleMinimap.h"
+#include "UI/AethervaleWorldMap.h"
+#include "UI/AethervaleQuestTracker.h" 
 #include "UI/AethervaleCastBar.h"
 #include "UI/AethervaleDraggableFrame.h"
 #include "UI/AethervaleUITheme.h"
@@ -440,7 +443,7 @@ bool FAethervaleCharacterRigVisualsTest::RunTest(const FString& Parameters)
 	Rig->UpdateAnimation(0.05f, 200.0f);
 	TestEqual(TEXT("Walk at 200 cm/s"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Walk));
 
-	Rig->UpdateAnimation(0.05f, 650.0f);
+	Rig->UpdateAnimation(0.05f, 650.0);
 	TestEqual(TEXT("Run at 650 cm/s"), static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Run));
 
 	Rig->TriggerCombatAction(false);
@@ -1366,7 +1369,7 @@ bool FAethervaleAnimInstanceStateTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Initially not dead"), Anim->bIsDead);
 
 	// Walk at 2.5 m/s (250 cm/s)
-	Anim->StepLocomotionState(0.05f, 250.0f, false);
+	Anim->StepLocomotionState(0.05f, 250.0, false);
 	TestEqual(TEXT("250 cm/s enters Walk"), Anim->AnimState, EAethervaleAnimState::Walk);
 	TestTrue(TEXT("Walk sets bIsMoving"), Anim->bIsMoving);
 	TestFalse(TEXT("Walk leaves bIsRunning false"), Anim->bIsRunning);
@@ -1486,7 +1489,7 @@ bool FAethervaleSkeletalAtomicFallbackTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("Partial-pack skeletal activation rejected"), Rig->TryActivateSkeletalRig(BareMesh, nullptr));
 		TestFalse(TEXT("Rig remains procedural after partial-pack rejection"), Rig->IsUsingSkeletalMesh());
 
-		Rig->UpdateAnimation(0.05f, 250.0f);
+		Rig->UpdateAnimation(0.05f, 250.0);
 		TestEqual(TEXT("Fallback rig transitions to Walk"), Rig->GetAnimState(), EAethervaleAnimState::Walk);
 		Rig->UpdateAnimation(0.05f, 700.0f);
 		TestEqual(TEXT("Fallback rig transitions to Run"), Rig->GetAnimState(), EAethervaleAnimState::Run);
@@ -1767,7 +1770,7 @@ bool FAethervaleBehaviorIdleEmoteFallbackTest::RunTest(const FString& Parameters
 	UAethervaleCharacterRigComponent* Npc = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
 	Npc->SetForceProceduralRig(true);
 	Npc->ConfigureVisual(EAethervaleVisualArchetype::NpcQuestGiver, 1, 3, 88.0f);
-	Npc->BeginFaceTarget(FVector(100.0f, 0.0f, 0.0f));
+	Npc->BeginFaceTarget(FVector(100.0, 0.0f, 0.0f));
 	TestTrue(TEXT("Facing engaged"), Npc->IsFacingTarget());
 	TestEqual(TEXT("Greeting nod on interact"), Npc->GetActiveGesture(), EAethervaleGesture::Nod);
 	Npc->EndFaceTarget();
@@ -1799,7 +1802,7 @@ bool FAethervaleBehaviorEmotePoseDirectionTest::RunTest(const FString& Parameter
 	// /bow lasts 2.2 s and peaks halfway. Negative torso/head pitch leans forward.
 	Rig->PlayEmote(EAethervaleEmote::Bow);
 	Rig->UpdateAnimation(1.1f, 0.0f);
-	TestTrue(TEXT("/bow leans the torso forward"), Rig->GetProceduralTorsoPitchDeg() < -20.0f);
+	TestTrue(TEXT("/bow leans the torso forward"), Rig->GetProceduralTorsoPitchDeg() < -20.0);
 	TestTrue(TEXT("/bow tips the head forward"), Rig->GetProceduralHeadPitchDeg() < -5.0f);
 	Rig->UpdateAnimation(1.2f, 0.0f);
 	TestEqual(TEXT("/bow ends"), Rig->GetActiveEmote(), EAethervaleEmote::None);
@@ -1989,7 +1992,7 @@ bool FAethervaleUniversalEmoteBoneOverlayTest::RunTest(const FString& Parameters
 	const float WaveHandRZ = Leader->GetComponentSpaceTransforms()[HandRIdx].GetLocation().Z;
 	TestTrue(
 		FString::Printf(TEXT("/wave should raise hand_r (idle=%.1f, wave=%.1f)"), IdleHandRZ, WaveHandRZ),
-		WaveHandRZ > IdleHandRZ + 20.0f);
+		WaveHandRZ > IdleHandRZ + 20.0);
 
 	Rig->PlayEmote(EAethervaleEmote::Cheer);
 	Rig->UpdateAnimation(1.0f, 0.0f);
@@ -1997,10 +2000,10 @@ bool FAethervaleUniversalEmoteBoneOverlayTest::RunTest(const FString& Parameters
 	const float CheerHandLZ = Leader->GetComponentSpaceTransforms()[HandLIdx].GetLocation().Z;
 	TestTrue(
 		FString::Printf(TEXT("/cheer should raise hand_r (idle=%.1f, cheer=%.1f)"), IdleHandRZ, CheerHandRZ),
-		CheerHandRZ > IdleHandRZ + 20.0f);
+		CheerHandRZ > IdleHandRZ + 20.0);
 	TestTrue(
 		FString::Printf(TEXT("/cheer should raise hand_l (idle=%.1f, cheer=%.1f)"), IdleHandLZ, CheerHandLZ),
-		CheerHandLZ > IdleHandLZ + 20.0f);
+		CheerHandLZ > IdleHandLZ + 20.0);
 
 	Rig->PlayEmote(EAethervaleEmote::Dance);
 	Rig->UpdateAnimation(0.5f, 0.0f);
@@ -2101,12 +2104,12 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("Sit emote stays active on the skeletal rig"), Rig->GetActiveEmote(), EAethervaleEmote::Sit);
 	const FVector HipsSitDelta = BoneLoc(TEXT("Hips")) - HipsStand;
-	TestTrue(TEXT("/sit drops the skeletal hips"), FVector::DotProduct(HipsSitDelta, Up) < -20.0f);
+	TestTrue(TEXT("/sit drops the skeletal hips"), FVector::DotProduct(HipsSitDelta, Up) < -20.0);
 
 	const FVector KneeSit = BoneLoc(TEXT("LowerLeg_L"));
 	const FVector ThighSit = KneeSit - BoneLoc(TEXT("UpperLeg_L"));
-	TestTrue(TEXT("/sit swings the skeletal thigh forward"), FVector::DotProduct(ThighSit, Forward) > 20.0f);
-	TestTrue(TEXT("/sit does not swing the skeletal thigh sideways"), FMath::Abs(FVector::DotProduct(ThighSit, Left)) < 20.0f);
+	TestTrue(TEXT("/sit swings the skeletal thigh forward"), FVector::DotProduct(ThighSit, Forward) > 20.0);
+	TestTrue(TEXT("/sit does not swing the skeletal thigh sideways"), FMath::Abs(FVector::DotProduct(ThighSit, Left)) < 20.0);
 
 	// Foot_L is an IK target parented to the root, so the shin direction comes from the lower-leg bone axis.
 	// That axis points down the shin while standing.
@@ -2115,7 +2118,7 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("/sit keeps the skeletal shin pointing down"), FVector::DotProduct(Shin, Up) < -0.7f);
 	TestTrue(TEXT("/sit puts the skeletal foot in front of the knee"), FVector::DotProduct(FootSit - KneeSit, Forward) > -8.0f);
 	TestTrue(TEXT("/sit puts the skeletal foot in front of the hips"), FVector::DotProduct(FootSit - BoneLoc(TEXT("Hips")), Forward) > 15.0f);
-	TestTrue(TEXT("/sit puts the skeletal foot below the knee"), FVector::DotProduct(FootSit - KneeSit, Up) < -20.0f);
+	TestTrue(TEXT("/sit puts the skeletal foot below the knee"), FVector::DotProduct(FootSit - KneeSit, Up) < -20.0);
 
 	// Also verify multi-frame /bow and /sit on the skeletal Mage rig.
 	UAethervaleCharacterRigComponent* MageRig = NewObject<UAethervaleCharacterRigComponent>(GetTransientPackage());
@@ -2148,7 +2151,7 @@ bool FAethervaleSkeletalPlaybackTest::RunTest(const FString& Parameters)
 		}
 		const FVector MageHipsSit = MageOverlay->GetBoneLocationByName(TEXT("Hips"), EBoneSpaces::ComponentSpace);
 		const FVector MageHeadSit = MageOverlay->GetBoneLocationByName(TEXT("Head"), EBoneSpaces::ComponentSpace);
-		TestTrue(TEXT("Mage /sit drops hips across multiple frames"), FVector::DotProduct(MageHipsSit - MageHips0, MageUp) < -20.0f);
+		TestTrue(TEXT("Mage /sit drops hips across multiple frames"), FVector::DotProduct(MageHipsSit - MageHips0, MageUp) < -20.0);
 		TestTrue(TEXT("Mage /sit keeps torso upright instead of collapsing sideways"),
 			FVector::DotProduct((MageHeadSit - MageHipsSit).GetSafeNormal(), MageUp) > 0.7f);
 	}
@@ -2358,5 +2361,136 @@ bool FAethervalePhase13AWidgetsHeadlessTest::RunTest(const FString& Parameters)
 	Self.State = TEXT("dead");
 	Hud->SetPlayerVitals(Self);
 	TestFalse(TEXT("Player death clears active cast bar"), Hud->IsSpellCasting());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleMapProjectionAndZoomTest,
+	"Aethervale.UI.MapProjectionAndZoom",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleMapProjectionAndZoomTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("Min zoom clamped to 20"), FAethervaleMapProjection::ClampZoomMeters(5.0f), 20.0);
+	TestEqual(TEXT("Mid zoom preserved"), FAethervaleMapProjection::ClampZoomMeters(55.0), 55.0);
+	TestEqual(TEXT("Max zoom clamped to 100"), FAethervaleMapProjection::ClampZoomMeters(250.0), 100.0);
+
+	const FVector2D CanvasSize(160.0f, 160.0f);
+	bool bInBounds = false;
+	const FVector2D CenterPx = FAethervaleMapProjection::ProjectWorldToMinimap(
+		FVector2D(10.0f, -5.0f), FVector2D(10.0f, -5.0f), 40.0f, CanvasSize, bInBounds);
+	TestTrue(TEXT("Player center in bounds"), bInBounds);
+	TestTrue(TEXT("Center X == 80"), FMath::IsNearlyEqual(CenterPx.X, 80.0f, 0.01f));
+	TestTrue(TEXT("Center Y == 80"), FMath::IsNearlyEqual(CenterPx.Y, 80.0f, 0.01f));
+
+	bool bFarInBounds = true;
+	FAethervaleMapProjection::ProjectWorldToMinimap(
+		FVector2D(100.0, 0.0f), FVector2D(0.0f, 0.0f), 40.0f, CanvasSize, bFarInBounds);
+	TestFalse(TEXT("Far entity outside minimap radius"), bFarInBounds);
+
+	const FVector2D MapSize(600.0f, 440.0f);
+	const FVector2D OriginPx = FAethervaleMapProjection::ProjectWorldToZoneMap(FVector2D(0.0, 0.0), FVector2D(-100.0, -100.0), FVector2D(100.0, 100.0), MapSize);
+	TestTrue(TEXT("World map center X"), FMath::IsNearlyEqual(OriginPx.X, 300.0f, 0.01f));
+	TestTrue(TEXT("World map center Y"), FMath::IsNearlyEqual(OriginPx.Y, 220.0, 0.01f));
+	const FVector2D TopLeftPx = FAethervaleMapProjection::ProjectWorldToZoneMap(FVector2D(-100.0, -100.0), FVector2D(-100.0, -100.0), FVector2D(100.0, 100.0), MapSize);
+	TestTrue(TEXT("World map top-left X"), FMath::IsNearlyEqual(TopLeftPx.X, 0.0f, 0.01f));
+	TestTrue(TEXT("World map top-left Y"), FMath::IsNearlyEqual(TopLeftPx.Y, 0.0f, 0.01f));
+
+	TestTrue(TEXT("Zone 1 has landmarks"), FAethervaleMapProjection::GetZone1Landmarks().Num() >= 6);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleQuestTrackerStateDiffTest,
+	"Aethervale.UI.QuestTrackerStateDiff",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleQuestTrackerStateDiffTest::RunTest(const FString& Parameters)
+{
+	TSharedRef<SAethervaleQuestTracker> Tracker = SNew(SAethervaleQuestTracker);
+
+	FAethervaleQuestEntry Q1;
+	Q1.QuestId = TEXT("q_wolf_cull");
+	Q1.Title = TEXT("Cull the Timber Wolves");
+	Q1.Status = TEXT("active");
+	Q1.ObjectiveText = TEXT("Slay Timber Wolves");
+	Q1.Progress = 1;
+	Q1.Required = 5;
+
+	TArray<FAethervaleQuestEntry> Quests = { Q1 };
+	Tracker->UpdateQuests(Quests);
+	const int32 RebuildsAfterFirst = Tracker->GetRebuildCount();
+	TestEqual(TEXT("First update rebuilds once"), RebuildsAfterFirst, 1);
+	TestEqual(TEXT("Visible quest count is 1"), Tracker->GetTrackedQuestCount(), 1);
+
+	Tracker->UpdateQuests(Quests);
+	TestEqual(TEXT("Identical update causes zero rebuilds"), Tracker->GetRebuildCount(), RebuildsAfterFirst);
+
+	Quests[0].Progress = 5;
+	Tracker->UpdateQuests(Quests);
+	TestEqual(TEXT("Progress change rebuilds once"), Tracker->GetRebuildCount(), RebuildsAfterFirst + 1);
+
+	TestFalse(TEXT("Expanded by default"), Tracker->IsCollapsed());
+	Tracker->ToggleCollapsed();
+	TestTrue(TEXT("Collapsed after toggle"), Tracker->IsCollapsed());
+	Tracker->ToggleCollapsed();
+	TestFalse(TEXT("Expanded again"), Tracker->IsCollapsed());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleMinimapAndWorldMapHeadlessTest,
+	"Aethervale.UI.MinimapAndWorldMapHeadless",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleMinimapAndWorldMapHeadlessTest::RunTest(const FString& Parameters)
+{
+	bool bToggleClicked = false;
+	TSharedRef<SAethervaleMinimap> Minimap = SNew(SAethervaleMinimap)
+		.OnToggleWorldMapClicked_Lambda([&bToggleClicked]() { bToggleClicked = true; });
+	TSharedRef<SAethervaleWorldMap> WorldMap = SNew(SAethervaleWorldMap);
+
+	TestEqual(TEXT("Default zoom matches constant"), Minimap->GetZoomRadiusMeters(), FAethervaleMapProjection::DefaultZoomMeters);
+	Minimap->ZoomIn();
+	TestTrue(TEXT("ZoomIn reduces radius"), Minimap->GetZoomRadiusMeters() < FAethervaleMapProjection::DefaultZoomMeters);
+	Minimap->ZoomOut();
+	TestEqual(TEXT("ZoomOut restores default"), Minimap->GetZoomRadiusMeters(), FAethervaleMapProjection::DefaultZoomMeters);
+
+	FAethervaleMapBlip Blip;
+	Blip.WireXZ = FVector2D(8.0f, -8.0f);
+	Blip.Label = TEXT("Captain Aldric");
+	Blip.EntityKind = TEXT("npc");
+	Blip.Archetype = TEXT("quest_giver");
+	Blip.QuestMarker = TEXT("!");
+	TArray<FAethervaleMapBlip> Blips = { Blip };
+
+	Minimap->UpdateMapState(FVector2D(0.0f, 0.0f), 90.0f, Blips);
+	WorldMap->UpdateMapState(FVector2D(0.0f, 0.0f), 90.0f, Blips);
+
+	TestFalse(TEXT("World map starts closed"), WorldMap->IsMapOpen());
+	WorldMap->ToggleMap();
+	TestTrue(TEXT("World map opens on toggle"), WorldMap->IsMapOpen());
+	WorldMap->SetMapOpen(false);
+	TestFalse(TEXT("World map closes via SetMapOpen"), WorldMap->IsMapOpen());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleZoneChatPhase13BIntegrationTest,
+	"Aethervale.UI.ZoneChatPhase13BIntegration",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleZoneChatPhase13BIntegrationTest::RunTest(const FString& Parameters)
+{
+	TSharedRef<SAethervaleZoneChatWidget> Hud = SNew(SAethervaleZoneChatWidget);
+	TestFalse(TEXT("World map closed initially"), Hud->IsWorldMapOpen());
+	Hud->ToggleWorldMap();
+	TestTrue(TEXT("World map opens via ZoneChatWidget"), Hud->IsWorldMapOpen());
+	Hud->SetWorldMapOpen(false);
+	TestFalse(TEXT("World map closes via ZoneChatWidget"), Hud->IsWorldMapOpen());
+
+	TArray<FAethervaleMapBlip> EmptyBlips;
+	Hud->UpdateMapState(FVector2D(1.5f, -2.5f), 0.0f, EmptyBlips);
+	Hud->ResetHudLayout();
 	return true;
 }
