@@ -183,6 +183,10 @@ void SAethervaleCharacterSheet::ToggleSheet()
 
 FReply SAethervaleCharacterSheet::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
+	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
+	{
+		return FReply::Unhandled();
+	}
 	return FReply::Handled();
 }
 

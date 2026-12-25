@@ -2605,6 +2605,14 @@ bool FAethervaleCharacterSheetAndBagGridTest::RunTest(const FString& Parameters)
 	Bag->UpdateInventory(Inv);
 	TestEqual(TEXT("CharacterSheet rebuilds on gold change"), Sheet->GetRebuildCount(), SheetRebuilds + 1);
 	TestEqual(TEXT("BagGrid rebuilds on gold change"), Bag->GetRebuildCount(), BagRebuilds + 1);
+
+	const FGeometry DummyGeom;
+	const FPointerEvent LeftClick(0, FVector2D::ZeroVector, FVector2D::ZeroVector, TSet<FKey>{EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0.0f, FModifierKeysState());
+	const FPointerEvent RightClick(0, FVector2D::ZeroVector, FVector2D::ZeroVector, TSet<FKey>{EKeys::RightMouseButton}, EKeys::RightMouseButton, 0.0f, FModifierKeysState());
+	TestFalse(TEXT("CharacterSheet lets left-click bubble to SAethervaleDraggableFrame"), Sheet->OnMouseButtonDown(DummyGeom, LeftClick).IsEventHandled());
+	TestTrue(TEXT("CharacterSheet consumes right-click"), Sheet->OnMouseButtonDown(DummyGeom, RightClick).IsEventHandled());
+	TestFalse(TEXT("BagGrid lets left-click bubble to SAethervaleDraggableFrame"), Bag->OnMouseButtonDown(DummyGeom, LeftClick).IsEventHandled());
+	TestTrue(TEXT("BagGrid consumes right-click"), Bag->OnMouseButtonDown(DummyGeom, RightClick).IsEventHandled());
 	return true;
 }
 

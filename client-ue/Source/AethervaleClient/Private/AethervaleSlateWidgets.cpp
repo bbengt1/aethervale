@@ -37,75 +37,124 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 		.VAlign(VAlign_Center)
 		[
 			SNew(SBorder)
-			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
-			.Padding(FMargin(28.0f))
+			.BorderImage(FAethervaleUITheme::WhiteBrush())
+			.BorderBackgroundColor(FAethervaleUITheme::GoldTrim())
+			.Padding(FMargin(2.0f))
 			[
-				SNew(SBox)
-				.WidthOverride(420.0f)
+				SNew(SBorder)
+				.BorderImage(FAethervaleUITheme::WhiteBrush())
+				.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
+				.Padding(FMargin(0.0f))
 				[
-					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 16.0f)
+					SNew(SBox)
+					.WidthOverride(440.0f)
 					[
-						SNew(STextBlock)
-						.Text(FText::FromString(TEXT("AETHERVALE — UE 5.9 CLIENT")))
-						.ColorAndOpacity(FLinearColor(0.92f, 0.80f, 0.42f, 1.0f))
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f)
-					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot().FillWidth(0.72f).Padding(0.0f, 0.0f, 6.0f, 0.0f)
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()
 						[
-							SAssignNew(HostBox, SEditableTextBox)
-							.Text(FText::FromString(InArgs._InitialHost.IsEmpty() ? TEXT("127.0.0.1") : InArgs._InitialHost))
-							.HintText(FText::FromString(TEXT("Server Host")))
-						]
-						+ SHorizontalBox::Slot().FillWidth(0.28f)
-						[
-							SAssignNew(PortBox, SEditableTextBox)
-							.Text(FText::FromString(FString::FromInt(InArgs._InitialPort > 0 ? InArgs._InitialPort : 7777)))
-							.HintText(FText::FromString(TEXT("Port")))
-						]
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
-					[
-						SAssignNew(EmailBox, SEditableTextBox)
-						.Text(FText::FromString(InArgs._InitialEmail))
-						.HintText(FText::FromString(TEXT("Email")))
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
-					[
-						SAssignNew(PasswordBox, SEditableTextBox)
-						.HintText(FText::FromString(TEXT("Password")))
-						.IsPassword(true)
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 14.0f, 0.0f, 6.0f)
-					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot().FillWidth(0.5f).Padding(0.0f, 0.0f, 6.0f, 0.0f)
-						[
-							SNew(SButton)
-							.HAlign(HAlign_Center)
-							.OnClicked_Lambda([this]() { return HandleSubmit(false); })
+							SNew(SBorder)
+							.BorderImage(FAethervaleUITheme::WhiteBrush())
+							.BorderBackgroundColor(FAethervaleUITheme::HeaderBg())
+							.Padding(FMargin(24.0f, 16.0f))
 							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("Login")))
+								SNew(SVerticalBox)
+								+ SVerticalBox::Slot().AutoHeight()
+								[
+									SNew(STextBlock)
+									.Text(FText::FromString(TEXT("AETHERVALE")))
+									.Font(FAethervaleUITheme::MakeFont(18, true))
+									.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+								]
+								+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f, 0.0f, 0.0f)
+								[
+									SNew(STextBlock)
+									.Text(FText::FromString(TEXT("REALM GATEWAY  •  UE 5.9 CLIENT")))
+									.Font(FAethervaleUITheme::MakeFont(9, false))
+									.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextMuted()))
+								]
 							]
 						]
-						+ SHorizontalBox::Slot().FillWidth(0.5f)
+						+ SVerticalBox::Slot().AutoHeight()
 						[
-							SNew(SButton)
-							.HAlign(HAlign_Center)
-							.OnClicked_Lambda([this]() { return HandleSubmit(true); })
+							SNew(SBox).HeightOverride(1.0f)
 							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("Register")))
+								SNew(SBorder)
+								.BorderImage(FAethervaleUITheme::WhiteBrush())
+								.BorderBackgroundColor(FAethervaleUITheme::GoldTrimMuted())
 							]
 						]
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 0.0f)
-					[
-						SAssignNew(StatusBlock, STextBlock)
-						.Text(FText::FromString(TEXT("Ready to connect (protocol v0.6)")))
-						.AutoWrapText(true)
+						+ SVerticalBox::Slot().AutoHeight().Padding(24.0f, 18.0f, 24.0f, 20.0f)
+						[
+							SNew(SVerticalBox)
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f)
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().FillWidth(0.72f).Padding(0.0f, 0.0f, 6.0f, 0.0f)
+								[
+									SAssignNew(HostBox, SEditableTextBox)
+									.Text(FText::FromString(InArgs._InitialHost.IsEmpty() ? TEXT("127.0.0.1") : InArgs._InitialHost))
+									.HintText(FText::FromString(TEXT("Server Host")))
+								]
+								+ SHorizontalBox::Slot().FillWidth(0.28f)
+								[
+									SAssignNew(PortBox, SEditableTextBox)
+									.Text(FText::FromString(FString::FromInt(InArgs._InitialPort > 0 ? InArgs._InitialPort : 7777)))
+									.HintText(FText::FromString(TEXT("Port")))
+								]
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
+							[
+								SAssignNew(EmailBox, SEditableTextBox)
+								.Text(FText::FromString(InArgs._InitialEmail))
+								.HintText(FText::FromString(TEXT("Email")))
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
+							[
+								SAssignNew(PasswordBox, SEditableTextBox)
+								.HintText(FText::FromString(TEXT("Password")))
+								.IsPassword(true)
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 16.0f, 0.0f, 6.0f)
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().FillWidth(0.5f).Padding(0.0f, 0.0f, 8.0f, 0.0f)
+								[
+									SNew(SButton)
+									.HAlign(HAlign_Center)
+									.ButtonColorAndOpacity(FLinearColor(0.32f, 0.25f, 0.12f, 0.98f))
+									.ContentPadding(FMargin(12.0f, 7.0f))
+									.OnClicked_Lambda([this]() { return HandleSubmit(false); })
+									[
+										SNew(STextBlock)
+										.Text(FText::FromString(TEXT("Enter Realm (Login)")))
+										.Font(FAethervaleUITheme::MakeFont(10, true))
+										.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+									]
+								]
+								+ SHorizontalBox::Slot().FillWidth(0.5f)
+								[
+									SNew(SButton)
+									.HAlign(HAlign_Center)
+									.ButtonColorAndOpacity(FLinearColor(0.14f, 0.16f, 0.22f, 0.96f))
+									.ContentPadding(FMargin(12.0f, 7.0f))
+									.OnClicked_Lambda([this]() { return HandleSubmit(true); })
+									[
+										SNew(STextBlock)
+										.Text(FText::FromString(TEXT("Register Account")))
+										.Font(FAethervaleUITheme::MakeFont(10, false))
+										.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary()))
+									]
+								]
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 0.0f)
+							[
+								SAssignNew(StatusBlock, STextBlock)
+								.Text(FText::FromString(TEXT("Ready to connect (protocol v0.6)")))
+								.Font(FAethervaleUITheme::MakeFont(9, false))
+								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextMuted()))
+								.AutoWrapText(true)
+							]
+						]
 					]
 				]
 			]
@@ -159,103 +208,153 @@ void SAethervaleCharSelectWidget::Construct(const FArguments& InArgs)
 		.VAlign(VAlign_Center)
 		[
 			SNew(SBorder)
-			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
-			.Padding(FMargin(24.0f))
+			.BorderImage(FAethervaleUITheme::WhiteBrush())
+			.BorderBackgroundColor(FAethervaleUITheme::GoldTrim())
+			.Padding(FMargin(2.0f))
 			[
-				SNew(SBox)
-				.WidthOverride(560.0f)
+				SNew(SBorder)
+				.BorderImage(FAethervaleUITheme::WhiteBrush())
+				.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
+				.Padding(FMargin(0.0f))
 				[
-					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 12.0f)
+					SNew(SBox)
+					.WidthOverride(580.0f)
 					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()
 						[
-							SNew(STextBlock)
-							.Text(FText::FromString(TEXT("CHARACTER SELECT (UP TO 5 SLOTS)")))
-							.ColorAndOpacity(FLinearColor(0.92f, 0.80f, 0.42f, 1.0f))
-						]
-						+ SHorizontalBox::Slot().AutoWidth()
-						[
-							SNew(SButton)
-							.OnClicked_Lambda([this]() { OnLogout.ExecuteIfBound(); return FReply::Handled(); })
+							SNew(SBorder)
+							.BorderImage(FAethervaleUITheme::WhiteBrush())
+							.BorderBackgroundColor(FAethervaleUITheme::HeaderBg())
+							.Padding(FMargin(20.0f, 12.0f))
 							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("Logout")))
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+								[
+									SNew(STextBlock)
+									.Text(FText::FromString(TEXT("CHARACTER SELECT  •  UP TO 5 SLOTS")))
+									.Font(FAethervaleUITheme::MakeFont(13, true))
+									.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+								]
+								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+								[
+									SNew(SButton)
+									.ButtonColorAndOpacity(FLinearColor(0.14f, 0.16f, 0.22f, 0.96f))
+									.ContentPadding(FMargin(10.0f, 4.0f))
+									.OnClicked_Lambda([this]() { OnLogout.ExecuteIfBound(); return FReply::Handled(); })
+									[
+										SNew(STextBlock)
+										.Text(FText::FromString(TEXT("Logout")))
+										.Font(FAethervaleUITheme::MakeFont(9, false))
+										.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary()))
+									]
+								]
 							]
 						]
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f)
-					[
-						SAssignNew(CharacterListBox, SVerticalBox)
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 14.0f, 0.0f, 6.0f)
-					[
-						SNew(STextBlock)
-						.Text(FText::FromString(TEXT("CREATE NEW CHARACTER")))
-						.ColorAndOpacity(FLinearColor(0.80f, 0.86f, 0.96f, 1.0f))
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f)
-					[
-						SAssignNew(NewCharNameBox, SEditableTextBox)
-						.HintText(FText::FromString(TEXT("Character Name (3-16 letters)")))
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
-					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 6.0f, 0.0f)
+						+ SVerticalBox::Slot().AutoHeight()
 						[
-							SNew(SButton)
-							.OnClicked_Lambda([this]() {
-								SelectedClassId = TEXT("warrior");
-								SetStatusText(FString::Printf(TEXT("Selected: %s | Palette %d"), *SelectedClassId, SelectedPalette));
-								return FReply::Handled();
-							})
-							[ SNew(STextBlock).Text(FText::FromString(TEXT("Warrior"))) ]
+							SNew(SBox).HeightOverride(1.0f)
+							[
+								SNew(SBorder)
+								.BorderImage(FAethervaleUITheme::WhiteBrush())
+								.BorderBackgroundColor(FAethervaleUITheme::GoldTrimMuted())
+							]
 						]
-						+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 6.0f, 0.0f)
+						+ SVerticalBox::Slot().AutoHeight().Padding(20.0f, 14.0f, 20.0f, 18.0f)
 						[
-							SNew(SButton)
-							.OnClicked_Lambda([this]() {
-								SelectedClassId = TEXT("mage");
-								SetStatusText(FString::Printf(TEXT("Selected: %s | Palette %d"), *SelectedClassId, SelectedPalette));
-								return FReply::Handled();
-							})
-							[ SNew(STextBlock).Text(FText::FromString(TEXT("Mage"))) ]
+							SNew(SVerticalBox)
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 10.0f)
+							[
+								SNew(SBorder)
+								.BorderImage(FAethervaleUITheme::WhiteBrush())
+								.BorderBackgroundColor(FAethervaleUITheme::ObsidianInner())
+								.Padding(FMargin(8.0f))
+								[
+									SAssignNew(CharacterListBox, SVerticalBox)
+								]
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f, 0.0f, 6.0f)
+							[
+								SNew(STextBlock)
+								.Text(FText::FromString(TEXT("CREATE NEW CHARACTER")))
+								.Font(FAethervaleUITheme::MakeFont(10, true))
+								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f)
+							[
+								SAssignNew(NewCharNameBox, SEditableTextBox)
+								.HintText(FText::FromString(TEXT("Character Name (3-16 letters)")))
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f)
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 6.0f, 0.0f)
+								[
+									SNew(SButton)
+									.ButtonColorAndOpacity(FLinearColor(0.14f, 0.16f, 0.22f, 0.96f))
+									.ContentPadding(FMargin(10.0f, 5.0f))
+									.OnClicked_Lambda([this]() {
+										SelectedClassId = TEXT("warrior");
+										SetStatusText(FString::Printf(TEXT("Selected: %s | Palette %d"), *SelectedClassId, SelectedPalette));
+										return FReply::Handled();
+									})
+									[ SNew(STextBlock).Text(FText::FromString(TEXT("Warrior"))).Font(FAethervaleUITheme::MakeFont(9, false)).ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary())) ]
+								]
+								+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 6.0f, 0.0f)
+								[
+									SNew(SButton)
+									.ButtonColorAndOpacity(FLinearColor(0.14f, 0.16f, 0.22f, 0.96f))
+									.ContentPadding(FMargin(10.0f, 5.0f))
+									.OnClicked_Lambda([this]() {
+										SelectedClassId = TEXT("mage");
+										SetStatusText(FString::Printf(TEXT("Selected: %s | Palette %d"), *SelectedClassId, SelectedPalette));
+										return FReply::Handled();
+									})
+									[ SNew(STextBlock).Text(FText::FromString(TEXT("Mage"))).Font(FAethervaleUITheme::MakeFont(9, false)).ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary())) ]
+								]
+								+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 10.0f, 0.0f)
+								[
+									SNew(SButton)
+									.ButtonColorAndOpacity(FLinearColor(0.14f, 0.16f, 0.22f, 0.96f))
+									.ContentPadding(FMargin(10.0f, 5.0f))
+									.OnClicked_Lambda([this]() {
+										SelectedClassId = TEXT("cleric");
+										SetStatusText(FString::Printf(TEXT("Selected: %s | Palette %d"), *SelectedClassId, SelectedPalette));
+										return FReply::Handled();
+									})
+									[ SNew(STextBlock).Text(FText::FromString(TEXT("Cleric"))).Font(FAethervaleUITheme::MakeFont(9, false)).ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary())) ]
+								]
+								+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 6.0f, 0.0f)
+								[
+									SNew(SButton)
+									.ButtonColorAndOpacity(FLinearColor(0.14f, 0.16f, 0.22f, 0.96f))
+									.ContentPadding(FMargin(10.0f, 5.0f))
+									.OnClicked_Lambda([this]() {
+										SelectedPalette = (SelectedPalette + 1) % 6;
+										SetStatusText(FString::Printf(TEXT("Selected: %s | Palette %d"), *SelectedClassId, SelectedPalette));
+										return FReply::Handled();
+									})
+									[ SNew(STextBlock).Text(FText::FromString(TEXT("Palette (0-5)"))).Font(FAethervaleUITheme::MakeFont(9, false)).ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary())) ]
+								]
+								+ SHorizontalBox::Slot().FillWidth(1.0f)
+								[
+									SNew(SButton)
+									.HAlign(HAlign_Center)
+									.ButtonColorAndOpacity(FLinearColor(0.32f, 0.25f, 0.12f, 0.98f))
+									.ContentPadding(FMargin(10.0f, 5.0f))
+									.OnClicked_Lambda([this]() { return HandleCreateClicked(); })
+									[ SNew(STextBlock).Text(FText::FromString(TEXT("Create"))).Font(FAethervaleUITheme::MakeFont(9, true)).ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold())) ]
+								]
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f, 0.0f, 0.0f)
+							[
+								SAssignNew(StatusBlock, STextBlock)
+								.Text(FText::FromString(TEXT("Select a character or create a new one.")))
+								.Font(FAethervaleUITheme::MakeFont(9, false))
+								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextMuted()))
+								.AutoWrapText(true)
+							]
 						]
-						+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 12.0f, 0.0f)
-						[
-							SNew(SButton)
-							.OnClicked_Lambda([this]() {
-								SelectedClassId = TEXT("cleric");
-								SetStatusText(FString::Printf(TEXT("Selected: %s | Palette %d"), *SelectedClassId, SelectedPalette));
-								return FReply::Handled();
-							})
-							[ SNew(STextBlock).Text(FText::FromString(TEXT("Cleric"))) ]
-						]
-						+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 6.0f, 0.0f)
-						[
-							SNew(SButton)
-							.OnClicked_Lambda([this]() {
-								SelectedPalette = (SelectedPalette + 1) % 6;
-								SetStatusText(FString::Printf(TEXT("Selected: %s | Palette %d"), *SelectedClassId, SelectedPalette));
-								return FReply::Handled();
-							})
-							[ SNew(STextBlock).Text(FText::FromString(TEXT("Cycle Palette (0-5)"))) ]
-						]
-						+ SHorizontalBox::Slot().FillWidth(1.0f)
-						[
-							SNew(SButton)
-							.HAlign(HAlign_Center)
-							.OnClicked_Lambda([this]() { return HandleCreateClicked(); })
-							[ SNew(STextBlock).Text(FText::FromString(TEXT("Create"))) ]
-						]
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 0.0f)
-					[
-						SAssignNew(StatusBlock, STextBlock)
-						.Text(FText::FromString(TEXT("Select a character or create a new one.")))
-						.AutoWrapText(true)
 					]
 				]
 			]
@@ -507,39 +606,74 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 		[
 			SAssignNew(QuestDialogContainer, SBorder)
 			.Visibility(EVisibility::Collapsed)
-			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
-			.Padding(FMargin(14.0f))
+			.BorderImage(FAethervaleUITheme::WhiteBrush())
+			.BorderBackgroundColor(FAethervaleUITheme::GoldTrim())
+			.Padding(FMargin(2.0f))
 			[
-				SNew(SBox)
-				.WidthOverride(420.0f)
+				SNew(SBorder)
+				.BorderImage(FAethervaleUITheme::WhiteBrush())
+				.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
+				.Padding(FMargin(0.0f))
 				[
-					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)
+					SNew(SBox)
+					.WidthOverride(440.0f)
 					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()
 						[
-							SAssignNew(QuestDialogHeaderBlock, STextBlock)
-							.Text(FText::FromString(TEXT("Captain Aldric — Quests")))
-							.ColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.82f, 0.30f, 1.0f)))
-						]
-						+ SHorizontalBox::Slot().AutoWidth()
-						[
-							SNew(SButton)
-							.OnClicked_Lambda([this]() { CloseQuestDialog(); return FReply::Handled(); })
-							[ SNew(STextBlock).Text(FText::FromString(TEXT("Close"))) ]
-						]
-					]
-					+ SVerticalBox::Slot().AutoHeight()
-					[
-						SNew(SBox)
-						.MaxDesiredHeight(320.0f)
-						[
-							SNew(SScrollBox)
-							+ SScrollBox::Slot()
+							SNew(SBorder)
+							.BorderImage(FAethervaleUITheme::WhiteBrush())
+							.BorderBackgroundColor(FAethervaleUITheme::HeaderBg())
+							.Padding(FMargin(14.0f, 10.0f))
 							[
-								SAssignNew(QuestDialogListBox, SVerticalBox)
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+								[
+									SAssignNew(QuestDialogHeaderBlock, STextBlock)
+									.Text(FText::FromString(TEXT("Captain Aldric — Quests")))
+									.Font(FAethervaleUITheme::MakeFont(12, true))
+									.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+								]
+								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+								[
+									SNew(SButton)
+									.ButtonColorAndOpacity(FLinearColor(0.14f, 0.16f, 0.22f, 0.96f))
+									.ContentPadding(FMargin(7.0f, 2.0f))
+									.OnClicked_Lambda([this]() { CloseQuestDialog(); return FReply::Handled(); })
+									[
+										SNew(STextBlock)
+										.Text(FText::FromString(TEXT("X")))
+										.Font(FAethervaleUITheme::MakeFont(9, true))
+										.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary()))
+									]
+								]
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SNew(SBox).HeightOverride(1.0f)
+							[
+								SNew(SBorder)
+								.BorderImage(FAethervaleUITheme::WhiteBrush())
+								.BorderBackgroundColor(FAethervaleUITheme::GoldTrimMuted())
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(12.0f)
+						[
+							SNew(SBorder)
+							.BorderImage(FAethervaleUITheme::WhiteBrush())
+							.BorderBackgroundColor(FAethervaleUITheme::ObsidianInner())
+							.Padding(FMargin(8.0f))
+							[
+								SNew(SBox)
+								.MaxDesiredHeight(320.0f)
+								[
+									SNew(SScrollBox)
+									+ SScrollBox::Slot()
+									[
+										SAssignNew(QuestDialogListBox, SVerticalBox)
+									]
+								]
 							]
 						]
 					]
@@ -554,59 +688,110 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 		[
 			SAssignNew(VendorContainer, SBorder)
 			.Visibility(EVisibility::Collapsed)
-			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
-			.Padding(FMargin(14.0f))
+			.BorderImage(FAethervaleUITheme::WhiteBrush())
+			.BorderBackgroundColor(FAethervaleUITheme::GoldTrim())
+			.Padding(FMargin(2.0f))
 			[
-				SNew(SBox)
-				.WidthOverride(440.0f)
+				SNew(SBorder)
+				.BorderImage(FAethervaleUITheme::WhiteBrush())
+				.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
+				.Padding(FMargin(0.0f))
 				[
-					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)
+					SNew(SBox)
+					.WidthOverride(460.0f)
 					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()
 						[
-							SAssignNew(VendorHeaderBlock, STextBlock)
-							.Text(FText::FromString(TEXT("Merchant Mara | Your Gold: 0g")))
-							.ColorAndOpacity(FSlateColor(FLinearColor(0.45f, 0.92f, 0.58f, 1.0f)))
-						]
-						+ SHorizontalBox::Slot().AutoWidth()
-						[
-							SNew(SButton)
-							.OnClicked_Lambda([this]() { CloseVendorPanel(); return FReply::Handled(); })
-							[ SNew(STextBlock).Text(FText::FromString(TEXT("Close"))) ]
-						]
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
-					[
-						SNew(STextBlock).Text(FText::FromString(TEXT("Buy Stock:")))
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)
-					[
-						SNew(SBox)
-						.MaxDesiredHeight(180.0f)
-						[
-							SNew(SScrollBox)
-							+ SScrollBox::Slot()
+							SNew(SBorder)
+							.BorderImage(FAethervaleUITheme::WhiteBrush())
+							.BorderBackgroundColor(FAethervaleUITheme::HeaderBg())
+							.Padding(FMargin(14.0f, 10.0f))
 							[
-								SAssignNew(VendorStockListBox, SVerticalBox)
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+								[
+									SAssignNew(VendorHeaderBlock, STextBlock)
+									.Text(FText::FromString(TEXT("Merchant Mara  •  Your Gold: 0g")))
+									.Font(FAethervaleUITheme::MakeFont(12, true))
+									.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+								]
+								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+								[
+									SNew(SButton)
+									.ButtonColorAndOpacity(FLinearColor(0.14f, 0.16f, 0.22f, 0.96f))
+									.ContentPadding(FMargin(7.0f, 2.0f))
+									.OnClicked_Lambda([this]() { CloseVendorPanel(); return FReply::Handled(); })
+									[
+										SNew(STextBlock)
+										.Text(FText::FromString(TEXT("X")))
+										.Font(FAethervaleUITheme::MakeFont(9, true))
+										.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary()))
+									]
+								]
 							]
 						]
-					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f, 0.0f, 4.0f)
-					[
-						SNew(STextBlock).Text(FText::FromString(TEXT("Sell From Bag:")))
-					]
-					+ SVerticalBox::Slot().AutoHeight()
-					[
-						SNew(SBox)
-						.MaxDesiredHeight(140.0f)
+						+ SVerticalBox::Slot().AutoHeight()
 						[
-							SNew(SScrollBox)
-							+ SScrollBox::Slot()
+							SNew(SBox).HeightOverride(1.0f)
 							[
-								SAssignNew(VendorSellListBox, SVerticalBox)
+								SNew(SBorder)
+								.BorderImage(FAethervaleUITheme::WhiteBrush())
+								.BorderBackgroundColor(FAethervaleUITheme::GoldTrimMuted())
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(12.0f)
+						[
+							SNew(SVerticalBox)
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
+							[
+								SNew(STextBlock)
+								.Text(FText::FromString(TEXT("BUY STOCK")))
+								.Font(FAethervaleUITheme::MakeFont(9, true))
+								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 10.0f)
+							[
+								SNew(SBorder)
+								.BorderImage(FAethervaleUITheme::WhiteBrush())
+								.BorderBackgroundColor(FAethervaleUITheme::ObsidianInner())
+								.Padding(FMargin(8.0f))
+								[
+									SNew(SBox)
+									.MaxDesiredHeight(180.0f)
+									[
+										SNew(SScrollBox)
+										+ SScrollBox::Slot()
+										[
+											SAssignNew(VendorStockListBox, SVerticalBox)
+										]
+									]
+								]
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f, 0.0f, 4.0f)
+							[
+								SNew(STextBlock)
+								.Text(FText::FromString(TEXT("SELL FROM BAG")))
+								.Font(FAethervaleUITheme::MakeFont(9, true))
+								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+							]
+							+ SVerticalBox::Slot().AutoHeight()
+							[
+								SNew(SBorder)
+								.BorderImage(FAethervaleUITheme::WhiteBrush())
+								.BorderBackgroundColor(FAethervaleUITheme::ObsidianInner())
+								.Padding(FMargin(8.0f))
+								[
+									SNew(SBox)
+									.MaxDesiredHeight(140.0f)
+									[
+										SNew(SScrollBox)
+										+ SScrollBox::Slot()
+										[
+											SAssignNew(VendorSellListBox, SVerticalBox)
+										]
+									]
+								]
 							]
 						]
 					]
