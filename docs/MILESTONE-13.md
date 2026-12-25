@@ -1,6 +1,6 @@
 # Milestone 13: World of Warcraft-Style UI & UX Overhaul
 
-- **Status:** Proposed (Option A selected by Brent on 2026-12-25; awaiting spec approval)
+- **Status:** Complete (signed off by Brent on 2026-12-25; `main` @ `e999017`)
 - **Prerequisite:** Milestone 12 complete (`main` @ `d54c4d0`)
 - **Architecture:** [ADR-0014](ADR-0014-wow-style-ui-and-ux-overhaul.md)
 - **Protocol / Server:** Unchanged (`protocol_version = 6`, SQLite `v4`)
@@ -71,3 +71,13 @@ Milestone 13 is done when all of the following are true:
 ### QA
 - Author `docs/QA-MILESTONE-13-CHECKLIST.md`.
 - Verify all 14 acceptance criteria across Phases 13A–13C (automation tests, visual captures, input isolation, layout persistence/clamping, and zero regression on Rust/E2E suites).
+
+## Completion Summary (2026-12-25)
+
+All 14 acceptance criteria verified and signed off by Architect, QA, and Brent on live M-series macOS playtests (`main` @ `e999017`, 36/36 headless `Aethervale.*` tests passing, `client-ue/Content` binary size `16 KB`, `protocol_version = 6` and SQLite `v4` unchanged):
+
+- **Spec & QA Checklist:** PR #92 (`d20f4d1`), PR #93 (`8b8291e`)
+- **Phase 13A — Theme, Draggable Layout, Unit Frames, Cast Bar & Action Bar:** PR #94 (`40f721a`)
+- **Phase 13B — Minimap, World Map (`M`), Quest Tracker & 3D Nameplates:** PR #95 (`876c1c1`)
+- **Phase 13C — Character Sheet (`C`), Bag Grid (`B`/`I`), Tabbed Chat & Themed Dialogs:** PR #96 (`6e64512`)
+- **Phase 13C Polish — Drag Bubbling & Full Obsidian/Gold Theme on Login, CharSelect, Quest & Vendor:** PR #97 (`e999017`)
