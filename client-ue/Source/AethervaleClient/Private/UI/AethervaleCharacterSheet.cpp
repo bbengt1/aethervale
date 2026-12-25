@@ -127,9 +127,16 @@ void SAethervaleCharacterSheet::Construct(const FArguments& InArgs)
 
 void SAethervaleCharacterSheet::UpdateCharacterIdentity(const FString& InName, const FString& InClassName, int32 InLevel)
 {
-	CharacterName = InName.IsEmpty() ? TEXT("Adventurer") : InName;
-	ClassName = InClassName.IsEmpty() ? TEXT("Warrior") : InClassName;
-	CharacterLevel = FMath::Max(1, InLevel);
+	const FString NextName = InName.IsEmpty() ? TEXT("Adventurer") : InName;
+	const FString NextClass = InClassName.IsEmpty() ? TEXT("Warrior") : InClassName;
+	const int32 NextLevel = FMath::Max(1, InLevel);
+	if (NextName == CharacterName && NextClass == ClassName && NextLevel == CharacterLevel)
+	{
+		return;
+	}
+	CharacterName = NextName;
+	ClassName = NextClass;
+	CharacterLevel = NextLevel;
 	if (IdentityBlock.IsValid())
 	{
 		IdentityBlock->SetText(FText::FromString(

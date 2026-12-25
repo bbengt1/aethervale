@@ -1,5 +1,8 @@
 #include "UI/AethervaleItemTooltip.h"
 #include "UI/AethervaleUITheme.h"
+#include "ItemCatalog.h"
+
+#include <string>
 
 #include "Styling/CoreStyle.h"
 #include "Widgets/Layout/SBorder.h"
@@ -43,6 +46,85 @@ FAethervaleItemTooltipData FAethervaleItemTooltipHelper::ResolveItem(const FStri
 {
 	FAethervaleItemTooltipData Data;
 	Data.ItemId = ItemId;
+
+	const std::string Utf8Id(TCHAR_TO_UTF8(*ItemId));
+	if (const aethervale::FItemDef* Def = aethervale::FItemCatalog::Lookup(Utf8Id))
+	{
+		Data.DisplayName = UTF8_TO_TCHAR(std::string(Def->name).c_str());
+		Data.ShortGlyph = BuildGlyph(Data.DisplayName);
+		Data.SuggestedSellGold = static_cast<int32>(Def->sell_value);
+
+		switch (Def->kind)
+		{
+		case aethervale::EItemKind::Consumable:
+			Data.bIsConsumable = true;
+			Data.Category = TEXT("Consumable");
+			Data.Rarity = EAethervaleItemRarity::Consumable;
+			break;
+		case aethervale::EItemKind::Equipment:
+			Data.bIsEquippable = true;
+			if (Def->slot.has_value())
+			{
+				switch (*Def->slot)
+				{
+				case aethervale::EEquipSlot::Weapon:  Data.Category = TEXT("Weapon"); break;
+				case aethervale::EEquipSlot::Head:    Data.Category = TEXT("Head Armor"); break;
+				case aethervale::EEquipSlot::Chest:   Data.Category = TEXT("Chest Armor"); break;
+				case aethervale::EEquipSlot::Trinket: Data.Category = TEXT("Trinket"); break;
+				}
+			}
+			else
+			{
+				Data.Category = TEXT("Equipment");
+			}
+			switch (Def->rarity)
+			{
+			case aethervale::EItemRarity::Rare:     Data.Rarity = EAethervaleItemRarity::Rare; break;
+			case aethervale::EItemRarity::Uncommon: Data.Rarity = EAethervaleItemRarity::Uncommon; break;
+			default:                                Data.Rarity = EAethervaleItemRarity::Common; break;
+			}
+			break;
+		default:
+			Data.Category = TEXT("Material");
+			switch (Def->rarity)
+			{
+			case aethervale::EItemRarity::Rare:     Data.Rarity = EAethervaleItemRarity::Rare; break;
+			case aethervale::EItemRarity::Uncommon: Data.Rarity = EAethervaleItemRarity::Uncommon; break;
+			default:                                Data.Rarity = EAethervaleItemRarity::Common; break;
+			}
+			break;
+		}
+
+		TArray<FString> StatParts;
+		if (Def->bonus_hp > 0)    { StatParts.Add(FString::Printf(TEXT("+%u Max HP"), Def->bonus_hp)); }
+		if (Def->bonus_power > 0) { StatParts.Add(FString::Printf(TEXT("+%u Power"), Def->bonus_power)); }
+		if (Def->bonus_armor > 0) { StatParts.Add(FString::Printf(TEXT("+%u Armor"), Def->bonus_armor)); }
+		if (Def->heal_hp > 0)     { StatParts.Add(FString::Printf(TEXT("Restores %u HP"), Def->heal_hp)); }
+		if (Def->restore_mana > 0){ StatParts.Add(FString::Printf(TEXT("Restores %u Mana"), Def->restore_mana)); }
+		Data.StatSummary = StatParts.Num() > 0
+			? FString::Join(StatParts, TEXT(", "))
+			: TEXT("Tradeable trophy or vendor item.");
+
+		FString Hint;
+		if (Def->class_restriction.has_value())
+		{
+			const TCHAR* ClsLabel = TEXT("Any");
+			switch (*Def->class_restriction)
+			{
+			case aethervale::ECharacterClass::Warrior: ClsLabel = TEXT("Warrior"); break;
+			case aethervale::ECharacterClass::Mage:    ClsLabel = TEXT("Mage"); break;
+			case aethervale::ECharacterClass::Cleric:  ClsLabel = TEXT("Cleric"); break;
+			}
+			Hint = FString::Printf(TEXT("Class: %s  |  Sell: %ug"), ClsLabel, Def->sell_value);
+		}
+		else
+		{
+			Hint = FString::Printf(TEXT("Sell value: %ug"), Def->sell_value);
+		}
+		Data.FlavorNote = Hint;
+		return Data;
+	}
+
 	const FString Lower = ItemId.ToLower();
 
 	if (Lower.Contains(TEXT("potion")) || Lower.Contains(TEXT("elixir")) || Lower.Contains(TEXT("tonic")) || Lower.Contains(TEXT("bread")) || Lower.Contains(TEXT("ration")))

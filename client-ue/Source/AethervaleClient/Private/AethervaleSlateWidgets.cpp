@@ -783,6 +783,15 @@ void SAethervaleZoneChatWidget::SetPlayerVitals(const FAethervaleEntityState& Se
 	{
 		PlayerUnitFrame->UpdatePlayerState(SelfState);
 	}
+	if (CharacterSheetWidget.IsValid())
+	{
+		FString ClassLabel = SelfState.ClassId.IsEmpty() ? SelfState.Archetype : SelfState.ClassId;
+		if (!ClassLabel.IsEmpty())
+		{
+			ClassLabel = ClassLabel.Left(1).ToUpper() + ClassLabel.Mid(1).ToLower();
+		}
+		CharacterSheetWidget->UpdateCharacterIdentity(SelfState.Name, ClassLabel, SelfState.Level);
+	}
 	if (SelfState.Hp <= 0 || SelfState.State.Equals(TEXT("dead"), ESearchCase::IgnoreCase))
 	{
 		CancelSpellCast();

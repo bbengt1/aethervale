@@ -2514,7 +2514,21 @@ bool FAethervaleItemTooltipFormattingTest::RunTest(const FString& Parameters)
 	const FAethervaleItemTooltipData Jerkin = FAethervaleItemTooltipHelper::ResolveItem(TEXT("wolfhide_jerkin"));
 	TestEqual(TEXT("Jerkin display name"), Jerkin.DisplayName, TEXT("Wolfhide Jerkin"));
 	TestTrue(TEXT("Jerkin is equippable"), Jerkin.bIsEquippable);
-	TestEqual(TEXT("Jerkin rarity uncommon"), static_cast<int32>(Jerkin.Rarity), static_cast<int32>(EAethervaleItemRarity::Uncommon));
+	TestEqual(TEXT("Jerkin canonical rarity"), static_cast<int32>(Jerkin.Rarity), static_cast<int32>(EAethervaleItemRarity::Common));
+
+	const FAethervaleItemTooltipData ManaDraught = FAethervaleItemTooltipHelper::ResolveItem(TEXT("minor_mana_draught"));
+	TestTrue(TEXT("minor_mana_draught is consumable via FItemCatalog"), ManaDraught.bIsConsumable);
+	TestTrue(TEXT("minor_mana_draught tooltip mentions Mana"), ManaDraught.StatSummary.Contains(TEXT("Mana")));
+
+	const FAethervaleItemTooltipData Mace = FAethervaleItemTooltipHelper::ResolveItem(TEXT("sanctified_mace"));
+	TestTrue(TEXT("sanctified_mace is equippable via FItemCatalog"), Mace.bIsEquippable);
+	TestEqual(TEXT("sanctified_mace category is Weapon"), Mace.Category, FString(TEXT("Weapon")));
+
+	const FAethervaleItemTooltipData FangBlade = FAethervaleItemTooltipHelper::ResolveItem(TEXT("direwolf_fang_blade"));
+	TestTrue(TEXT("direwolf_fang_blade is equippable via FItemCatalog"), FangBlade.bIsEquippable);
+
+	const FAethervaleItemTooltipData Warhammer = FAethervaleItemTooltipHelper::ResolveItem(TEXT("sunsteel_warhammer"));
+	TestTrue(TEXT("sunsteel_warhammer is equippable via FItemCatalog"), Warhammer.bIsEquippable);
 
 	const FString Formatted = FAethervaleItemTooltipHelper::FormatTooltipText(TEXT("minor_healing_potion"), 3);
 	TestTrue(TEXT("Tooltip includes quantity"), Formatted.Contains(TEXT("x3")));
@@ -2609,6 +2623,15 @@ bool FAethervaleZoneChatPhase13CIntegrationTest::RunTest(const FString& Paramete
 	TestTrue(TEXT("CharacterSheet opens"), Hud->IsCharacterSheetOpen());
 	Hud->ToggleInventory();
 	TestTrue(TEXT("BagGrid opens"), Hud->IsBagOpen());
+
+	FAethervaleEntityState Self;
+	Self.Name = TEXT("Alden");
+	Self.ClassId = TEXT("mage");
+	Self.Level = 4;
+	Self.Hp = 90;
+	Self.MaxHp = 100;
+	Hud->SetPlayerVitals(Self);
+	Hud->SetPlayerVitals(Self);
 
 	Hud->AppendChatMessage(TEXT("[System] Phase 13C ready."));
 	Hud->ResetHudLayout();
