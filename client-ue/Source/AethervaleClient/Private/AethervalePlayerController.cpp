@@ -270,6 +270,22 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 		{
 			ZoneChatWidget->SetWorldMapOpen(false);
 		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsCharacterSheetOpen())
+		{
+			ZoneChatWidget->SetCharacterSheetOpen(false);
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsBagOpen())
+		{
+			ZoneChatWidget->SetBagOpen(false);
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsQuestDialogOpen())
+		{
+			ZoneChatWidget->CloseQuestDialog();
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsVendorPanelOpen())
+		{
+			ZoneChatWidget->CloseVendorPanel();
+		}
 		else
 		{
 			HandleClearTarget();
@@ -284,9 +300,13 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	if (WasInputKeyJustPressed(EKeys::Three)) { HandleUseAbilitySlot(2); }
 	if (WasInputKeyJustPressed(EKeys::Four)) { HandleUseAbilitySlot(3); }
 	if (WasInputKeyJustPressed(EKeys::E)) { HandleLootNearby(); }
-	if (WasInputKeyJustPressed(EKeys::I) && ZoneChatWidget.IsValid())
+	if ((WasInputKeyJustPressed(EKeys::I) || WasInputKeyJustPressed(EKeys::B)) && ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->ToggleInventory();
+	}
+	if (WasInputKeyJustPressed(EKeys::C) && ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ToggleCharacterSheet();
 	}
 }
 

@@ -6,6 +6,10 @@
 #include "UI/AethervaleMinimap.h"
 #include "UI/AethervaleWorldMap.h"
 #include "UI/AethervaleQuestTracker.h"
+#include "UI/AethervaleCharacterSheet.h"
+#include "UI/AethervaleBagGrid.h"
+#include "UI/AethervaleChatPanel.h"
+#include "UI/AethervaleItemTooltip.h"
 #include "ItemCatalog.h"
 #include <string>
 
@@ -34,7 +38,7 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 		[
 			SNew(SBorder)
 			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FLinearColor(0.06f, 0.08f, 0.12f, 0.92f))
+			.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
 			.Padding(FMargin(28.0f))
 			[
 				SNew(SBox)
@@ -156,7 +160,7 @@ void SAethervaleCharSelectWidget::Construct(const FArguments& InArgs)
 		[
 			SNew(SBorder)
 			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FLinearColor(0.06f, 0.08f, 0.12f, 0.92f))
+			.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
 			.Padding(FMargin(24.0f))
 			[
 				SNew(SBox)
@@ -389,8 +393,22 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					[
 						SNew(SButton)
 						.ContentPadding(FMargin(6.0f, 2.0f))
+						.OnClicked_Lambda([this]() { ToggleCharacterSheet(); return FReply::Handled(); })
+						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Char [C]"))) ]
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(6.0f, 2.0f))
 						.OnClicked_Lambda([this]() { ToggleInventory(); return FReply::Handled(); })
-						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Bag [I]"))) ]
+						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Bag [B]"))) ]
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(6.0f, 2.0f))
+						.OnClicked_Lambda([this]() { ToggleWorldMap(); return FReply::Handled(); })
+						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Map [M]"))) ]
 					]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
 					[
@@ -490,7 +508,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 			SAssignNew(QuestDialogContainer, SBorder)
 			.Visibility(EVisibility::Collapsed)
 			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FLinearColor(0.06f, 0.08f, 0.14f, 0.94f))
+			.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
 			.Padding(FMargin(14.0f))
 			[
 				SNew(SBox)
@@ -537,7 +555,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 			SAssignNew(VendorContainer, SBorder)
 			.Visibility(EVisibility::Collapsed)
 			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FLinearColor(0.06f, 0.10f, 0.10f, 0.94f))
+			.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
 			.Padding(FMargin(14.0f))
 			[
 				SNew(SBox)
@@ -700,30 +718,40 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 		.VAlign(VAlign_Bottom)
 		.Padding(FMargin(16.0f))
 		[
-			SNew(SBorder)
-			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FLinearColor(0.05f, 0.07f, 0.10f, 0.80f))
-			.Padding(FMargin(10.0f))
+			SAssignNew(ChatPanelWidget, SAethervaleChatPanel)
+			.OnChatSubmitted_Lambda([this](const FString& Msg) { OnChatSubmitted.ExecuteIfBound(Msg); })
+		]
+		// Center-left Draggable Character Sheet [C] (ADR-0014 Phase 13C)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(16.0f))
+		[
+			SAssignNew(CharacterSheetDragFrame, SAethervaleDraggableFrame)
+			.FrameId(TEXT("character_sheet"))
+			.InitialOffset(GetSavedOffset(TEXT("character_sheet")))
+			.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
 			[
-				SNew(SBox)
-				.WidthOverride(420.0f)
-				[
-					SNew(SVerticalBox)
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 6.0f)
-					[
-						SNew(SBox)
-						.HeightOverride(150.0f)
-						[
-							SAssignNew(ChatScrollBox, SScrollBox)
-						]
-					]
-					+ SVerticalBox::Slot().AutoHeight()
-					[
-						SAssignNew(ChatInputBox, SEditableTextBox)
-						.HintText(FText::FromString(TEXT("Zone chat (Enter to send) | Tab: Target | 1-4: Cast | E: Loot | I: Bag")))
-						.OnTextCommitted(this, &SAethervaleZoneChatWidget::HandleChatCommitted)
-					]
-				]
+				SAssignNew(CharacterSheetWidget, SAethervaleCharacterSheet)
+				.OnUnequipSlot_Lambda([this](const FString& SlotName) { OnItemUnequipClicked.ExecuteIfBound(SlotName); })
+			]
+		]
+		// Bottom-right Draggable Bag Grid [B] / [I] (ADR-0014 Phase 13C)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Right)
+		.VAlign(VAlign_Bottom)
+		.Padding(FMargin(16.0f, 16.0f, 16.0f, 96.0f))
+		[
+			SAssignNew(BagGridDragFrame, SAethervaleDraggableFrame)
+			.FrameId(TEXT("bag_grid"))
+			.InitialOffset(GetSavedOffset(TEXT("bag_grid")))
+			.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
+			[
+				SAssignNew(BagGridWidget, SAethervaleBagGrid)
+				.OnEquipSlot_Lambda([this](int32 SlotIdx) { OnItemEquipClicked.ExecuteIfBound(SlotIdx); })
+				.OnUseSlot_Lambda([this](int32 SlotIdx) { OnItemUseClicked.ExecuteIfBound(SlotIdx); })
+				.OnDropSlot_Lambda([this](int32 SlotIdx) { OnItemDropClicked.ExecuteIfBound(SlotIdx); })
+				.OnSellSlot_Lambda([this](int32 SlotIdx) { OnVendorSellClicked.ExecuteIfBound(CachedVendorCatalog.NpcEntityId, SlotIdx, 1); })
 			]
 		]
 	];
@@ -735,17 +763,10 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 
 void SAethervaleZoneChatWidget::AppendChatMessage(const FString& Line)
 {
-	if (!ChatScrollBox.IsValid())
+	if (ChatPanelWidget.IsValid())
 	{
-		return;
+		ChatPanelWidget->AppendMessage(Line);
 	}
-	ChatScrollBox->AddSlot()
-	[
-		SNew(STextBlock)
-		.Text(FText::FromString(Line))
-		.AutoWrapText(true)
-	];
-	ChatScrollBox->ScrollToEnd();
 }
 
 void SAethervaleZoneChatWidget::SetHudStatus(const FString& StatusLine)
@@ -859,6 +880,8 @@ void SAethervaleZoneChatWidget::ResetHudLayout()
 	if (ActionBarDragFrame.IsValid()) { ActionBarDragFrame->ResetOffset(); }
 	if (MinimapDragFrame.IsValid()) { MinimapDragFrame->ResetOffset(); }
 	if (QuestTrackerDragFrame.IsValid()) { QuestTrackerDragFrame->ResetOffset(); }
+	if (CharacterSheetDragFrame.IsValid()) { CharacterSheetDragFrame->ResetOffset(); }
+	if (BagGridDragFrame.IsValid()) { BagGridDragFrame->ResetOffset(); }
 	FAethervaleHudLayoutStore::SaveToFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
 }
 
@@ -894,6 +917,14 @@ void SAethervaleZoneChatWidget::SetInventory(const FAethervaleInventoryData& Inv
 			CachedInventory.Stats.BonusArmor
 		)));
 	}
+	if (CharacterSheetWidget.IsValid())
+	{
+		CharacterSheetWidget->UpdateInventory(Inventory);
+	}
+	if (BagGridWidget.IsValid())
+	{
+		BagGridWidget->UpdateInventory(Inventory);
+	}
 	RebuildInventoryRows();
 	if (bVendorPanelOpen)
 	{
@@ -903,16 +934,48 @@ void SAethervaleZoneChatWidget::SetInventory(const FAethervaleInventoryData& Inv
 
 void SAethervaleZoneChatWidget::ToggleInventory()
 {
-	bInventoryOpen = !bInventoryOpen;
+	SetBagOpen(!IsBagOpen());
+}
+
+void SAethervaleZoneChatWidget::SetBagOpen(bool bOpen)
+{
+	bInventoryOpen = bOpen;
+	if (BagGridWidget.IsValid())
+	{
+		BagGridWidget->SetBagOpen(bOpen);
+	}
 	if (InventoryContainer.IsValid())
 	{
-		InventoryContainer->SetVisibility(bInventoryOpen ? EVisibility::Visible : EVisibility::Collapsed);
+		InventoryContainer->SetVisibility(EVisibility::Collapsed);
 	}
+}
+
+bool SAethervaleZoneChatWidget::IsBagOpen() const
+{
+	return BagGridWidget.IsValid() && BagGridWidget->IsBagOpen();
+}
+
+void SAethervaleZoneChatWidget::ToggleCharacterSheet()
+{
+	SetCharacterSheetOpen(!IsCharacterSheetOpen());
+}
+
+void SAethervaleZoneChatWidget::SetCharacterSheetOpen(bool bOpen)
+{
+	if (CharacterSheetWidget.IsValid())
+	{
+		CharacterSheetWidget->SetSheetOpen(bOpen);
+	}
+}
+
+bool SAethervaleZoneChatWidget::IsCharacterSheetOpen() const
+{
+	return CharacterSheetWidget.IsValid() && CharacterSheetWidget->IsSheetOpen();
 }
 
 bool SAethervaleZoneChatWidget::IsChatInputFocused() const
 {
-	return ChatInputBox.IsValid() && ChatInputBox->HasKeyboardFocus();
+	return ChatPanelWidget.IsValid() && ChatPanelWidget->IsChatInputFocused();
 }
 
 void SAethervaleZoneChatWidget::RebuildInventoryRows()
@@ -1055,6 +1118,7 @@ void SAethervaleZoneChatWidget::OpenVendorPanel(const FAethervaleVendorCatalogDa
 	CloseQuestDialog();
 	CachedVendorCatalog = Catalog;
 	bVendorPanelOpen = true;
+	if (BagGridWidget.IsValid()) { BagGridWidget->SetVendorOpen(true); }
 	if (VendorContainer.IsValid())
 	{
 		VendorContainer->SetVisibility(EVisibility::Visible);
@@ -1065,6 +1129,7 @@ void SAethervaleZoneChatWidget::OpenVendorPanel(const FAethervaleVendorCatalogDa
 void SAethervaleZoneChatWidget::CloseVendorPanel()
 {
 	bVendorPanelOpen = false;
+	if (BagGridWidget.IsValid()) { BagGridWidget->SetVendorOpen(false); }
 	if (VendorContainer.IsValid())
 	{
 		VendorContainer->SetVisibility(EVisibility::Collapsed);
