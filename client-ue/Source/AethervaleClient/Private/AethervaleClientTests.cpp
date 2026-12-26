@@ -2844,5 +2844,41 @@ bool FAethervalePhase14BPolishHudAndNameplatesTest::RunTest(const FString& Param
 	TestTrue(TEXT("Zone 2 night stays darker than the Zone 1 dusk anchor"), NightZ2.SunIntensity < DuskAnchorZ1.SunIntensity);
 	TestTrue(TEXT("Night skylight stays below daylight skylight"), NightZ2.SkyLightIntensity < DayZ2.SkyLightIntensity);
 	TestTrue(TEXT("Night moonlight stays cool blue"), NightZ2.SunColor.B > NightZ2.SunColor.R);
+
+	// Player arrow: tip direction must match where the player moves on the north-up map.
+	// UE yaw -> wire forward: wire.x = sin(yaw), wire.z = -cos(yaw).
+	const float CardinalYaws[] = { 0.0f, 90.0f, 180.0f, -90.0f, 45.0f, 135.0f };
+	const FVector2D PlayerWire(3.2, 5.2);
+	const FVector2D MapCanvas(180.0, 180.0);
+	for (const float YawDeg : CardinalYaws)
+	{
+		const float Rad = FMath::DegreesToRadians(YawDeg);
+		const FVector2D WireForward(FMath::Sin(Rad), -FMath::Cos(Rad));
+		bool bInA = false;
+		bool bInB = false;
+		const FVector2D ScreenA = FAethervaleMapProjection::ProjectWorldToMinimap(PlayerWire, PlayerWire, 48.0, MapCanvas, bInA);
+		const FVector2D ScreenB = FAethervaleMapProjection::ProjectWorldToMinimap(PlayerWire + WireForward * 4.0, PlayerWire, 48.0, MapCanvas, bInB);
+		const FVector2D ScreenMove = (ScreenB - ScreenA).GetSafeNormal();
+		const FVector2D ArrowFwd = FAethervaleMapProjection::ComputeMinimapForwardDir(YawDeg);
+		TestTrue(
+			FString::Printf(TEXT("Arrow forward at UE yaw %.0f matches minimap movement direction"), YawDeg),
+			FVector2D::DotProduct(ScreenMove, ArrowFwd) > 0.999);
+
+		TArray<FVector2D> Verts;
+		FAethervaleMapProjection::BuildPlayerArrowVertices(ScreenA, YawDeg, 1.0f, Verts);
+		TestEqual(TEXT("Arrow is a closed 5-point chevron"), Verts.Num(), 5);
+		if (Verts.Num() == 5)
+		{
+			const FVector2D Centroid = (Verts[0] + Verts[1] + Verts[2] + Verts[3]) * 0.25;
+			TestTrue(TEXT("Arrow centroid sits on the player anchor"), FVector2D::Distance(Centroid, ScreenA) < 0.01);
+			const FVector2D TipDir = (Verts[0] - Centroid).GetSafeNormal();
+			TestTrue(TEXT("Arrow tip points along the movement direction"), FVector2D::DotProduct(TipDir, ScreenMove) > 0.999);
+			TestTrue(TEXT("Arrow outline closes"), FVector2D::Distance(Verts[0], Verts[4]) < 0.01);
+		}
+	}
+	const FVector2D NorthFwd = FAethervaleMapProjection::ComputeMinimapForwardDir(0.0f);
+	TestTrue(TEXT("UE yaw 0 points north (screen up)"), NorthFwd.Y < -0.999 && FMath::Abs(NorthFwd.X) < 0.001);
+	const FVector2D EastFwd = FAethervaleMapProjection::ComputeMinimapForwardDir(90.0f);
+	TestTrue(TEXT("UE yaw 90 points east (screen right)"), EastFwd.X > 0.999 && FMath::Abs(EastFwd.Y) < 0.001);
 	return true;
 }

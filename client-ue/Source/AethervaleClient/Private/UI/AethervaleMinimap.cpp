@@ -45,6 +45,40 @@ bool FAethervaleMapProjection::ClipMinimapRect(
 	return true;
 }
 
+FVector2D FAethervaleMapProjection::ComputeMinimapForwardDir(float UnrealYawDeg)
+{
+	const float Rad = FMath::DegreesToRadians(UnrealYawDeg);
+	// Wire delta for a UE forward (cos yaw, sin yaw): wire.x = UE.y = sin yaw, wire.z = -UE.x = -cos yaw.
+	// Map screen: +wire.x -> right, +wire.z -> down.
+	return FVector2D(FMath::Sin(Rad), -FMath::Cos(Rad));
+}
+
+void FAethervaleMapProjection::BuildPlayerArrowVertices(
+	FVector2D Anchor,
+	float UnrealYawDeg,
+	float Scale,
+	TArray<FVector2D>& OutVertices)
+{
+	const FVector2D Fwd = ComputeMinimapForwardDir(UnrealYawDeg);
+	const FVector2D Right(-Fwd.Y, Fwd.X);
+	const float S = FMath::Max(Scale, 0.1f);
+
+	// Offsets along forward: tip +8, tails -5, notch -2.5. Centroid along forward = (8 - 5 - 2.5 - 5) / 4 = -1.125.
+	// Shift forward by +1.125 so the centroid, not the bounding box, sits on the player anchor.
+	constexpr float CentroidShift = 1.125f;
+	const FVector2D Tip = Anchor + Fwd * ((8.0f + CentroidShift) * S);
+	const FVector2D LeftTail = Anchor + Fwd * ((-5.0f + CentroidShift) * S) + Right * (5.0f * S);
+	const FVector2D Notch = Anchor + Fwd * ((-2.5f + CentroidShift) * S);
+	const FVector2D RightTail = Anchor + Fwd * ((-5.0f + CentroidShift) * S) - Right * (5.0f * S);
+
+	OutVertices.Reset();
+	OutVertices.Add(Tip);
+	OutVertices.Add(LeftTail);
+	OutVertices.Add(Notch);
+	OutVertices.Add(RightTail);
+	OutVertices.Add(Tip);
+}
+
 FVector2D FAethervaleMapProjection::ProjectWorldToMinimap(
 	FVector2D TargetWireXZ,
 	FVector2D PlayerWireXZ,
@@ -303,17 +337,9 @@ public:
 		// 5. Centered Player Facing Arrow (gold chevron)
 		LayerId += 2;
 		const FVector2D Center = Size * 0.5f;
-		// Wire yaw 0 points along +X (East); screen +Y is South (+Z).
-		const float Rad = FMath::DegreesToRadians(PlayerYawDeg);
-		const FVector2D Fwd(FMath::Cos(Rad), FMath::Sin(Rad));
-		const FVector2D Right(-Fwd.Y, Fwd.X);
-		TArray<FVector2D> Arrow = {
-			Center + Fwd * 8.0f,
-			Center - Fwd * 5.0f + Right * 5.0f,
-			Center - Fwd * 2.5f,
-			Center - Fwd * 5.0f - Right * 5.0f,
-			Center + Fwd * 8.0f
-		};
+		// PlayerYawDeg is the Unreal actor yaw. UE yaw 0 faces North (screen up), not East.
+		TArray<FVector2D> Arrow;
+		FAethervaleMapProjection::BuildPlayerArrowVertices(Center, PlayerYawDeg, 1.0f, Arrow);
 		FSlateDrawElement::MakeLines(
 			OutDrawElements,
 			LayerId,
