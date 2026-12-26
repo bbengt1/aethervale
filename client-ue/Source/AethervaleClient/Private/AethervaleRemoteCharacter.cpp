@@ -5,6 +5,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/WidgetComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -12,6 +13,8 @@
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "Styling/CoreStyle.h"
+#include "Widgets/Text/STextBlock.h"
 
 AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 {
@@ -39,9 +42,11 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 	NameplateShadowText->SetTextRenderColor(FColor(4, 6, 10, 255));
 
 	NameplateBackplate = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("NameplateBackplate"));
-	NameplateBackplate->SetupAttachment(NameplateText);
-	NameplateBackplate->SetRelativeLocation(FVector(-2.5f, 0.0f, 0.0f));
-	NameplateBackplate->SetRelativeRotation(FRotator(0.0f, 90.0f, 90.0f));
+	NameplateBackplate->SetupAttachment(RootComponent);
+	// /Engine/BasicShapes/Plane faces +Z; UTextRenderComponent faces +X. Roll -90 with Yaw 90
+	// maps the plane normal +Z onto +X so the front face looks at the camera, squarely behind the text.
+	// (The previous Roll +90 mapped +Z onto -X, so the camera saw the culled back face and the plate vanished.)
+	NameplateBackplate->SetRelativeRotation(GetNameplateBackplateRelativeRotation());
 	NameplateBackplate->SetRelativeScale3D(FVector(1.4f, 0.42f, 1.0f));
 	NameplateBackplate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	NameplateBackplate->SetCastShadow(false);
@@ -49,14 +54,46 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 	{
 		NameplateBackplate->SetStaticMesh(PlaneMesh);
 	}
-	if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+	NameplateBackplate->SetCollisionResponseToAllChannels(ECR_Ignore);
+	NameplateBackplate->SetGenerateOverlapEvents(false);
+	NameplateBackplate->SetReceivesDecals(false);
+	NameplateBackplate->bAffectDynamicIndirectLighting = false;
+	NameplateBackplate->bCastDynamicShadow = false;
+	// Unlit emissive engine material keeps the obsidian plate a constant dark backing at night
+	// instead of being shaded down to black or catching scene light. Fall back to the lit basic shape.
+	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineMaterials/EmissiveMeshMaterial.EmissiveMeshMaterial"));
+	if (!BaseMat)
+	{
+		BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	}
+	if (BaseMat)
 	{
 		if (UMaterialInstanceDynamic* BackMat = UMaterialInstanceDynamic::Create(BaseMat, this))
 		{
-			BackMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.015f, 0.02f, 0.032f, 1.0f));
+			const FLinearColor Obsidian(0.012f, 0.016f, 0.026f, 1.0f);
+			BackMat->SetVectorParameterValue(TEXT("Color"), Obsidian);
+			BackMat->SetVectorParameterValue(TEXT("EmissiveColor"), Obsidian);
 			NameplateBackplate->SetMaterial(0, BackMat);
 		}
 	}
+
+	// DefaultTextMaterialOpaque is Default Lit, so the 3D text goes dim at night. Keep it as the
+	// billboard anchor (and fallback), and draw the visible label with an unlit Slate text widget.
+	NameplateText->SetCastShadow(false);
+	NameplateShadowText->SetCastShadow(false);
+
+	NameplateWidget = CreateDefaultSubobject<UWidgetComponent>(TEXT("NameplateWidget"));
+	NameplateWidget->SetupAttachment(RootComponent);
+	NameplateWidget->SetWidgetSpace(EWidgetSpace::World);
+	NameplateWidget->SetDrawAtDesiredSize(true);
+	NameplateWidget->SetPivot(FVector2D(0.5f, 0.5f));
+	NameplateWidget->SetBlendMode(EWidgetBlendMode::Transparent);
+	NameplateWidget->SetBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+	NameplateWidget->SetTwoSided(false);
+	NameplateWidget->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	NameplateWidget->SetGenerateOverlapEvents(false);
+	NameplateWidget->SetCastShadow(false);
+	NameplateWidget->SetTickWhenOffscreen(false);
 
 	QuestMarkerText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("QuestMarkerText"));
 	QuestMarkerText->SetupAttachment(RootComponent);
@@ -67,6 +104,24 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 
 	CharacterRig = CreateDefaultSubobject<UAethervaleCharacterRigComponent>(TEXT("CharacterRig"));
 	CharacterRig->SetupAttachment(RootComponent);
+
+	SyncNameplateAttachments();
+}
+
+void AAethervaleRemoteCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (NameplateWidget && !NameplateSlateText.IsValid())
+	{
+		NameplateSlateText = SNew(STextBlock)
+			.Justification(ETextJustify::Center)
+			.Font(FCoreStyle::GetDefaultFontStyle("Bold", 16))
+			.ShadowOffset(FVector2D(1.5f, 1.5f))
+			.ShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.95f));
+		NameplateWidget->SetSlateWidget(NameplateSlateText);
+	}
+	RefreshNameplate();
 }
 
 void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& InitialState)
@@ -209,8 +264,22 @@ void AAethervaleRemoteCharacter::RefreshNameplate()
 		NameplateShadowText->SetText(FText::FromString(Label));
 	}
 
-	NameplateText->SetTextRenderColor(
-		ResolveNameplateColor(bIsTargeted, IsAlive(), IsFriendlyNpc(), IsHostileNpc(), PrimaryColor));
+	const FColor LabelColor =
+		ResolveNameplateColor(bIsTargeted, IsAlive(), IsFriendlyNpc(), IsHostileNpc(), PrimaryColor);
+	NameplateText->SetTextRenderColor(LabelColor);
+
+	if (NameplateSlateText.IsValid())
+	{
+		NameplateSlateText->SetText(FText::FromString(Label));
+		NameplateSlateText->SetColorAndOpacity(FSlateColor(FLinearColor::FromSRGBColor(LabelColor)));
+		// The unlit Slate label replaces the lit 3D text; keep the anchor and its children visible.
+		NameplateText->SetVisibility(false, false);
+		if (NameplateShadowText)
+		{
+			NameplateShadowText->SetVisibility(false, false);
+		}
+	}
+	SyncNameplateAttachments();
 }
 
 void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
@@ -259,10 +328,16 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 					bool bShowNameplate = true;
 					float DesiredWorldSize = 14.0f;
 					ComputeNameplateDisplay(CamLoc, CamForward, NameplateLoc, bShowNameplate, DesiredWorldSize);
-					NameplateText->SetVisibility(bShowNameplate);
+					const bool bUseSlateLabel = NameplateSlateText.IsValid();
+					// Never re-show the lit 3D text once the unlit Slate label is drawing it (children keep their own visibility).
+					NameplateText->SetVisibility(bShowNameplate && !bUseSlateLabel, false);
 					if (NameplateShadowText)
 					{
-						NameplateShadowText->SetVisibility(bShowNameplate);
+						NameplateShadowText->SetVisibility(bShowNameplate && !bUseSlateLabel, false);
+					}
+					if (NameplateWidget)
+					{
+						NameplateWidget->SetVisibility(bShowNameplate && bUseSlateLabel, false);
 					}
 					if (NameplateBackplate)
 					{
@@ -274,6 +349,12 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 						if (NameplateShadowText)
 						{
 							NameplateShadowText->SetWorldSize(DesiredWorldSize);
+						}
+						if (bUseSlateLabel)
+						{
+							// World-space widget: 1 Slate unit == 1 cm, so match the distance-clamped text world size.
+							NameplateSlateText->SetFont(FCoreStyle::GetDefaultFontStyle(
+								"Bold", FMath::Clamp(FMath::RoundToInt(DesiredWorldSize * 1.15f), 9, 20)));
 						}
 						if (NameplateBackplate)
 						{
@@ -298,10 +379,44 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 							}
 						}
 					}
+					SyncNameplateAttachments();
 				}
 			}
 		}
 	}
+}
+
+void AAethervaleRemoteCharacter::SyncNameplateAttachments()
+{
+	if (!NameplateText)
+	{
+		return;
+	}
+
+	// Backplate and unlit label are siblings of NameplateText (not children), so hiding the lit 3D text
+	// never hides them through attachment visibility. Follow the billboard transform explicitly.
+	const FTransform TextXf = NameplateText->GetComponentTransform();
+	if (NameplateBackplate)
+	{
+		const FVector PlateScale = NameplateBackplate->GetRelativeScale3D();
+		FTransform PlateXf;
+		PlateXf.SetRotation(TextXf.GetRotation() * GetNameplateBackplateRelativeRotation().Quaternion());
+		PlateXf.SetLocation(TextXf.TransformPosition(FVector(-2.5f, 0.0f, 0.0f)));
+		PlateXf.SetScale3D(PlateScale);
+		NameplateBackplate->SetWorldTransform(PlateXf);
+	}
+	if (NameplateWidget)
+	{
+		FTransform WidgetXf;
+		WidgetXf.SetRotation(TextXf.GetRotation());
+		WidgetXf.SetLocation(TextXf.TransformPosition(FVector(0.6f, 0.0f, 0.0f)));
+		NameplateWidget->SetWorldTransform(WidgetXf);
+	}
+}
+
+FRotator AAethervaleRemoteCharacter::GetNameplateBackplateRelativeRotation()
+{
+	return FRotator(0.0f, 90.0f, -90.0f);
 }
 
 FColor AAethervaleRemoteCharacter::ResolveNameplateColor(

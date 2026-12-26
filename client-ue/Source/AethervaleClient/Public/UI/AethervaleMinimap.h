@@ -56,6 +56,31 @@ struct AETHERVALECLIENT_API FAethervaleMapProjection
 		FVector2D ZoneMaxXZ,
 		FVector2D CanvasSizePx);
 
+	/**
+	 * Clamp a minimap rectangle (top-left + size, canvas pixels) to the inner canvas bounds.
+	 * Returns false when the rectangle lies fully outside or the canvas is empty, so callers skip drawing.
+	 * Used so water basins (Mossy Creek, Moonlit Pond) never paint past the minimap border.
+	 */
+	static bool ClipMinimapRect(
+		FVector2D RectMin,
+		FVector2D RectSize,
+		FVector2D CanvasSize,
+		FVector2D& OutMin,
+		FVector2D& OutSize);
+
+	/**
+	 * Unit forward direction on a north-up map (screen +X right, +Y down) for an Unreal actor yaw in degrees.
+	 * UE yaw 0 faces UE +X, which is wire -Z (North, screen up); UE yaw +90 faces UE +Y = wire +X (East, screen right).
+	 * Equals normalize(Project(pos + forward) - Project(pos)) for both the minimap and the world map.
+	 */
+	static FVector2D ComputeMinimapForwardDir(float UnrealYawDeg);
+
+	/**
+	 * Closed gold chevron (tip, left tail, notch, right tail, tip) whose vertex centroid is Anchor,
+	 * pointing along ComputeMinimapForwardDir(UnrealYawDeg). Scale 1 = minimap size.
+	 */
+	static void BuildPlayerArrowVertices(FVector2D Anchor, float UnrealYawDeg, float Scale, TArray<FVector2D>& OutVertices);
+
 	static const TArray<FAethervaleMapLandmark>& GetZone1Landmarks();
 	static const TArray<FAethervaleMapLandmark>& GetZoneLandmarks(int32 ZoneId);
 	static FString GetZoneDisplayName(int32 ZoneId);

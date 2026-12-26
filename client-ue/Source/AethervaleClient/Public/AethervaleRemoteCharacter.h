@@ -8,6 +8,8 @@
 
 class UAethervaleCharacterRigComponent;
 class UStaticMeshComponent;
+class UWidgetComponent;
+class STextBlock;
 class UTextRenderComponent;
 
 /**
@@ -22,6 +24,7 @@ class AETHERVALECLIENT_API AAethervaleRemoteCharacter : public ACharacter
 public:
 	AAethervaleRemoteCharacter();
 
+	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	void InitEntity(const FAethervaleEntityState& InitialState);
@@ -45,6 +48,13 @@ public:
 	static FColor ResolveNameplateColor(bool bInTargeted, bool bInAlive, bool bInFriendlyNpc, bool bInHostileNpc, int32 InPrimaryColor);
 
 	UStaticMeshComponent* GetNameplateBackplate() const { return NameplateBackplate; }
+	UWidgetComponent* GetNameplateWidget() const { return NameplateWidget; }
+
+	/**
+	 * Relative rotation that turns /Engine/BasicShapes/Plane (normal +Z) to face +X,
+	 * the facing direction of UTextRenderComponent, so the plate sits squarely behind the label.
+	 */
+	static FRotator GetNameplateBackplateRelativeRotation();
 
 	int64 GetEntityId() const { return EntityId; }
 	const FString& GetDisplayName() const { return DisplayName; }
@@ -72,6 +82,12 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "Aethervale")
 	TObjectPtr<UStaticMeshComponent> NameplateBackplate;
 
+	/** Unlit Slate label drawn in world space so night lighting cannot dim the nameplate text. */
+	UPROPERTY(VisibleAnywhere, Category = "Aethervale")
+	TObjectPtr<UWidgetComponent> NameplateWidget;
+
+	TSharedPtr<STextBlock> NameplateSlateText;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
 	TObjectPtr<UTextRenderComponent> QuestMarkerText;
 
@@ -80,6 +96,7 @@ protected:
 
 private:
 	void RefreshNameplate();
+	void SyncNameplateAttachments();
 
 	int64 EntityId = 0;
 	FString DisplayName;

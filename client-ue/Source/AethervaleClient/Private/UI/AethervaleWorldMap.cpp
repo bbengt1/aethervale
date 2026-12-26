@@ -1,5 +1,7 @@
 #include "UI/AethervaleWorldMap.h"
 
+#include "UI/AethervaleMinimap.h"
+
 #include "AethervaleTerrainActor.h"
 #include "Rendering/DrawElements.h"
 #include "UI/AethervaleUITheme.h"
@@ -162,16 +164,9 @@ public:
 		// 5. Player facing arrow
 		LayerId += 2;
 		const FVector2D PPos = FAethervaleMapProjection::ProjectWorldToZoneMap(PlayerXZ, ZoneMin, ZoneMax, Size);
-		const float Rad = FMath::DegreesToRadians(PlayerYawDeg);
-		const FVector2D Fwd(FMath::Cos(Rad), FMath::Sin(Rad));
-		const FVector2D Right(-Fwd.Y, Fwd.X);
-		TArray<FVector2D> Arrow = {
-			PPos + Fwd * 10.0f,
-			PPos - Fwd * 6.0f + Right * 6.0f,
-			PPos - Fwd * 3.0f,
-			PPos - Fwd * 6.0f - Right * 6.0f,
-			PPos + Fwd * 10.0f
-		};
+		// Same Unreal-yaw -> north-up screen mapping as the minimap; centroid sits on the projected player position.
+		TArray<FVector2D> Arrow;
+		FAethervaleMapProjection::BuildPlayerArrowVertices(PPos, PlayerYawDeg, 1.25f, Arrow);
 		FSlateDrawElement::MakeLines(
 			OutDrawElements,
 			LayerId,

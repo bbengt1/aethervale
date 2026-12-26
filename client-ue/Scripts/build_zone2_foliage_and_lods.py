@@ -15,7 +15,8 @@ Usage:
   "/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor-Cmd" \
     "$PWD/client-ue/Aethervale.uproject" \
     -ExecutePythonScript="$PWD/client-ue/Scripts/build_zone2_foliage_and_lods.py" \
-    -unattended -nopause -NullRHI -nosplash -nosound
+    -unattended -nopause -nosplash -nosound
+  # Do NOT pass -NullRHI: UE 5.9 MaterialEditingLibrary.recompile_material needs a renderer.
 """
 
 from __future__ import annotations
@@ -194,7 +195,17 @@ def _build_zone2_material(
     spec_node.set_editor_property("r", 0.22 if two_sided else 0.35)
     mel.connect_material_property(spec_node, "", unreal.MaterialProperty.MP_SPECULAR)
 
-    mel.recompile_material(mat)
+    try:
+        mel.recompile_material(mat)
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        if "no renderer" in message or "nullrhi" in message or "-nullrhi" in message:
+            raise RuntimeError(
+                f"Material recompile failed for {mat_name}: {exc}. "
+                "UE 5.9 MaterialEditingLibrary.recompile_material requires a renderer; "
+                "re-run UnrealEditor-Cmd without -NullRHI."
+            ) from exc
+        raise
     unreal.EditorAssetLibrary.save_loaded_asset(mat)
     return mat
 
