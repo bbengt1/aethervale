@@ -36,6 +36,19 @@ struct FAethervaleAudioVoice
 	float FadeGain = 0.0f;
 };
 
+/** Paired one-shot SFX component + procedural wave so GC cleanup stays 1:1. */
+USTRUCT()
+struct FAethervaleSfxVoice
+{
+	GENERATED_BODY()
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> Component = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USoundWaveProcedural> Wave = nullptr;
+};
+
 /**
  * Milestone 14 Phase 14C (ADR-0015 §2.4): audio, music & SFX.
  *
@@ -117,6 +130,9 @@ public:
 	void SetAudioDirectoryOverride(const FString& Dir);
 	static bool DecodeWavPcm16(const TArray<uint8>& Bytes, FAethervalePcmClip& OutClip);
 	static TArray<FString> GetAudioSearchDirectories();
+	/** Configures a looping music/ambient procedural wave (PlayWhenSilent, indefinite duration, double-buffered). */
+	static void ConfigureLoopingProceduralWave(USoundWaveProcedural* Proc, const FAethervalePcmClip& Clip);
+	static constexpr int32 MaxConcurrentSfxVoices = 16;
 
 private:
 	// GC-tracked voices: [0] music current, [1] music outgoing, [2] ambient current, [3] ambient outgoing.
@@ -131,7 +147,8 @@ private:
 	void StartVoice(FAethervaleAudioVoice& Voice, const FString& TrackId);
 	void StopVoice(FAethervaleAudioVoice& Voice);
 	void ApplyVoiceVolume(FAethervaleAudioVoice& Voice, aethervale::audio::EAudioBus Bus);
-	void RefillLoopingVoice(FAethervaleAudioVoice& Voice);
+	void RefillLoopingVoice(FAethervaleAudioVoice& Voice, aethervale::audio::EAudioBus Bus);
+	void PruneFinishedSfx();
 	void ApplyAllVolumes();
 
 	TSharedPtr<FAethervalePcmClip> FindClip(const FString& TrackId);
@@ -146,10 +163,7 @@ private:
 
 
 	UPROPERTY(Transient)
-	TArray<TObjectPtr<UAudioComponent>> ActiveSfxComponents;
-
-	UPROPERTY(Transient)
-	TArray<TObjectPtr<USoundWaveProcedural>> ActiveSfxWaves;
+	TArray<FAethervaleSfxVoice> ActiveSfxVoices;
 
 	TMap<FString, TSharedPtr<FAethervalePcmClip>> ClipCache;
 	TSet<FString> MissingClips;

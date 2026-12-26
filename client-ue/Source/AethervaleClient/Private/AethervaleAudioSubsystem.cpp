@@ -52,15 +52,14 @@ void UAethervaleAudioSubsystem::Deinitialize()
 	{
 		StopVoice(Voices[i]);
 	}
-	for (UAudioComponent* Comp : ActiveSfxComponents)
+	for (FAethervaleSfxVoice& SfxVoice : ActiveSfxVoices)
 	{
-		if (IsValid(Comp))
+		if (IsValid(SfxVoice.Component))
 		{
-			Comp->Stop();
+			SfxVoice.Component->Stop();
 		}
 	}
-	ActiveSfxComponents.Reset();
-	ActiveSfxWaves.Reset();
+	ActiveSfxVoices.Reset();
 	Super::Deinitialize();
 }
 
@@ -361,20 +360,14 @@ void UAethervaleAudioSubsystem::StartVoice(FAethervaleAudioVoice& V, const FStri
 	if (TSharedPtr<FAethervalePcmClip> Clip = FindClip(TrackId))
 	{
 		USoundWaveProcedural* Proc = NewObject<USoundWaveProcedural>(this);
-		Proc->SetSampleRate(Clip->SampleRate);
-		Proc->NumChannels = Clip->NumChannels;
-		Proc->Duration = INDEFINITELY_LOOPING_DURATION;
-		Proc->SoundGroup = SOUNDGROUP_Music;
-		Proc->bLooping = false;
-		// Queue two passes so the audio render thread never underruns before the next tick refill.
-		Proc->QueueAudio(Clip->Pcm.GetData(), Clip->Pcm.Num());
-		Proc->QueueAudio(Clip->Pcm.GetData(), Clip->Pcm.Num());
+		ConfigureLoopingProceduralWave(Proc, *Clip);
 		V.Procedural = Proc;
 		V.Clip = Clip;
 		Sound = Proc;
 	}
 	else if (USoundBase* Imported = FindImportedSound(TrackId))
 	{
+		Imported->VirtualizationMode = EVirtualizationMode::PlayWhenSilent;
 		if (USoundWave* Wave = Cast<USoundWave>(Imported))
 		{
 			Wave->bLooping = true;
@@ -385,21 +378,81 @@ void UAethervaleAudioSubsystem::StartVoice(FAethervaleAudioVoice& V, const FStri
 	{
 		return; // asset absent: silent, state still tracked
 	}
-	V.Component = UGameplayStatics::SpawnSound2D(World, Sound, 0.0f, 1.0f, 0.0f, nullptr, true, false);
+	V.Component = UGameplayStatics::SpawnSound2D(World, Sound, 0.01f, 1.0f, 0.0f, nullptr, true, false);
+	if (IsValid(V.Component))
+	{
+		V.Component->bIsUISound = true;
+		V.Component->bAllowSpatialization = false;
+	}
 }
 
-void UAethervaleAudioSubsystem::RefillLoopingVoice(FAethervaleAudioVoice& V)
+void UAethervaleAudioSubsystem::ConfigureLoopingProceduralWave(USoundWaveProcedural* Proc, const FAethervalePcmClip& Clip)
 {
-	if (!IsValid(V.Procedural) || !V.Clip.IsValid() || V.Clip->Pcm.Num() == 0)
+	if (!IsValid(Proc))
 	{
 		return;
 	}
-	const int32 ClipBytes = V.Clip->Pcm.Num();
-	int32 Guard = 0;
-	while (V.Procedural->GetAvailableAudioByteCount() < ClipBytes && Guard++ < 4)
+	Proc->SetSampleRate(Clip.SampleRate);
+	Proc->NumChannels = Clip.NumChannels;
+	Proc->Duration = INDEFINITELY_LOOPING_DURATION;
+	Proc->SoundGroup = SOUNDGROUP_Music;
+	Proc->VirtualizationMode = EVirtualizationMode::PlayWhenSilent;
+	Proc->bLooping = false;
+	if (Clip.Pcm.Num() > 0)
 	{
-		V.Procedural->QueueAudio(V.Clip->Pcm.GetData(), ClipBytes);
+		// Queue two passes so the audio render thread never underruns before the next tick refill.
+		Proc->QueueAudio(Clip.Pcm.GetData(), Clip.Pcm.Num());
+		Proc->QueueAudio(Clip.Pcm.GetData(), Clip.Pcm.Num());
 	}
+}
+
+void UAethervaleAudioSubsystem::RefillLoopingVoice(FAethervaleAudioVoice& V, aethervale::audio::EAudioBus Bus)
+{
+	if (IsValid(V.Procedural) && V.Clip.IsValid() && V.Clip->Pcm.Num() > 0)
+	{
+		const int32 ClipBytes = V.Clip->Pcm.Num();
+		int32 Guard = 0;
+		while (V.Procedural->GetAvailableAudioByteCount() < ClipBytes && Guard++ < 4)
+		{
+			V.Procedural->QueueAudio(V.Clip->Pcm.GetData(), ClipBytes);
+		}
+	}
+
+	// Auto-recover if the audio mixer culled or stopped a looping voice (e.g. window focus loss or device hiccup).
+	if (!bPlaybackAvailable || V.TrackId.IsEmpty())
+	{
+		return;
+	}
+	const float TargetGain = GetEffectiveGain(Bus) * V.FadeGain;
+	if (TargetGain <= 0.0001f)
+	{
+		return;
+	}
+	if (IsValid(V.Component))
+	{
+		if (!V.Component->IsPlaying())
+		{
+			V.Component->Play(0.0f);
+			ApplyVoiceVolume(V, Bus);
+			UE_LOG(LogAethervaleAudio, Log, TEXT("Resumed stopped looping audio voice: %s"), *V.TrackId);
+		}
+	}
+	else if (V.Clip.IsValid())
+	{
+		const FString TrackCopy = V.TrackId;
+		const float SavedFadeGain = V.FadeGain;
+		StartVoice(V, TrackCopy);
+		V.FadeGain = SavedFadeGain;
+		ApplyVoiceVolume(V, Bus);
+		UE_LOG(LogAethervaleAudio, Log, TEXT("Respawned lost looping audio voice: %s"), *TrackCopy);
+	}
+}
+
+void UAethervaleAudioSubsystem::PruneFinishedSfx()
+{
+	ActiveSfxVoices.RemoveAll([](const FAethervaleSfxVoice& S) {
+		return !IsValid(S.Component) || !S.Component->IsPlaying();
+	});
 }
 
 void UAethervaleAudioSubsystem::ApplyVoiceVolume(FAethervaleAudioVoice& V, aethervale::audio::EAudioBus Bus)
@@ -464,8 +517,8 @@ void UAethervaleAudioSubsystem::UpdateLayer(int32 CurrentIndex, aethervale::audi
 	Voice(CurrentIndex + 1).FadeGain = static_cast<float>(Fade.OutgoingGain());
 	ApplyVoiceVolume(Voice(CurrentIndex), Bus);
 	ApplyVoiceVolume(Voice(CurrentIndex + 1), Bus);
-	RefillLoopingVoice(Voice(CurrentIndex));
-	RefillLoopingVoice(Voice(CurrentIndex + 1));
+	RefillLoopingVoice(Voice(CurrentIndex), Bus);
+	RefillLoopingVoice(Voice(CurrentIndex + 1), Bus);
 }
 
 void UAethervaleAudioSubsystem::RefreshTargets(bool bImmediate)
@@ -548,12 +601,8 @@ void UAethervaleAudioSubsystem::TickAudio(float DeltaSeconds, float LocalHorizon
 			Footsteps.LastStepWasRun() ? 0.9f : 0.7f);
 	}
 
-	// Drop finished one-shot SFX components.
-	ActiveSfxComponents.RemoveAll([](const TObjectPtr<UAudioComponent>& C) { return !IsValid(C) || !C->IsPlaying(); });
-	if (ActiveSfxComponents.Num() == 0)
-	{
-		ActiveSfxWaves.Reset();
-	}
+	// Drop finished one-shot SFX components and their paired procedural waves.
+	PruneFinishedSfx();
 }
 
 // --- SFX ----------------------------------------------------------------------
@@ -584,6 +633,15 @@ void UAethervaleAudioSubsystem::PlaySfx(aethervale::audio::EAudioSfx Sfx, float 
 	const FString Name = UTF8_TO_TCHAR(aethervale::audio::SfxName(Sfx));
 	if (TSharedPtr<FAethervalePcmClip> Clip = FindClip(Name))
 	{
+		PruneFinishedSfx();
+		while (ActiveSfxVoices.Num() >= MaxConcurrentSfxVoices)
+		{
+			if (IsValid(ActiveSfxVoices[0].Component))
+			{
+				ActiveSfxVoices[0].Component->Stop();
+			}
+			ActiveSfxVoices.RemoveAt(0);
+		}
 		USoundWaveProcedural* Proc = NewObject<USoundWaveProcedural>(this);
 		Proc->SetSampleRate(Clip->SampleRate);
 		Proc->NumChannels = Clip->NumChannels;
@@ -593,8 +651,10 @@ void UAethervaleAudioSubsystem::PlaySfx(aethervale::audio::EAudioSfx Sfx, float 
 		Proc->QueueAudio(Clip->Pcm.GetData(), Clip->Pcm.Num());
 		if (UAudioComponent* Comp = UGameplayStatics::SpawnSound2D(World, Proc, Gain, 1.0f, 0.0f, nullptr, true, true))
 		{
-			ActiveSfxComponents.Add(Comp);
-			ActiveSfxWaves.Add(Proc);
+			FAethervaleSfxVoice Entry;
+			Entry.Component = Comp;
+			Entry.Wave = Proc;
+			ActiveSfxVoices.Add(Entry);
 			++SfxPlayedAudibly;
 		}
 		return;
