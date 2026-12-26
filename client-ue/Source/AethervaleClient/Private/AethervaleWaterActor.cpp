@@ -50,10 +50,24 @@ void AAethervaleWaterActor::BeginPlay()
 	}
 }
 
+bool AAethervaleWaterActor::SetZoneId(int32 NewZoneId)
+{
+	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	if (ActiveZoneId == ClampedZone && bWaterBuilt)
+	{
+		return true;
+	}
+	ActiveZoneId = ClampedZone;
+	bWaterBuilt = false;
+	return BuildWaterSurface();
+}
+
 FVector AAethervaleWaterActor::GetPondCenterWorldLocation() const
 {
-	// Western pond basin in protocol/terrain/zone_1_heightmap.json: wire (-22, water_level, 8).
-	const aethervale::UnrealVec3 Center = aethervale::FAethervaleCoords::WireToUnrealPos({-22.0, WaterLevelMeters, 8.0});
+	// Zone 1: western pond (-22, -0.35, 8); Zone 2: mossy creek basin (-42, -0.60, -12).
+	const double CenterX = (ActiveZoneId == 2) ? -42.0 : -22.0;
+	const double CenterZ = (ActiveZoneId == 2) ? -12.0 : 8.0;
+	const aethervale::UnrealVec3 Center = aethervale::FAethervaleCoords::WireToUnrealPos({CenterX, WaterLevelMeters, CenterZ});
 	return FVector(Center.x, Center.y, Center.z);
 }
 
@@ -156,7 +170,7 @@ bool AAethervaleWaterActor::BuildWaterSurface()
 		return false;
 	}
 
-	AAethervaleTerrainActor::LoadZone1Paths(&WaterLevelMeters);
+	AAethervaleTerrainActor::LoadZonePaths(ActiveZoneId, &WaterLevelMeters);
 	SetActorLocation(GetPondCenterWorldLocation());
 
 	const int32 VertexCount = WaterGridRes * WaterGridRes;

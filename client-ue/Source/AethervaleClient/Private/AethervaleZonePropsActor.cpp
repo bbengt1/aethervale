@@ -1,6 +1,7 @@
 #include "AethervaleZonePropsActor.h"
 
 #include "AethervaleTerrainActor.h"
+#include "AethervaleAtmosphereActor.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -130,6 +131,24 @@ AAethervaleZonePropsActor::AAethervaleZonePropsActor()
 	CampfireLight->SetAttenuationRadius(1150.0f);
 	CampfireLight->SetSourceRadius(18.0f);
 	CampfireLight->SetCastShadows(true);
+
+	PortalCoreMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("PortalCoreMesh"));
+	PortalCoreMesh->SetupAttachment(PropsRoot);
+	PortalCoreMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	PortalCoreMesh->SetCastShadow(false);
+
+	PortalRingMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("PortalRingMesh"));
+	PortalRingMesh->SetupAttachment(PropsRoot);
+	PortalRingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	PortalRingMesh->SetCastShadow(true);
+
+	PortalLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("PortalLight"));
+	PortalLight->SetupAttachment(PropsRoot);
+	PortalLight->SetLightColor(FLinearColor(0.24f, 0.88f, 0.80f));
+	PortalLight->SetIntensity(4200.0f);
+	PortalLight->SetAttenuationRadius(1400.0f);
+	PortalLight->SetSourceRadius(28.0f);
+	PortalLight->SetCastShadows(false);
 }
 
 void AAethervaleZonePropsActor::OnConstruction(const FTransform& Transform)
@@ -178,19 +197,31 @@ UHierarchicalInstancedStaticMeshComponent* AAethervaleZonePropsActor::CreateHism
 	int32 StartCullDistanceCm,
 	int32 EndCullDistanceCm)
 {
-	UHierarchicalInstancedStaticMeshComponent* Hism = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, Name);
+	UHierarchicalInstancedStaticMeshComponent* Hism = FindObject<UHierarchicalInstancedStaticMeshComponent>(this, Name);
+	const bool bReused = (Hism != nullptr);
+	if (!Hism)
+	{
+		Hism = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, Name);
+	}
 	if (!Hism)
 	{
 		return nullptr;
 	}
+	if (bReused)
+	{
+		Hism->ClearInstances();
+	}
+	else
+	{
+		Hism->SetupAttachment(PropsRoot);
+	}
 
-	Hism->SetupAttachment(PropsRoot);
 	Hism->bAutoRebuildTreeOnInstanceChanges = false;
 	Hism->SetStaticMesh(Mesh);
 	Hism->SetCastShadow(bCastShadow);
 	Hism->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Hism->SetCullDistances(StartCullDistanceCm, EndCullDistanceCm);
-	if (GetWorld())
+	if (!bReused && GetWorld())
 	{
 		Hism->RegisterComponent();
 	}
@@ -396,9 +427,205 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 	}
 }
 
+bool AAethervaleZonePropsActor::SetZoneId(int32 NewZoneId)
+{
+	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	if (ActiveZoneId == ClampedZone && bPropsBuilt)
+	{
+		return true;
+	}
+	ActiveZoneId = ClampedZone;
+	bPropsBuilt = false;
+	return BuildZoneProps();
+}
+
+void AAethervaleZonePropsActor::SetWorldTimeOfDay(float TimeOfDayHours)
+{
+	WorldTimeOfDayHours = FMath::Fmod(FMath::Fmod(TimeOfDayHours, 24.0f) + 24.0f, 24.0f);
+	NightLightFactor = AAethervaleAtmosphereActor::EvaluateNightLightFactor(WorldTimeOfDayHours);
+	if (CampfireLight)
+	{
+		const float BaseIntensity = (ActiveZoneId == 2) ? 3200.0f : 3600.0f;
+		CampfireLight->SetIntensity(BaseIntensity * FMath::Lerp(0.55f, 1.85f, NightLightFactor));
+	}
+	if (PortalLight)
+	{
+		PortalLight->SetIntensity(4200.0f * FMath::Lerp(0.75f, 1.65f, NightLightFactor));
+	}
+}
+
+FVector2D AAethervaleZonePropsActor::GetActivePortalWireLocation() const
+{
+	return (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
+}
+
+FString AAethervaleZonePropsActor::GetActivePortalId() const
+{
+	return (ActiveZoneId == 2) ? TEXT("portal_z2_to_z1") : TEXT("portal_z1_to_z2");
+}
+
+FString AAethervaleZonePropsActor::GetActivePortalDestinationName() const
+{
+	return (ActiveZoneId == 2) ? TEXT("Aethervale Meadow") : TEXT("Ashenwood Hollow");
+}
+
+void AAethervaleZonePropsActor::BuildRunestonePortal(
+	const aethervale::FHeightmapSampler& Sampler,
+	double WireX,
+	double WireZ,
+	const FLinearColor& GlowColor)
+{
+	const double GroundY = Sampler.HeightAtWireMeters(WireX, WireZ);
+	const aethervale::UnrealVec3 Base = aethervale::FAethervaleCoords::WireToUnrealPos({WireX, GroundY, WireZ});
+	const FVector PortalBase(Base.x, Base.y, Base.z);
+	PlacedProps.Add({EAethervalePropKind::CampLandmark, WireX, WireZ, GroundY, PortalBase});
+
+	if (CampStoneHism)
+	{
+		CampStoneHism->AddInstance(FTransform(FRotator(0.0, 12.0, 0.0), PortalBase + FVector(-145.0, 0.0, 155.0), FVector(0.68, 0.62, 3.20)));
+		CampStoneHism->AddInstance(FTransform(FRotator(0.0, -12.0, 0.0), PortalBase + FVector(145.0, 0.0, 155.0), FVector(0.68, 0.62, 3.20)));
+		CampStoneHism->AddInstance(FTransform(FRotator(0.0, 0.0, 0.0), PortalBase + FVector(0.0, 0.0, 325.0), FVector(3.60, 0.72, 0.55)));
+		CampStoneHism->AddInstance(FTransform(FRotator(0.0, 0.0, 0.0), PortalBase + FVector(0.0, 0.0, 12.0), FVector(3.80, 2.20, 0.28)));
+	}
+
+	UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	UStaticMesh* CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+
+	if (PortalCoreMesh && SphereMesh)
+	{
+		PortalCoreMesh->SetStaticMesh(SphereMesh);
+		PortalCoreMesh->SetWorldLocation(PortalBase + FVector(0.0, 0.0, 175.0));
+		PortalCoreMesh->SetWorldScale3D(FVector(1.55, 0.22, 2.45));
+		if (BaseShapeMat)
+		{
+			if (UMaterialInstanceDynamic* CoreMat = UMaterialInstanceDynamic::Create(BaseShapeMat, this))
+			{
+				CoreMat->SetVectorParameterValue(TEXT("Color"), GlowColor);
+				PortalCoreMesh->SetMaterial(0, CoreMat);
+			}
+		}
+	}
+
+	if (PortalRingMesh && CylinderMesh)
+	{
+		PortalRingMesh->SetStaticMesh(CylinderMesh);
+		PortalRingMesh->SetWorldLocation(PortalBase + FVector(0.0, 0.0, 18.0));
+		PortalRingMesh->SetWorldScale3D(FVector(3.40, 3.40, 0.14));
+		if (BaseShapeMat)
+		{
+			if (UMaterialInstanceDynamic* RingMat = UMaterialInstanceDynamic::Create(BaseShapeMat, this))
+			{
+				RingMat->SetVectorParameterValue(TEXT("Color"), GlowColor * 0.55f);
+				PortalRingMesh->SetMaterial(0, RingMat);
+			}
+		}
+	}
+
+	if (PortalLight)
+	{
+		PortalLight->SetWorldLocation(PortalBase + FVector(0.0, 0.0, 185.0));
+		PortalLight->SetLightColor(GlowColor);
+		PortalLight->SetIntensity(4200.0f * FMath::Lerp(0.75f, 1.65f, NightLightFactor));
+	}
+}
+
+void AAethervaleZonePropsActor::BuildZone2Landmarks(
+	const aethervale::FHeightmapSampler& Sampler,
+	UStaticMesh* CampfireMesh,
+	bool bCampfireUsingOverride,
+	bool bCampfireLogsUsingOverride)
+{
+	auto SampleWorldBase = [&Sampler](double WireX, double WireZ, double& OutGroundY) -> FVector
+	{
+		OutGroundY = Sampler.HeightAtWireMeters(WireX, WireZ);
+		const aethervale::UnrealVec3 P = aethervale::FAethervaleCoords::WireToUnrealPos({WireX, OutGroundY, WireZ});
+		return FVector(P.x, P.y, P.z);
+	};
+
+	// 1. Ashenwood Sanctuary stone hearth campfire at wire (0.0, 1.8)
+	{
+		constexpr double FireX = 0.0;
+		constexpr double FireZ = 1.8;
+		double GroundY = 0.0;
+		const FVector FireBase = SampleWorldBase(FireX, FireZ, GroundY);
+		PlacedProps.Add({EAethervalePropKind::CampLandmark, FireX, FireZ, GroundY, FireBase});
+
+		constexpr int32 StoneCount = 8;
+		for (int32 i = 0; i < StoneCount; ++i)
+		{
+			const double Angle = (2.0 * PI * static_cast<double>(i)) / static_cast<double>(StoneCount);
+			const FVector Offset(FMath::Cos(Angle) * 68.0, FMath::Sin(Angle) * 68.0, 8.0);
+			if (CampStoneHism)
+			{
+				CampStoneHism->AddInstance(FTransform(FRotator(0.0, i * 45.0, 0.0), FireBase + Offset, FVector(0.30, 0.24, 0.18)));
+			}
+		}
+
+		if (CampfireLogsHism)
+		{
+			if (bCampfireLogsUsingOverride)
+			{
+				CampfireLogsHism->AddInstance(FTransform(FRotator(0.0, 15.0, 0.0), FireBase + FVector(0.0, 0.0, 6.0), FVector(1.0)));
+			}
+			else
+			{
+				CampfireLogsHism->AddInstance(FTransform(FRotator(18.0, 20.0, 80.0), FireBase + FVector(0.0, 0.0, 14.0), FVector(0.12, 0.12, 0.85)));
+				CampfireLogsHism->AddInstance(FTransform(FRotator(-16.0, 110.0, 82.0), FireBase + FVector(0.0, 0.0, 16.0), FVector(0.12, 0.12, 0.85)));
+			}
+		}
+
+		if (CampfireFlameMesh)
+		{
+			if (CampfireMesh)
+			{
+				CampfireFlameMesh->SetStaticMesh(CampfireMesh);
+			}
+			CampfireBaseScale = bCampfireUsingOverride ? FVector(1.0f) : FVector(0.42f, 0.42f, 0.68f);
+			CampfireFlameMesh->SetWorldLocation(FireBase + FVector(0.0, 0.0, bCampfireUsingOverride ? 6.0 : 34.0));
+			CampfireFlameMesh->SetWorldScale3D(CampfireBaseScale);
+		}
+		if (CampfireLight)
+		{
+			CampfireLight->SetWorldLocation(FireBase + FVector(0.0, 0.0, 95.0));
+		}
+	}
+
+	// 2. Sanctuary supply crates around (7.0, 2.5)
+	{
+		double GroundY = 0.0;
+		const FVector CrateBase = SampleWorldBase(7.0, 2.5, GroundY);
+		PlacedProps.Add({EAethervalePropKind::CampLandmark, 7.0, 2.5, GroundY, CrateBase});
+		if (CampCrateHism)
+		{
+			CampCrateHism->AddInstance(FTransform(FRotator(0.0, 22.0, 0.0), CrateBase + FVector(0.0, 0.0, 42.0), FVector(0.84, 0.84, 0.84)));
+			CampCrateHism->AddInstance(FTransform(FRotator(0.0, -18.0, 0.0), CrateBase + FVector(92.0, -28.0, 34.0), FVector(0.68, 0.68, 0.68)));
+		}
+	}
+
+	// 3. Northern Ruins basalt colonnade around (0, -58)
+	constexpr int32 PillarCount = 6;
+	for (int32 i = 0; i < PillarCount; ++i)
+	{
+		const double Angle = (2.0 * PI * static_cast<double>(i)) / static_cast<double>(PillarCount) + 0.35;
+		const double PX = FMath::Cos(Angle) * 11.5;
+		const double PZ = -58.0 + FMath::Sin(Angle) * 11.5;
+		double GroundY = 0.0;
+		const FVector PillarBase = SampleWorldBase(PX, PZ, GroundY);
+		PlacedProps.Add({EAethervalePropKind::CampLandmark, PX, PZ, GroundY, PillarBase});
+		if (CampStoneHism)
+		{
+			const double HeightScale = (i % 2 == 0) ? 4.4 : 2.9;
+			CampStoneHism->AddInstance(FTransform(
+				FRotator((i % 3 == 0) ? 6.0 : 0.0, i * 60.0, 0.0),
+				PillarBase + FVector(0.0, 0.0, HeightScale * 48.0),
+				FVector(0.85, 0.85, HeightScale)));
+		}
+	}
+}
+
 bool AAethervaleZonePropsActor::BuildZoneProps()
 {
-	const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.r16"));
+	const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), FString::Printf(TEXT("../protocol/terrain/zone_%d_heightmap.r16"), ActiveZoneId));
 	const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
 	const FTCHARToUTF8 PathUtf8(*FullPath);
 
@@ -409,7 +636,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	}
 
 	double WaterLevelMeters = -0.35;
-	const TArray<FAethervaleTerrainPath> Paths = AAethervaleTerrainActor::LoadZone1Paths(&WaterLevelMeters);
+	const TArray<FAethervaleTerrainPath> Paths = AAethervaleTerrainActor::LoadZonePaths(ActiveZoneId, &WaterLevelMeters);
 
 	BaseShapeMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 
@@ -420,9 +647,15 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	bCampfireOverride = false;
 
 	UStaticMesh* TreeTrunkMesh = ResolvePropSlot(TEXT("SM_TreeTrunk"), SlotPathTreeTrunk, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), bPineTrunkOverride);
-	UStaticMesh* PineCanopyMesh = ResolvePropSlot(TEXT("SM_PineCanopy"), SlotPathPineCanopy, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride);
-	UStaticMesh* FoliageMesh = ResolvePropSlot(TEXT("SM_FoliageCluster"), SlotPathFoliageCluster, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride);
-	UStaticMesh* BoulderMesh = ResolvePropSlot(TEXT("SM_Boulder"), SlotPathBoulder, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bBoulderOverride);
+	UStaticMesh* PineCanopyMesh = (ActiveZoneId == 2)
+		? ResolvePropSlot(TEXT("SM_Z2_Pine_Scots"), SlotPathZ2PineScots, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride)
+		: ResolvePropSlot(TEXT("SM_PineCanopy"), SlotPathPineCanopy, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride);
+	UStaticMesh* FoliageMesh = (ActiveZoneId == 2)
+		? ResolvePropSlot(TEXT("SM_Z2_Fern_Sword"), SlotPathZ2FernSword, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride)
+		: ResolvePropSlot(TEXT("SM_FoliageCluster"), SlotPathFoliageCluster, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride);
+	UStaticMesh* BoulderMesh = (ActiveZoneId == 2)
+		? ResolvePropSlot(TEXT("SM_Z2_Basalt_Columnar"), SlotPathZ2BasaltColumnar, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bBoulderOverride)
+		: ResolvePropSlot(TEXT("SM_Boulder"), SlotPathBoulder, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bBoulderOverride);
 	UStaticMesh* WoodCrateMesh = ResolvePropSlot(TEXT("SM_WoodCrate"), SlotPathWoodCrate, TEXT("/Engine/BasicShapes/Cube.Cube"), bCampCrateOverride);
 	UStaticMesh* GrassClumpMesh = ResolvePropSlot(TEXT("SM_GrassClump"), SlotPathGrassClump, TEXT("/Engine/BasicShapes/Cone.Cone"), bGrassOverride);
 	UStaticMesh* TentMesh = ResolvePropSlot(TEXT("SM_Tent"), SlotPathTent, TEXT("/Engine/BasicShapes/Cube.Cube"), bCampTentOverride);
@@ -450,14 +683,27 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 
 	PlacedProps.Reset();
 
-	// 1. Starter camp landmarks around (0, 0)
-	BuildStarterCamp(
-		Sampler,
-		CampfireMesh,
-		bCampfireOverride,
-		bCampfireLogsOverride,
-		bCampSignpostOverride,
-		bCampTentOverride);
+	// 1. Zone landmarks + Runestone Portal
+	if (ActiveZoneId == 2)
+	{
+		BuildZone2Landmarks(
+			Sampler,
+			CampfireMesh,
+			bCampfireOverride,
+			bCampfireLogsOverride);
+		BuildRunestonePortal(Sampler, -14.0, 12.0, FLinearColor(0.35f, 0.80f, 0.96f, 1.0f));
+	}
+	else
+	{
+		BuildStarterCamp(
+			Sampler,
+			CampfireMesh,
+			bCampfireOverride,
+			bCampfireLogsOverride,
+			bCampSignpostOverride,
+			bCampTentOverride);
+		BuildRunestonePortal(Sampler, 58.0, -52.0, FLinearColor(0.22f, 0.90f, 0.76f, 1.0f));
+	}
 
 	// 2. Deterministic seeded scatter across Zone 1 [-88, 88] m
 	FRandomStream Rng(13370901);
@@ -872,7 +1118,18 @@ void AAethervaleZonePropsActor::Tick(float DeltaSeconds)
 
 	if (CampfireLight)
 	{
-		CampfireLight->SetIntensity(3600.0f * Pulse);
+		const float BaseIntensity = (ActiveZoneId == 2) ? 3200.0f : 3600.0f;
+		CampfireLight->SetIntensity(BaseIntensity * FMath::Lerp(0.55f, 1.85f, NightLightFactor) * Pulse);
+	}
+	if (PortalLight)
+	{
+		const float PortalPulse = 1.0f + 0.14f * FMath::Sin(FlickerTime * 3.2f);
+		PortalLight->SetIntensity(4200.0f * FMath::Lerp(0.75f, 1.65f, NightLightFactor) * PortalPulse);
+	}
+	if (PortalCoreMesh)
+	{
+		const float Shimmer = 1.0f + 0.04f * FMath::Sin(FlickerTime * 4.1f);
+		PortalCoreMesh->SetWorldScale3D(FVector(1.55 * Shimmer, 0.22, 2.45 * Shimmer));
 	}
 	if (CampfireFlameMesh)
 	{

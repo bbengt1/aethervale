@@ -55,6 +55,8 @@ public:
 	virtual void BeginPlay() override;
 
 	bool BuildTerrainMesh();
+	bool SetZoneId(int32 NewZoneId);
+	int32 GetZoneId() const { return ActiveZoneId; }
 	bool IsTerrainBuilt() const { return bTerrainBuilt; }
 
 	UProceduralMeshComponent* GetTerrainMesh() const { return TerrainMesh.Get(); }
@@ -81,6 +83,7 @@ public:
 
 	/// Loads the 4 dirt-path polylines and water_level from protocol/terrain/zone_1_heightmap.json,
 	/// falling back to the canonical Zone 1 polylines if the JSON file cannot be read.
+	static TArray<FAethervaleTerrainPath> LoadZonePaths(int32 ZoneId, double* OutWaterLevelMeters = nullptr);
 	static TArray<FAethervaleTerrainPath> LoadZone1Paths(double* OutWaterLevelMeters = nullptr);
 
 	/// Computes the shortest distance (in wire meters) from (WireX, WireZ) to any segment of any path.
@@ -97,7 +100,8 @@ public:
 		double WireY,
 		double NormalZ,
 		double WaterLevelMeters,
-		const TArray<FAethervaleTerrainPath>& Paths);
+		const TArray<FAethervaleTerrainPath>& Paths,
+		int32 ZoneId = 1);
 
 private:
 	UMaterialInterface* ResolveTerrainMaterial();
@@ -118,5 +122,6 @@ private:
 	double StreamingCellSizeMeters = 255.0;
 	double StreamingLoadingRangeMeters = 384.0;
 	double StreamingHlodRangeMeters = 768.0;
+	int32 ActiveZoneId = 1;
 	bool bTerrainBuilt = false;
 };

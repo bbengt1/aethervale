@@ -57,10 +57,31 @@ const TArray<FAethervaleMapLandmark>& FAethervaleMapProjection::GetZone1Landmark
 		{ FVector2D(8.0, -8.0), TEXT("Training Grounds"), false, 4.5f },
 		{ FVector2D(20.0, -20.0), TEXT("Wolf Woods NE"), false, 6.0f },
 		{ FVector2D(-22.0, -18.0), TEXT("Wolf Woods NW"), false, 6.0f },
-		{ FVector2D(-28.0, 22.0), TEXT("Boar Ridge"), false, 6.0f },
-		{ FVector2D(15.0, 24.0), TEXT("South Glade"), false, 6.0f },
+		{ FVector2D(-28.0, 22.0), TEXT("Boar Ridge"), false, 6.0f, false },
+		{ FVector2D(15.0, 24.0), TEXT("South Glade"), false, 6.0f, false },
+		{ FVector2D(58.0, -52.0), TEXT("Runestone Portal"), false, 5.0f, true },
 	};
 	return Landmarks;
+}
+
+const TArray<FAethervaleMapLandmark>& FAethervaleMapProjection::GetZoneLandmarks(int32 ZoneId)
+{
+	if (ZoneId == 2)
+	{
+		static const TArray<FAethervaleMapLandmark> Zone2Landmarks = {
+			{ FVector2D(0.0, 0.0), TEXT("Ashenwood Sanctuary"), false, 8.0f, false },
+			{ FVector2D(0.0, -58.0), TEXT("Northern Ruins"), false, 11.0f, false },
+			{ FVector2D(-42.0, -12.0), TEXT("Mossy Creek"), true, 12.0f, false },
+			{ FVector2D(-14.0, 12.0), TEXT("Runestone Portal"), false, 5.0f, true },
+		};
+		return Zone2Landmarks;
+	}
+	return GetZone1Landmarks();
+}
+
+FString FAethervaleMapProjection::GetZoneDisplayName(int32 ZoneId)
+{
+	return (ZoneId == 2) ? TEXT("Ashenwood Hollow") : TEXT("Aethervale Meadow");
 }
 
 class SAethervaleMinimap::SMinimapCanvas : public SLeafWidget
@@ -72,6 +93,16 @@ public:
 	void Construct(const FArguments& InArgs)
 	{
 		CachedPaths = AAethervaleTerrainActor::LoadZone1Paths(nullptr);
+	}
+
+	void SetZoneId(int32 InZoneId)
+	{
+		const int32 Clamped = (InZoneId == 2) ? 2 : 1;
+		if (ActiveZoneId != Clamped)
+		{
+			ActiveZoneId = Clamped;
+			CachedPaths = AAethervaleTerrainActor::LoadZonePaths(ActiveZoneId, nullptr);
+		}
 	}
 
 	void SetState(FVector2D InPlayerXZ, float InYawDeg, double InZoomMeters, const TArray<FAethervaleMapBlip>& InBlips)
@@ -106,7 +137,7 @@ public:
 			AllottedGeometry.ToPaintGeometry(Size, FSlateLayoutTransform()),
 			Brush,
 			ESlateDrawEffect::None,
-			FLinearColor(0.08f, 0.14f, 0.09f, 0.96f));
+			(ActiveZoneId == 2) ? FLinearColor(0.07f, 0.10f, 0.12f, 0.96f) : FLinearColor(0.08f, 0.14f, 0.09f, 0.96f));
 
 		// Subtle radar crosshair grid
 		++LayerId;
@@ -119,7 +150,7 @@ public:
 		// 2. Pond & Starter Camp landmarks
 		++LayerId;
 		const double PxPerMeter = (Size.X * 0.5) / FAethervaleMapProjection::ClampZoomMeters(ZoomMeters);
-		for (const FAethervaleMapLandmark& Lm : FAethervaleMapProjection::GetZone1Landmarks())
+		for (const FAethervaleMapLandmark& Lm : FAethervaleMapProjection::GetZoneLandmarks(ActiveZoneId))
 		{
 			bool bInBounds = false;
 			const FVector2D Pos = FAethervaleMapProjection::ProjectWorldToMinimap(Lm.WireXZ, PlayerXZ, ZoomMeters, Size, bInBounds);
@@ -140,7 +171,19 @@ public:
 					ESlateDrawEffect::None,
 					FLinearColor(0.11f, 0.34f, 0.58f, 0.88f));
 			}
-			else if (Lm.Label == TEXT("Starter Camp"))
+			else if (Lm.bIsPortal)
+			{
+				FSlateDrawElement::MakeBox(
+					OutDrawElements,
+					LayerId,
+					AllottedGeometry.ToPaintGeometry(
+						FVector2D(10.0f, 10.0f),
+						FSlateLayoutTransform(Pos - FVector2D(5.0f, 5.0f))),
+					Brush,
+					ESlateDrawEffect::None,
+					FLinearColor(0.22f, 0.92f, 0.84f, 0.95f));
+			}
+			else if (Lm.Label == TEXT("Starter Camp") || Lm.Label == TEXT("Ashenwood Sanctuary"))
 			{
 				FSlateDrawElement::MakeBox(
 					OutDrawElements,
@@ -260,6 +303,7 @@ private:
 	float PlayerYawDeg = 0.0f;
 	double ZoomMeters = FAethervaleMapProjection::DefaultZoomMeters;
 	TArray<FAethervaleMapBlip> Blips;
+	int32 ActiveZoneId = 1;
 	TArray<FAethervaleTerrainPath> CachedPaths;
 };
 
@@ -281,10 +325,10 @@ void SAethervaleMinimap::Construct(const FArguments& InArgs)
 				.FillWidth(1.0f)
 				.VAlign(VAlign_Center)
 				[
-					SNew(STextBlock)
+					SAssignNew(ZoneTitleBlock, STextBlock)
 					.Font(FAethervaleUITheme::MakeFont(9, true))
 					.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
-					.Text(FText::FromString(TEXT("Aethervale")))
+					.Text(FText::FromString(TEXT("Aethervale Meadow")))
 				]
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
@@ -331,10 +375,20 @@ void SAethervaleMinimap::Construct(const FArguments& InArgs)
 					]
 				]
 			]
+			// World clock row (Phase 14B)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 3.0f, 0.0f, 0.0f)
+			[
+				SAssignNew(ClockBlock, STextBlock)
+				.Font(FAethervaleUITheme::MakeFont(8, true))
+				.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+				.Text(FText::FromString(TEXT("18:30 · Dusk")))
+			]
 			// Coords + zoom footer
 			+ SVerticalBox::Slot()
 			.AutoHeight()
-			.Padding(0.0f, 4.0f, 0.0f, 0.0f)
+			.Padding(0.0f, 2.0f, 0.0f, 0.0f)
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
@@ -402,5 +456,32 @@ void SAethervaleMinimap::ZoomOut()
 	if (ZoomBlock.IsValid())
 	{
 		ZoomBlock->SetText(FText::FromString(FString::Printf(TEXT("%.0fm"), ZoomRadiusMeters)));
+	}
+}
+
+void SAethervaleMinimap::SetZoneId(int32 InZoneId)
+{
+	const int32 Clamped = (InZoneId == 2) ? 2 : 1;
+	ActiveZoneId = Clamped;
+	if (CanvasWidget.IsValid())
+	{
+		CanvasWidget->SetZoneId(Clamped);
+	}
+	if (ZoneTitleBlock.IsValid())
+	{
+		ZoneTitleBlock->SetText(FText::FromString(FAethervaleMapProjection::GetZoneDisplayName(Clamped)));
+	}
+}
+
+void SAethervaleMinimap::SetWorldClockText(const FString& InClockText)
+{
+	if (LastClockText == InClockText)
+	{
+		return;
+	}
+	LastClockText = InClockText;
+	if (ClockBlock.IsValid())
+	{
+		ClockBlock->SetText(FText::FromString(InClockText));
 	}
 }

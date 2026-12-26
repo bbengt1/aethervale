@@ -21,6 +21,16 @@ public:
 		CachedPaths = AAethervaleTerrainActor::LoadZone1Paths(nullptr);
 	}
 
+	void SetZoneId(int32 InZoneId)
+	{
+		const int32 Clamped = (InZoneId == 2) ? 2 : 1;
+		if (ActiveZoneId != Clamped)
+		{
+			ActiveZoneId = Clamped;
+			CachedPaths = AAethervaleTerrainActor::LoadZonePaths(ActiveZoneId, nullptr);
+		}
+	}
+
 	void SetState(FVector2D InPlayerXZ, float InYawDeg, const TArray<FAethervaleMapBlip>& InBlips)
 	{
 		PlayerXZ = InPlayerXZ;
@@ -54,7 +64,7 @@ public:
 			AllottedGeometry.ToPaintGeometry(Size, FSlateLayoutTransform()),
 			Brush,
 			ESlateDrawEffect::None,
-			FLinearColor(0.09f, 0.13f, 0.09f, 0.98f));
+			(ActiveZoneId == 2) ? FLinearColor(0.08f, 0.10f, 0.13f, 0.98f) : FLinearColor(0.09f, 0.13f, 0.09f, 0.98f));
 
 		// Subtle 4x4 grid lines
 		++LayerId;
@@ -89,7 +99,7 @@ public:
 		// 3. Landmarks & labels
 		++LayerId;
 		const FSlateFontInfo LandmarkFont = FAethervaleUITheme::MakeFont(9, true);
-		for (const FAethervaleMapLandmark& Lm : FAethervaleMapProjection::GetZone1Landmarks())
+		for (const FAethervaleMapLandmark& Lm : FAethervaleMapProjection::GetZoneLandmarks(ActiveZoneId))
 		{
 			const FVector2D Pos = FAethervaleMapProjection::ProjectWorldToZoneMap(Lm.WireXZ, ZoneMin, ZoneMax, Size);
 			const float RadPx = FMath::Max(8.0f, Lm.RadiusMeters * static_cast<float>(Size.X / 200.0));
@@ -179,6 +189,7 @@ private:
 	FVector2D PlayerXZ = FVector2D::ZeroVector;
 	float PlayerYawDeg = 0.0f;
 	TArray<FAethervaleMapBlip> Blips;
+	int32 ActiveZoneId = 1;
 	TArray<FAethervaleTerrainPath> CachedPaths;
 };
 
@@ -279,4 +290,22 @@ void SAethervaleWorldMap::SetMapOpen(bool bOpen)
 FReply SAethervaleWorldMap::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	return FReply::Handled();
+}
+
+void SAethervaleWorldMap::SetZoneId(int32 InZoneId)
+{
+	const int32 Clamped = (InZoneId == 2) ? 2 : 1;
+	ActiveZoneId = Clamped;
+	if (CanvasWidget.IsValid())
+	{
+		CanvasWidget->SetZoneId(Clamped);
+	}
+	if (TitleBlock.IsValid())
+	{
+		const FString Title = FString::Printf(
+			TEXT("AETHERVALE WORLD MAP — ZONE %d: %s"),
+			Clamped,
+			*FAethervaleMapProjection::GetZoneDisplayName(Clamped).ToUpper());
+		TitleBlock->SetText(FText::FromString(Title));
+	}
 }

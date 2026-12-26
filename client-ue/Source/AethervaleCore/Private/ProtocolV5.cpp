@@ -291,4 +291,10 @@ std::string FProtocolV5::MakeVendorSell(uint64_t npc_entity_id, uint32_t bag_slo
 	return oss.str();
 }
 
+std::string FProtocolV5::MakePortalUse(std::string_view portal_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"PortalUse\",\"portal_id\":\"" << EscapeJsonString(portal_id) << "\"}";
+	return oss.str();
+}
+
 } // namespace aethervale

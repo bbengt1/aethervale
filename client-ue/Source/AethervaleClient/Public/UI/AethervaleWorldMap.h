@@ -23,6 +23,8 @@ public:
 		float InPlayerYawDeg,
 		const TArray<FAethervaleMapBlip>& InBlips);
 
+	void SetZoneId(int32 InZoneId);
+	int32 GetZoneId() const { return ActiveZoneId; }
 	void ToggleMap();
 	void SetMapOpen(bool bOpen);
 	bool IsMapOpen() const { return bMapOpen; }
@@ -32,7 +34,9 @@ public:
 private:
 	class SWorldMapCanvas;
 
+	int32 ActiveZoneId = 1;
 	bool bMapOpen = false;
+	TSharedPtr<STextBlock> TitleBlock;
 	FSimpleDelegate OnCloseClicked;
 	TSharedPtr<SWorldMapCanvas> CanvasWidget;
 };

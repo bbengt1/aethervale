@@ -76,9 +76,8 @@ struct AETHERVALECLIENT_API FAethervaleTimeOfDayPreset
 	float ExposureBias = 0.15f;
 };
 
-/// Zone 1 volumetric atmosphere and twilight Lumen lighting rig (ADR-0012 Section 2.4).
-/// Structured around a single time-of-day parameter so a future day/night cycle can drive
-/// sun angle, volumetric fog, volumetric clouds, and Lumen exposure without rewiring actors.
+/// Multi-zone volumetric atmosphere and synchronized 24-hour Lumen day/night lighting rig
+/// (ADR-0012 Section 2.4 & ADR-0015 Section 2.3).
 UCLASS()
 class AETHERVALECLIENT_API AAethervaleAtmosphereActor : public AActor
 {
@@ -86,19 +85,39 @@ class AETHERVALECLIENT_API AAethervaleAtmosphereActor : public AActor
 
 public:
 	static constexpr float DefaultTwilightHour = 18.5f;
+	static constexpr float DefaultDayLengthSeconds = 1200.0f;
 
 	AAethervaleAtmosphereActor();
 
 	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
 
-	/// Pure helper evaluating sun, sky, volumetric fog, volumetric clouds, and exposure for any hour in [0, 24).
-	static FAethervaleTimeOfDayPreset EvaluateTimeOfDayPreset(float TimeOfDayHours);
+	/// Pure helper evaluating sun, sky, volumetric fog, volumetric clouds, and exposure for any hour in [0, 24)
+	/// and zone biome (1 = Aethervale Starter Valley, 2 = Ashenwood Hollow).
+	static FAethervaleTimeOfDayPreset EvaluateTimeOfDayPreset(float TimeOfDayHours, int32 ZoneId = 1);
+
+	/// Smooth nighttime practical light intensity multiplier in [0, 1] (0 at midday, 1 at night).
+	static float EvaluateNightLightFactor(float TimeOfDayHours);
+
+	/// Formats an hour in [0, 24) as zero-padded "HH:MM".
+	static FString FormatWorldClock(float TimeOfDayHours);
+
+	/// Returns the canonical phase label ("Dawn", "Day", "Dusk", "Night") per ADR-0015 §2.3.
+	static FString GetTimeOfDayPhaseLabel(float TimeOfDayHours);
 
 	void ApplyTimeOfDay(float TimeOfDayHours);
 	void ApplyAtmospherePreset(const FAethervaleTimeOfDayPreset& Preset);
 
+	/// Synchronizes the live world clock from a server WorldTimeSync or ZoneTransfer packet.
+	void SyncWorldTime(float TimeOfDayHours, float InDayLengthSeconds);
+
+	/// Switches biome tinting (1 = Starter Valley, 2 = Ashenwood Hollow) and reapplies lighting immediately.
+	void SetZoneId(int32 NewZoneId);
+	int32 GetZoneId() const { return ActiveZoneId; }
+
 	float GetTimeOfDayHours() const { return CurrentPreset.TimeOfDayHours; }
+	float GetDayLengthSeconds() const { return DayLengthSeconds; }
 	const FAethervaleTimeOfDayPreset& GetCurrentPreset() const { return CurrentPreset; }
 
 	UDirectionalLightComponent* GetSunLight() const { return SunLight; }
@@ -132,4 +151,9 @@ private:
 
 	UPROPERTY(VisibleAnywhere)
 	FAethervaleTimeOfDayPreset CurrentPreset;
+
+	int32 ActiveZoneId = 1;
+	float DayLengthSeconds = DefaultDayLengthSeconds;
+	bool bLiveClockSynced = false;
+	float LiveApplyAccumulatorSec = 0.0f;
 };

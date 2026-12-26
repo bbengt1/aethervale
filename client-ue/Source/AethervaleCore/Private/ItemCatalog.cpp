@@ -6,7 +6,7 @@ namespace aethervale {
 
 namespace {
 
-constexpr std::array<FItemDef, 13> kItemCatalog = {{
+constexpr std::array<FItemDef, 24> kItemCatalog = {{
 	{"minor_healing_potion", "Minor Healing Potion", EItemKind::Consumable, EItemRarity::Common, 20, 3, std::nullopt, std::nullopt, false, 0, 0, 0, 40, 0},
 	{"minor_mana_draught", "Minor Mana Draught", EItemKind::Consumable, EItemRarity::Common, 20, 3, std::nullopt, std::nullopt, true, 0, 0, 0, 0, 35},
 	{"wolf_pelt", "Timber Wolf Pelt", EItemKind::Junk, EItemRarity::Common, 20, 4, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
@@ -20,6 +20,18 @@ constexpr std::array<FItemDef, 13> kItemCatalog = {{
 	{"wolfhide_jerkin", "Wolfhide Jerkin", EItemKind::Equipment, EItemRarity::Common, 1, 15, EEquipSlot::Chest, std::nullopt, false, 20, 0, 2, 0, 0},
 	{"boarhide_helm", "Boarhide Helm", EItemKind::Equipment, EItemRarity::Uncommon, 1, 22, EEquipSlot::Head, std::nullopt, false, 18, 0, 3, 0, 0},
 	{"aether_charm", "Aethervale Charm", EItemKind::Equipment, EItemRarity::Rare, 1, 45, EEquipSlot::Trinket, std::nullopt, false, 15, 5, 2, 0, 0},
+	// --- Zone 2 (Ashenwood Hollow) Tier-2 items (ADR-0015, v0.7) ---
+	{"greater_healing_potion", "Greater Healing Potion", EItemKind::Consumable, EItemRarity::Uncommon, 20, 8, std::nullopt, std::nullopt, false, 0, 0, 0, 90, 0},
+	{"greater_mana_draught", "Greater Mana Draught", EItemKind::Consumable, EItemRarity::Uncommon, 20, 8, std::nullopt, std::nullopt, true, 0, 0, 0, 0, 75},
+	{"ashen_fang", "Ashen Stalker Fang", EItemKind::Junk, EItemRarity::Common, 20, 10, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
+	{"mossy_core", "Mossback Stone Core", EItemKind::Junk, EItemRarity::Common, 20, 14, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
+	{"basalt_shard", "Heart of Basalt Shard", EItemKind::Junk, EItemRarity::Uncommon, 20, 24, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
+	{"ashen_greatsword", "Ashen Greatsword", EItemKind::Equipment, EItemRarity::Uncommon, 1, 28, EEquipSlot::Weapon, ECharacterClass::Warrior, false, 18, 10, 0, 0, 0},
+	{"hollow_oak_staff", "Hollow Oak Staff", EItemKind::Equipment, EItemRarity::Uncommon, 1, 28, EEquipSlot::Weapon, ECharacterClass::Mage, false, 14, 11, 0, 0, 0},
+	{"dawnbreaker_mace", "Dawnbreaker Mace", EItemKind::Equipment, EItemRarity::Uncommon, 1, 28, EEquipSlot::Weapon, ECharacterClass::Cleric, false, 16, 10, 2, 0, 0},
+	{"ashen_scale_cuirass", "Ashen Scale Cuirass", EItemKind::Equipment, EItemRarity::Uncommon, 1, 32, EEquipSlot::Chest, std::nullopt, false, 34, 0, 5, 0, 0},
+	{"basalt_warden_helm", "Basalt Warden Helm", EItemKind::Equipment, EItemRarity::Rare, 1, 40, EEquipSlot::Head, std::nullopt, false, 30, 4, 6, 0, 0},
+	{"basalt_signet", "Basalt Signet", EItemKind::Equipment, EItemRarity::Rare, 1, 45, EEquipSlot::Trinket, std::nullopt, false, 28, 9, 4, 0, 0},
 }};
 
 } // namespace

@@ -88,6 +88,13 @@ public:
 	static constexpr const TCHAR* SlotPathCampfire = TEXT("/Game/Props/SM_Campfire.SM_Campfire");
 	static constexpr const TCHAR* SlotPathCampfireLogs = TEXT("/Game/Props/SM_CampfireLogs.SM_CampfireLogs");
 
+	// Phase 14B: Zone 2 (Ashenwood Hollow) ProcThreeTree soft override slots (assets-zone2-v1)
+	static constexpr const TCHAR* SlotPathZ2PineScots = TEXT("/Game/Props/Zone2/SM_Z2_Pine_Scots.SM_Z2_Pine_Scots");
+	static constexpr const TCHAR* SlotPathZ2PineSubalpine = TEXT("/Game/Props/Zone2/SM_Z2_Pine_Subalpine.SM_Z2_Pine_Subalpine");
+	static constexpr const TCHAR* SlotPathZ2FernSword = TEXT("/Game/Props/Zone2/SM_Z2_Fern_Sword.SM_Z2_Fern_Sword");
+	static constexpr const TCHAR* SlotPathZ2BasaltColumnar = TEXT("/Game/Props/Zone2/SM_Z2_Basalt_Columnar.SM_Z2_Basalt_Columnar");
+	static constexpr const TCHAR* SlotPathZ2BasaltRiver = TEXT("/Game/Props/Zone2/SM_Z2_Basalt_River.SM_Z2_Basalt_River");
+
 	// ADR-0012 Section 2.2 per-category HISM cull distances (UE cm)
 	static constexpr int32 TreeCullStartCm = 15000;     // 150 m
 	static constexpr int32 TreeCullEndCm = 18000;       // 180 m
@@ -107,7 +114,16 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 
 	bool BuildZoneProps();
+	bool SetZoneId(int32 NewZoneId);
+	int32 GetZoneId() const { return ActiveZoneId; }
+	void SetWorldTimeOfDay(float TimeOfDayHours);
 	bool IsPropsBuilt() const { return bPropsBuilt; }
+
+	FVector2D GetActivePortalWireLocation() const;
+	FString GetActivePortalId() const;
+	FString GetActivePortalDestinationName() const;
+	UPointLightComponent* GetCampfireLight() const { return CampfireLight; }
+	UPointLightComponent* GetPortalLight() const { return PortalLight; }
 
 	const TArray<FAethervalePlacedPropRecord>& GetPlacedProps() const { return PlacedProps; }
 	int32 GetPropCountByKind(EAethervalePropKind Kind) const;
@@ -150,6 +166,18 @@ private:
 		bool bCampfireLogsUsingOverride,
 		bool bSignpostUsingOverride,
 		bool bTentUsingOverride);
+
+	void BuildRunestonePortal(
+		const aethervale::FHeightmapSampler& Sampler,
+		double WireX,
+		double WireZ,
+		const FLinearColor& GlowColor);
+
+	void BuildZone2Landmarks(
+		const aethervale::FHeightmapSampler& Sampler,
+		UStaticMesh* CampfireMesh,
+		bool bCampfireUsingOverride,
+		bool bCampfireLogsUsingOverride);
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> PropsRoot;
@@ -202,12 +230,24 @@ private:
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UPointLightComponent> CampfireLight;
 
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UStaticMeshComponent> PortalCoreMesh;
+
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UStaticMeshComponent> PortalRingMesh;
+
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UPointLightComponent> PortalLight;
+
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> BaseShapeMat;
 
 	TArray<FAethervalePlacedPropRecord> PlacedProps;
 	TArray<FAethervalePropSlotStatus> PropSlotStatuses;
 	FVector CampfireBaseScale = FVector(0.45f, 0.45f, 0.72f);
+	int32 ActiveZoneId = 1;
+	float WorldTimeOfDayHours = 18.5f;
+	float NightLightFactor = 0.35f;
 	float FlickerTime = 0.0f;
 	bool bPropsBuilt = false;
 	bool bPineTrunkOverride = false;

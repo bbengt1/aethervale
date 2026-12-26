@@ -376,6 +376,13 @@ bool UAethervaleNetSubsystem::SendVendorSell(int64 NpcEntityId, int32 BagSlot, i
 	));
 }
 
+bool UAethervaleNetSubsystem::SendPortalUse(const FString& PortalId)
+{
+	const FTCHARToUTF8 PortalUtf8(*PortalId);
+	return SendJsonPayload(aethervale::FProtocolV5::MakePortalUse(
+		std::string_view(PortalUtf8.Get(), PortalUtf8.Length())));
+}
+
 bool UAethervaleNetSubsystem::SendChatSend(const FString& Text, const FString& Channel)
 {
 	const FTCHARToUTF8 TextUtf8(*Text);
@@ -410,6 +417,10 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 	Obj->TryGetStringField(TEXT("kind"), State.EntityKind);
 	Obj->TryGetStringField(TEXT("archetype"), State.Archetype);
 	Obj->TryGetStringField(TEXT("class_id"), State.ClassId);
+	if (Obj->TryGetNumberField(TEXT("zone_id"), NumVal))
+	{
+		State.ZoneId = static_cast<int32>(NumVal);
+	}
 
 	const TSharedPtr<FJsonObject>* AppearanceObj = nullptr;
 	if (Obj->TryGetObjectField(TEXT("appearance"), AppearanceObj) && AppearanceObj && AppearanceObj->IsValid())
@@ -915,6 +926,40 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 			}
 		}
 		OnVendorCatalog.Broadcast(Catalog);
+		return true;
+	}
+
+	if (MsgType == TEXT("ZoneTransfer"))
+	{
+		FAethervaleZoneTransferData Transfer;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("from_zone_id"), Num)) { Transfer.FromZoneId = static_cast<int32>(Num); }
+		if (Root->TryGetNumberField(TEXT("to_zone_id"), Num)) { Transfer.ToZoneId = static_cast<int32>(Num); }
+		Root->TryGetStringField(TEXT("zone_name"), Transfer.ZoneName);
+		const TSharedPtr<FJsonObject>* PosObj = nullptr;
+		if (Root->TryGetObjectField(TEXT("position"), PosObj) && PosObj && PosObj->IsValid())
+		{
+			double X = 0.0, Y = 0.0, Z = 0.0;
+			(*PosObj)->TryGetNumberField(TEXT("x"), X);
+			(*PosObj)->TryGetNumberField(TEXT("y"), Y);
+			(*PosObj)->TryGetNumberField(TEXT("z"), Z);
+			Transfer.WirePosition = FVector(X, Y, Z);
+		}
+		if (Root->TryGetNumberField(TEXT("yaw"), Num)) { Transfer.WireYawRad = Num; }
+		if (Root->TryGetNumberField(TEXT("world_time_hours"), Num)) { Transfer.WorldTimeHours = static_cast<float>(Num); }
+		if (Root->TryGetNumberField(TEXT("day_length_seconds"), Num)) { Transfer.DayLengthSeconds = static_cast<float>(Num); }
+		OnZoneTransfer.Broadcast(Transfer);
+		return true;
+	}
+
+	if (MsgType == TEXT("WorldTimeSync"))
+	{
+		FAethervaleWorldTimeSyncData Sync;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("time_of_day_hours"), Num)) { Sync.TimeOfDayHours = static_cast<float>(Num); }
+		if (Root->TryGetNumberField(TEXT("day_length_seconds"), Num)) { Sync.DayLengthSeconds = static_cast<float>(Num); }
+		if (Root->TryGetNumberField(TEXT("server_tick"), Num)) { Sync.ServerTick = static_cast<int64>(Num); }
+		OnWorldTimeSync.Broadcast(Sync);
 		return true;
 	}
 
