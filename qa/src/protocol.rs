@@ -55,6 +55,34 @@ pub const LOOT_PICKUP_RANGE: f32 = 5.0;
 #[allow(dead_code)]
 pub const CONSUMABLE_COOLDOWN_MS: u32 = 5_000;
 
+// World expansion & day/night constants (v0.7, ADR-0015)
+pub const STARTER_ZONE_ID: u32 = 1;
+pub const ZONE_2_ID: u32 = 2;
+pub const ZONE_2_NAME: &str = "Ashenwood Hollow";
+pub const ZONE_2_NPC_COUNT: usize = 8;
+pub const PORTAL_Z1_TO_Z2: &str = "portal_z1_to_z2";
+pub const PORTAL_Z2_TO_Z1: &str = "portal_z2_to_z1";
+pub const ZONE_1_PORTAL_POS: Vec3 = Vec3 {
+    x: 58.0,
+    y: 0.0,
+    z: -52.0,
+};
+pub const ZONE_2_PORTAL_POS: Vec3 = Vec3 {
+    x: -14.0,
+    y: 0.0,
+    z: 12.0,
+};
+pub const ZONE_2_ARRIVAL_POS: Vec3 = Vec3 {
+    x: -9.0,
+    y: 0.0,
+    z: 9.0,
+};
+pub const ZONE_1_ARRIVAL_POS: Vec3 = Vec3 {
+    x: 54.0,
+    y: 0.0,
+    z: -48.0,
+};
+
 pub fn xp_to_next(level: u32) -> u32 {
     level * 100
 }
@@ -282,6 +310,9 @@ pub enum ClientMessage {
     ChatSend {
         channel: String,
         text: String,
+    },
+    PortalUse {
+        portal_id: String,
     },
     Ping {
         nonce: u64,
@@ -825,6 +856,43 @@ mod tests {
         for raw in samples {
             let parsed: ServerMessage = serde_json::from_str(raw)
                 .unwrap_or_else(|e| panic!("failed to parse v0.6 sample {raw}: {e}"));
+            let _ = parsed;
+        }
+    }
+
+    #[test]
+    fn v07_portal_zone_transfer_and_world_time_roundtrip() {
+        let portal_use = ClientMessage::PortalUse {
+            portal_id: PORTAL_Z1_TO_Z2.into(),
+        };
+        let encoded = serde_json::to_string(&portal_use).expect("serialize PortalUse");
+        assert!(encoded.contains(r#""type":"PortalUse""#));
+        assert!(encoded.contains(r#""portal_id":"portal_z1_to_z2""#));
+
+        let samples = [
+            r#"{
+                "type": "ZoneTransfer",
+                "from_zone_id": 1,
+                "to_zone_id": 2,
+                "zone_name": "Ashenwood Hollow",
+                "position": { "x": -9.0, "y": 0.0, "z": 9.0 },
+                "yaw": 0.0,
+                "world_time_hours": 10.5,
+                "day_length_seconds": 1200.0
+            }"#,
+            r#"{
+                "type": "WorldTimeSync",
+                "time_of_day_hours": 14.25,
+                "day_length_seconds": 1200.0,
+                "server_tick": 1200
+            }"#,
+            r#"{ "type": "Despawn", "entity_id": 7, "reason": "zone_transfer" }"#,
+            r#"{ "type": "Error", "code": "invalid_portal", "message": "unknown portal" }"#,
+            r#"{ "type": "Error", "code": "dead", "message": "cannot use portal while dead" }"#,
+        ];
+        for raw in samples {
+            let parsed: ServerMessage = serde_json::from_str(raw)
+                .unwrap_or_else(|e| panic!("failed to parse v0.7 sample {raw}: {e}"));
             let _ = parsed;
         }
     }

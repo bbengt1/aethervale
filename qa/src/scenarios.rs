@@ -8,9 +8,11 @@ use crate::protocol::{
     CHAT_RATE_LIMIT_COUNT, FIREBALL_COOLDOWN_MS, FLASH_HEAL_COOLDOWN_MS, FROST_NOVA_COOLDOWN_MS,
     GCD_MS, HEROIC_STRIKE_COOLDOWN_MS, HOLY_BURN_COOLDOWN_MS, LOOT_ID_START,
     MAX_CHARACTERS_PER_ACCOUNT, MAX_FRAME_LEN, MAX_RESOURCE, NPC_ENTITY_ID_START,
-    PLAYER_START_LEVEL, PLAYER_START_XP, PROTOCOL_VERSION, RUN_SPEED, SECOND_WIND_COOLDOWN_MS,
-    SHIELD_WALL_COOLDOWN_MS, SPAWN_MAX_RADIUS, STARTER_NPC_COUNT, TICK_DT, TIMBER_WOLF_XP,
-    WHIRLWIND_COOLDOWN_MS, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    PLAYER_START_LEVEL, PLAYER_START_XP, PORTAL_Z1_TO_Z2, PORTAL_Z2_TO_Z1, PROTOCOL_VERSION,
+    RUN_SPEED, SECOND_WIND_COOLDOWN_MS, SHIELD_WALL_COOLDOWN_MS, SPAWN_MAX_RADIUS,
+    STARTER_NPC_COUNT, STARTER_ZONE_ID, TICK_DT, TIMBER_WOLF_XP, WHIRLWIND_COOLDOWN_MS,
+    ZONE_1_ARRIVAL_POS, ZONE_1_PORTAL_POS, ZONE_2_ARRIVAL_POS, ZONE_2_ID, ZONE_2_NAME,
+    ZONE_2_NPC_COUNT, ZONE_2_PORTAL_POS, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::terrain::{HeightmapTerrain, TerrainSampler};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -2783,7 +2785,7 @@ pub async fn quest_lifecycle_abandon_and_persistence(addr: &str) -> Result<(), S
     let initial_quests = client.expect_quest_sync(Duration::from_secs(3)).await?;
     if initial_quests.len() != 5 {
         return Err(format!(
-            "expected 3 starter quests in initial QuestSync, got {}",
+            "expected 5 quests in initial QuestSync, got {}",
             initial_quests.len()
         ));
     }
@@ -3779,6 +3781,328 @@ pub async fn m12_equipment_spawn_and_updates(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Scenario 22 (Milestone 14 / v0.7): Bidirectional Runestone Portals, error codes,
+/// WorldTimeSync, strict per-zone broadcast/chat isolation, Zone 2 NPCs/quests/vendor,
+/// SQLite `zone_id = 2` persistence across reconnect, and portal cooldown.
+pub async fn m14_world_expansion_portals_isolation_and_persistence(
+    addr: &str,
+) -> Result<(), String> {
+    let tag = unique_suffix();
+    let email = format!("qa_m14_{tag}@example.com");
+    let password = "QaPassword123!";
+    let traveler_name = format!("M14Trav_{tag}");
+    let watcher_name = format!("M14Watch_{tag}");
+
+    // 1. Register & enter world as Traveler (Zone 1) and connect Watcher (Zone 1).
+    let mut traveler = HeadlessClient::connect(addr).await?;
+    traveler.handshake().await?;
+    traveler.register_account(&email, password).await?;
+    let char_id = traveler
+        .create_character(&traveler_name, "warrior", CharacterAppearance::default())
+        .await?
+        .character_id;
+    let trav_info = traveler.enter_world(char_id).await?;
+    if trav_info.zone_id != STARTER_ZONE_ID {
+        return Err(format!(
+            "expected initial zone_id={STARTER_ZONE_ID}, got {}",
+            trav_info.zone_id
+        ));
+    }
+
+    // Verify immediate WorldTimeSync on join.
+    let (join_time, join_day_len) = traveler
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::WorldTimeSync {
+                time_of_day_hours,
+                day_length_seconds,
+                ..
+            } => Some((time_of_day_hours, day_length_seconds)),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("missing WorldTimeSync on join: {e}"))?;
+    if !(0.0..24.0).contains(&join_time) || join_day_len <= 0.0 {
+        return Err(format!(
+            "invalid initial WorldTimeSync: time={join_time}, day_length_seconds={join_day_len}"
+        ));
+    }
+
+    // 2. Negative portal checks from Zone 1 spawn: invalid_portal and out_of_range.
+    traveler.use_portal("nonexistent_portal").await?;
+    let invalid_code = traveler
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } => Some(code),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected invalid_portal Error: {e}"))?;
+    if invalid_code != "invalid_portal" {
+        return Err(format!(
+            "expected Error code 'invalid_portal', got '{invalid_code}'"
+        ));
+    }
+
+    traveler.use_portal(PORTAL_Z1_TO_Z2).await?;
+    let range_code = traveler
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } => Some(code),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected out_of_range Error: {e}"))?;
+    if range_code != "out_of_range" {
+        return Err(format!(
+            "expected Error code 'out_of_range', got '{range_code}'"
+        ));
+    }
+
+    // 3. Walk to Zone 1 Runestone Portal (58, -52) and transfer to Zone 2.
+    traveler
+        .walk_within_range(trav_info.entity_id, ZONE_1_PORTAL_POS, 3.5, 280)
+        .await
+        .map_err(|e| format!("failed walking to Zone 1 portal: {e}"))?;
+
+    // Connect Watcher in Zone 1 right before transfer so Watcher stays well within idle timeout.
+    let (mut watcher, _watch_info) = HeadlessClient::connect_and_login(addr, &watcher_name).await?;
+
+    traveler.use_portal(PORTAL_Z1_TO_Z2).await?;
+
+    let (from_z, to_z, z_name, arrival_pos, transfer_time) = traveler
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::ZoneTransfer {
+                from_zone_id,
+                to_zone_id,
+                zone_name,
+                position,
+                world_time_hours,
+                ..
+            } => Some((
+                from_zone_id,
+                to_zone_id,
+                zone_name,
+                position,
+                world_time_hours,
+            )),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected ZoneTransfer 1 -> 2: {e}"))?;
+
+    let z2_terrain = HeightmapTerrain::zone_2();
+    let expected_z2_y = z2_terrain.height_at(ZONE_2_ARRIVAL_POS.x, ZONE_2_ARRIVAL_POS.z);
+    if from_z != STARTER_ZONE_ID
+        || to_z != ZONE_2_ID
+        || z_name != ZONE_2_NAME
+        || (arrival_pos.x - ZONE_2_ARRIVAL_POS.x).abs() > 0.05
+        || (arrival_pos.z - ZONE_2_ARRIVAL_POS.z).abs() > 0.05
+        || (arrival_pos.y - expected_z2_y).abs() > 0.05
+        || !(0.0..24.0).contains(&transfer_time)
+    {
+        return Err(format!(
+            "unexpected ZoneTransfer 1->2 payload: from={from_z} to={to_z} name='{z_name}' pos={arrival_pos:?} expected_y={expected_z2_y:.3} time={transfer_time}"
+        ));
+    }
+
+    // Verify Zone 2 NPC spawns arrive (8 NPCs including Ranger Lyra & Quartermaster Bram).
+    let z2_npcs = traveler
+        .collect_npc_spawns(ZONE_2_NPC_COUNT, Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("failed collecting {ZONE_2_NPC_COUNT} Zone 2 NPCs: {e}"))?;
+    let lyra = z2_npcs
+        .iter()
+        .find(|n| n.name == "Ranger Lyra")
+        .cloned()
+        .ok_or_else(|| format!("Ranger Lyra missing from Zone 2 spawns: {z2_npcs:?}"))?;
+    let bram = z2_npcs
+        .iter()
+        .find(|n| n.name == "Quartermaster Bram")
+        .cloned()
+        .ok_or_else(|| format!("Quartermaster Bram missing from Zone 2 spawns: {z2_npcs:?}"))?;
+
+    // 4. Watcher in Zone 1 must see Despawn(zone_transfer) for Traveler.
+    watcher
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::Despawn { entity_id, reason }
+                if entity_id == trav_info.entity_id && reason == "zone_transfer" =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("Zone 1 watcher did not see Despawn(zone_transfer): {e}"))?;
+
+    // 5. Strict per-zone broadcast/chat isolation: Traveler chats in Zone 2; Watcher sees neither chat nor snapshots.
+    let secret_msg = format!("ashenwood_only_{tag}");
+    traveler
+        .send(&ClientMessage::ChatSend {
+            channel: "zone".into(),
+            text: secret_msg.clone(),
+        })
+        .await?;
+    traveler
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::ChatBroadcast { text, .. } if text == secret_msg => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("Traveler did not see own Zone 2 chat: {e}"))?;
+
+    let isolation_deadline = Instant::now() + Duration::from_millis(600);
+    while Instant::now() < isolation_deadline {
+        let rem = isolation_deadline.saturating_duration_since(Instant::now());
+        match watcher.recv(rem).await {
+            Ok(Some(ServerMessage::ChatBroadcast { text, .. })) if text == secret_msg => {
+                return Err("Zone 1 watcher leaked Zone 2 ChatBroadcast!".into());
+            }
+            Ok(Some(ServerMessage::WorldSnapshot { entities, .. }))
+                if entities.iter().any(|e| e.entity_id == trav_info.entity_id) =>
+            {
+                return Err("Zone 1 watcher leaked Zone 2 player in WorldSnapshot!".into());
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+
+    // 6. Zone 2 NPCs: Ranger Lyra accepts Zone 2 quest and rejects Zone 1 quest; Quartermaster Bram serves Tier-2 stock.
+    traveler
+        .walk_within_range(trav_info.entity_id, lyra.position, 4.0, 80)
+        .await
+        .map_err(|e| format!("failed walking to Ranger Lyra: {e}"))?;
+
+    traveler
+        .quest_accept(lyra.entity_id, "shadows_of_ashenwood")
+        .await?;
+    let quests = traveler.expect_quest_sync(Duration::from_secs(2)).await?;
+    let shadows = quests
+        .iter()
+        .find(|q| q.quest_id == "shadows_of_ashenwood")
+        .ok_or_else(|| "shadows_of_ashenwood missing from QuestSync".to_string())?;
+    if shadows.status != "in_progress" {
+        return Err(format!(
+            "expected shadows_of_ashenwood status 'in_progress', got '{}'",
+            shadows.status
+        ));
+    }
+
+    // Zone 1 quest must be rejected by Zone 2 quest giver.
+    traveler
+        .quest_accept(lyra.entity_id, "training_grounds")
+        .await?;
+    traveler
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { .. } => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected Error when accepting Zone 1 quest from Lyra: {e}"))?;
+
+    traveler
+        .walk_within_range(trav_info.entity_id, bram.position, 4.0, 80)
+        .await
+        .map_err(|e| format!("failed walking to Quartermaster Bram: {e}"))?;
+    traveler.vendor_catalog_request(bram.entity_id).await?;
+    let (v_name, v_items) = traveler
+        .expect_vendor_catalog(bram.entity_id, Duration::from_secs(2))
+        .await?;
+    if v_name != "Quartermaster Bram"
+        || !v_items
+            .iter()
+            .any(|i| i.item_id == "greater_healing_potion")
+        || !v_items.iter().any(|i| i.item_id == "ashen_greatsword")
+    {
+        return Err(format!(
+            "unexpected Zone 2 vendor catalog from '{v_name}': {v_items:?}"
+        ));
+    }
+
+    // 7. Persistence across reconnect: disconnect and relogin -> must enter world directly in Zone 2.
+    drop(traveler);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut trav_re = HeadlessClient::connect(addr).await?;
+    trav_re.handshake().await?;
+    trav_re.login_account(&email, password).await?;
+    let re_info = trav_re.enter_world(char_id).await?;
+    if re_info.zone_id != ZONE_2_ID {
+        return Err(format!(
+            "expected relogin in zone_id={ZONE_2_ID}, got {}",
+            re_info.zone_id
+        ));
+    }
+
+    // 8. Return portal Zone 2 -> Zone 1, then verify 2000ms portal cooldown on immediate bounce-back.
+    trav_re
+        .walk_within_range(re_info.entity_id, ZONE_2_PORTAL_POS, 3.5, 100)
+        .await
+        .map_err(|e| format!("failed walking to Zone 2 return portal: {e}"))?;
+    trav_re.use_portal(PORTAL_Z2_TO_Z1).await?;
+
+    let (back_from, back_to, back_pos) = trav_re
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::ZoneTransfer {
+                from_zone_id,
+                to_zone_id,
+                position,
+                ..
+            } => Some((from_zone_id, to_zone_id, position)),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected ZoneTransfer 2 -> 1: {e}"))?;
+    let z1_terrain = HeightmapTerrain::zone_1();
+    let expected_z1_y = z1_terrain.height_at(ZONE_1_ARRIVAL_POS.x, ZONE_1_ARRIVAL_POS.z);
+    if back_from != ZONE_2_ID
+        || back_to != STARTER_ZONE_ID
+        || (back_pos.x - ZONE_1_ARRIVAL_POS.x).abs() > 0.05
+        || (back_pos.z - ZONE_1_ARRIVAL_POS.z).abs() > 0.05
+        || (back_pos.y - expected_z1_y).abs() > 0.05
+    {
+        return Err(format!(
+            "unexpected ZoneTransfer 2->1 payload: from={back_from} to={back_to} pos={back_pos:?} expected_y={expected_z1_y:.3}"
+        ));
+    }
+
+    // Immediately walk 5.66m to portal_z1_to_z2 and attempt use -> must hit on_cooldown (<2s).
+    trav_re
+        .walk_within_range(re_info.entity_id, ZONE_1_PORTAL_POS, 3.5, 25)
+        .await
+        .map_err(|e| format!("failed walking back to Zone 1 portal for cooldown check: {e}"))?;
+    trav_re.use_portal(PORTAL_Z1_TO_Z2).await?;
+    let cd_code = trav_re
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } => Some(code),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected on_cooldown Error on immediate re-portal: {e}"))?;
+    if cd_code != "on_cooldown" {
+        return Err(format!(
+            "expected Error code 'on_cooldown', got '{cd_code}'"
+        ));
+    }
+
+    // Wait out remaining cooldown and verify transfer succeeds again.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    trav_re.use_portal(PORTAL_Z1_TO_Z2).await?;
+    trav_re
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::ZoneTransfer {
+                from_zone_id: STARTER_ZONE_ID,
+                to_zone_id: ZONE_2_ID,
+                ..
+            } => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected ZoneTransfer 1->2 after cooldown elapsed: {e}"))?;
+
+    drop(watcher);
+    drop(trav_re);
+    Ok(())
+}
+
 pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<ScenarioResult> {
     let mut results = Vec::new();
     let run_all = suite == "all";
@@ -3970,6 +4294,16 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = m12_equipment_spawn_and_updates(addr).await;
         results.push(ScenarioResult {
             name: "m12_equipment_spawn_and_updates",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "m14_world_expansion" {
+        let t = Instant::now();
+        let outcome = m14_world_expansion_portals_isolation_and_persistence(addr).await;
+        results.push(ScenarioResult {
+            name: "m14_world_expansion_portals_isolation_and_persistence",
             outcome,
             elapsed: t.elapsed(),
         });
