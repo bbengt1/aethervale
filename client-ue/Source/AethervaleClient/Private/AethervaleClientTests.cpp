@@ -30,6 +30,7 @@
 #include "AethervaleWaterActor.h"
 #include "AethervaleAtmosphereActor.h"
 #include "AethervaleAudioSubsystem.h"
+#include "Sound/SoundWaveProcedural.h"
 #include "AudioModel.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
@@ -3233,5 +3234,36 @@ bool FAethervalePhase14CAudioNullSafeTest::RunTest(const FString& Parameters)
 		}
 	}
 	AddInfo(FString::Printf(TEXT("Decoded %d installed audio pack clips (0 is expected on headless CI without assets-audio-v1)."), Decoded));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14CAudioVoicePersistenceTest,
+	"Aethervale.Phase14C.AudioVoicePersistence",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14CAudioVoicePersistenceTest::RunTest(const FString& Parameters)
+{
+	FAethervalePcmClip Clip;
+	Clip.SampleRate = 44100;
+	Clip.NumChannels = 2;
+	Clip.DurationSeconds = 1.0f;
+	Clip.Pcm.Init(0, 44100 * 2 * 2);
+	Clip.bLoaded = true;
+
+	USoundWaveProcedural* Proc = NewObject<USoundWaveProcedural>(GetTransientPackage());
+	if (!TestNotNull(TEXT("Procedural wave created"), Proc))
+	{
+		return false;
+	}
+	UAethervaleAudioSubsystem::ConfigureLoopingProceduralWave(Proc, Clip);
+	TestEqual(TEXT("Looping wave uses PlayWhenSilent so focus loss or mute never culls it"),
+		Proc->VirtualizationMode, EVirtualizationMode::PlayWhenSilent);
+	TestEqual(TEXT("Looping wave has indefinite duration"),
+		Proc->Duration, static_cast<float>(INDEFINITELY_LOOPING_DURATION));
+	TestEqual(TEXT("Looping wave double-buffers two passes"),
+		Proc->GetAvailableAudioByteCount(), Clip.Pcm.Num() * 2);
+	TestTrue(TEXT("SFX voice concurrency cap is positive and bounded"),
+		UAethervaleAudioSubsystem::MaxConcurrentSfxVoices > 0 && UAethervaleAudioSubsystem::MaxConcurrentSfxVoices <= 32);
 	return true;
 }
