@@ -36,6 +36,8 @@
 #include "Components/PostProcessComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/WidgetComponent.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Dom/JsonObject.h"
 #include "HeightmapSampler.h"
@@ -2792,5 +2794,55 @@ bool FAethervalePhase14BPolishHudAndNameplatesTest::RunTest(const FString& Param
 
 	const AAethervaleRemoteCharacter* DefaultRemote = GetDefault<AAethervaleRemoteCharacter>();
 	TestNotNull(TEXT("Remote character has dark nameplate backing plate"), DefaultRemote ? DefaultRemote->GetNameplateBackplate() : nullptr);
+	if (DefaultRemote && DefaultRemote->GetNameplateBackplate())
+	{
+		const UStaticMeshComponent* Plate = DefaultRemote->GetNameplateBackplate();
+		const FVector PlateNormal = AAethervaleRemoteCharacter::GetNameplateBackplateRelativeRotation().RotateVector(FVector::UpVector);
+		TestTrue(TEXT("Nameplate backplate plane normal faces +X, squarely behind the label"), PlateNormal.X > 0.99f);
+		TestTrue(TEXT("Nameplate backplate has no collision"), Plate->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+		TestFalse(TEXT("Nameplate backplate casts no shadow"), Plate->CastShadow);
+	}
+	TestNotNull(TEXT("Remote character has an unlit Slate nameplate widget"), DefaultRemote ? DefaultRemote->GetNameplateWidget() : nullptr);
+
+	// Minimap water rectangle clipping (Mossy Creek pokes past the left border before clamping).
+	const FVector2D Canvas(180.0, 180.0);
+	FVector2D ClipMin = FVector2D::ZeroVector;
+	FVector2D ClipSize = FVector2D::ZeroVector;
+	TestTrue(
+		TEXT("Water rect partially past the left edge is clipped"),
+		FAethervaleMapProjection::ClipMinimapRect(FVector2D(-30.0, 40.0), FVector2D(70.0, 50.0), Canvas, ClipMin, ClipSize));
+	TestTrue(TEXT("Clipped water rect starts at the left canvas edge"), FMath::IsNearlyEqual(ClipMin.X, 0.0, 0.01));
+	TestTrue(TEXT("Clipped water rect ends where the original rect ended"), FMath::IsNearlyEqual(ClipMin.X + ClipSize.X, 40.0, 0.01));
+	TestTrue(TEXT("Clipped water rect keeps its vertical span"), FMath::IsNearlyEqual(ClipMin.Y, 40.0, 0.01) && FMath::IsNearlyEqual(ClipSize.Y, 50.0, 0.01));
+
+	TestTrue(
+		TEXT("Water rect crossing the bottom-right corner is clipped"),
+		FAethervaleMapProjection::ClipMinimapRect(FVector2D(150.0, 160.0), FVector2D(60.0, 60.0), Canvas, ClipMin, ClipSize));
+	TestTrue(
+		TEXT("Bottom-right clipped rect stays inside the canvas"),
+		ClipMin.X >= 0.0 && ClipMin.Y >= 0.0 && ClipMin.X + ClipSize.X <= Canvas.X + 0.01 && ClipMin.Y + ClipSize.Y <= Canvas.Y + 0.01);
+
+	TestFalse(
+		TEXT("Water rect fully outside the canvas is not drawn"),
+		FAethervaleMapProjection::ClipMinimapRect(FVector2D(-80.0, 20.0), FVector2D(50.0, 30.0), Canvas, ClipMin, ClipSize));
+
+	TestTrue(
+		TEXT("Water rect fully inside the canvas is unchanged"),
+		FAethervaleMapProjection::ClipMinimapRect(FVector2D(20.0, 30.0), FVector2D(40.0, 25.0), Canvas, ClipMin, ClipSize));
+	TestTrue(
+		TEXT("Inside water rect keeps its bounds"),
+		FMath::IsNearlyEqual(ClipMin.X, 20.0, 0.01) && FMath::IsNearlyEqual(ClipMin.Y, 30.0, 0.01)
+			&& FMath::IsNearlyEqual(ClipSize.X, 40.0, 0.01) && FMath::IsNearlyEqual(ClipSize.Y, 25.0, 0.01));
+
+	// Night lighting lift: brighter than the old crushed night, still below day and the Zone 1 dusk anchor.
+	const FAethervaleTimeOfDayPreset NightZ2 = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(21.47f, 2);
+	const FAethervaleTimeOfDayPreset DayZ2 = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(12.0f, 2);
+	const FAethervaleTimeOfDayPreset DuskAnchorZ1 = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(18.5f, 1);
+	TestTrue(TEXT("Zone 2 night moonlight is lifted above the old 1.06 floor"), NightZ2.SunIntensity > 1.5f);
+	TestTrue(TEXT("Zone 2 night skylight fill is lifted above the old 0.45 floor"), NightZ2.SkyLightIntensity > 0.7f);
+	TestTrue(TEXT("Zone 2 night stays darker than Zone 2 noon"), NightZ2.SunIntensity < DayZ2.SunIntensity);
+	TestTrue(TEXT("Zone 2 night stays darker than the Zone 1 dusk anchor"), NightZ2.SunIntensity < DuskAnchorZ1.SunIntensity);
+	TestTrue(TEXT("Night skylight stays below daylight skylight"), NightZ2.SkyLightIntensity < DayZ2.SkyLightIntensity);
+	TestTrue(TEXT("Night moonlight stays cool blue"), NightZ2.SunColor.B > NightZ2.SunColor.R);
 	return true;
 }

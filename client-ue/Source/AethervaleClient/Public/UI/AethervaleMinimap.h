@@ -56,6 +56,18 @@ struct AETHERVALECLIENT_API FAethervaleMapProjection
 		FVector2D ZoneMaxXZ,
 		FVector2D CanvasSizePx);
 
+	/**
+	 * Clamp a minimap rectangle (top-left + size, canvas pixels) to the inner canvas bounds.
+	 * Returns false when the rectangle lies fully outside or the canvas is empty, so callers skip drawing.
+	 * Used so water basins (Mossy Creek, Moonlit Pond) never paint past the minimap border.
+	 */
+	static bool ClipMinimapRect(
+		FVector2D RectMin,
+		FVector2D RectSize,
+		FVector2D CanvasSize,
+		FVector2D& OutMin,
+		FVector2D& OutSize);
+
 	static const TArray<FAethervaleMapLandmark>& GetZone1Landmarks();
 	static const TArray<FAethervaleMapLandmark>& GetZoneLandmarks(int32 ZoneId);
 	static FString GetZoneDisplayName(int32 ZoneId);

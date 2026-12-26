@@ -190,18 +190,21 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 	}
 	Preset.SunYawDeg = FMath::Fmod(-120.0f + Hour * 10.0f, 360.0f);
 
-	const FLinearColor NightSun(0.45f, 0.58f, 0.85f, 1.0f);
+	const FLinearColor NightSun(0.52f, 0.64f, 0.90f, 1.0f);
 	const FLinearColor TwilightSun(1.0f, 0.78f, 0.56f, 1.0f);
 	const FLinearColor NoonSun(1.0f, 0.96f, 0.90f, 1.0f);
 	const FLinearColor BaseSun = FMath::Lerp(NightSun, NoonSun, DayFactor);
 	Preset.SunColor = FMath::Lerp(BaseSun, TwilightSun, TwilightFactor * 0.85f);
-	Preset.SunIntensity = FMath::Lerp(1.2f, 9.5f, DayFactor);
+	// Night moonlight fill: lift the night floor so silhouettes and shadowed terrain stay readable,
+	// blended by the night factor so Day is untouched and the ramp through Dusk/Dawn stays continuous.
+	const float NightFill = EvaluateNightLightFactor(Hour);
+	Preset.SunIntensity = FMath::Lerp(1.2f, 9.5f, DayFactor) + 1.1f * NightFill;
 
 	Preset.SkyLightColor = FMath::Lerp(
 		FLinearColor(0.45f, 0.55f, 0.78f, 1.0f),
 		FLinearColor(0.88f, 0.93f, 1.0f, 1.0f),
 		DayFactor);
-	Preset.SkyLightIntensity = FMath::Lerp(0.45f, 1.10f, DayFactor);
+	Preset.SkyLightIntensity = FMath::Lerp(0.45f, 1.10f, DayFactor) + 0.50f * NightFill;
 
 	Preset.FogDensity = FMath::Lerp(0.011f, 0.0045f, DayFactor) + 0.002f * TwilightFactor;
 	Preset.FogHeightFalloff = 0.25f;
@@ -210,6 +213,11 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 		FLinearColor(0.14f, 0.20f, 0.35f, 1.0f),
 		FLinearColor(0.48f, 0.58f, 0.76f, 1.0f),
 		DayFactor);
+	// Cool silver-blue ambient fog fill at night (still clearly darker and cooler than dusk).
+	Preset.FogInscatteringColor = FMath::Lerp(
+		Preset.FogInscatteringColor,
+		FLinearColor(0.30f, 0.38f, 0.56f, 1.0f),
+		0.55f * NightFill);
 
 	Preset.bVolumetricFogEnabled = true;
 	Preset.VolumetricFogScatteringDistribution = FMath::Lerp(0.18f, 0.32f, TwilightFactor);
@@ -219,7 +227,7 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 	Preset.CloudLayerBottomAltitudeKm = 5.0f;
 	Preset.CloudLayerHeightKm = 10.0f;
 	Preset.CloudCoverage = FMath::Lerp(0.35f, 0.55f, TwilightFactor);
-	Preset.ExposureBias = FMath::Lerp(0.35f, 0.0f, DayFactor);
+	Preset.ExposureBias = FMath::Lerp(0.35f, 0.0f, DayFactor) + 0.45f * NightFill;
 
 	// Zone 2 (Ashenwood Hollow): cooler, mist-shrouded basalt highlands biome tint (ADR-0015 §2.3).
 	if (ZoneId == 2)

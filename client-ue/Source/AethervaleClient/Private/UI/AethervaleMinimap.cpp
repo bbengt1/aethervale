@@ -1,6 +1,7 @@
 #include "UI/AethervaleMinimap.h"
 
 #include "AethervaleTerrainActor.h"
+#include "Layout/Clipping.h"
 #include "Rendering/DrawElements.h"
 #include "UI/AethervaleUITheme.h"
 #include "Widgets/Input/SButton.h"
@@ -14,6 +15,34 @@
 double FAethervaleMapProjection::ClampZoomMeters(double ZoomMeters)
 {
 	return FMath::Clamp(ZoomMeters, MinZoomMeters, MaxZoomMeters);
+}
+
+bool FAethervaleMapProjection::ClipMinimapRect(
+	FVector2D RectMin,
+	FVector2D RectSize,
+	FVector2D CanvasSize,
+	FVector2D& OutMin,
+	FVector2D& OutSize)
+{
+	OutMin = FVector2D::ZeroVector;
+	OutSize = FVector2D::ZeroVector;
+	if (CanvasSize.X <= 0.0 || CanvasSize.Y <= 0.0 || RectSize.X <= 0.0 || RectSize.Y <= 0.0)
+	{
+		return false;
+	}
+
+	const double MinX = FMath::Clamp(RectMin.X, 0.0, CanvasSize.X);
+	const double MinY = FMath::Clamp(RectMin.Y, 0.0, CanvasSize.Y);
+	const double MaxX = FMath::Clamp(RectMin.X + RectSize.X, 0.0, CanvasSize.X);
+	const double MaxY = FMath::Clamp(RectMin.Y + RectSize.Y, 0.0, CanvasSize.Y);
+	if (MaxX - MinX <= KINDA_SMALL_NUMBER || MaxY - MinY <= KINDA_SMALL_NUMBER)
+	{
+		return false;
+	}
+
+	OutMin = FVector2D(MinX, MinY);
+	OutSize = FVector2D(MaxX - MinX, MaxY - MinY);
+	return true;
 }
 
 FVector2D FAethervaleMapProjection::ProjectWorldToMinimap(
@@ -130,6 +159,9 @@ public:
 		const FVector2D Size = AllottedGeometry.GetLocalSize();
 		const FSlateBrush* Brush = FAethervaleUITheme::WhiteBrush();
 
+		// Keep every map element (water basins especially) inside the minimap canvas.
+		OutDrawElements.PushClip(FSlateClippingZone(AllottedGeometry));
+
 		// 1. Twilight meadow terrain backdrop
 		FSlateDrawElement::MakeBox(
 			OutDrawElements,
@@ -161,15 +193,23 @@ public:
 			const float RadPx = FMath::Clamp(static_cast<float>(Lm.RadiusMeters * PxPerMeter), 4.0f, 44.0f);
 			if (Lm.bIsWater)
 			{
-				FSlateDrawElement::MakeBox(
-					OutDrawElements,
-					LayerId,
-					AllottedGeometry.ToPaintGeometry(
+				FVector2D ClippedMin = FVector2D::ZeroVector;
+				FVector2D ClippedSize = FVector2D::ZeroVector;
+				if (FAethervaleMapProjection::ClipMinimapRect(
+						Pos - FVector2D(RadPx, RadPx * 0.75f),
 						FVector2D(RadPx * 2.0f, RadPx * 1.5f),
-						FSlateLayoutTransform(Pos - FVector2D(RadPx, RadPx * 0.75f))),
-					Brush,
-					ESlateDrawEffect::None,
-					FLinearColor(0.11f, 0.34f, 0.58f, 0.88f));
+						Size,
+						ClippedMin,
+						ClippedSize))
+				{
+					FSlateDrawElement::MakeBox(
+						OutDrawElements,
+						LayerId,
+						AllottedGeometry.ToPaintGeometry(ClippedSize, FSlateLayoutTransform(ClippedMin)),
+						Brush,
+						ESlateDrawEffect::None,
+						FLinearColor(0.11f, 0.34f, 0.58f, 0.88f));
+				}
 			}
 			else if (Lm.bIsPortal)
 			{
@@ -295,6 +335,7 @@ public:
 			ESlateDrawEffect::None,
 			FAethervaleUITheme::TextGold());
 
+		OutDrawElements.PopClip();
 		return LayerId;
 	}
 
