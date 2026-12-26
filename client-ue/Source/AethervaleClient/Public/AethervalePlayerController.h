@@ -64,6 +64,7 @@ private:
 	void HandleLogout();
 	void HandleReturnToCharSelect();
 	void HandleChatSubmit(const FString& Text);
+	void HandleMuteToggle();
 	void SelectTargetById(int64 NewTargetId);
 	void HandleClickTarget();
 	void HandleCycleTarget();
@@ -113,6 +114,8 @@ private:
 	void UpdateNpcInteraction();
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
+	FVector LastAudioSamplePos = FVector::ZeroVector;
+	bool bHasLastAudioSamplePos = false;
 	int32 ActiveZoneId = 1;
 	int64 LocalEntityId = 0;
 	int64 InteractingNpcId = 0;

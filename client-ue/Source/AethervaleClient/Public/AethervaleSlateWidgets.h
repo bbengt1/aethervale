@@ -116,6 +116,7 @@ public:
 		SLATE_EVENT(FAethervaleQuestNpcAction, OnQuestTurnInClicked)
 		SLATE_EVENT(FAethervaleVendorBuyAction, OnVendorBuyClicked)
 		SLATE_EVENT(FAethervaleVendorSellAction, OnVendorSellClicked)
+		SLATE_EVENT(FAethervaleSimpleAction, OnMuteToggleClicked)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -142,6 +143,8 @@ public:
 	void ResetHudLayout();
 	void UpdateMapState(FVector2D PlayerWireXZ, float PlayerYawDeg, const TArray<FAethervaleMapBlip>& Blips);
 	void SetZoneId(int32 InZoneId);
+	/** Phase 14C: updates the compact HUD mute toggle label. */
+	void SetAudioMuted(bool bMuted);
 	void SetWorldClockText(const FString& InClockText);
 	void ToggleWorldMap();
 	void SetWorldMapOpen(bool bOpen);
@@ -188,6 +191,9 @@ private:
 	TSharedPtr<SScrollBox> ChatScrollBox;
 	TSharedPtr<SEditableTextBox> ChatInputBox;
 	TSharedPtr<STextBlock> HudStatusBlock;
+	TSharedPtr<STextBlock> AudioMuteLabel;
+	FAethervaleSimpleAction OnMuteToggleClicked;
+	bool bAudioMuted = false;
 	void HandleFrameOffsetCommitted(const FString& FrameId, FVector2D NewOffset);
 
 	TSharedPtr<SAethervaleDraggableFrame> PlayerDragFrame;

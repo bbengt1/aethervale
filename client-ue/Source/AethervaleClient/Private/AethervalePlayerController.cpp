@@ -15,12 +15,30 @@
 #include "AethervaleZonePropsActor.h"
 #include "EngineUtils.h"
 #include "AethervaleNetSubsystem.h"
+#include "AethervaleAudioSubsystem.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "AethervaleSlateWidgets.h"
 #include "UI/AethervaleMinimap.h"
 #include "UI/AethervaleUITheme.h"
+
+namespace
+{
+	UAethervaleAudioSubsystem* GetAudioSubsystem(const UObject* Context)
+	{
+		const UGameInstance* GI = Context ? Context->GetWorld() ? Context->GetWorld()->GetGameInstance() : nullptr : nullptr;
+		return GI ? GI->GetSubsystem<UAethervaleAudioSubsystem>() : nullptr;
+	}
+
+	void PlayUiClickSound(const UObject* Context)
+	{
+		if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(Context))
+		{
+			Audio->PlayUiClick();
+		}
+	}
+}
 
 AAethervalePlayerController::AAethervalePlayerController()
 {
@@ -94,6 +112,31 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 		RefreshInWorldHud();
 		UpdateNpcInteraction();
 	}
+
+	// Phase 14C: advance music/ambience crossfades and footstep cadence (null-safe).
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		const bool bInWorld = CurrentPhase == EAethervaleClientPhase::InWorld;
+		float SpeedCm = 0.0f;
+		if (bInWorld)
+		{
+			if (const APawn* LocalPawn = GetPawn())
+			{
+				const FVector Loc = LocalPawn->GetActorLocation();
+				if (bHasLastAudioSamplePos && DeltaTime > KINDA_SMALL_NUMBER)
+				{
+					SpeedCm = static_cast<float>(FVector::Dist2D(Loc, LastAudioSamplePos) / DeltaTime);
+				}
+				LastAudioSamplePos = Loc;
+				bHasLastAudioSamplePos = true;
+			}
+		}
+		else
+		{
+			bHasLastAudioSamplePos = false;
+		}
+		Audio->TickAudio(DeltaTime, SpeedCm, bInWorld);
+	}
 }
 
 void AAethervalePlayerController::TryLoadHeightmap()
@@ -117,6 +160,10 @@ void AAethervalePlayerController::ApplyZoneSwap(int32 NewZoneId, const FString& 
 	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
 	ActiveZoneId = ClampedZone;
 	TryLoadHeightmapForZone(ClampedZone);
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->SetZone(ClampedZone);
+	}
 
 	if (UWorld* World = GetWorld())
 	{
@@ -252,6 +299,7 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 	{
 		SAssignNew(ZoneChatWidget, SAethervaleZoneChatWidget)
 			.OnChatSubmitted_UObject(this, &AAethervalePlayerController::HandleChatSubmit)
+			.OnMuteToggleClicked_UObject(this, &AAethervalePlayerController::HandleMuteToggle)
 			.OnReturnToCharSelect_UObject(this, &AAethervalePlayerController::HandleReturnToCharSelect)
 			.OnAbilitySlotClicked_UObject(this, &AAethervalePlayerController::HandleUseAbilitySlot)
 			.OnClearTargetClicked_UObject(this, &AAethervalePlayerController::HandleClearTarget)
@@ -418,6 +466,10 @@ void AAethervalePlayerController::RefreshInWorldHud()
 	}
 
 	ZoneChatWidget->SetPlayerVitals(LocalSelfState);
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		ZoneChatWidget->SetAudioMuted(Audio->IsMuted());
+	}
 
 	// Target Unit Frame (ADR-0014 Phase 13A)
 	AAethervaleRemoteCharacter* ActiveTarget = nullptr;
@@ -708,6 +760,10 @@ void AAethervalePlayerController::HandleDeleteCharacter(int64 CharacterId)
 
 void AAethervalePlayerController::HandleLogout()
 {
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->StopWorldAudio();
+	}
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -723,6 +779,10 @@ void AAethervalePlayerController::HandleLogout()
 
 void AAethervalePlayerController::HandleReturnToCharSelect()
 {
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->StopWorldAudio();
+	}
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -740,6 +800,21 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 {
 	const FString Trimmed = Text.TrimStartAndEnd();
+	// Phase 14C: /mute and /volume are handled locally and never sent to the server.
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		FString AudioReply;
+		if (Audio->HandleChatCommand(Trimmed, AudioReply))
+		{
+			if (ZoneChatWidget.IsValid())
+			{
+				ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] %s"), *AudioReply));
+				ZoneChatWidget->SetAudioMuted(Audio->IsMuted());
+			}
+			return;
+		}
+	}
+
 	if (Trimmed.Equals(TEXT("/map"), ESearchCase::IgnoreCase))
 	{
 		if (ZoneChatWidget.IsValid())
@@ -763,6 +838,23 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
 			Net->SendChatSend(Text, TEXT("zone"));
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleMuteToggle()
+{
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		const bool bMuted = Audio->ToggleMute();
+		if (!bMuted)
+		{
+			Audio->PlayUiClick();
+		}
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->SetAudioMuted(bMuted);
+			ZoneChatWidget->AppendChatMessage(bMuted ? TEXT("[System] Sound muted.") : TEXT("[System] Sound unmuted."));
 		}
 	}
 }
@@ -921,6 +1013,7 @@ void AAethervalePlayerController::HandleUseAbilitySlot(int32 SlotIndex)
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
 			Net->SendAbilityUse(AbilityId, TargetOpt);
+			PlayUiClickSound(this);
 			if (ZoneChatWidget.IsValid() && !LocalSelfState.ClassId.Equals(TEXT("warrior"), ESearchCase::IgnoreCase))
 			{
 				const FString DisplayName(UTF8_TO_TCHAR(Spec.display_name.c_str()));
@@ -980,6 +1073,10 @@ void AAethervalePlayerController::HandleLootNearby()
 			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 			{
 				Net->SendPortalUse(PortalId);
+				if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+				{
+					Audio->PlaySfx(aethervale::audio::EAudioSfx::PortalActivate);
+				}
 				if (ZoneChatWidget.IsValid())
 				{
 					ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] Channeling Runestone Portal to %s..."), *DestName));
@@ -1376,6 +1473,10 @@ void AAethervalePlayerController::OnNetAbilityCooldown(const FAethervaleAbilityC
 
 void AAethervalePlayerController::OnNetCombatEvent(const FAethervaleCombatEventData& Event)
 {
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->PlayCombatEvent(Event.Kind, Event.AbilityId, Event.SourceId == LocalEntityId, Event.TargetId == LocalEntityId);
+	}
 	if (Event.ServerTick > CurrentServerTick)
 	{
 		CurrentServerTick = Event.ServerTick;
@@ -1537,6 +1638,13 @@ void AAethervalePlayerController::OnNetProgressionUpdate(const FAethervaleProgre
 		LocalSelfState.Xp = Progression.Xp;
 		LocalSelfState.XpToNext = Progression.XpToNext;
 		LocalSelfState.MaxHp = Progression.MaxHp;
+		if (Progression.bLeveledUp)
+		{
+			if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+			{
+				Audio->PlaySfx(aethervale::audio::EAudioSfx::LevelUp);
+			}
+		}
 		if (Progression.bLeveledUp && ZoneChatWidget.IsValid())
 		{
 			ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] LEVEL UP! You reached Level %d (Max HP %d)."), Progression.Level, Progression.MaxHp));
@@ -1605,6 +1713,13 @@ void AAethervalePlayerController::OnNetLootDespawn(int64 LootId, const FString& 
 	if (Reason == TEXT("looted") && ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Loot] Collected loot drop #%lld."), LootId));
+	}
+	if (Reason == TEXT("looted") && PendingLootPickupId == LootId)
+	{
+		if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+		{
+			Audio->PlaySfx(aethervale::audio::EAudioSfx::LootPickup);
+		}
 	}
 	// ADR-0013 §3.4: brief loot/kneel gesture on the local player once its own pickup succeeds.
 	if (Reason == TEXT("looted") && PendingLootPickupId == LootId)
@@ -1698,6 +1813,10 @@ void AAethervalePlayerController::RefreshFriendlyNpcQuestMarkers()
 
 void AAethervalePlayerController::HandleQuestAccept(int64 NpcEntityId, const FString& QuestId)
 {
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->PlaySfx(aethervale::audio::EAudioSfx::QuestAccept);
+	}
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -1720,6 +1839,10 @@ void AAethervalePlayerController::HandleQuestAbandon(const FString& QuestId)
 
 void AAethervalePlayerController::HandleQuestTurnIn(int64 NpcEntityId, const FString& QuestId)
 {
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->PlaySfx(aethervale::audio::EAudioSfx::QuestComplete);
+	}
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -1731,6 +1854,10 @@ void AAethervalePlayerController::HandleQuestTurnIn(int64 NpcEntityId, const FSt
 
 void AAethervalePlayerController::HandleVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity)
 {
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->PlaySfx(aethervale::audio::EAudioSfx::VendorBuy);
+	}
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -1742,6 +1869,10 @@ void AAethervalePlayerController::HandleVendorBuy(int64 NpcEntityId, const FStri
 
 void AAethervalePlayerController::HandleVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity)
 {
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->PlaySfx(aethervale::audio::EAudioSfx::VendorSell);
+	}
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -1793,6 +1924,10 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 			It->SyncWorldTime(Data.WorldTimeHours, Data.DayLengthSeconds);
 		}
 	}
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->SetTimeOfDayHours(Data.WorldTimeHours);
+	}
 
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
@@ -1810,6 +1945,10 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 
 void AAethervalePlayerController::OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data)
 {
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Audio->SetTimeOfDayHours(Data.TimeOfDayHours);
+	}
 	if (UWorld* World = GetWorld())
 	{
 		for (TActorIterator<AAethervaleAtmosphereActor> It(World); It; ++It)

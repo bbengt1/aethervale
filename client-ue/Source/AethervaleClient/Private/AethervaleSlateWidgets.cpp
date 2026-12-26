@@ -454,6 +454,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 	OnQuestTurnInClicked = InArgs._OnQuestTurnInClicked;
 	OnVendorBuyClicked = InArgs._OnVendorBuyClicked;
 	OnVendorSellClicked = InArgs._OnVendorSellClicked;
+	OnMuteToggleClicked = InArgs._OnMuteToggleClicked;
 
 	FAethervaleHudLayoutStore::LoadFromFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
 	auto GetSavedOffset = [this](const TCHAR* Id) -> FVector2D
@@ -508,6 +509,14 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 						.ContentPadding(FMargin(6.0f, 2.0f))
 						.OnClicked_Lambda([this]() { ToggleWorldMap(); return FReply::Handled(); })
 						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Map [M]"))) ]
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(6.0f, 2.0f))
+						.ToolTipText(FText::FromString(TEXT("Toggle sound (/mute, /volume <bus> <0-100>)")))
+						.OnClicked_Lambda([this]() { OnMuteToggleClicked.ExecuteIfBound(); return FReply::Handled(); })
+						[ SAssignNew(AudioMuteLabel, STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Sound: On"))) ]
 					]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
 					[
@@ -1597,6 +1606,19 @@ void SAethervaleZoneChatWidget::UpdateMapState(
 	if (WorldMapWidget.IsValid())
 	{
 		WorldMapWidget->UpdateMapState(PlayerWireXZ, PlayerYawDeg, Blips);
+	}
+}
+
+void SAethervaleZoneChatWidget::SetAudioMuted(bool bMuted)
+{
+	if (bAudioMuted == bMuted)
+	{
+		return;
+	}
+	bAudioMuted = bMuted;
+	if (AudioMuteLabel.IsValid())
+	{
+		AudioMuteLabel->SetText(FText::FromString(bMuted ? TEXT("Sound: Muted") : TEXT("Sound: On")));
 	}
 }
 

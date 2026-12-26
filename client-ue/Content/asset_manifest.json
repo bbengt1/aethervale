@@ -99,6 +99,20 @@
         "SamG-Coder \u2014 ProcThreeTree / TreeGen Studio v2.27.0 (https://github.com/SamG-Coder/ProcThreeTree) (MIT)"
       ],
       "local_builder": "client-ue/Scripts/build_zone2_foliage_and_lods.py"
+    },
+    {
+      "id": "audio-music-sfx",
+      "version": "1.0.0",
+      "format": "tar.gz",
+      "url": "https://github.com/bbengt1/aethervale/releases/download/assets-audio-v1/audio-music-sfx-1.0.0.tar.gz",
+      "sha256": "1a76922fdab18bed2b118e240034fbe9e3da57e1dcb810c67c7eb7af82c49580",
+      "bytes": 21420015,
+      "extract_to": "client-ue/Content/Audio",
+      "license": "MIT",
+      "attribution": [
+        "Aethervale Project \u2014 procedurally synthesized zone/time music loops, ambience loops, and gameplay SFX (client-ue/Scripts/generate_audio_pack.py) (MIT)"
+      ],
+      "local_builder": "client-ue/Scripts/build_audio_assets.py"
     }
   ]
 }

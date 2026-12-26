@@ -128,6 +128,7 @@ jobs:
             client-ue/Source/AethervaleCore/Private/MovementSim.cpp \
             client-ue/Source/AethervaleCore/Private/ProtocolV5.cpp \
             client-ue/Source/AethervaleCore/Private/RemoteInterpolator.cpp \
+            client-ue/Source/AethervaleCore/Private/AudioModel.cpp \
             client-ue/Source/AethervaleCore/Private/TileManifest.cpp \
             client-ue/Source/AethervaleCore/tests/test_aethervale_core.cpp \
             -o /tmp/test_aethervale_core
@@ -142,6 +143,8 @@ jobs:
           python3 client-ue/Scripts/build_zone1_pbr_materials.py --dry-run
           python3 client-ue/Scripts/build_zone1_props_and_lods.py --dry-run
           python3 client-ue/Scripts/build_zone2_foliage_and_lods.py --dry-run
+          python3 client-ue/Scripts/build_audio_assets.py --dry-run
+          python3 client-ue/Scripts/generate_audio_pack.py --dry-run
           python3 client-ue/Scripts/setup_zone1_world_partition.py --dry-run
           python3 client-ue/Scripts/build_m12_characters_and_anims.py --dry-run
           python3 scripts/fetch_assets.py --ci-skip
