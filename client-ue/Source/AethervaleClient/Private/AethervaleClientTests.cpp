@@ -2882,3 +2882,114 @@ bool FAethervalePhase14BPolishHudAndNameplatesTest::RunTest(const FString& Param
 	TestTrue(TEXT("UE yaw 90 points east (screen right)"), EastFwd.X > 0.999 && FMath::Abs(EastFwd.Y) < 0.001);
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14BPropGroundingTest,
+	"Aethervale.Phase14B.PropGrounding",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14BPropGroundingTest::RunTest(const FString& Parameters)
+{
+	// 1. Pure helper: center-pivoted primitives (MinZ = -50) and bottom-pivoted authored meshes (MinZ = 0).
+	TestTrue(TEXT("Center-pivoted cube scale 0.84 lands at +42"),
+		FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundedZOffset(-50.0, 0.84, 0.0), 42.0, 1e-6));
+	TestTrue(TEXT("Center-pivoted cube scale 0.68 lands at +34"),
+		FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundedZOffset(-50.0, 0.68, 0.0), 34.0, 1e-6));
+	TestTrue(TEXT("Center-pivoted portal pillar scale 3.20 embed 8 lands at +152"),
+		FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundedZOffset(-50.0, 3.20, 8.0), 152.0, 1e-6));
+	TestTrue(TEXT("Bottom-pivoted override crate embed 3 lands at -3"),
+		FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundedZOffset(0.0, 0.84, 3.0), -3.0, 1e-6));
+	TestTrue(TEXT("Bottom-pivoted basalt pillar embed 8 lands at -8 (not +155)"),
+		FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundedZOffset(0.0, 3.20, 8.0), -8.0, 1e-6));
+	TestTrue(TEXT("Bottom-pivoted ruins pillar embed 10 lands at -10 (not HeightScale * 48)"),
+		FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundedZOffset(0.0, 4.40, 10.0), -10.0, 1e-6));
+	TestTrue(TEXT("Slightly raised bottom (MinZ = 2.3) is compensated"),
+		FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundedZOffset(2.3, 2.0, 4.0), -8.6, 1e-6));
+	TestTrue(TEXT("Non-finite input is rejected safely"),
+		FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundedZOffset(FMath::Sqrt(-1.0), 1.0, 2.0), 0.0, 1e-9));
+	TestTrue(TEXT("Null mesh falls back to legacy center-pivot offset"),
+		FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundZOffset(nullptr, 1.0, 2.0, 42.0), 42.0, 1e-9));
+
+	// Engine primitives are center-pivoted: mesh-aware helper must reproduce the legacy offsets.
+	if (const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+	{
+		TestTrue(TEXT("Cube mesh scale 0.84 grounds at +42"),
+			FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundZOffset(Cube, 0.84, 0.0, -999.0), 42.0, 0.01));
+		TestTrue(TEXT("Cube mesh scale 0.68 grounds at +34"),
+			FMath::IsNearlyEqual(AAethervaleZonePropsActor::ComputeGroundZOffset(Cube, 0.68, 0.0, -999.0), 34.0, 0.01));
+	}
+
+	// 2. Zone 2 builds cleanly and every CampStone / crate instance bottom is seated in the terrain.
+	const FString R16Path = FPaths::ConvertRelativePathToFull(
+		FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_2_heightmap.r16")));
+	const FTCHARToUTF8 R16Utf8(*R16Path);
+	aethervale::FHeightmapSampler Sampler;
+	TestTrue(TEXT("Loaded zone_2_heightmap.r16 for grounding check"),
+		Sampler.LoadFromR16File(std::string(R16Utf8.Get(), R16Utf8.Length())));
+
+	UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, false);
+	TestNotNull(TEXT("Transient UWorld created"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+	AAethervaleZonePropsActor* Props = TestWorld->SpawnActor<AAethervaleZonePropsActor>();
+	TestNotNull(TEXT("ZonePropsActor spawned"), Props);
+	if (Props)
+	{
+		TestTrue(TEXT("Props SetZoneId(2) succeeded"), Props->SetZoneId(2));
+		TestEqual(TEXT("Props active zone is 2"), Props->GetZoneId(), 2);
+
+		for (const FAethervalePlacedPropRecord& Rec : Props->GetPlacedProps())
+		{
+			TestFalse(TEXT("Placed prop record has no NaN"),
+				Rec.WorldBaseLocation.ContainsNaN() || !FMath::IsFinite(Rec.GroundHeightMeters));
+		}
+
+		auto CheckGrounded = [&](const TCHAR* CompName, double MaxSinkCm, double MaxFloatCm)
+		{
+			UHierarchicalInstancedStaticMeshComponent* Hism =
+				FindObject<UHierarchicalInstancedStaticMeshComponent>(Props, CompName);
+			if (!Hism || !Hism->GetStaticMesh())
+			{
+				AddWarning(FString::Printf(TEXT("%s not found; skipping instance grounding check"), CompName));
+				return;
+			}
+			const FBox Box = Hism->GetStaticMesh()->GetBoundingBox();
+			const int32 Count = Hism->GetInstanceCount();
+			TestTrue(FString::Printf(TEXT("%s has instances in Zone 2"), CompName), Count > 0);
+			for (int32 i = 0; i < Count; ++i)
+			{
+				FTransform Xf;
+				if (!Hism->GetInstanceTransform(i, Xf, true))
+				{
+					continue;
+				}
+				const FVector Loc = Xf.GetLocation();
+				TestFalse(TEXT("Instance transform has no NaN"), Loc.ContainsNaN());
+				// Skip intentionally elevated pieces (portal lintel, stacked crates) by only checking
+				// instances whose pivot is within 4 m of the terrain.
+				const aethervale::WireVec3 W = aethervale::FAethervaleCoords::UnrealToWirePos({Loc.X, Loc.Y, Loc.Z});
+				const double TerrainZ = Sampler.HeightAtWireMeters(W.x, W.z) * 100.0;
+				const double ScaleZ = Xf.GetScale3D().Z;
+				const double BottomZ = Loc.Z + (Box.IsValid != 0 ? static_cast<double>(Box.Min.Z) * ScaleZ : 0.0);
+				// Rotated (leaning) pillars extend slightly lower; allow the configured sink margin.
+				if (BottomZ - TerrainZ > 250.0)
+				{
+					continue; // elevated decorative piece (lintel)
+				}
+				TestTrue(FString::Printf(TEXT("%s[%d] bottom %.1f is not floating above terrain %.1f"), CompName, i, BottomZ, TerrainZ),
+					BottomZ - TerrainZ <= MaxFloatCm);
+				TestTrue(FString::Printf(TEXT("%s[%d] bottom %.1f is not deeply buried below terrain %.1f"), CompName, i, BottomZ, TerrainZ),
+					TerrainZ - BottomZ <= MaxSinkCm);
+			}
+		};
+
+		CheckGrounded(TEXT("CampStoneHism"), 60.0, 1.0);
+		CheckGrounded(TEXT("CampCrateHism"), 30.0, 1.0);
+		CheckGrounded(TEXT("BoulderHism"), 80.0, 1.0);
+	}
+
+	TestWorld->DestroyWorld(false);
+	return true;
+}
