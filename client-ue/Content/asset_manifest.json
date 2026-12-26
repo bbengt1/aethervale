@@ -16,10 +16,10 @@
       "extract_to": "client-ue/Content/Environment/Terrain/Textures",
       "license": "CC0-1.0",
       "attribution": [
-        "Charlotte Baglioni — Poly Haven leafy_grass (CC0-1.0)",
-        "Rob Tuytel — Poly Haven brown_mud_03 (CC0-1.0)",
-        "Rob Tuytel — Poly Haven coast_sand_01 (CC0-1.0)",
-        "Dario Barresi, Rico Cilliers — Poly Haven rock_face_03 (CC0-1.0)"
+        "Charlotte Baglioni \u2014 Poly Haven leafy_grass (CC0-1.0)",
+        "Rob Tuytel \u2014 Poly Haven brown_mud_03 (CC0-1.0)",
+        "Rob Tuytel \u2014 Poly Haven coast_sand_01 (CC0-1.0)",
+        "Dario Barresi, Rico Cilliers \u2014 Poly Haven rock_face_03 (CC0-1.0)"
       ],
       "local_builder": "client-ue/Scripts/build_zone1_pbr_materials.py"
     },
@@ -33,11 +33,11 @@
       "extract_to": "client-ue/Content/Props",
       "license": "CC0-1.0",
       "attribution": [
-        "Rico Cilliers — Poly Haven shrub_01 (CC0-1.0)",
-        "Rico Cilliers — Poly Haven boulder_01 (CC0-1.0)",
-        "James Ray Cock — Poly Haven wooden_crate_01 (CC0-1.0)",
-        "Rob Tuytel, Rico Cilliers — Poly Haven grass_medium_01 (CC0-1.0)",
-        "Greg Zaal, Jenelle van Heerden — Poly Haven bark_debris_01 (CC0-1.0)"
+        "Rico Cilliers \u2014 Poly Haven shrub_01 (CC0-1.0)",
+        "Rico Cilliers \u2014 Poly Haven boulder_01 (CC0-1.0)",
+        "James Ray Cock \u2014 Poly Haven wooden_crate_01 (CC0-1.0)",
+        "Rob Tuytel, Rico Cilliers \u2014 Poly Haven grass_medium_01 (CC0-1.0)",
+        "Greg Zaal, Jenelle van Heerden \u2014 Poly Haven bark_debris_01 (CC0-1.0)"
       ],
       "local_builder": "client-ue/Scripts/build_zone1_props_and_lods.py"
     },
@@ -51,8 +51,8 @@
       "extract_to": "client-ue/Content/Characters",
       "license": "CC0-1.0",
       "attribution": [
-        "Quaternius — Universal Animation Library & Stylized Fantasy Characters (CC0-1.0)",
-        "Aethervale Project — SKEL_Humanoid sockets & ABP_Humanoid builder (MIT)"
+        "Quaternius \u2014 Universal Animation Library & Stylized Fantasy Characters (CC0-1.0)",
+        "Aethervale Project \u2014 SKEL_Humanoid sockets & ABP_Humanoid builder (MIT)"
       ],
       "local_builder": "client-ue/Scripts/build_m12_characters_and_anims.py"
     },
@@ -66,8 +66,8 @@
       "extract_to": "client-ue/Content/Characters",
       "license": "CC0-1.0",
       "attribution": [
-        "Quaternius — Ultimate Animated Animals Pack (Timber Wolf, Wild Boar) (CC0-1.0)",
-        "Aethervale Project — Training Dummy skeletal rig & ABP_TimberWolf / ABP_WildBoar builder (MIT)"
+        "Quaternius \u2014 Ultimate Animated Animals Pack (Timber Wolf, Wild Boar) (CC0-1.0)",
+        "Aethervale Project \u2014 Training Dummy skeletal rig & ABP_TimberWolf / ABP_WildBoar builder (MIT)"
       ],
       "local_builder": "client-ue/Scripts/build_m12_characters_and_anims.py"
     },
@@ -81,9 +81,22 @@
       "extract_to": "client-ue/Content/",
       "license": "CC0-1.0",
       "attribution": [
-        "Quaternius — Universal Base Characters (CC0-1.0)",
-        "Quaternius — Modular Character Outfits - Fantasy (CC0-1.0)",
-        "Quaternius — Universal Animation Library 1 (CC0-1.0)"
+        "Quaternius \u2014 Universal Base Characters (CC0-1.0)",
+        "Quaternius \u2014 Modular Character Outfits - Fantasy (CC0-1.0)",
+        "Quaternius \u2014 Universal Animation Library 1 (CC0-1.0)"
+      ]
+    },
+    {
+      "id": "zone2-ashenwood-foliage",
+      "version": "1.0.0",
+      "format": "tar.gz",
+      "url": "https://github.com/bbengt1/aethervale/releases/download/assets-zone2-v1/zone2-ashenwood-foliage-1.0.0.tar.gz",
+      "sha256": "3f25c78b6803200d6a30bf914f10c9b9549896418b87e79b7d78405e71f58593",
+      "bytes": 2145648,
+      "extract_to": "client-ue/Content/Props/Zone2",
+      "license": "MIT",
+      "attribution": [
+        "SamG-Coder \u2014 ProcThreeTree / TreeGen Studio v2.27.0 (https://github.com/SamG-Coder/ProcThreeTree) (MIT)"
       ]
     }
   ]

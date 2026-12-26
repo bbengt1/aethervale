@@ -177,7 +177,7 @@ void TestProtocolV5() {
 void TestItemCatalog() {
 	using namespace aethervale;
 
-	Expect(FItemCatalog::AllItems().size() == 13, "13 canonical ADR-0008 items");
+	Expect(FItemCatalog::AllItems().size() == 24, "24 canonical items (13 Zone 1 + 11 Zone 2)");
 	Expect(FItemCatalog::BAG_CAPACITY == 16, "bag capacity == 16");
 
 	const FItemDef* sword = FItemCatalog::Lookup("iron_broadsword");
@@ -452,6 +452,43 @@ int main(int argc, char** argv) {
 	TestLocalMovementSmoother(r16_path);
 	TestCombatState();
 	TestTiledHeightmapAndWorldPartition(r16_path);
+
+	// Phase 14B: Protocol v0.7 PortalUse + Zone 2 Tier-2 ItemCatalog + Zone 2 heightmap parity
+	Expect(aethervale::FProtocolV5::MakePortalUse("portal_z1_to_z2") ==
+		"{\"type\":\"PortalUse\",\"portal_id\":\"portal_z1_to_z2\"}", "MakePortalUse z1->z2");
+	Expect(aethervale::FProtocolV5::MakePortalUse("portal_z2_to_z1") ==
+		"{\"type\":\"PortalUse\",\"portal_id\":\"portal_z2_to_z1\"}", "MakePortalUse z2->z1");
+	{
+		const char* z2_items[] = {
+			"greater_healing_potion", "greater_mana_draught", "ashen_fang", "mossy_core", "basalt_shard",
+			"ashen_greatsword", "hollow_oak_staff", "dawnbreaker_mace",
+			"ashen_scale_cuirass", "basalt_warden_helm", "basalt_signet"
+		};
+		for (const char* id : z2_items) {
+			const auto* spec = aethervale::FItemCatalog::Lookup(id);
+			Expect(spec != nullptr, std::string("Zone 2 item exists: ") + id);
+		}
+	}
+	{
+		std::string z2_r16 = r16_path;
+		const auto pos = z2_r16.rfind("zone_1_heightmap.r16");
+		if (pos != std::string::npos) {
+			z2_r16.replace(pos, std::string("zone_1_heightmap.r16").size(), "zone_2_heightmap.r16");
+			aethervale::FHeightmapSampler z2_sampler;
+			Expect(z2_sampler.LoadFromR16File(z2_r16), "Load zone_2_heightmap.r16");
+			const double creek_y = z2_sampler.HeightAtWireMeters(-42.0, -12.0);
+			const double sanctuary_y = z2_sampler.HeightAtWireMeters(0.0, 0.0);
+			Expect(creek_y < -0.60, "Zone 2 mossy creek basin below water_level (-0.60)");
+			Expect(sanctuary_y > -0.60, "Zone 2 sanctuary above water_level");
+			std::string z2_manifest = z2_r16;
+			z2_manifest.replace(pos, std::string("zone_2_heightmap.r16").size(), "zone_2_tiles.json");
+			aethervale::FTiledHeightmap z2_tiled;
+			std::string z2_err;
+			Expect(z2_tiled.LoadFromManifestFile(z2_manifest, &z2_err), "Load zone_2_tiles.json");
+			const double tiled_sanc = z2_tiled.HeightAtWireMeters(0.0, 0.0);
+			Expect(std::abs(tiled_sanc - sanctuary_y) < 1e-3, "Zone 2 tiled heightmap matches r16 at sanctuary");
+		}
+	}
 
 	if (g_failures > 0) {
 		std::cerr << "FAILED: " << g_failures << " assertion(s) failed.\n";

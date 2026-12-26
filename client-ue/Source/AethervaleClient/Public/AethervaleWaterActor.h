@@ -34,6 +34,8 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 
 	bool BuildWaterSurface();
+	bool SetZoneId(int32 NewZoneId);
+	int32 GetZoneId() const { return ActiveZoneId; }
 	bool IsWaterBuilt() const { return bWaterBuilt; }
 
 	UProceduralMeshComponent* GetWaterMesh() const { return WaterMesh.Get(); }
@@ -75,6 +77,7 @@ private:
 	TArray<FVector2D> UVs;
 	TArray<FLinearColor> VertexColors;
 
+	int32 ActiveZoneId = 1;
 	double WaterLevelMeters = -0.35;
 	float RippleTime = 0.0f;
 	bool bWaterBuilt = false;

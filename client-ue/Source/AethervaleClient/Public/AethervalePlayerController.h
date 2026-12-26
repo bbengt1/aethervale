@@ -45,6 +45,9 @@ private:
 	void ClearRemoteEntities();
 	void ClearLootActors();
 	void TryLoadHeightmap();
+	void TryLoadHeightmapForZone(int32 ZoneId);
+	void ApplyZoneSwap(int32 NewZoneId, const FString& ZoneName);
+	bool IsNearActivePortal(FString* OutPortalId = nullptr, FString* OutDestName = nullptr) const;
 	void PollInWorldHotkeys();
 	void RefreshInWorldHud();
 	int64 FindNearestLootDropId(double MaxRangeMeters) const;
@@ -97,6 +100,8 @@ private:
 	void OnNetLootDespawn(int64 LootId, const FString& Reason);
 	void OnNetQuestSync(const TArray<FAethervaleQuestEntry>& Quests);
 	void OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog);
+	void OnNetZoneTransfer(const FAethervaleZoneTransferData& Data);
+	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
 
 	void UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds);
 
@@ -107,6 +112,7 @@ private:
 	void UpdateNpcInteraction();
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
+	int32 ActiveZoneId = 1;
 	int64 LocalEntityId = 0;
 	int64 InteractingNpcId = 0;
 	bool bInteractionDialogSeen = false;

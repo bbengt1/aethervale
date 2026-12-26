@@ -7,9 +7,32 @@
 #include "Components/SkyLightComponent.h"
 #include "Components/VolumetricCloudComponent.h"
 
+namespace
+{
+	float WrapHour24(float Hours)
+	{
+		float H = FMath::Fmod(Hours, 24.0f);
+		if (H < 0.0f)
+		{
+			H += 24.0f;
+		}
+		return H;
+	}
+
+	float SmoothStepF(float Edge0, float Edge1, float X)
+	{
+		if (FMath::IsNearlyEqual(Edge0, Edge1))
+		{
+			return (X >= Edge1) ? 1.0f : 0.0f;
+		}
+		const float T = FMath::Clamp((X - Edge0) / (Edge1 - Edge0), 0.0f, 1.0f);
+		return T * T * (3.0f - 2.0f * T);
+	}
+}
+
 AAethervaleAtmosphereActor::AAethervaleAtmosphereActor()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
 
 	AtmosphereRoot = CreateDefaultSubobject<USceneComponent>(TEXT("AtmosphereRoot"));
 	SetRootComponent(AtmosphereRoot);
@@ -58,20 +81,79 @@ void AAethervaleAtmosphereActor::BeginPlay()
 	ApplyAtmospherePreset(CurrentPreset);
 }
 
-FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(float TimeOfDayHours)
+void AAethervaleAtmosphereActor::Tick(float DeltaSeconds)
 {
-	// Wrap cleanly into [0, 24)
-	float Hour = FMath::Fmod(TimeOfDayHours, 24.0f);
-	if (Hour < 0.0f)
+	Super::Tick(DeltaSeconds);
+	if (!bLiveClockSynced || DayLengthSeconds <= 1.0f || DeltaSeconds <= 0.0f)
 	{
-		Hour += 24.0f;
+		return;
 	}
+
+	const float NextHour = WrapHour24(CurrentPreset.TimeOfDayHours + DeltaSeconds * (24.0f / DayLengthSeconds));
+	CurrentPreset.TimeOfDayHours = NextHour;
+	LiveApplyAccumulatorSec += DeltaSeconds;
+	if (LiveApplyAccumulatorSec >= 0.25f)
+	{
+		LiveApplyAccumulatorSec = 0.0f;
+		ApplyTimeOfDay(NextHour);
+	}
+}
+
+float AAethervaleAtmosphereActor::EvaluateNightLightFactor(float TimeOfDayHours)
+{
+	const float Hour = WrapHour24(TimeOfDayHours);
+	// Full night: [20:00, 05:30], smooth ramp at dusk [17:30, 20:00] and dawn [05:30, 07:30].
+	if (Hour >= 20.0f || Hour <= 5.5f)
+	{
+		return 1.0f;
+	}
+	if (Hour > 5.5f && Hour < 7.5f)
+	{
+		return 1.0f - SmoothStepF(5.5f, 7.5f, Hour);
+	}
+	if (Hour > 17.5f && Hour < 20.0f)
+	{
+		return SmoothStepF(17.5f, 20.0f, Hour);
+	}
+	return 0.0f;
+}
+
+FString AAethervaleAtmosphereActor::FormatWorldClock(float TimeOfDayHours)
+{
+	const float Hour = WrapHour24(TimeOfDayHours);
+	const int32 TotalMinutes = FMath::FloorToInt(Hour * 60.0f + 0.0001f) % (24 * 60);
+	const int32 H = TotalMinutes / 60;
+	const int32 M = TotalMinutes % 60;
+	return FString::Printf(TEXT("%02d:%02d"), H, M);
+}
+
+FString AAethervaleAtmosphereActor::GetTimeOfDayPhaseLabel(float TimeOfDayHours)
+{
+	const float Hour = WrapHour24(TimeOfDayHours);
+	if (Hour >= 5.5f && Hour < 8.0f)
+	{
+		return TEXT("Dawn");
+	}
+	if (Hour >= 8.0f && Hour < 17.0f)
+	{
+		return TEXT("Day");
+	}
+	if (Hour >= 17.0f && Hour < 20.0f)
+	{
+		return TEXT("Dusk");
+	}
+	return TEXT("Night");
+}
+
+FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(float TimeOfDayHours, int32 ZoneId)
+{
+	const float Hour = WrapHour24(TimeOfDayHours);
 
 	FAethervaleTimeOfDayPreset Preset;
 	Preset.TimeOfDayHours = Hour;
 
 	// Canonical Zone 1 twilight anchor at 18.5h matches ADR-0012 Section 2.4 exactly.
-	if (FMath::IsNearlyEqual(Hour, DefaultTwilightHour, 0.05f))
+	if (ZoneId == 1 && FMath::IsNearlyEqual(Hour, DefaultTwilightHour, 0.05f))
 	{
 		Preset.SunPitchDeg = -28.0f;
 		Preset.SunYawDeg = -38.0f;
@@ -139,12 +221,46 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 	Preset.CloudCoverage = FMath::Lerp(0.35f, 0.55f, TwilightFactor);
 	Preset.ExposureBias = FMath::Lerp(0.35f, 0.0f, DayFactor);
 
+	// Zone 2 (Ashenwood Hollow): cooler, mist-shrouded basalt highlands biome tint (ADR-0015 §2.3).
+	if (ZoneId == 2)
+	{
+		Preset.SunColor = FLinearColor::LerpUsingHSV(Preset.SunColor, FLinearColor(0.76f, 0.88f, 0.96f, 1.0f), 0.22f);
+		Preset.SunIntensity *= 0.88f;
+		Preset.SkyLightColor = FLinearColor::LerpUsingHSV(Preset.SkyLightColor, FLinearColor(0.56f, 0.74f, 0.76f, 1.0f), 0.28f);
+		Preset.FogDensity *= 1.38f;
+		Preset.FogStartDistanceCm *= 0.78f;
+		Preset.FogInscatteringColor = FLinearColor::LerpUsingHSV(
+			Preset.FogInscatteringColor,
+			FLinearColor(0.22f, 0.34f, 0.38f, 1.0f),
+			0.42f);
+		Preset.CloudCoverage = FMath::Clamp(Preset.CloudCoverage + 0.12f, 0.0f, 0.85f);
+	}
+
 	return Preset;
 }
 
 void AAethervaleAtmosphereActor::ApplyTimeOfDay(float TimeOfDayHours)
 {
-	ApplyAtmospherePreset(EvaluateTimeOfDayPreset(TimeOfDayHours));
+	ApplyAtmospherePreset(EvaluateTimeOfDayPreset(TimeOfDayHours, ActiveZoneId));
+}
+
+void AAethervaleAtmosphereActor::SyncWorldTime(float TimeOfDayHours, float InDayLengthSeconds)
+{
+	DayLengthSeconds = FMath::Max(10.0f, InDayLengthSeconds);
+	bLiveClockSynced = true;
+	LiveApplyAccumulatorSec = 0.0f;
+	ApplyTimeOfDay(TimeOfDayHours);
+}
+
+void AAethervaleAtmosphereActor::SetZoneId(int32 NewZoneId)
+{
+	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	if (ActiveZoneId == ClampedZone)
+	{
+		return;
+	}
+	ActiveZoneId = ClampedZone;
+	ApplyTimeOfDay(CurrentPreset.TimeOfDayHours);
 }
 
 void AAethervaleAtmosphereActor::ApplyAtmospherePreset(const FAethervaleTimeOfDayPreset& Preset)
@@ -184,7 +300,7 @@ void AAethervaleAtmosphereActor::ApplyAtmospherePreset(const FAethervaleTimeOfDa
 	{
 		VolumetricCloud->SetLayerBottomAltitude(Preset.CloudLayerBottomAltitudeKm);
 		VolumetricCloud->SetLayerHeight(Preset.CloudLayerHeightKm);
-		VolumetricCloud->SetGroundAlbedo(FColor(52, 62, 54, 255));
+		VolumetricCloud->SetGroundAlbedo(ActiveZoneId == 2 ? FColor(38, 46, 48, 255) : FColor(52, 62, 54, 255));
 	}
 
 	if (PostProcess)

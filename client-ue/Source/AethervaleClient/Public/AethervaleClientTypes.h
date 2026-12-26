@@ -73,6 +73,10 @@ struct AETHERVALECLIENT_API FAethervaleEntityState
 {
 	GENERATED_BODY()
 
+	/** v0.7: active zone id (1 = Aethervale Meadow, 2 = Ashenwood Hollow). */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 ZoneId = 1;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int64 EntityId = 0;
 
@@ -433,6 +437,50 @@ struct AETHERVALECLIENT_API FAethervaleVendorCatalogData
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	TArray<FAethervaleVendorItem> Items;
+};
+
+/** v0.7 S -> C ZoneTransfer payload (ADR-0015). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleZoneTransferData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 FromZoneId = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 ToZoneId = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ZoneName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FVector WirePosition = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	double WireYawRad = 0.0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	float WorldTimeHours = 18.5f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	float DayLengthSeconds = 1200.0f;
+};
+
+/** v0.7 S -> C WorldTimeSync payload (ADR-0015). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleWorldTimeSyncData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	float TimeOfDayHours = 18.5f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	float DayLengthSeconds = 1200.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 ServerTick = 0;
 };
 
 namespace AethervalePalettes

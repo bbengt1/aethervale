@@ -20,6 +20,7 @@ struct AETHERVALECLIENT_API FAethervaleMapLandmark
 	FString Label;
 	bool bIsWater = false;
 	float RadiusMeters = 6.0f;
+	bool bIsPortal = false;
 };
 
 /**
@@ -56,6 +57,8 @@ struct AETHERVALECLIENT_API FAethervaleMapProjection
 		FVector2D CanvasSizePx);
 
 	static const TArray<FAethervaleMapLandmark>& GetZone1Landmarks();
+	static const TArray<FAethervaleMapLandmark>& GetZoneLandmarks(int32 ZoneId);
+	static FString GetZoneDisplayName(int32 ZoneId);
 };
 
 class STextBlock;
@@ -80,6 +83,11 @@ public:
 		float InPlayerYawDeg,
 		const TArray<FAethervaleMapBlip>& InBlips);
 
+	void SetZoneId(int32 InZoneId);
+	int32 GetZoneId() const { return ActiveZoneId; }
+	void SetWorldClockText(const FString& InClockText);
+	const FString& GetWorldClockText() const { return LastClockText; }
+
 	void ZoomIn();
 	void ZoomOut();
 	double GetZoomRadiusMeters() const { return ZoomRadiusMeters; }
@@ -94,6 +102,10 @@ private:
 	TArray<FAethervaleMapBlip> Blips;
 
 	TSharedPtr<SMinimapCanvas> CanvasWidget;
+	int32 ActiveZoneId = 1;
+	FString LastClockText;
+	TSharedPtr<STextBlock> ZoneTitleBlock;
+	TSharedPtr<STextBlock> ClockBlock;
 	TSharedPtr<STextBlock> CoordsBlock;
 	TSharedPtr<STextBlock> ZoomBlock;
 };

@@ -1600,6 +1600,26 @@ void SAethervaleZoneChatWidget::UpdateMapState(
 	}
 }
 
+void SAethervaleZoneChatWidget::SetZoneId(int32 InZoneId)
+{
+	if (MinimapWidget.IsValid())
+	{
+		MinimapWidget->SetZoneId(InZoneId);
+	}
+	if (WorldMapWidget.IsValid())
+	{
+		WorldMapWidget->SetZoneId(InZoneId);
+	}
+}
+
+void SAethervaleZoneChatWidget::SetWorldClockText(const FString& InClockText)
+{
+	if (MinimapWidget.IsValid())
+	{
+		MinimapWidget->SetWorldClockText(InClockText);
+	}
+}
+
 void SAethervaleZoneChatWidget::ToggleWorldMap()
 {
 	if (WorldMapWidget.IsValid())

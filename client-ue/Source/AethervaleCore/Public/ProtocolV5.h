@@ -75,6 +75,9 @@ public:
 	static std::string MakeVendorCatalogRequest(uint64_t npc_entity_id);
 	static std::string MakeVendorBuy(uint64_t npc_entity_id, std::string_view item_id, uint32_t quantity);
 	static std::string MakeVendorSell(uint64_t npc_entity_id, uint32_t bag_slot, uint32_t quantity);
+
+	// --- Canonical C -> S v0.7 Multi-Zone Portal JSON builder ---
+	static std::string MakePortalUse(std::string_view portal_id);
 };
 
 } // namespace aethervale

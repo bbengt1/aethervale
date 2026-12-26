@@ -141,6 +141,8 @@ public:
 	bool IsSpellCasting() const;
 	void ResetHudLayout();
 	void UpdateMapState(FVector2D PlayerWireXZ, float PlayerYawDeg, const TArray<FAethervaleMapBlip>& Blips);
+	void SetZoneId(int32 InZoneId);
+	void SetWorldClockText(const FString& InClockText);
 	void ToggleWorldMap();
 	void SetWorldMapOpen(bool bOpen);
 	bool IsWorldMapOpen() const;

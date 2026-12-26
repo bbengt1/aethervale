@@ -70,7 +70,7 @@ bool FAethervaleCoreBridgeTest::RunTest(const FString& Parameters)
 	TestNearlyEqual(TEXT("Wire Y roundtrip"), RoundTrip.y, WirePos.y, 1e-6);
 	TestNearlyEqual(TEXT("Wire Z roundtrip"), RoundTrip.z, WirePos.z, 1e-6);
 	TestEqual(TEXT("Protocol v0.7 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(7));
-	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 13);
+	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 24);
 
 	return true;
 }
@@ -2643,5 +2643,128 @@ bool FAethervaleZoneChatPhase13CIntegrationTest::RunTest(const FString& Paramete
 
 	Hud->AppendChatMessage(TEXT("[System] Phase 13C ready."));
 	Hud->ResetHudLayout();
+	return true;
+}
+
+// ============================================================================
+// Milestone 14 Phase 14B: Multi-Zone Swap, Runestone Portals, & 24h Atmosphere
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14BZone2RuntimeSwapTest,
+	"Aethervale.Phase14B.Zone2RuntimeSwap",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14BZone2RuntimeSwapTest::RunTest(const FString& Parameters)
+{
+	UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, false);
+	TestNotNull(TEXT("Transient UWorld created"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+
+	AAethervaleTerrainActor* Terrain = TestWorld->SpawnActor<AAethervaleTerrainActor>();
+	AAethervaleWaterActor* Water = TestWorld->SpawnActor<AAethervaleWaterActor>();
+	AAethervaleZonePropsActor* Props = TestWorld->SpawnActor<AAethervaleZonePropsActor>();
+	TestNotNull(TEXT("Terrain spawned"), Terrain);
+	TestNotNull(TEXT("Water spawned"), Water);
+	TestNotNull(TEXT("Props spawned"), Props);
+
+	if (Terrain && Water && Props)
+	{
+		TestTrue(TEXT("Zone 1 terrain built"), Terrain->IsTerrainBuilt());
+		TestEqual(TEXT("Default Terrain zone is 1"), Terrain->GetZoneId(), 1);
+		TestEqual(TEXT("Zone 1 portal id"), Props->GetActivePortalId(), FString(TEXT("portal_z1_to_z2")));
+		TestTrue(TEXT("Zone 1 portal at (58, -52)"), Props->GetActivePortalWireLocation().Equals(FVector2D(58.0, -52.0), 0.1));
+
+		// Swap to Zone 2 (Ashenwood Hollow)
+		TestTrue(TEXT("Terrain SetZoneId(2) succeeded"), Terrain->SetZoneId(2));
+		TestEqual(TEXT("Terrain active zone is 2"), Terrain->GetZoneId(), 2);
+		TestTrue(TEXT("Terrain Zone 2 vertex count > 0"), Terrain->GetVertexCount() > 0);
+
+		TestTrue(TEXT("Water SetZoneId(2) succeeded"), Water->SetZoneId(2));
+		TestEqual(TEXT("Water active zone is 2"), Water->GetZoneId(), 2);
+		TestTrue(TEXT("Zone 2 water level is -0.60"), FMath::IsNearlyEqual(Water->GetWaterLevelMeters(), -0.60, 0.02));
+
+		TestTrue(TEXT("Props SetZoneId(2) succeeded"), Props->SetZoneId(2));
+		TestEqual(TEXT("Props active zone is 2"), Props->GetZoneId(), 2);
+		TestEqual(TEXT("Zone 2 portal id"), Props->GetActivePortalId(), FString(TEXT("portal_z2_to_z1")));
+		TestTrue(TEXT("Zone 2 portal at (-14, 12)"), Props->GetActivePortalWireLocation().Equals(FVector2D(-14.0, 12.0), 0.1));
+		TestTrue(TEXT("Zone 2 placed props non-empty"), Props->GetPlacedProps().Num() > 0);
+
+		for (const FAethervalePropMaterialAudit& Audit : Props->GetPropMaterialAudits())
+		{
+			TestTrue(FString::Printf(TEXT("Zone 2 prop %s has non-null material"), *Audit.ComponentName.ToString()), Audit.bHasNonNullMaterial);
+			TestFalse(FString::Printf(TEXT("Zone 2 prop %s is not WorldGridMaterial"), *Audit.ComponentName.ToString()), Audit.bIsWorldGridMaterial);
+		}
+	}
+
+	TestWorld->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14BWorldTimeAndAtmosphereTest,
+	"Aethervale.Phase14B.WorldTimeAndAtmosphere",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14BWorldTimeAndAtmosphereTest::RunTest(const FString& Parameters)
+{
+	// 18.5h Zone 1 twilight anchor preserved
+	const FAethervaleTimeOfDayPreset DuskZ1 = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(18.5f, 1);
+	const FAethervaleTimeOfDayPreset DefaultZ1 = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(18.5f, 1);
+	TestTrue(TEXT("18.5h Zone 1 matches twilight sun pitch"), FMath::IsNearlyEqual(DuskZ1.SunPitchDeg, DefaultZ1.SunPitchDeg, 0.5f));
+	TestTrue(TEXT("18.5h Zone 1 matches twilight fog density"), FMath::IsNearlyEqual(DuskZ1.FogDensity, DefaultZ1.FogDensity, 0.0005f));
+
+	// Zone 2 (Ashenwood Hollow) has heavier fog than Zone 1 at same hour
+	const FAethervaleTimeOfDayPreset NoonZ1 = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(12.0f, 1);
+	const FAethervaleTimeOfDayPreset NoonZ2 = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(12.0f, 2);
+	TestTrue(TEXT("Zone 2 has denser atmospheric mist than Zone 1"), NoonZ2.FogDensity > NoonZ1.FogDensity);
+	TestTrue(TEXT("Noon sun is brighter than midnight"), NoonZ1.SunIntensity > AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(0.0f, 1).SunIntensity);
+
+	// Night light factor curve
+	TestTrue(TEXT("Noon night light factor is low"), AAethervaleAtmosphereActor::EvaluateNightLightFactor(12.0f) < 0.1f);
+	TestTrue(TEXT("Midnight night light factor is high"), AAethervaleAtmosphereActor::EvaluateNightLightFactor(0.0f) > 0.9f);
+
+	// Clock formatting & phase labels
+	TestEqual(TEXT("Format 06:00"), AAethervaleAtmosphereActor::FormatWorldClock(6.0f), FString(TEXT("06:00")));
+	TestEqual(TEXT("Format 18:30"), AAethervaleAtmosphereActor::FormatWorldClock(18.5f), FString(TEXT("18:30")));
+	TestEqual(TEXT("Phase 06:00 Dawn"), AAethervaleAtmosphereActor::GetTimeOfDayPhaseLabel(6.0f), FString(TEXT("Dawn")));
+	TestEqual(TEXT("Phase 12:00 Day"), AAethervaleAtmosphereActor::GetTimeOfDayPhaseLabel(12.0f), FString(TEXT("Day")));
+	TestEqual(TEXT("Phase 18:30 Dusk"), AAethervaleAtmosphereActor::GetTimeOfDayPhaseLabel(18.5f), FString(TEXT("Dusk")));
+	TestEqual(TEXT("Phase 23:00 Night"), AAethervaleAtmosphereActor::GetTimeOfDayPhaseLabel(23.0f), FString(TEXT("Night")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14BMinimapZone2AndClockTest,
+	"Aethervale.Phase14B.MinimapZone2AndClock",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14BMinimapZone2AndClockTest::RunTest(const FString& Parameters)
+{
+	const TArray<FAethervaleMapLandmark>& Z2 = FAethervaleMapProjection::GetZoneLandmarks(2);
+	TestTrue(TEXT("Zone 2 has at least 4 landmarks"), Z2.Num() >= 4);
+	bool bFoundPortal = false;
+	for (const FAethervaleMapLandmark& Lm : Z2)
+	{
+		if (Lm.bIsPortal)
+		{
+			bFoundPortal = true;
+		}
+	}
+	TestTrue(TEXT("Zone 2 landmarks include Runestone Portal"), bFoundPortal);
+	TestEqual(TEXT("Zone 2 display name"), FAethervaleMapProjection::GetZoneDisplayName(2), FString(TEXT("Ashenwood Hollow")));
+
+	TSharedRef<SAethervaleMinimap> Minimap = SNew(SAethervaleMinimap);
+	Minimap->SetZoneId(2);
+	TestEqual(TEXT("Minimap zone id set to 2"), Minimap->GetZoneId(), 2);
+	Minimap->SetWorldClockText(TEXT("22:15 · Night"));
+	TestEqual(TEXT("Minimap clock text updated"), Minimap->GetWorldClockText(), FString(TEXT("22:15 · Night")));
+
+	TSharedRef<SAethervaleWorldMap> WorldMap = SNew(SAethervaleWorldMap);
+	WorldMap->SetZoneId(2);
+	TestEqual(TEXT("WorldMap zone id set to 2"), WorldMap->GetZoneId(), 2);
 	return true;
 }

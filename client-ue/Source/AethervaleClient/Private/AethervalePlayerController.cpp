@@ -8,7 +8,12 @@
 #include "Misc/Paths.h"
 
 #include "AethervaleCombatVfxActor.h"
+#include "AethervaleAtmosphereActor.h"
 #include "AethervaleLootActor.h"
+#include "AethervaleTerrainActor.h"
+#include "AethervaleWaterActor.h"
+#include "AethervaleZonePropsActor.h"
+#include "EngineUtils.h"
 #include "AethervaleNetSubsystem.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervaleRemoteCharacter.h"
@@ -92,10 +97,76 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 
 void AAethervalePlayerController::TryLoadHeightmap()
 {
-	const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.r16"));
+	TryLoadHeightmapForZone(ActiveZoneId);
+}
+
+void AAethervalePlayerController::TryLoadHeightmapForZone(int32 ZoneId)
+{
+	const int32 ClampedZone = (ZoneId == 2) ? 2 : 1;
+	const FString RelativePath = FPaths::Combine(
+		FPaths::ProjectDir(),
+		FString::Printf(TEXT("../protocol/terrain/zone_%d_heightmap.r16"), ClampedZone));
 	const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
 	const FTCHARToUTF8 PathUtf8(*FullPath);
 	HeightmapSampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length()));
+}
+
+void AAethervalePlayerController::ApplyZoneSwap(int32 NewZoneId, const FString& ZoneName)
+{
+	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	ActiveZoneId = ClampedZone;
+	TryLoadHeightmapForZone(ClampedZone);
+
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<AAethervaleTerrainActor> It(World); It; ++It)
+		{
+			It->SetZoneId(ClampedZone);
+		}
+		for (TActorIterator<AAethervaleWaterActor> It(World); It; ++It)
+		{
+			It->SetZoneId(ClampedZone);
+		}
+		for (TActorIterator<AAethervaleZonePropsActor> It(World); It; ++It)
+		{
+			It->SetZoneId(ClampedZone);
+		}
+		for (TActorIterator<AAethervaleAtmosphereActor> It(World); It; ++It)
+		{
+			It->SetZoneId(ClampedZone);
+		}
+	}
+
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->SetZoneId(ClampedZone);
+	}
+}
+
+bool AAethervalePlayerController::IsNearActivePortal(FString* OutPortalId, FString* OutDestName) const
+{
+	const APawn* LocalPawn = GetPawn();
+	if (!LocalPawn)
+	{
+		return false;
+	}
+	const FVector Pos = LocalPawn->GetActorLocation();
+	const aethervale::WireVec3 WirePos = aethervale::FAethervaleCoords::UnrealToWirePos({Pos.X, Pos.Y, Pos.Z});
+	const FVector2D PortalXZ = (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
+	const double DistMeters = FVector2D::Distance(FVector2D(WirePos.x, WirePos.z), PortalXZ);
+	if (DistMeters <= 4.5)
+	{
+		if (OutPortalId)
+		{
+			*OutPortalId = (ActiveZoneId == 2) ? TEXT("portal_z2_to_z1") : TEXT("portal_z1_to_z2");
+		}
+		if (OutDestName)
+		{
+			*OutDestName = (ActiveZoneId == 2) ? TEXT("Aethervale Meadow") : TEXT("Ashenwood Hollow");
+		}
+		return true;
+	}
+	return false;
 }
 
 void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
@@ -120,6 +191,8 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnLootDespawn.AddUObject(this, &AAethervalePlayerController::OnNetLootDespawn);
 	Net->OnQuestSync.AddUObject(this, &AAethervalePlayerController::OnNetQuestSync);
 	Net->OnVendorCatalog.AddUObject(this, &AAethervalePlayerController::OnNetVendorCatalog);
+	Net->OnZoneTransfer.AddUObject(this, &AAethervalePlayerController::OnNetZoneTransfer);
+	Net->OnWorldTimeSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldTimeSync);
 }
 
 void AAethervalePlayerController::ClearActiveWidget()
@@ -491,7 +564,33 @@ void AAethervalePlayerController::RefreshInWorldHud()
 	}
 	else
 	{
-		ZoneChatWidget->SetNearbyLoot(false, FString());
+		FString PortalId;
+		FString DestName;
+		if (IsNearActivePortal(&PortalId, &DestName))
+		{
+			ZoneChatWidget->SetNearbyLoot(true, FString::Printf(TEXT("[E] Enter Runestone Portal -> %s"), *DestName));
+		}
+		else
+		{
+			ZoneChatWidget->SetNearbyLoot(false, FString());
+		}
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		if (TActorIterator<AAethervaleAtmosphereActor> It(World); It)
+		{
+			const float Tod = It->GetTimeOfDayHours();
+			const FString ClockStr = FString::Printf(
+				TEXT("%s · %s"),
+				*AAethervaleAtmosphereActor::FormatWorldClock(Tod),
+				*AAethervaleAtmosphereActor::GetTimeOfDayPhaseLabel(Tod));
+			ZoneChatWidget->SetWorldClockText(ClockStr);
+			for (TActorIterator<AAethervaleZonePropsActor> PIt(World); PIt; ++PIt)
+			{
+				PIt->SetWorldTimeOfDay(Tod);
+			}
+		}
 	}
 }
 
@@ -860,6 +959,24 @@ void AAethervalePlayerController::HandleLootNearby()
 			}
 			BeginNpcInteraction(FriendlyNpc);
 		}
+		return;
+	}
+
+	FString PortalId;
+	FString DestName;
+	if (IsNearActivePortal(&PortalId, &DestName))
+	{
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+			{
+				Net->SendPortalUse(PortalId);
+				if (ZoneChatWidget.IsValid())
+				{
+					ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] Channeling Runestone Portal to %s..."), *DestName));
+				}
+			}
+		}
 	}
 }
 
@@ -998,6 +1115,8 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	ClearRemoteEntities();
 	ClearLootActors();
 	ShowPhaseWidget(EAethervaleClientPhase::InWorld);
+	const int32 SpawnZoneId = (SelfState.ZoneId == 2) ? 2 : 1;
+	ApplyZoneSwap(SpawnZoneId, FAethervaleMapProjection::GetZoneDisplayName(SpawnZoneId));
 
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
@@ -1015,7 +1134,10 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	}
 	if (ZoneChatWidget.IsValid())
 	{
-		ZoneChatWidget->AppendChatMessage(TEXT("[System] Entered Zone 1: Aethervale. Press Tab to target, 1-4 for abilities, E to loot, I for bag."));
+		ZoneChatWidget->AppendChatMessage(FString::Printf(
+			TEXT("[System] Entered Zone %d: %s. Press Tab to target, 1-4 for abilities, E to interact/portal, M for map, I for bag."),
+			SpawnZoneId,
+			*FAethervaleMapProjection::GetZoneDisplayName(SpawnZoneId)));
 	}
 }
 
@@ -1635,5 +1757,67 @@ void AAethervalePlayerController::OnNetVendorCatalog(const FAethervaleVendorCata
 	if (ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->OpenVendorPanel(Catalog);
+	}
+}
+
+void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransferData& Data)
+{
+	EndNpcInteraction();
+	CurrentTargetId = 0;
+	PendingLootPickupId = 0;
+	ClearRemoteEntities();
+	ClearLootActors();
+
+	LocalSelfState.ZoneId = Data.ToZoneId;
+	LocalSelfState.WirePosition = Data.WirePosition;
+	LocalSelfState.WireYawRad = Data.WireYawRad;
+
+	const FString DisplayZoneName = Data.ZoneName.IsEmpty()
+		? FAethervaleMapProjection::GetZoneDisplayName(Data.ToZoneId)
+		: Data.ZoneName;
+	ApplyZoneSwap(Data.ToZoneId, DisplayZoneName);
+
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<AAethervaleAtmosphereActor> It(World); It; ++It)
+		{
+			It->SyncWorldTime(Data.WorldTimeHours, Data.DayLengthSeconds);
+		}
+	}
+
+	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		LocalChar->ResetAuthoritativeState(Data.WirePosition, Data.WireYawRad);
+	}
+
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->AppendChatMessage(FString::Printf(
+			TEXT("[System] Entered Zone %d: %s."),
+			Data.ToZoneId,
+			*DisplayZoneName));
+	}
+}
+
+void AAethervalePlayerController::OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data)
+{
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<AAethervaleAtmosphereActor> It(World); It; ++It)
+		{
+			It->SyncWorldTime(Data.TimeOfDayHours, Data.DayLengthSeconds);
+		}
+		for (TActorIterator<AAethervaleZonePropsActor> It(World); It; ++It)
+		{
+			It->SetWorldTimeOfDay(Data.TimeOfDayHours);
+		}
+	}
+	if (ZoneChatWidget.IsValid())
+	{
+		const FString ClockStr = FString::Printf(
+			TEXT("%s · %s"),
+			*AAethervaleAtmosphereActor::FormatWorldClock(Data.TimeOfDayHours),
+			*AAethervaleAtmosphereActor::GetTimeOfDayPhaseLabel(Data.TimeOfDayHours));
+		ZoneChatWidget->SetWorldClockText(ClockStr);
 	}
 }

@@ -92,6 +92,40 @@ namespace
 
 		return Paths;
 	}
+
+	TArray<FAethervaleTerrainPath> BuildFallbackZone2Paths()
+	{
+		TArray<FAethervaleTerrainPath> Paths;
+		{
+			FAethervaleTerrainPath P;
+			P.Name = TEXT("sanctuary_to_northern_ruins");
+			P.WidthMeters = 3.6;
+			P.PointsWireXZ = {FVector2D(0.0, 0.0), FVector2D(0.0, -20.0), FVector2D(0.0, -40.0), FVector2D(0.0, -58.0)};
+			Paths.Add(MoveTemp(P));
+		}
+		{
+			FAethervaleTerrainPath P;
+			P.Name = TEXT("sanctuary_to_east_stalkers");
+			P.WidthMeters = 3.2;
+			P.PointsWireXZ = {FVector2D(0.0, 0.0), FVector2D(14.0, -10.0), FVector2D(24.0, -18.0), FVector2D(36.0, -32.0)};
+			Paths.Add(MoveTemp(P));
+		}
+		{
+			FAethervaleTerrainPath P;
+			P.Name = TEXT("sanctuary_to_west_golems");
+			P.WidthMeters = 3.0;
+			P.PointsWireXZ = {FVector2D(0.0, 0.0), FVector2D(-14.0, 12.0), FVector2D(-24.0, 18.0), FVector2D(-34.0, 24.0)};
+			Paths.Add(MoveTemp(P));
+		}
+		{
+			FAethervaleTerrainPath P;
+			P.Name = TEXT("sanctuary_to_south_glade");
+			P.WidthMeters = 3.0;
+			P.PointsWireXZ = {FVector2D(0.0, 0.0), FVector2D(10.0, 14.0), FVector2D(18.0, 26.0)};
+			Paths.Add(MoveTemp(P));
+		}
+		return Paths;
+	}
 }
 
 const TCHAR* AAethervaleTerrainActor::AuthoredTerrainMaterialPath = TEXT("/Game/Materials/M_Zone1_Terrain.M_Zone1_Terrain");
@@ -126,28 +160,36 @@ void AAethervaleTerrainActor::BeginPlay()
 
 TArray<FAethervaleTerrainPath> AAethervaleTerrainActor::LoadZone1Paths(double* OutWaterLevelMeters)
 {
+	return LoadZonePaths(1, OutWaterLevelMeters);
+}
+
+TArray<FAethervaleTerrainPath> AAethervaleTerrainActor::LoadZonePaths(int32 ZoneId, double* OutWaterLevelMeters)
+{
+	const int32 ClampedZone = (ZoneId == 2) ? 2 : 1;
+	const double DefaultWater = (ClampedZone == 2) ? -0.60 : -0.35;
 	if (OutWaterLevelMeters)
 	{
-		*OutWaterLevelMeters = -0.35;
+		*OutWaterLevelMeters = DefaultWater;
 	}
 
-	const FString RelativeJson = FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.json"));
+	const FString JsonName = (ClampedZone == 2) ? TEXT("../protocol/terrain/zone_2.json") : TEXT("../protocol/terrain/zone_1_heightmap.json");
+	const FString RelativeJson = FPaths::Combine(FPaths::ProjectDir(), JsonName);
 	const FString FullJson = FPaths::ConvertRelativePathToFull(RelativeJson);
 
 	FString RawJson;
 	if (!FFileHelper::LoadFileToString(RawJson, *FullJson))
 	{
-		return BuildFallbackZone1Paths();
+		return (ClampedZone == 2) ? BuildFallbackZone2Paths() : BuildFallbackZone1Paths();
 	}
 
 	TSharedPtr<FJsonObject> Root;
 	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(RawJson);
 	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
 	{
-		return BuildFallbackZone1Paths();
+		return (ClampedZone == 2) ? BuildFallbackZone2Paths() : BuildFallbackZone1Paths();
 	}
 
-	double ParsedWater = -0.35;
+	double ParsedWater = DefaultWater;
 	if (Root->TryGetNumberField(TEXT("water_level"), ParsedWater) && OutWaterLevelMeters)
 	{
 		*OutWaterLevelMeters = ParsedWater;
@@ -197,7 +239,7 @@ TArray<FAethervaleTerrainPath> AAethervaleTerrainActor::LoadZone1Paths(double* O
 		}
 	}
 
-	return Result.Num() > 0 ? Result : BuildFallbackZone1Paths();
+	return Result.Num() > 0 ? Result : ((ClampedZone == 2) ? BuildFallbackZone2Paths() : BuildFallbackZone1Paths());
 }
 
 double AAethervaleTerrainActor::ComputeMinDistanceToPathsMeters(
@@ -238,7 +280,8 @@ FAethervaleTerrainLayerWeights AAethervaleTerrainActor::EvaluateTerrainLayers(
 	double WireY,
 	double NormalZ,
 	double InWaterLevelMeters,
-	const TArray<FAethervaleTerrainPath>& Paths)
+	const TArray<FAethervaleTerrainPath>& Paths,
+	int32 ZoneId)
 {
 	FAethervaleTerrainLayerWeights Out;
 
@@ -319,9 +362,38 @@ FAethervaleTerrainLayerWeights AAethervaleTerrainActor::EvaluateTerrainLayers(
 		FMath::Clamp(0.29f + Var * 1.0f, 0.06f, 0.95f),
 		1.0f);
 
-	const float R = ShoreColor.R * Out.Shoreline + DirtColor.R * Out.DirtPath + MeadowColor.R * Out.Meadow + CliffColor.R * Out.CliffRock;
-	const float G = ShoreColor.G * Out.Shoreline + DirtColor.G * Out.DirtPath + MeadowColor.G * Out.Meadow + CliffColor.G * Out.CliffRock;
-	const float B = ShoreColor.B * Out.Shoreline + DirtColor.B * Out.DirtPath + MeadowColor.B * Out.Meadow + CliffColor.B * Out.CliffRock;
+	FLinearColor FinalShore = ShoreColor;
+	FLinearColor FinalDirt = DirtColor;
+	FLinearColor FinalMeadow = MeadowColor;
+	FLinearColor FinalCliff = CliffColor;
+	if (ZoneId == 2)
+	{
+		// Zone 2 (Ashenwood Hollow): cool basalt highlands, dark mossy pine floor, ash-earth roads, mossy creek bed.
+		FinalShore = FLinearColor(
+			FMath::Clamp(FMath::Lerp(0.24f, 0.14f, Wetness) + Var * 0.4f, 0.04f, 0.90f),
+			FMath::Clamp(FMath::Lerp(0.27f, 0.18f, Wetness) + Var * 0.5f, 0.04f, 0.90f),
+			FMath::Clamp(FMath::Lerp(0.22f, 0.16f, Wetness) + Var * 0.4f, 0.04f, 0.90f),
+			1.0f);
+		FinalDirt = FLinearColor(
+			FMath::Clamp(0.23f + Var * 0.6f, 0.05f, 0.90f),
+			FMath::Clamp(0.21f + Var * 0.5f, 0.05f, 0.90f),
+			FMath::Clamp(0.19f + Var * 0.5f, 0.05f, 0.90f),
+			1.0f);
+		FinalMeadow = FLinearColor(
+			FMath::Clamp(FMath::Lerp(0.10f, 0.15f, HighlandTint) + Var * 0.5f, 0.04f, 0.90f),
+			FMath::Clamp(FMath::Lerp(0.21f, 0.20f, HighlandTint) + Var * 0.8f, 0.05f, 0.90f),
+			FMath::Clamp(FMath::Lerp(0.13f, 0.17f, HighlandTint) + Var * 0.6f, 0.04f, 0.90f),
+			1.0f);
+		FinalCliff = FLinearColor(
+			FMath::Clamp(0.16f + Var * 0.7f, 0.05f, 0.90f),
+			FMath::Clamp(0.18f + Var * 0.7f, 0.05f, 0.90f),
+			FMath::Clamp(0.22f + Var * 0.8f, 0.06f, 0.90f),
+			1.0f);
+	}
+
+	const float R = FinalShore.R * Out.Shoreline + FinalDirt.R * Out.DirtPath + FinalMeadow.R * Out.Meadow + FinalCliff.R * Out.CliffRock;
+	const float G = FinalShore.G * Out.Shoreline + FinalDirt.G * Out.DirtPath + FinalMeadow.G * Out.Meadow + FinalCliff.G * Out.CliffRock;
+	const float B = FinalShore.B * Out.Shoreline + FinalDirt.B * Out.DirtPath + FinalMeadow.B * Out.Meadow + FinalCliff.B * Out.CliffRock;
 
 	// Per-vertex PBR roughness stored in VertexColor.A (wet shoreline is glossier; grass/dirt/rock are matte).
 	const float ShoreRough = FMath::Lerp(0.76f, 0.35f, Wetness);
@@ -343,6 +415,7 @@ UMaterialInterface* AAethervaleTerrainActor::ResolveTerrainMaterial()
 	}
 
 	// 1. Prefer an authored PBR terrain material asset if present in /Game/Materials/.
+	if (ActiveZoneId == 1)
 	if (UMaterialInterface* AuthoredMat = LoadObject<UMaterialInterface>(nullptr, AuthoredTerrainMaterialPath))
 	{
 		CachedTerrainMaterial = AuthoredMat;
@@ -410,6 +483,20 @@ FIntPoint AAethervaleTerrainActor::ComputeStreamingCellCoord(
 	return FIntPoint(Cx, Cz);
 }
 
+bool AAethervaleTerrainActor::SetZoneId(int32 NewZoneId)
+{
+	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	if (ActiveZoneId == ClampedZone && bTerrainBuilt)
+	{
+		return true;
+	}
+	ActiveZoneId = ClampedZone;
+	CachedTerrainMaterial = nullptr;
+	ActiveMaterialMode = EAethervaleTerrainMaterialMode::None;
+	bTerrainBuilt = false;
+	return BuildTerrainMesh();
+}
+
 bool AAethervaleTerrainActor::BuildTerrainMesh()
 {
 	if (!TerrainMesh)
@@ -417,7 +504,8 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 		return false;
 	}
 
-	const FString ManifestRelPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_tiles.json"));
+	const FString ManifestName = FString::Printf(TEXT("../protocol/terrain/zone_%d_tiles.json"), ActiveZoneId);
+	const FString ManifestRelPath = FPaths::Combine(FPaths::ProjectDir(), ManifestName);
 	const FString ManifestFullPath = FPaths::ConvertRelativePathToFull(ManifestRelPath);
 	const FTCHARToUTF8 ManifestUtf8(*ManifestFullPath);
 
@@ -430,7 +518,7 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 	aethervale::FHeightmapSampler FallbackSampler;
 	if (!bHasTileManifest)
 	{
-		const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.r16"));
+		const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), FString::Printf(TEXT("../protocol/terrain/zone_%d_heightmap.r16"), ActiveZoneId));
 		const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
 		const FTCHARToUTF8 PathUtf8(*FullPath);
 		if (!FallbackSampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length())))
@@ -439,7 +527,7 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 		}
 	}
 
-	TerrainPaths = LoadZone1Paths(&WaterLevelMeters);
+	TerrainPaths = LoadZonePaths(ActiveZoneId, &WaterLevelMeters);
 	TerrainMesh->ClearAllMeshSections();
 	LoadedCellCoords.Reset();
 	BuiltVertexCount = 0;
