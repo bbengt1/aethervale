@@ -125,6 +125,15 @@ public:
 	UPointLightComponent* GetCampfireLight() const { return CampfireLight; }
 	UPointLightComponent* GetPortalLight() const { return PortalLight; }
 
+	/// Pure grounding helper: Z offset (UE cm) that puts a mesh's lowest point EmbedCm below the
+	/// sampled terrain height. Works for center-pivoted primitives (MeshMinZ = -50) and
+	/// bottom-pivoted authored meshes (MeshMinZ ~= 0) alike.
+	static double ComputeGroundedZOffset(double MeshMinZ, double ScaleZ, double EmbedCm);
+
+	/// Mesh-aware grounding: uses Mesh->GetBoundingBox().Min.Z when available, otherwise falls back
+	/// to the legacy center-pivot offset.
+	static double ComputeGroundZOffset(const UStaticMesh* Mesh, double ScaleZ, double EmbedCm, double FallbackCenterOffsetCm);
+
 	const TArray<FAethervalePlacedPropRecord>& GetPlacedProps() const { return PlacedProps; }
 	int32 GetPropCountByKind(EAethervalePropKind Kind) const;
 

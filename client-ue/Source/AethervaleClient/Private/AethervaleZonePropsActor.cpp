@@ -151,6 +151,67 @@ AAethervaleZonePropsActor::AAethervaleZonePropsActor()
 	PortalLight->SetCastShadows(false);
 }
 
+
+double AAethervaleZonePropsActor::ComputeGroundedZOffset(double MeshMinZ, double ScaleZ, double EmbedCm)
+{
+	if (!FMath::IsFinite(MeshMinZ) || !FMath::IsFinite(ScaleZ) || !FMath::IsFinite(EmbedCm))
+	{
+		return 0.0;
+	}
+	// Instance Z is the mesh pivot; the mesh bottom sits at PivotZ + MeshMinZ * ScaleZ.
+	// Solving for bottom == GroundZ - EmbedCm gives PivotZ = GroundZ - MeshMinZ * ScaleZ - EmbedCm.
+	return -MeshMinZ * ScaleZ - FMath::Max(0.0, EmbedCm);
+}
+
+double AAethervaleZonePropsActor::ComputeGroundZOffset(
+	const UStaticMesh* Mesh,
+	double ScaleZ,
+	double EmbedCm,
+	double FallbackCenterOffsetCm)
+{
+	if (Mesh)
+	{
+		const FBox Box = Mesh->GetBoundingBox();
+		if (Box.IsValid != 0)
+		{
+			return ComputeGroundedZOffset(static_cast<double>(Box.Min.Z), ScaleZ, EmbedCm);
+		}
+	}
+	return FallbackCenterOffsetCm;
+}
+
+namespace
+{
+	/// Terrain height (UE cm) at a planar offset from a sampled wire anchor. Offset props (second crate,
+	/// campfire ring stones, portal pillars) must follow the slope at their own (X, Y) instead of
+	/// inheriting the anchor prop's height, otherwise their downhill edge floats.
+	/// ADR-0009: UE.X = -WireZ * 100, UE.Y = WireX * 100.
+	double SampleGroundZAtUeOffset(
+		const aethervale::FHeightmapSampler& Sampler,
+		double AnchorWireX,
+		double AnchorWireZ,
+		double OffsetUeXCm,
+		double OffsetUeYCm)
+	{
+		const double WireX = AnchorWireX + OffsetUeYCm * 0.01;
+		const double WireZ = AnchorWireZ - OffsetUeXCm * 0.01;
+		return Sampler.HeightAtWireMeters(WireX, WireZ) * 100.0;
+	}
+
+	double MeshMaxZOr(const UStaticMesh* Mesh, double FallbackMaxZ)
+	{
+		if (Mesh)
+		{
+			const FBox Box = Mesh->GetBoundingBox();
+			if (Box.IsValid != 0)
+			{
+				return static_cast<double>(Box.Max.Z);
+			}
+		}
+		return FallbackMaxZ;
+	}
+}
+
 void AAethervaleZonePropsActor::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
@@ -271,14 +332,17 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 
 		// Ring of 8 river stones seated flush around the fire pit
 		constexpr int32 StoneCount = 8;
-		const double StoneZOffset = bBoulderOverride ? -4.0 : 8.0;
+		const UStaticMesh* StoneMesh = CampStoneHism ? CampStoneHism->GetStaticMesh() : nullptr;
+		const double StoneZOffset = ComputeGroundZOffset(StoneMesh, 0.16, 4.0, bBoulderOverride ? -4.0 : 8.0);
 		for (int32 i = 0; i < StoneCount; ++i)
 		{
 			const double Angle = (2.0 * PI * static_cast<double>(i)) / static_cast<double>(StoneCount);
-			const FVector Offset(FMath::Cos(Angle) * 64.0, FMath::Sin(Angle) * 64.0, StoneZOffset);
+			const double Dx = FMath::Cos(Angle) * 64.0;
+			const double Dy = FMath::Sin(Angle) * 64.0;
+			const double StoneGroundZ = SampleGroundZAtUeOffset(Sampler, FireX, FireZ, Dx, Dy);
 			const FTransform StoneXf(
 				FRotator(0.0, static_cast<double>(i) * 45.0, 0.0),
-				FireBase + Offset,
+				FVector(FireBase.X + Dx, FireBase.Y + Dy, StoneGroundZ + StoneZOffset),
 				FVector(0.28, 0.22, 0.16));
 			if (CampStoneHism)
 			{
@@ -370,10 +434,11 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 
 		if (CampCrateHism)
 		{
+			const UStaticMesh* CrateMesh = CampCrateHism->GetStaticMesh();
 			if (bCampCrateOverride)
 			{
 				double StackedZ = 34.0;
-				if (const UStaticMesh* CrateMesh = CampCrateHism->GetStaticMesh())
+				if (CrateMesh)
 				{
 					const double MeshHeight = CrateMesh->GetBoundingBox().GetSize().Z;
 					if (MeshHeight > 10.0)
@@ -381,14 +446,20 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 						StackedZ = MeshHeight - 3.0;
 					}
 				}
-				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 18.0, 0.0), CrateBase + FVector(0.0, 0.0, -2.0), FVector(1.0, 1.0, 1.0)));
-				CampCrateHism->AddInstance(FTransform(FRotator(0.0, -26.0, 0.0), CrateBase + FVector(96.0, -32.0, -2.0), FVector(0.82, 0.82, 0.82)));
+				const double CrateGroundOffsetZ = ComputeGroundZOffset(CrateMesh, 1.0, 2.0, -2.0);
+				const double Crate2Z = ComputeGroundZOffset(CrateMesh, 0.82, 4.0, -2.0);
+				const double Ground2Z = SampleGroundZAtUeOffset(Sampler, CrateX, CrateZ, 96.0, -32.0);
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 18.0, 0.0), CrateBase + FVector(0.0, 0.0, CrateGroundOffsetZ), FVector(1.0, 1.0, 1.0)));
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, -26.0, 0.0), FVector(CrateBase.X + 96.0, CrateBase.Y - 32.0, Ground2Z + Crate2Z), FVector(0.82, 0.82, 0.82)));
 				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 7.0, 0.0), CrateBase + FVector(6.0, -4.0, StackedZ), FVector(0.68, 0.68, 0.68)));
 			}
 			else
 			{
-				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 18.0, 0.0), CrateBase + FVector(0.0, 0.0, 42.0), FVector(0.84, 0.84, 0.84)));
-				CampCrateHism->AddInstance(FTransform(FRotator(0.0, -26.0, 0.0), CrateBase + FVector(92.0, -32.0, 34.0), FVector(0.68, 0.68, 0.68)));
+				const double CrateGroundOffsetZ = ComputeGroundZOffset(CrateMesh, 0.84, 0.0, 42.0);
+				const double Crate2Z = ComputeGroundZOffset(CrateMesh, 0.68, 0.0, 34.0);
+				const double Ground2Z = SampleGroundZAtUeOffset(Sampler, CrateX, CrateZ, 92.0, -32.0);
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 18.0, 0.0), CrateBase + FVector(0.0, 0.0, CrateGroundOffsetZ), FVector(0.84, 0.84, 0.84)));
+				CampCrateHism->AddInstance(FTransform(FRotator(0.0, -26.0, 0.0), FVector(CrateBase.X + 92.0, CrateBase.Y - 32.0, Ground2Z + Crate2Z), FVector(0.68, 0.68, 0.68)));
 				CampCrateHism->AddInstance(FTransform(FRotator(0.0, 7.0, 0.0), CrateBase + FVector(6.0, -4.0, 108.0), FVector(0.56, 0.56, 0.52)));
 			}
 		}
@@ -482,10 +553,53 @@ void AAethervaleZonePropsActor::BuildRunestonePortal(
 
 	if (CampStoneHism)
 	{
-		CampStoneHism->AddInstance(FTransform(FRotator(0.0, 12.0, 0.0), PortalBase + FVector(-145.0, 0.0, 155.0), FVector(0.68, 0.62, 3.20)));
-		CampStoneHism->AddInstance(FTransform(FRotator(0.0, -12.0, 0.0), PortalBase + FVector(145.0, 0.0, 155.0), FVector(0.68, 0.62, 3.20)));
-		CampStoneHism->AddInstance(FTransform(FRotator(0.0, 0.0, 0.0), PortalBase + FVector(0.0, 0.0, 325.0), FVector(3.60, 0.72, 0.55)));
-		CampStoneHism->AddInstance(FTransform(FRotator(0.0, 0.0, 0.0), PortalBase + FVector(0.0, 0.0, 12.0), FVector(3.80, 2.20, 0.28)));
+		// CampStoneHism is a center-pivoted sphere/cube fallback in Zone 1 but the bottom-pivoted
+		// SM_Z2_Basalt_River in Zone 2, so every Z offset is derived from the actual mesh bounds.
+		const UStaticMesh* StoneMesh = CampStoneHism->GetStaticMesh();
+		constexpr double PillarScaleZ = 3.20;
+		constexpr double PillarEmbedCm = 8.0;
+		const double PillarZOffset = ComputeGroundZOffset(StoneMesh, PillarScaleZ, PillarEmbedCm, 155.0);
+		const double PillarMaxZ = MeshMaxZOr(StoneMesh, 50.0);
+
+		double LowestPillarTopZ = TNumericLimits<double>::Max();
+		const double PillarOffsetsX[2] = { -145.0, 145.0 };
+		const double PillarYaws[2] = { 12.0, -12.0 };
+		for (int32 i = 0; i < 2; ++i)
+		{
+			const double PillarGroundZ = SampleGroundZAtUeOffset(Sampler, WireX, WireZ, PillarOffsetsX[i], 0.0);
+			const double PillarOriginZ = PillarGroundZ + PillarZOffset;
+			CampStoneHism->AddInstance(FTransform(
+				FRotator(0.0, PillarYaws[i], 0.0),
+				FVector(PortalBase.X + PillarOffsetsX[i], PortalBase.Y, PillarOriginZ),
+				FVector(0.68, 0.62, PillarScaleZ)));
+			LowestPillarTopZ = FMath::Min(LowestPillarTopZ, PillarOriginZ + PillarMaxZ * PillarScaleZ);
+		}
+
+		// Lintel rests on the shorter pillar top, overlapping it by ~12 cm so it never floats above
+		// or clips through the pillars regardless of pivot or slope.
+		constexpr double LintelScaleZ = 0.55;
+		constexpr double LintelOverlapCm = 12.0;
+		double LintelBottomLocalZ = -50.0 * LintelScaleZ; // center-pivot fallback: bottom is 27.5 cm below pivot
+		if (StoneMesh)
+		{
+			const FBox StoneBox = StoneMesh->GetBoundingBox();
+			if (StoneBox.IsValid != 0)
+			{
+				LintelBottomLocalZ = static_cast<double>(StoneBox.Min.Z) * LintelScaleZ;
+			}
+		}
+		const double LintelOriginZ = LowestPillarTopZ - LintelOverlapCm - LintelBottomLocalZ;
+		CampStoneHism->AddInstance(FTransform(
+			FRotator(0.0, 0.0, 0.0),
+			FVector(PortalBase.X, PortalBase.Y, LintelOriginZ),
+			FVector(3.60, 0.72, LintelScaleZ)));
+
+		// Portal dais / pedestal slab seated into the terrain.
+		const double PedestalZOffset = ComputeGroundZOffset(StoneMesh, 0.28, 2.0, 12.0);
+		CampStoneHism->AddInstance(FTransform(
+			FRotator(0.0, 0.0, 0.0),
+			PortalBase + FVector(0.0, 0.0, PedestalZOffset),
+			FVector(3.80, 2.20, 0.28)));
 	}
 
 	UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
@@ -551,13 +665,20 @@ void AAethervaleZonePropsActor::BuildZone2Landmarks(
 		PlacedProps.Add({EAethervalePropKind::CampLandmark, FireX, FireZ, GroundY, FireBase});
 
 		constexpr int32 StoneCount = 8;
+		const UStaticMesh* StoneMesh = CampStoneHism ? CampStoneHism->GetStaticMesh() : nullptr;
+		const double StoneZOffset = ComputeGroundZOffset(StoneMesh, 0.18, 5.0, 8.0);
 		for (int32 i = 0; i < StoneCount; ++i)
 		{
 			const double Angle = (2.0 * PI * static_cast<double>(i)) / static_cast<double>(StoneCount);
-			const FVector Offset(FMath::Cos(Angle) * 68.0, FMath::Sin(Angle) * 68.0, 8.0);
+			const double Dx = FMath::Cos(Angle) * 68.0;
+			const double Dy = FMath::Sin(Angle) * 68.0;
+			const double StoneGroundZ = SampleGroundZAtUeOffset(Sampler, FireX, FireZ, Dx, Dy);
 			if (CampStoneHism)
 			{
-				CampStoneHism->AddInstance(FTransform(FRotator(0.0, i * 45.0, 0.0), FireBase + Offset, FVector(0.30, 0.24, 0.18)));
+				CampStoneHism->AddInstance(FTransform(
+					FRotator(0.0, i * 45.0, 0.0),
+					FVector(FireBase.X + Dx, FireBase.Y + Dy, StoneGroundZ + StoneZOffset),
+					FVector(0.30, 0.24, 0.18)));
 			}
 		}
 
@@ -597,8 +718,15 @@ void AAethervaleZonePropsActor::BuildZone2Landmarks(
 		PlacedProps.Add({EAethervalePropKind::CampLandmark, 7.0, 2.5, GroundY, CrateBase});
 		if (CampCrateHism)
 		{
-			CampCrateHism->AddInstance(FTransform(FRotator(0.0, 22.0, 0.0), CrateBase + FVector(0.0, 0.0, 42.0), FVector(0.84, 0.84, 0.84)));
-			CampCrateHism->AddInstance(FTransform(FRotator(0.0, -18.0, 0.0), CrateBase + FVector(92.0, -28.0, 34.0), FVector(0.68, 0.68, 0.68)));
+			// Ground from the crate mesh bounds: SM_WoodCrate is bottom-pivoted, the Cube fallback is
+			// center-pivoted (Min.Z = -50, so scale 0.84 -> +42 and scale 0.68 -> +34 as before).
+			const UStaticMesh* CrateMesh = CampCrateHism->GetStaticMesh();
+			const double CrateEmbedCm = bCampCrateOverride ? 3.0 : 0.0;
+			const double Crate1Z = ComputeGroundZOffset(CrateMesh, 0.84, CrateEmbedCm, 42.0);
+			const double Crate2Z = ComputeGroundZOffset(CrateMesh, 0.68, bCampCrateOverride ? 5.0 : 0.0, 34.0);
+			const double Ground2Z = SampleGroundZAtUeOffset(Sampler, 7.0, 2.5, 92.0, -28.0);
+			CampCrateHism->AddInstance(FTransform(FRotator(0.0, 22.0, 0.0), CrateBase + FVector(0.0, 0.0, Crate1Z), FVector(0.84, 0.84, 0.84)));
+			CampCrateHism->AddInstance(FTransform(FRotator(0.0, -18.0, 0.0), FVector(CrateBase.X + 92.0, CrateBase.Y - 28.0, Ground2Z + Crate2Z), FVector(0.68, 0.68, 0.68)));
 		}
 	}
 
@@ -615,9 +743,15 @@ void AAethervaleZonePropsActor::BuildZone2Landmarks(
 		if (CampStoneHism)
 		{
 			const double HeightScale = (i % 2 == 0) ? 4.4 : 2.9;
+			// Legacy offset HeightScale * 48 assumed a center-pivoted cube (bottom at -50 * scale);
+			// SM_Z2_Basalt_River is bottom-pivoted, so derive the offset from the mesh bounds and
+			// embed ~10 cm (plus a little extra for the 6 degree lean) so pillars never float.
+			const UStaticMesh* StoneMesh = CampStoneHism->GetStaticMesh();
+			const double PillarEmbedCm = ((i % 3 == 0) ? 16.0 : 10.0);
+			const double PillarZOffset = ComputeGroundZOffset(StoneMesh, HeightScale, PillarEmbedCm, HeightScale * 48.0);
 			CampStoneHism->AddInstance(FTransform(
 				FRotator((i % 3 == 0) ? 6.0 : 0.0, i * 60.0, 0.0),
-				PillarBase + FVector(0.0, 0.0, HeightScale * 48.0),
+				PillarBase + FVector(0.0, 0.0, PillarZOffset),
 				FVector(0.85, 0.85, HeightScale)));
 		}
 	}
