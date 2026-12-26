@@ -3028,7 +3028,7 @@ bool FAethervalePhase14CAudioSettingsTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Malformed JSON rejected"), UAethervaleAudioSubsystem::ParseSettingsJson(TEXT("{ nope"), Bad));
 
 	// File round-trip in a temp path (never touches the user's real settings).
-	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>();
+	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
 	TestNotNull(TEXT("Audio subsystem object created"), Audio);
 	if (!Audio)
 	{
@@ -3070,7 +3070,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FAethervalePhase14CAudioBusesTest::RunTest(const FString& Parameters)
 {
 	using namespace aethervale::audio;
-	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>();
+	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
 	if (!TestNotNull(TEXT("Audio subsystem object created"), Audio))
 	{
 		return false;
@@ -3101,8 +3101,8 @@ bool FAethervalePhase14CAudioBusesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Invalid /volume still consumed with usage"), Audio->HandleChatCommand(TEXT("/volume bogus 3"), Reply));
 	TestTrue(TEXT("Usage reply"), Reply.Contains(TEXT("Usage")));
 
-	TestFalse(TEXT("ToggleMute returns new state"), Audio->ToggleMute());
-	TestTrue(TEXT("ToggleMute mutes again"), Audio->ToggleMute());
+	TestTrue(TEXT("ToggleMute returns new muted state"), Audio->ToggleMute());
+	TestFalse(TEXT("ToggleMute unmutes again"), Audio->ToggleMute());
 	return true;
 }
 
@@ -3113,7 +3113,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FAethervalePhase14CAudioTracksTest::RunTest(const FString& Parameters)
 {
-	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>();
+	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
 	if (!TestNotNull(TEXT("Audio subsystem object created"), Audio))
 	{
 		return false;
@@ -3163,7 +3163,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FAethervalePhase14CAudioNullSafeTest::RunTest(const FString& Parameters)
 {
 	using namespace aethervale::audio;
-	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>();
+	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
 	if (!TestNotNull(TEXT("Audio subsystem object created"), Audio))
 	{
 		return false;
