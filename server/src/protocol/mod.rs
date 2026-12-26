@@ -86,6 +86,9 @@ pub fn zone_name(zone_id: u32) -> Option<&'static str> {
 }
 
 /// Authoritative world day/night clock defaults (ADR-0015, v0.7).
+/// Live server default uses a 1:1 24-hour real-time clock (86,400 s/day);
+/// synthetic accelerated cycles default to 1,200 s (20 minutes) when enabled.
+pub const REALTIME_DAY_LENGTH_SECS: f32 = 86_400.0;
 pub const DEFAULT_DAY_LENGTH_SECS: f32 = 1200.0;
 pub const MIN_DAY_LENGTH_SECS: f32 = 10.0;
 pub const DEFAULT_START_TIME_HOURS: f32 = 10.0;

@@ -8,6 +8,7 @@ repository = "https://github.com/bbengt1/aethervale"
 
 [dependencies]
 argon2 = { version = "0.5", features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive", "env"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

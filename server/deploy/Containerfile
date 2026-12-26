@@ -21,7 +21,10 @@ RUN cargo build --release --locked
 
 FROM ubuntu:24.04
 
-RUN useradd --system --no-create-home --shell /usr/sbin/nologin aethervale && \
+RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata && \
+    rm -rf /var/lib/apt/lists/* && \
+    useradd --system --no-create-home --shell /usr/sbin/nologin aethervale && \
     mkdir -p /data && \
     chown aethervale:aethervale /data
 
@@ -34,6 +37,8 @@ ENV AETHERVALE_BIND=0.0.0.0:7777 \
     AETHERVALE_MAX_PLAYERS=100 \
     AETHERVALE_IDLE_TIMEOUT_MS=5000 \
     AETHERVALE_RESPAWN_SCALE=1.0 \
+    AETHERVALE_WORLD_CLOCK=realtime \
+    TZ=America/Chicago \
     RUST_LOG=info
 
 VOLUME ["/data"]

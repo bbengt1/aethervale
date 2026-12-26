@@ -48,12 +48,10 @@ pub async fn start_server(config: ServerConfig) -> std::io::Result<RunningServer
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let sessions = Arc::new(InMemorySessionStore::new(config.max_players));
     let respawn_scale = config.effective_respawn_scale();
-    let day_length_secs = config.effective_day_length_secs();
-    let start_time_hours = config.effective_start_time_hours();
+    let world_clock = config.effective_world_clock();
     let (zone_handle, zone_task) = zone::spawn_zone_manager(
         respawn_scale,
-        day_length_secs,
-        start_time_hours,
+        world_clock,
         Arc::clone(&characters),
         shutdown_rx.clone(),
     );

@@ -1817,8 +1817,8 @@ async fn m14_portal_transfer_zone2_relogin_and_world_time_over_tcp() {
 
     let mut cfg = test_config();
     cfg.db_path = tmp_db.to_str().unwrap().to_string();
-    cfg.start_time_hours = 18.5;
-    cfg.day_length_secs = 600.0;
+    cfg.start_time_hours = Some(18.5);
+    cfg.day_length_secs = Some(600.0);
     let server = start_server(cfg.clone()).await.expect("start_server");
 
     let mut c1 = TestClient::connect(server.local_addr).await;
@@ -2006,4 +2006,56 @@ async fn m14_portal_transfer_zone2_relogin_and_world_time_over_tcp() {
     let _ = server2.shutdown_tx.send(true);
     let _ = server2.join_handle.await;
     let _ = std::fs::remove_file(&tmp_db);
+}
+
+#[tokio::test]
+async fn m14_default_realtime_world_clock_over_tcp() {
+    let server = start_server(test_config()).await.expect("start_server");
+    let mut c1 = TestClient::connect(server.local_addr).await;
+    c1.hello().await;
+    c1.send(&ClientMessage::AuthRegister {
+        email: "m14_realtime@example.com".into(),
+        password: "Password123!".into(),
+    })
+    .await;
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
+    c1.send(&ClientMessage::CharacterCreate {
+        name: "ClockTester".into(),
+        class_id: "mage".into(),
+        appearance: CharacterAppearance::default(),
+    })
+    .await;
+    let char_id = match c1.recv().await.expect("CharacterCreated") {
+        ServerMessage::CharacterCreated { character } => character.character_id,
+        other => panic!("expected CharacterCreated, got {other:?}"),
+    };
+    c1.send(&ClientMessage::CharacterEnterWorld {
+        character_id: char_id,
+    })
+    .await;
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::LoginOk { .. })
+    ));
+
+    let time_msg = c1
+        .recv_matching(|m| matches!(m, ServerMessage::WorldTimeSync { .. }))
+        .await;
+    match time_msg {
+        ServerMessage::WorldTimeSync {
+            time_of_day_hours,
+            day_length_seconds,
+            ..
+        } => {
+            assert!((day_length_seconds - 86_400.0).abs() < 1e-3);
+            assert!((0.0..24.0).contains(&time_of_day_hours));
+        }
+        other => panic!("expected WorldTimeSync, got {other:?}"),
+    }
+
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
 }

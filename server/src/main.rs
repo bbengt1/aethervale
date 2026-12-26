@@ -20,6 +20,8 @@ async fn main() {
         bind = %config.bind,
         db_path = %config.db_path,
         respawn_scale = config.effective_respawn_scale(),
+        world_clock = config.effective_world_clock().mode_name(),
+        day_length_secs = config.effective_world_clock().day_length_secs(),
         max_players = config.max_players,
         idle_timeout_ms = config.idle_timeout_ms,
         "starting Aethervale server"
