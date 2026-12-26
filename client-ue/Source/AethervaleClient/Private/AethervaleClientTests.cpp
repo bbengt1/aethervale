@@ -3179,7 +3179,7 @@ bool FAethervalePhase14CAudioNullSafeTest::RunTest(const FString& Parameters)
 	{
 		Audio->PlaySfx(Sfx);
 	}
-	TestEqual(TEXT("Every SFX request is routed even when silent"), Audio->GetSfxPlayRequestCount() - Before, AllSfx().size());
+	TestEqual(TEXT("Every SFX request is routed even when silent"), Audio->GetSfxPlayRequestCount() - Before, static_cast<int32>(AllSfx().size()));
 	Audio->PlayCombatEvent(TEXT("damage"), TEXT("fireball"), true, false);
 	Audio->PlayCombatEvent(TEXT("heal"), TEXT("flash_heal"), false, true);
 	Audio->PlayUiClick();
