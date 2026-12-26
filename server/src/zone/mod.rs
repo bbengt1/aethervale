@@ -4534,13 +4534,8 @@ pub fn spawn_zone_manager(
     let task = tokio::spawn(async move {
         let z1_terrain: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_1_spec());
         let z2_terrain: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_2_spec());
-        let mut manager = ZoneManager::new(
-            respawn_scale,
-            world_clock,
-            store,
-            z1_terrain,
-            z2_terrain,
-        );
+        let mut manager =
+            ZoneManager::new(respawn_scale, world_clock, store, z1_terrain, z2_terrain);
         let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -6255,9 +6250,7 @@ mod tests {
             Arc::new(HeightmapTerrain::from_zone_1_spec()),
             Arc::new(HeightmapTerrain::from_zone_2_spec()),
         );
-        assert!(
-            (mgr.day_length_seconds - crate::protocol::REALTIME_DAY_LENGTH_SECS).abs() < 1e-3
-        );
+        assert!((mgr.day_length_seconds - crate::protocol::REALTIME_DAY_LENGTH_SECS).abs() < 1e-3);
 
         let before = current_local_time_hours();
         mgr.step_tick();

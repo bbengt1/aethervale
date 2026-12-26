@@ -2018,7 +2018,10 @@ async fn m14_default_realtime_world_clock_over_tcp() {
         password: "Password123!".into(),
     })
     .await;
-    assert!(matches!(c1.recv().await, Some(ServerMessage::AuthOk { .. })));
+    assert!(matches!(
+        c1.recv().await,
+        Some(ServerMessage::AuthOk { .. })
+    ));
     c1.send(&ClientMessage::CharacterCreate {
         name: "ClockTester".into(),
         class_id: "mage".into(),
