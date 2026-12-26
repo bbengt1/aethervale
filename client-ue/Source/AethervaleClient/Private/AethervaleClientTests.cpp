@@ -29,6 +29,10 @@
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleAtmosphereActor.h"
+#include "AethervaleAudioSubsystem.h"
+#include "AudioModel.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 #include "AethervaleZonePropsActor.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -2991,5 +2995,243 @@ bool FAethervalePhase14BPropGroundingTest::RunTest(const FString& Parameters)
 	}
 
 	TestWorld->DestroyWorld(false);
+	return true;
+}
+
+// ============================================================================
+// Milestone 14 Phase 14C — Audio, Music & SFX (ADR-0015 §2.4)
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14CAudioSettingsTest,
+	"Aethervale.Phase14C.AudioSettings",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14CAudioSettingsTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::audio;
+
+	// JSON round-trip through the subsystem helpers.
+	FAudioSettings In;
+	In.master = 0.45;
+	In.music = 0.30;
+	In.sfx = 0.95;
+	In.ambient = 0.10;
+	In.muted = true;
+	const FString Json = UAethervaleAudioSubsystem::SerializeSettingsJson(In);
+	TestTrue(TEXT("Serialized settings mention muted"), Json.Contains(TEXT("\"muted\": true")));
+	FAudioSettings Out;
+	TestTrue(TEXT("Settings JSON parses"), UAethervaleAudioSubsystem::ParseSettingsJson(Json, Out));
+	TestTrue(TEXT("Settings JSON round-trip preserves all buses + mute"), In == Out);
+
+	FAudioSettings Bad;
+	TestFalse(TEXT("Malformed JSON rejected"), UAethervaleAudioSubsystem::ParseSettingsJson(TEXT("{ nope"), Bad));
+
+	// File round-trip in a temp path (never touches the user's real settings).
+	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+	TestNotNull(TEXT("Audio subsystem object created"), Audio);
+	if (!Audio)
+	{
+		return false;
+	}
+	Audio->SetPersistenceEnabled(false);
+	const FString TempPath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("AethervaleAudioSettingsTest.json"));
+	IFileManager::Get().Delete(*TempPath, false, true, true);
+	Audio->SetBusVolume(EAudioBus::Music, 0.25);
+	Audio->SetBusVolumePercent(EAudioBus::Ambient, 150.0);
+	Audio->SetMuted(true);
+	TestTrue(TEXT("Ambient percent clamps to 100"), FMath::IsNearlyEqual(Audio->GetBusVolume(EAudioBus::Ambient), 1.0));
+	TestTrue(TEXT("Settings saved to temp file"), Audio->SaveSettingsToFile(TempPath));
+	Audio->SetBusVolume(EAudioBus::Music, 0.9);
+	Audio->SetMuted(false);
+	TestTrue(TEXT("Settings loaded from temp file"), Audio->LoadSettingsFromFile(TempPath));
+	TestTrue(TEXT("Music volume restored"), FMath::IsNearlyEqual(Audio->GetBusVolume(EAudioBus::Music), 0.25));
+	TestTrue(TEXT("Ambient volume restored"), FMath::IsNearlyEqual(Audio->GetBusVolume(EAudioBus::Ambient), 1.0));
+	TestTrue(TEXT("Mute restored"), Audio->IsMuted());
+	IFileManager::Get().Delete(*TempPath, false, true, true);
+
+	TestTrue(TEXT("Settings path ends with Config/AethervaleAudioSettings.json"),
+		UAethervaleAudioSubsystem::GetSettingsFilePath().Replace(TEXT("\\"), TEXT("/")).EndsWith(TEXT("Config/AethervaleAudioSettings.json")));
+	TestTrue(TEXT("Settings path lives under ProjectSavedDir"),
+		FPaths::ConvertRelativePathToFull(UAethervaleAudioSubsystem::GetSettingsFilePath())
+			.StartsWith(FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir())));
+
+	// Missing file -> defaults, no crash.
+	TestFalse(TEXT("Missing settings file returns false"), Audio->LoadSettingsFromFile(TempPath + TEXT(".missing")));
+	TestTrue(TEXT("Missing settings file restores defaults"), Audio->GetSettings() == FAudioSettings{});
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14CAudioBusesTest,
+	"Aethervale.Phase14C.AudioBusesAndCommands",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14CAudioBusesTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::audio;
+	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+	if (!TestNotNull(TEXT("Audio subsystem object created"), Audio))
+	{
+		return false;
+	}
+	Audio->SetPersistenceEnabled(false);
+
+	Audio->SetBusVolume(EAudioBus::Master, 2.0);
+	TestTrue(TEXT("Master clamps to 1"), FMath::IsNearlyEqual(Audio->GetBusVolume(EAudioBus::Master), 1.0));
+	Audio->SetBusVolume(EAudioBus::Sfx, -1.0);
+	TestTrue(TEXT("SFX clamps to 0"), FMath::IsNearlyEqual(Audio->GetBusVolume(EAudioBus::Sfx), 0.0));
+
+	FString Reply;
+	TestTrue(TEXT("/volume music 40 handled locally"), Audio->HandleChatCommand(TEXT("/volume music 40"), Reply));
+	TestTrue(TEXT("Music set to 40%"), FMath::IsNearlyEqual(Audio->GetBusVolume(EAudioBus::Music), 0.40));
+	TestTrue(TEXT("/volume reply mentions Music"), Reply.Contains(TEXT("Music")));
+	TestTrue(TEXT("/VOLUME Ambient 20 case-insensitive"), Audio->HandleChatCommand(TEXT("/VOLUME Ambient 20"), Reply));
+	TestTrue(TEXT("Ambient set to 20%"), FMath::IsNearlyEqual(Audio->GetBusVolume(EAudioBus::Ambient), 0.20));
+	TestTrue(TEXT("/mute handled"), Audio->HandleChatCommand(TEXT("/mute"), Reply));
+	TestTrue(TEXT("/mute mutes"), Audio->IsMuted());
+	TestTrue(TEXT("Muted effective gain is zero"), FMath::IsNearlyZero(Audio->GetEffectiveGain(EAudioBus::Music)));
+	TestTrue(TEXT("/mute toggles back"), Audio->HandleChatCommand(TEXT("/mute"), Reply));
+	TestFalse(TEXT("Unmuted"), Audio->IsMuted());
+	Audio->SetBusVolume(EAudioBus::Master, 0.5);
+	Audio->SetBusVolume(EAudioBus::Music, 0.5);
+	TestTrue(TEXT("Effective music gain = master * music"), FMath::IsNearlyEqual(Audio->GetEffectiveGain(EAudioBus::Music), 0.25f));
+	TestFalse(TEXT("/wave is not an audio command"), Audio->HandleChatCommand(TEXT("/wave"), Reply));
+	TestFalse(TEXT("Plain chat is not an audio command"), Audio->HandleChatCommand(TEXT("hello"), Reply));
+	TestTrue(TEXT("Invalid /volume still consumed with usage"), Audio->HandleChatCommand(TEXT("/volume bogus 3"), Reply));
+	TestTrue(TEXT("Usage reply"), Reply.Contains(TEXT("Usage")));
+
+	TestTrue(TEXT("ToggleMute returns new muted state"), Audio->ToggleMute());
+	TestFalse(TEXT("ToggleMute unmutes again"), Audio->ToggleMute());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14CAudioTracksTest,
+	"Aethervale.Phase14C.AudioTrackSelection",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14CAudioTracksTest::RunTest(const FString& Parameters)
+{
+	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+	if (!TestNotNull(TEXT("Audio subsystem object created"), Audio))
+	{
+		return false;
+	}
+	Audio->SetPersistenceEnabled(false);
+	Audio->SetAudioDirectoryOverride(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("NoAudioHere")));
+
+	Audio->SetTimeOfDayHours(12.0f);
+	Audio->SetZone(1);
+	TestEqual(TEXT("Zone 1 midday music"), Audio->GetMusicTrack(), FString(TEXT("music_zone1_day")));
+	TestEqual(TEXT("Zone 1 midday ambience"), Audio->GetAmbientTrack(), FString(TEXT("ambient_zone1_day")));
+
+	Audio->SetZone(2);
+	TestEqual(TEXT("Zone transfer crossfades to Zone 2 day music"), Audio->GetMusicTrack(), FString(TEXT("music_zone2_day")));
+	TestEqual(TEXT("Outgoing music is Zone 1 day"), Audio->GetOutgoingMusicTrack(), FString(TEXT("music_zone1_day")));
+	TestTrue(TEXT("Music crossfade active after zone transfer"), Audio->IsMusicCrossfading());
+	TestTrue(TEXT("Ambience crossfade active after zone transfer"), Audio->IsAmbientCrossfading());
+
+	for (int32 i = 0; i < 40; ++i)
+	{
+		Audio->TickAudio(0.05f, 0.0f, true);
+	}
+	TestFalse(TEXT("Crossfade finishes within 2 s"), Audio->IsMusicCrossfading());
+	TestTrue(TEXT("Outgoing cleared"), Audio->GetOutgoingMusicTrack().IsEmpty());
+
+	Audio->SetTimeOfDayHours(18.5f);
+	TestEqual(TEXT("Dusk switches Zone 2 to night music"), Audio->GetMusicTrack(), FString(TEXT("music_zone2_night")));
+	TestTrue(TEXT("Dusk starts a music crossfade"), Audio->IsMusicCrossfading());
+	const double Duration = Audio->GetMusicFade().duration;
+	TestTrue(TEXT("Crossfade duration within 1.5-2.0 s"), Duration >= 1.5 && Duration <= 2.0);
+
+	Audio->SetTimeOfDayHours(6.0f);
+	TestEqual(TEXT("Dawn switches back to day music"), Audio->GetMusicTrack(), FString(TEXT("music_zone2_day")));
+	Audio->SetTimeOfDayHours(3.0f);
+	TestEqual(TEXT("Night ambience"), Audio->GetAmbientTrack(), FString(TEXT("ambient_zone2_night")));
+
+	Audio->TickAudio(0.016f, 0.0f, false);
+	TestTrue(TEXT("Leaving world stops music"), Audio->GetMusicTrack().IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14CAudioNullSafeTest,
+	"Aethervale.Phase14C.AudioNullSafeHeadless",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14CAudioNullSafeTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::audio;
+	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+	if (!TestNotNull(TEXT("Audio subsystem object created"), Audio))
+	{
+		return false;
+	}
+	Audio->SetPersistenceEnabled(false);
+	// Point at a directory that does not exist: simulates headless CI without assets-audio-v1.
+	Audio->SetAudioDirectoryOverride(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("NoAudioHere")));
+
+	Audio->SetZone(1);
+	Audio->SetTimeOfDayHours(10.0f);
+	const int32 Before = Audio->GetSfxPlayRequestCount();
+	for (EAudioSfx Sfx : AllSfx())
+	{
+		Audio->PlaySfx(Sfx);
+	}
+	TestEqual(TEXT("Every SFX request is routed even when silent"), Audio->GetSfxPlayRequestCount() - Before, static_cast<int32>(AllSfx().size()));
+	Audio->PlayCombatEvent(TEXT("damage"), TEXT("fireball"), true, false);
+	Audio->PlayCombatEvent(TEXT("heal"), TEXT("flash_heal"), false, true);
+	Audio->PlayUiClick();
+	TestEqual(TEXT("Last requested SFX recorded"), Audio->GetLastRequestedSfx(), EAudioSfx::UiClick);
+
+	for (int32 i = 0; i < 120; ++i)
+	{
+		Audio->TickAudio(1.0f / 60.0f, 700.0f, true); // running
+	}
+	TestTrue(TEXT("Running triggers footstep SFX requests"), Audio->GetSfxPlayRequestCount() > Before + AllSfx().size());
+	TestFalse(TEXT("Headless subsystem reports no audible playback"), Audio->IsPlaybackAvailable());
+	TestEqual(TEXT("No SFX played audibly without an audio device"), Audio->GetSfxPlayedAudiblyCount(), 0);
+
+	Audio->SetZone(2);
+	Audio->SetTimeOfDayHours(22.0f);
+	TestEqual(TEXT("State still tracks Zone 2 night music without assets"), Audio->GetMusicTrack(), FString(TEXT("music_zone2_night")));
+	Audio->SetMuted(true);
+	Audio->PlaySfx(EAudioSfx::LevelUp);
+	Audio->StopWorldAudio();
+
+	// WAV decoder rejects garbage safely.
+	FAethervalePcmClip Clip;
+	TArray<uint8> Garbage;
+	Garbage.Init(0x5A, 128);
+	TestFalse(TEXT("Garbage bytes are not decoded as WAV"), UAethervaleAudioSubsystem::DecodeWavPcm16(Garbage, Clip));
+	TArray<uint8> Empty;
+	TestFalse(TEXT("Empty buffer is not decoded as WAV"), UAethervaleAudioSubsystem::DecodeWavPcm16(Empty, Clip));
+
+	// If the audio pack is installed locally, every clip must decode as 16-bit PCM.
+	const FString AudioDir = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Audio"));
+	int32 Decoded = 0;
+	for (const std::string& Track : AllMusicAndAmbientTracks())
+	{
+		const FString Path = FPaths::Combine(AudioDir, FString(UTF8_TO_TCHAR(Track.c_str())) + TEXT(".wav"));
+		TArray<uint8> Bytes;
+		if (FFileHelper::LoadFileToArray(Bytes, *Path))
+		{
+			TestTrue(FString::Printf(TEXT("%s decodes"), *Path), UAethervaleAudioSubsystem::DecodeWavPcm16(Bytes, Clip));
+			TestTrue(TEXT("Decoded clip has samples"), Clip.Pcm.Num() > 0 && Clip.SampleRate >= 8000);
+			++Decoded;
+		}
+	}
+	for (EAudioSfx Sfx : AllSfx())
+	{
+		const FString Path = FPaths::Combine(AudioDir, FString(UTF8_TO_TCHAR(SfxName(Sfx))) + TEXT(".wav"));
+		TArray<uint8> Bytes;
+		if (FFileHelper::LoadFileToArray(Bytes, *Path))
+		{
+			TestTrue(FString::Printf(TEXT("%s decodes"), *Path), UAethervaleAudioSubsystem::DecodeWavPcm16(Bytes, Clip));
+			++Decoded;
+		}
+	}
+	AddInfo(FString::Printf(TEXT("Decoded %d installed audio pack clips (0 is expected on headless CI without assets-audio-v1)."), Decoded));
 	return true;
 }

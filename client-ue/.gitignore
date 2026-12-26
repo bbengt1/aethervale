@@ -31,3 +31,6 @@ Content/**/*.zip
 
 # Quaternius Universal Base Characters, outfits, and Library 1 clips (assets-universal-v1)
 Content/QuaterniusTrial/
+
+# Phase 14C procedural audio pack (assets-audio-v1) and derived SoundWave uassets
+Content/Audio/

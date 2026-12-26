@@ -15,6 +15,7 @@
 #include "ProtocolV5.h"
 #include "CombatState.h"
 #include "RemoteInterpolator.h"
+#include "AudioModel.h"
 
 namespace {
 
@@ -488,6 +489,135 @@ int main(int argc, char** argv) {
 			const double tiled_sanc = z2_tiled.HeightAtWireMeters(0.0, 0.0);
 			Expect(std::abs(tiled_sanc - sanctuary_y) < 1e-3, "Zone 2 tiled heightmap matches r16 at sanctuary");
 		}
+	}
+
+	// ---- Milestone 14 Phase 14C: audio model (ADR-0015 §2.4) ----
+	{
+		using namespace aethervale::audio;
+		// Settings defaults, clamping, effective gains
+		FAudioSettings s;
+		Expect(s.master == 0.80 && !s.muted, "audio default settings");
+		s.SetBus(EAudioBus::Music, 1.7);
+		Expect(s.music == 1.0, "audio bus clamps above 1");
+		s.SetBus(EAudioBus::Music, -3.0);
+		Expect(s.music == 0.0, "audio bus clamps below 0");
+		s.SetBus(EAudioBus::Sfx, 0.5);
+		s.master = 0.5;
+		ExpectNear(EffectiveBusGain(s, EAudioBus::Sfx), 0.25, 1e-9, "effective sfx gain = master * sfx");
+		s.muted = true;
+		Expect(EffectiveBusGain(s, EAudioBus::Sfx) == 0.0 && EffectiveBusGain(s, EAudioBus::Master) == 0.0, "mute zeroes all buses");
+
+		// JSON round-trip
+		FAudioSettings a;
+		a.master = 0.35; a.music = 0.2; a.sfx = 0.9; a.ambient = 0.0; a.muted = true;
+		const std::string json = SerializeAudioSettings(a);
+		FAudioSettings b;
+		Expect(ParseAudioSettings(json, b), "audio settings JSON parses");
+		Expect(a == b, "audio settings JSON round-trip");
+		FAudioSettings c;
+		Expect(!ParseAudioSettings("{ \"master\": ", c), "truncated audio JSON rejected");
+		Expect(c == FAudioSettings{}, "rejected JSON leaves defaults");
+		FAudioSettings d;
+		Expect(ParseAudioSettings("{\"master\": 2.5, \"music\": -4, \"unknown\": 3}", d), "tolerant audio JSON parses");
+		Expect(d.master == 1.0, "audio JSON clamps master > 1");
+		Expect(d.music == 0.0, "audio JSON clamps music < 0");
+		Expect(d.sfx == FAudioSettings{}.sfx, "missing audio JSON keys keep defaults");
+
+		// Bus names
+		EAudioBus bus = EAudioBus::Master;
+		Expect(ParseBusName("SFX", bus) && bus == EAudioBus::Sfx, "parse bus sfx");
+		Expect(ParseBusName("Ambience", bus) && bus == EAudioBus::Ambient, "parse bus ambience alias");
+		Expect(!ParseBusName("voice", bus), "unknown bus rejected");
+
+		// Chat commands
+		FAudioSettings cs;
+		FAudioCommand cmd = ParseAudioCommand("/mute");
+		Expect(cmd.kind == EAudioCommandKind::ToggleMute, "/mute toggles");
+		ApplyAudioCommand(cmd, cs);
+		Expect(cs.muted, "/mute mutes");
+		ApplyAudioCommand(ParseAudioCommand("/MUTE"), cs);
+		Expect(!cs.muted, "/mute again unmutes");
+		ApplyAudioCommand(ParseAudioCommand("/mute on"), cs);
+		Expect(cs.muted, "/mute on");
+		ApplyAudioCommand(ParseAudioCommand("/mute off"), cs);
+		Expect(!cs.muted, "/mute off");
+		cmd = ParseAudioCommand("/volume music 35");
+		Expect(cmd.kind == EAudioCommandKind::SetVolume && cmd.bus == EAudioBus::Music, "/volume music 35 parsed");
+		ApplyAudioCommand(cmd, cs);
+		ExpectNear(cs.music, 0.35, 1e-9, "/volume music 35 sets 0.35");
+		ApplyAudioCommand(ParseAudioCommand("/volume ambient 250"), cs);
+		Expect(cs.ambient == 1.0, "/volume clamps > 100");
+		ApplyAudioCommand(ParseAudioCommand("/volume sfx -5"), cs);
+		Expect(cs.sfx == 0.0, "/volume clamps < 0");
+		ApplyAudioCommand(ParseAudioCommand("/volume 50"), cs);
+		ExpectNear(cs.master, 0.5, 1e-9, "/volume 50 sets master");
+		Expect(ParseAudioCommand("/volume").kind == EAudioCommandKind::ShowStatus, "/volume shows status");
+		Expect(ParseAudioCommand("/volume voice 10").kind == EAudioCommandKind::UsageError, "/volume unknown bus usage error");
+		Expect(ParseAudioCommand("/volume music loud").kind == EAudioCommandKind::UsageError, "/volume non-numeric usage error");
+		Expect(ParseAudioCommand("/wave").kind == EAudioCommandKind::NotAudioCommand, "/wave is not an audio command");
+		Expect(ParseAudioCommand("hello /mute").kind == EAudioCommandKind::NotAudioCommand, "audio command must lead");
+
+		// Phase + track selection
+		Expect(PhaseForHour(6.0) == EAudioPhase::Dawn, "06:00 dawn");
+		Expect(PhaseForHour(12.0) == EAudioPhase::Day, "12:00 day");
+		Expect(PhaseForHour(18.5) == EAudioPhase::Dusk, "18:30 dusk");
+		Expect(PhaseForHour(23.0) == EAudioPhase::Night && PhaseForHour(2.0) == EAudioPhase::Night, "night wraps midnight");
+		Expect(PhaseForHour(26.0) == EAudioPhase::Night, "hour wraps > 24");
+		Expect(SelectMusicTrack(1, 12.0) == "music_zone1_day", "zone1 day music");
+		Expect(SelectMusicTrack(1, 6.0) == "music_zone1_day", "zone1 dawn uses day music");
+		Expect(SelectMusicTrack(1, 17.0) == "music_zone1_night", "zone1 dusk switches to night music");
+		Expect(SelectMusicTrack(2, 3.0) == "music_zone2_night", "zone2 night music");
+		Expect(SelectAmbientTrack(2, 9.0) == "ambient_zone2_day", "zone2 day ambient");
+		Expect(SelectAmbientTrack(7, 22.0) == "ambient_zone1_night", "unknown zone falls back to zone 1");
+		Expect(AllMusicAndAmbientTracks().size() == 8, "8 music/ambient tracks");
+
+		// Crossfade
+		FCrossfadeState xf;
+		Expect(xf.SetTarget("music_zone1_day"), "first track target");
+		Expect(!xf.IsCrossfading() && xf.CurrentGain() == 1.0, "first track starts at full gain");
+		Expect(!xf.SetTarget("music_zone1_day"), "same target is no-op");
+		Expect(xf.SetTarget("music_zone2_day"), "zone change retargets");
+		Expect(xf.IsCrossfading() && xf.outgoing_track == "music_zone1_day", "outgoing track recorded");
+		Expect(xf.duration >= kMinCrossfadeSeconds && xf.duration <= kMaxCrossfadeSeconds, "crossfade within 1.5-2.0 s");
+		xf.Tick(xf.duration * 0.5);
+		ExpectNear(xf.CurrentGain() * xf.CurrentGain() + xf.OutgoingGain() * xf.OutgoingGain(), 1.0, 1e-9, "equal-power crossfade");
+		xf.Tick(xf.duration);
+		Expect(!xf.IsCrossfading() && xf.CurrentGain() == 1.0 && xf.OutgoingGain() == 0.0, "crossfade completes");
+		xf.SetTarget("music_zone2_night", 10.0);
+		Expect(xf.duration == kMaxCrossfadeSeconds, "crossfade duration clamped to 2.0 s");
+
+		// Combat SFX mapping
+		FCombatSfxChoice cc = SelectCombatSfx("damage", "heroic_strike");
+		Expect(cc.action == EAudioSfx::MeleeSwing && cc.impact == EAudioSfx::MeleeHit, "melee swing/hit");
+		cc = SelectCombatSfx("damage", "fireball");
+		Expect(cc.action == EAudioSfx::SpellFireballCast && cc.impact == EAudioSfx::SpellFireballImpact, "fireball cast/impact");
+		cc = SelectCombatSfx("damage", "frost_nova");
+		Expect(cc.action == EAudioSfx::SpellFrostNova, "frost nova");
+		cc = SelectCombatSfx("damage", "arcane_barrage");
+		Expect(cc.action == EAudioSfx::SpellArcaneCast && cc.impact == EAudioSfx::SpellArcaneImpact, "arcane barrage");
+		cc = SelectCombatSfx("damage", "smite");
+		Expect(cc.action == EAudioSfx::SpellSmite, "smite");
+		cc = SelectCombatSfx("heal", "flash_heal");
+		Expect(cc.action == EAudioSfx::SpellHeal, "heal");
+		cc = SelectCombatSfx("death", "fireball");
+		Expect(cc.action == EAudioSfx::None && cc.impact == EAudioSfx::None, "death has no combat sfx");
+		Expect(AllSfx().size() == static_cast<size_t>(EAudioSfx::Count) - 1, "all sfx enumerated");
+		for (EAudioSfx sfx : AllSfx()) {
+			Expect(std::string(SfxName(sfx)).rfind("sfx_", 0) == 0, "sfx name prefix");
+		}
+
+		// Footstep cadence
+		FFootstepCadence fc;
+		int walk_steps = 0;
+		for (int i = 0; i < 100; ++i) walk_steps += fc.Update(0.05, 2.5); // 5 s walking
+		Expect(walk_steps >= 8 && walk_steps <= 11, "walk cadence ~0.52 s/step over 5 s (got " + std::to_string(walk_steps) + ")");
+		Expect(!fc.LastStepWasRun(), "walk steps are walk");
+		fc.Reset();
+		int run_steps = 0;
+		for (int i = 0; i < 100; ++i) run_steps += fc.Update(0.05, 7.0); // 5 s running
+		Expect(run_steps >= 13 && run_steps <= 17, "run cadence ~0.33 s/step over 5 s (got " + std::to_string(run_steps) + ")");
+		Expect(fc.LastStepWasRun(), "run steps are run");
+		Expect(fc.Update(0.05, 0.0) == 0, "standing still makes no footsteps");
 	}
 
 	if (g_failures > 0) {

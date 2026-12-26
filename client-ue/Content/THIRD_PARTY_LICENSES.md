@@ -37,4 +37,6 @@ EULA-restricted assets), with author, source URL, license, and pack ID recorded 
 
 | `/Game/Props/Zone2/SM_Z2_*` | Zone 2 (*Ashenwood Hollow*) procedural 3-LOD FBX pines (`Scots Pine`, `Subalpine Fir`), fern (`Western Sword Fern`), and basalt (`Columnar Basalt`, `River Basalt`) | SamG-Coder — [ProcThreeTree / TreeGen Studio v2.27.0](https://github.com/SamG-Coder/ProcThreeTree) | MIT | `zone2-ashenwood-foliage` (`1.0.0`, `assets-zone2-v1`) |
 
+| `/Game/Audio/*` (runtime-loaded `client-ue/Content/Audio/*.wav`) | Phase 14C music loops (`music_zone{1,2}_{day,night}`), zone ambience loops (`ambient_zone{1,2}_{day,night}`), and 19 gameplay SFX (footsteps, melee, Fireball, Frost Nova, Arcane, Smite, Heal, level-up, loot, quests, vendor, portal, UI click); 44.1 kHz 16-bit PCM mono, synthesized procedurally with no third-party recordings | Aethervale Project (`client-ue/Scripts/generate_audio_pack.py`) | MIT | `audio-music-sfx` (`1.0.0`, `assets-audio-v1`) |
+
 *(Declared in `client-ue/Content/asset_manifest.json` and fetched/verified via `scripts/fetch_assets.py`. Per ADR-0012 Section 3.2, fetched 2K PBR texture binaries, 3D prop models, and derived `.uasset` files stay out of git via `client-ue/.gitignore` to keep committed binary assets well under the `< 50 MB` budget; headless CI runs on the null-safe C++ fallback materials and primitives.)*
