@@ -6,6 +6,7 @@
 //! character state asynchronously through `CharacterStore` off the tick loop,
 //! and never touches sockets directly.
 
+use crate::config::{current_local_time_hours, WorldClockConfig};
 use crate::items::{compute_character_stats, lookup_item, roll_mob_loot, ItemKind};
 use crate::persistence::{CharacterRecord, CharacterStore};
 use crate::protocol::{
@@ -4127,6 +4128,7 @@ struct ZoneManager {
     entity_zones: HashMap<u64, u32>,
     portal_cooldown_until_tick: HashMap<u64, u64>,
     tick: u64,
+    world_clock: WorldClockConfig,
     world_time_hours: f32,
     day_length_seconds: f32,
 }
@@ -4134,8 +4136,7 @@ struct ZoneManager {
 impl ZoneManager {
     fn new(
         respawn_scale: f32,
-        day_length_seconds: f32,
-        start_time_hours: f32,
+        world_clock: WorldClockConfig,
         store: Arc<dyn CharacterStore>,
         zone_1_terrain: Arc<dyn TerrainSampler>,
         zone_2_terrain: Arc<dyn TerrainSampler>,
@@ -4159,8 +4160,9 @@ impl ZoneManager {
             entity_zones: HashMap::new(),
             portal_cooldown_until_tick: HashMap::new(),
             tick: 0,
-            world_time_hours: start_time_hours.rem_euclid(24.0),
-            day_length_seconds,
+            world_clock,
+            world_time_hours: world_clock.initial_time_hours(),
+            day_length_seconds: world_clock.day_length_secs(),
         }
     }
 
@@ -4180,7 +4182,7 @@ impl ZoneManager {
         if let Some(zone) = self.zones.get_mut(&target_zone_id) {
             zone.handle_join(entity_id, name, record, is_new_character, outbound.clone());
             let _ = outbound.try_send(ServerMessage::WorldTimeSync {
-                time_of_day_hours: self.world_time_hours,
+                time_of_day_hours: self.current_world_time_hours(),
                 day_length_seconds: self.day_length_seconds,
                 server_tick: self.tick,
             });
@@ -4249,6 +4251,7 @@ impl ZoneManager {
         };
 
         // 3. Insert into destination zone and record cooldown.
+        let world_time_hours = self.current_world_time_hours();
         if let Some(dest_zone) = self.zones.get_mut(&portal.to_zone_id) {
             dest_zone.accept_transferred_player(
                 player,
@@ -4256,7 +4259,7 @@ impl ZoneManager {
                 portal.arrival_x,
                 portal.arrival_z,
                 portal.arrival_yaw,
-                self.world_time_hours,
+                world_time_hours,
                 self.day_length_seconds,
             );
             self.entity_zones.insert(entity_id, portal.to_zone_id);
@@ -4467,10 +4470,25 @@ impl ZoneManager {
         }
     }
 
+    fn current_world_time_hours(&self) -> f32 {
+        match self.world_clock {
+            WorldClockConfig::Realtime => current_local_time_hours(),
+            WorldClockConfig::Synthetic { .. } => self.world_time_hours,
+        }
+    }
+
     fn step_tick(&mut self) {
         self.tick += 1;
-        self.world_time_hours =
-            (self.world_time_hours + TICK_DT * 24.0 / self.day_length_seconds).rem_euclid(24.0);
+        match self.world_clock {
+            WorldClockConfig::Realtime => {
+                self.world_time_hours = current_local_time_hours();
+            }
+            WorldClockConfig::Synthetic { .. } => {
+                self.world_time_hours = (self.world_time_hours
+                    + TICK_DT * 24.0 / self.day_length_seconds)
+                    .rem_euclid(24.0);
+            }
+        }
 
         for zone in self.zones.values_mut() {
             zone.step_tick();
@@ -4479,7 +4497,7 @@ impl ZoneManager {
         #[allow(clippy::manual_is_multiple_of)]
         if self.tick % WORLD_TIME_SYNC_INTERVAL_TICKS == 0 {
             let sync = ServerMessage::WorldTimeSync {
-                time_of_day_hours: self.world_time_hours,
+                time_of_day_hours: self.current_world_time_hours(),
                 day_length_seconds: self.day_length_seconds,
                 server_tick: self.tick,
             };
@@ -4499,8 +4517,7 @@ impl ZoneManager {
 /// Spawns the multi-zone 20 Hz `ZoneManager` actor (Zone 1 + Zone 2) and returns its `ZoneHandle`.
 pub fn spawn_zone_manager(
     respawn_scale: f32,
-    day_length_seconds: f32,
-    start_time_hours: f32,
+    world_clock: WorldClockConfig,
     store: Arc<dyn CharacterStore>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> (ZoneHandle, tokio::task::JoinHandle<()>) {
@@ -4519,8 +4536,7 @@ pub fn spawn_zone_manager(
         let z2_terrain: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_2_spec());
         let mut manager = ZoneManager::new(
             respawn_scale,
-            day_length_seconds,
-            start_time_hours,
+            world_clock,
             store,
             z1_terrain,
             z2_terrain,
@@ -4531,7 +4547,8 @@ pub fn spawn_zone_manager(
         info!(
             zones = manager.zones.len(),
             respawn_scale,
-            day_length_seconds,
+            world_clock = world_clock.mode_name(),
+            day_length_seconds = manager.day_length_seconds,
             start_time_hours = manager.world_time_hours,
             "multi-zone simulation started at 20 Hz"
         );
@@ -6004,8 +6021,10 @@ mod tests {
     async fn m14_bidirectional_portal_transfer_isolation_and_cooldown() {
         let mut mgr = ZoneManager::new(
             1.0,
-            1200.0,
-            18.5,
+            WorldClockConfig::Synthetic {
+                day_length_secs: 1200.0,
+                start_time_hours: 18.5,
+            },
             Arc::new(SqliteCharacterStore::open(":memory:").unwrap()),
             Arc::new(HeightmapTerrain::from_zone_1_spec()),
             Arc::new(HeightmapTerrain::from_zone_2_spec()),
@@ -6188,8 +6207,10 @@ mod tests {
     fn m14_world_time_clock_advances_and_emits_periodic_sync() {
         let mut mgr = ZoneManager::new(
             1.0,
-            60.0, // 1 full day per 60s -> 24h / 1200 ticks = 0.02h/tick
-            23.5,
+            WorldClockConfig::Synthetic {
+                day_length_secs: 60.0, // 1 full day per 60s -> 24h / 1200 ticks = 0.02h/tick
+                start_time_hours: 23.5,
+            },
             Arc::new(SqliteCharacterStore::open(":memory:").unwrap()),
             Arc::new(HeightmapTerrain::from_zone_1_spec()),
             Arc::new(HeightmapTerrain::from_zone_2_spec()),
@@ -6223,5 +6244,53 @@ mod tests {
             }
         }
         assert!(saw_periodic, "expected periodic WorldTimeSync at tick 1200");
+    }
+
+    #[test]
+    fn m14_realtime_world_clock_tracks_server_local_time() {
+        let mut mgr = ZoneManager::new(
+            1.0,
+            WorldClockConfig::Realtime,
+            Arc::new(SqliteCharacterStore::open(":memory:").unwrap()),
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        assert!(
+            (mgr.day_length_seconds - crate::protocol::REALTIME_DAY_LENGTH_SECS).abs() < 1e-3
+        );
+
+        let before = current_local_time_hours();
+        mgr.step_tick();
+        let after = current_local_time_hours();
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let rec = CharacterRecord::new_starter(
+            1,
+            1,
+            "RealtimeWatcher".into(),
+            CharacterClass::Cleric,
+            CharacterAppearance::default(),
+        );
+        mgr.handle_join(1, "RealtimeWatcher".into(), rec, false, tx);
+        let mut saw_realtime_sync = false;
+        while let Ok(msg) = rx.try_recv() {
+            if let ServerMessage::WorldTimeSync {
+                time_of_day_hours,
+                day_length_seconds,
+                ..
+            } = msg
+            {
+                saw_realtime_sync = true;
+                assert!((day_length_seconds - 86_400.0).abs() < 1e-3);
+                assert!((0.0..24.0).contains(&time_of_day_hours));
+                let delta_before = (time_of_day_hours - before + 24.0) % 24.0;
+                let delta_after = (after - time_of_day_hours + 24.0) % 24.0;
+                assert!(
+                    delta_before < 0.01 || delta_before > 23.99 || delta_after < 0.01,
+                    "time_of_day_hours={time_of_day_hours}, before={before}, after={after}"
+                );
+            }
+        }
+        assert!(saw_realtime_sync, "expected realtime WorldTimeSync on join");
     }
 }

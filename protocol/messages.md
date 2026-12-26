@@ -963,5 +963,6 @@ Transfer guarantees:
 ```
 
 - Sent immediately after `LoginOk` and `ZoneTransfer`, and broadcast to all connected players every `1200` ticks (`60 s`).
-- Server advances `world_time_hours` in `[0.0, 24.0)` by `TICK_DT * 24.0 / day_length_seconds` each tick.
+- By default (`--world-clock realtime`), the server syncs `time_of_day_hours` to its live local wall clock (`TZ`-aware, `day_length_seconds = 86400.0`).
+- In synthetic mode (`--world-clock synthetic` or when `--day-length-secs` / `--start-time-hours` is provided), the server advances `world_time_hours` in `[0.0, 24.0)` by `TICK_DT * 24.0 / day_length_seconds` each tick.
 - Configurable via `--day-length-secs` / `AETHERVALE_DAY_LENGTH_SECS` (default `1200.0`, min `10.0`) and `--start-time-hours` / `AETHERVALE_START_TIME_HOURS` (default `10.0`).
