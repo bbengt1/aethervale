@@ -37,6 +37,7 @@ public:
 
 	/** True while the zone chat input box has keyboard focus. */
 	bool IsChatInputFocused() const;
+	static FString FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos);
 
 private:
 	void BindNetEvents(UAethervaleNetSubsystem* Net);

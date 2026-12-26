@@ -4,7 +4,11 @@
 #include "AethervaleCoords.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -28,11 +32,31 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 
 	NameplateShadowText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("NameplateShadowText"));
 	NameplateShadowText->SetupAttachment(NameplateText);
-	NameplateShadowText->SetRelativeLocation(FVector(-1.5f, 1.0f, -1.2f));
+	NameplateShadowText->SetRelativeLocation(FVector(-1.2f, 1.0f, -1.1f));
 	NameplateShadowText->SetHorizontalAlignment(EHTA_Center);
 	NameplateShadowText->SetVerticalAlignment(EVRTA_TextCenter);
 	NameplateShadowText->SetWorldSize(14.0f);
-	NameplateShadowText->SetTextRenderColor(FColor(8, 10, 14, 235));
+	NameplateShadowText->SetTextRenderColor(FColor(4, 6, 10, 255));
+
+	NameplateBackplate = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("NameplateBackplate"));
+	NameplateBackplate->SetupAttachment(NameplateText);
+	NameplateBackplate->SetRelativeLocation(FVector(-2.5f, 0.0f, 0.0f));
+	NameplateBackplate->SetRelativeRotation(FRotator(0.0f, 90.0f, 90.0f));
+	NameplateBackplate->SetRelativeScale3D(FVector(1.4f, 0.42f, 1.0f));
+	NameplateBackplate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	NameplateBackplate->SetCastShadow(false);
+	if (UStaticMesh* PlaneMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")))
+	{
+		NameplateBackplate->SetStaticMesh(PlaneMesh);
+	}
+	if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+	{
+		if (UMaterialInstanceDynamic* BackMat = UMaterialInstanceDynamic::Create(BaseMat, this))
+		{
+			BackMat->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.015f, 0.02f, 0.032f, 1.0f));
+			NameplateBackplate->SetMaterial(0, BackMat);
+		}
+	}
 
 	QuestMarkerText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("QuestMarkerText"));
 	QuestMarkerText->SetupAttachment(RootComponent);
@@ -185,26 +209,8 @@ void AAethervaleRemoteCharacter::RefreshNameplate()
 		NameplateShadowText->SetText(FText::FromString(Label));
 	}
 
-	if (bIsTargeted)
-	{
-		NameplateText->SetTextRenderColor(FColor(255, 224, 64));
-	}
-	else if (!IsAlive())
-	{
-		NameplateText->SetTextRenderColor(FColor(145, 145, 155));
-	}
-	else if (IsFriendlyNpc())
-	{
-		NameplateText->SetTextRenderColor(FColor(75, 225, 115));
-	}
-	else if (IsHostileNpc())
-	{
-		NameplateText->SetTextRenderColor(FColor(235, 95, 85));
-	}
-	else
-	{
-		NameplateText->SetTextRenderColor(AethervalePalettes::GetPaletteColor(PrimaryColor).ToFColor(true));
-	}
+	NameplateText->SetTextRenderColor(
+		ResolveNameplateColor(bIsTargeted, IsAlive(), IsFriendlyNpc(), IsHostileNpc(), PrimaryColor));
 }
 
 void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
@@ -258,12 +264,23 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 					{
 						NameplateShadowText->SetVisibility(bShowNameplate);
 					}
+					if (NameplateBackplate)
+					{
+						NameplateBackplate->SetVisibility(bShowNameplate);
+					}
 					if (bShowNameplate)
 					{
 						NameplateText->SetWorldSize(DesiredWorldSize);
 						if (NameplateShadowText)
 						{
 							NameplateShadowText->SetWorldSize(DesiredWorldSize);
+						}
+						if (NameplateBackplate)
+						{
+							const int32 MaxChars = FMath::Max(14, DisplayName.Len() + (bIsTargeted ? 4 : 0));
+							const float PlateWidthScale = FMath::Clamp((MaxChars * DesiredWorldSize * 0.62f) / 100.0f, 0.9f, 3.2f);
+							const float PlateHeightScale = FMath::Clamp((DesiredWorldSize * 2.85f) / 100.0f, 0.28f, 0.62f);
+							NameplateBackplate->SetRelativeScale3D(FVector(PlateWidthScale, PlateHeightScale, 1.0f));
 						}
 						const FVector ToCam = CamLoc - NameplateLoc;
 						if (!ToCam.IsNearlyZero())
@@ -285,6 +302,37 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 			}
 		}
 	}
+}
+
+FColor AAethervaleRemoteCharacter::ResolveNameplateColor(
+	bool bInTargeted,
+	bool bInAlive,
+	bool bInFriendlyNpc,
+	bool bInHostileNpc,
+	int32 InPrimaryColor)
+{
+	if (bInTargeted)
+	{
+		return FColor(255, 238, 96);
+	}
+	if (!bInAlive)
+	{
+		return FColor(195, 200, 212);
+	}
+	if (bInFriendlyNpc)
+	{
+		return FColor(125, 255, 165);
+	}
+	if (bInHostileNpc)
+	{
+		return FColor(255, 118, 108);
+	}
+	const FColor BaseColor = AethervalePalettes::GetPaletteColor(InPrimaryColor).ToFColor(true);
+	return FColor(
+		static_cast<uint8>(FMath::Clamp(BaseColor.R + 48, 0, 255)),
+		static_cast<uint8>(FMath::Clamp(BaseColor.G + 48, 0, 255)),
+		static_cast<uint8>(FMath::Clamp(BaseColor.B + 48, 0, 255)),
+		255);
 }
 
 void AAethervaleRemoteCharacter::ComputeNameplateDisplay(

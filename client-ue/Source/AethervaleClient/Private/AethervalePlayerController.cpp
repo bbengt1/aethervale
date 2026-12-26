@@ -19,6 +19,7 @@
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "AethervaleSlateWidgets.h"
+#include "UI/AethervaleMinimap.h"
 #include "UI/AethervaleUITheme.h"
 
 AAethervalePlayerController::AAethervalePlayerController()
@@ -383,6 +384,17 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	}
 }
 
+FString AAethervalePlayerController::FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos)
+{
+	const int32 ClampedZone = (InZoneId == 2) ? 2 : 1;
+	return FString::Printf(
+		TEXT("Zone %d: %s | %.0f ms | Pos (%.1f, %.1f, %.1f)"),
+		ClampedZone,
+		*FAethervaleMapProjection::GetZoneDisplayName(ClampedZone),
+		RttMs, WirePos.X, WirePos.Y, WirePos.Z
+	);
+}
+
 void AAethervalePlayerController::RefreshInWorldHud()
 {
 	if (!ZoneChatWidget.IsValid())
@@ -402,10 +414,7 @@ void AAethervalePlayerController::RefreshInWorldHud()
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
 		const FVector Pos = LocalChar->GetPredictedWirePosition();
-		ZoneChatWidget->SetHudStatus(FString::Printf(
-			TEXT("Zone 1: Aethervale | %.0f ms | Pos (%.1f, %.1f, %.1f)"),
-			RttMs, Pos.X, Pos.Y, Pos.Z
-		));
+		ZoneChatWidget->SetHudStatus(FormatHudStatus(ActiveZoneId, RttMs, Pos));
 	}
 
 	ZoneChatWidget->SetPlayerVitals(LocalSelfState);

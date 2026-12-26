@@ -646,16 +646,24 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	bFoliageOverride = false;
 	bCampfireOverride = false;
 
+	bool bZ2SubalpineOverride = false;
+	bool bZ2RiverStoneOverride = false;
 	UStaticMesh* TreeTrunkMesh = ResolvePropSlot(TEXT("SM_TreeTrunk"), SlotPathTreeTrunk, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), bPineTrunkOverride);
 	UStaticMesh* PineCanopyMesh = (ActiveZoneId == 2)
 		? ResolvePropSlot(TEXT("SM_Z2_Pine_Scots"), SlotPathZ2PineScots, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride)
 		: ResolvePropSlot(TEXT("SM_PineCanopy"), SlotPathPineCanopy, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride);
-	UStaticMesh* FoliageMesh = (ActiveZoneId == 2)
-		? ResolvePropSlot(TEXT("SM_Z2_Fern_Sword"), SlotPathZ2FernSword, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride)
+	UStaticMesh* OakCanopyMesh = (ActiveZoneId == 2)
+		? ResolvePropSlot(TEXT("SM_Z2_Pine_Subalpine"), SlotPathZ2PineSubalpine, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bZ2SubalpineOverride)
 		: ResolvePropSlot(TEXT("SM_FoliageCluster"), SlotPathFoliageCluster, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride);
+	UStaticMesh* ShrubMesh = (ActiveZoneId == 2)
+		? ResolvePropSlot(TEXT("SM_Z2_Fern_Sword"), SlotPathZ2FernSword, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride)
+		: OakCanopyMesh;
 	UStaticMesh* BoulderMesh = (ActiveZoneId == 2)
 		? ResolvePropSlot(TEXT("SM_Z2_Basalt_Columnar"), SlotPathZ2BasaltColumnar, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bBoulderOverride)
 		: ResolvePropSlot(TEXT("SM_Boulder"), SlotPathBoulder, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bBoulderOverride);
+	UStaticMesh* CampStoneMesh = (ActiveZoneId == 2)
+		? ResolvePropSlot(TEXT("SM_Z2_Basalt_River"), SlotPathZ2BasaltRiver, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bZ2RiverStoneOverride)
+		: BoulderMesh;
 	UStaticMesh* WoodCrateMesh = ResolvePropSlot(TEXT("SM_WoodCrate"), SlotPathWoodCrate, TEXT("/Engine/BasicShapes/Cube.Cube"), bCampCrateOverride);
 	UStaticMesh* GrassClumpMesh = ResolvePropSlot(TEXT("SM_GrassClump"), SlotPathGrassClump, TEXT("/Engine/BasicShapes/Cone.Cone"), bGrassOverride);
 	UStaticMesh* TentMesh = ResolvePropSlot(TEXT("SM_Tent"), SlotPathTent, TEXT("/Engine/BasicShapes/Cube.Cube"), bCampTentOverride);
@@ -667,16 +675,18 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	PineCanopyLowerHism = CreateHism(TEXT("PineCanopyLowerHism"), PineCanopyMesh, bPineCanopyOverride, FLinearColor(0.08f, 0.21f, 0.11f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
 	PineCanopyUpperHism = CreateHism(TEXT("PineCanopyUpperHism"), PineCanopyMesh, bPineCanopyOverride, FLinearColor(0.11f, 0.26f, 0.13f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
 
+	const bool bOakCanopyUsingOverride = (ActiveZoneId == 2) ? bZ2SubalpineOverride : bFoliageOverride;
+	const bool bCampStoneUsingOverride = (ActiveZoneId == 2) ? bZ2RiverStoneOverride : bBoulderOverride;
 	OakTrunkHism = CreateHism(TEXT("OakTrunkHism"), TreeTrunkMesh, bPineTrunkOverride, FLinearColor(0.24f, 0.16f, 0.10f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
-	OakCanopyHism = CreateHism(TEXT("OakCanopyHism"), FoliageMesh, bFoliageOverride, FLinearColor(0.15f, 0.30f, 0.12f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
+	OakCanopyHism = CreateHism(TEXT("OakCanopyHism"), OakCanopyMesh, bOakCanopyUsingOverride, FLinearColor(0.15f, 0.30f, 0.12f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
 
 	BoulderHism = CreateHism(TEXT("BoulderHism"), BoulderMesh, bBoulderOverride, FLinearColor(0.29f, 0.30f, 0.32f, 1.0f), true, BoulderCullStartCm, BoulderCullEndCm);
-	ShrubHism = CreateHism(TEXT("ShrubHism"), FoliageMesh, bFoliageOverride, FLinearColor(0.14f, 0.28f, 0.11f, 1.0f), false, ShrubCullStartCm, ShrubCullEndCm);
+	ShrubHism = CreateHism(TEXT("ShrubHism"), ShrubMesh, bFoliageOverride, FLinearColor(0.14f, 0.28f, 0.11f, 1.0f), false, ShrubCullStartCm, ShrubCullEndCm);
 	GrassClumpHism = CreateHism(TEXT("GrassClumpHism"), GrassClumpMesh, bGrassOverride, FLinearColor(0.16f, 0.31f, 0.10f, 1.0f), false, GrassCullStartCm, GrassCullEndCm);
 
 	CampWoodHism = CreateHism(TEXT("CampWoodHism"), WoodCrateMesh, bCampCrateOverride, FLinearColor(0.28f, 0.18f, 0.10f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
 	CampCrateHism = CreateHism(TEXT("CampCrateHism"), WoodCrateMesh, bCampCrateOverride, FLinearColor(0.32f, 0.21f, 0.12f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
-	CampStoneHism = CreateHism(TEXT("CampStoneHism"), BoulderMesh, bBoulderOverride, FLinearColor(0.32f, 0.31f, 0.30f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
+	CampStoneHism = CreateHism(TEXT("CampStoneHism"), CampStoneMesh, bCampStoneUsingOverride, FLinearColor(0.32f, 0.31f, 0.30f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
 	CampTentHism = CreateHism(TEXT("CampTentHism"), TentMesh, bCampTentOverride, FLinearColor(0.62f, 0.54f, 0.40f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
 	CampSignpostHism = CreateHism(TEXT("CampSignpostHism"), SignpostMesh, bCampSignpostOverride, FLinearColor(0.30f, 0.19f, 0.11f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
 	CampfireLogsHism = CreateHism(TEXT("CampfireLogsHism"), CampfireLogsMesh, bCampfireLogsOverride, FLinearColor(0.22f, 0.14f, 0.08f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
@@ -749,7 +759,8 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		const double Scale = Rng.FRandRange(0.85f, 1.45f);
 		const double Yaw = Rng.FRandRange(0.0f, 360.0f);
 
-		if (PineTrunkHism)
+		const bool bZ2FullScotsPine = (ActiveZoneId == 2 && bPineCanopyOverride);
+		if (PineTrunkHism && !bZ2FullScotsPine)
 		{
 			if (bPineTrunkOverride)
 			{
@@ -769,7 +780,15 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		}
 		if (PineCanopyLowerHism)
 		{
-			if (bPineCanopyOverride)
+			if (bZ2FullScotsPine)
+			{
+				// SM_Z2_Pine_Scots is a complete bottom-pivoted ProcThreeTree conifer (trunk + boughs).
+				PineCanopyLowerHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, -12.0 * Scale),
+					FVector(Scale, Scale, Scale)));
+			}
+			else if (bPineCanopyOverride)
 			{
 				// SM_PineCanopy is a 3-tiered, bottom-pivoted 235 cm conifer crown; leave 135 cm of trunk visible below.
 				PineCanopyLowerHism->AddInstance(FTransform(
@@ -824,7 +843,8 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		const double Scale = Rng.FRandRange(0.90f, 1.35f);
 		const double Yaw = Rng.FRandRange(0.0f, 360.0f);
 
-		if (OakTrunkHism)
+		const bool bZ2FullSubalpine = (ActiveZoneId == 2 && bZ2SubalpineOverride);
+		if (OakTrunkHism && !bZ2FullSubalpine)
 		{
 			if (bPineTrunkOverride)
 			{
@@ -843,7 +863,15 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		}
 		if (OakCanopyHism)
 		{
-			if (bFoliageOverride)
+			if (bZ2FullSubalpine)
+			{
+				// SM_Z2_Pine_Subalpine is a complete bottom-pivoted ProcThreeTree conifer.
+				OakCanopyHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, -12.0 * Scale),
+					FVector(Scale, Scale, Scale)));
+			}
+			else if (bOakCanopyUsingOverride)
 			{
 				OakCanopyHism->AddInstance(FTransform(
 					FRotator(0.0, Yaw, 0.0),

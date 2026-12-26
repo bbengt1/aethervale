@@ -7,6 +7,7 @@
 #include "AethervaleRemoteCharacter.generated.h"
 
 class UAethervaleCharacterRigComponent;
+class UStaticMeshComponent;
 class UTextRenderComponent;
 
 /**
@@ -40,6 +41,11 @@ public:
 	/** Computes nameplate visibility and distance-clamped world size relative to the camera. */
 	static void ComputeNameplateDisplay(const FVector& CamLoc, const FVector& CamForward, const FVector& NameplateLoc, bool& bOutVisible, float& OutWorldSize);
 
+	/** Resolves high-contrast foreground nameplate color for dusk/night and daylight legibility. */
+	static FColor ResolveNameplateColor(bool bInTargeted, bool bInAlive, bool bInFriendlyNpc, bool bInHostileNpc, int32 InPrimaryColor);
+
+	UStaticMeshComponent* GetNameplateBackplate() const { return NameplateBackplate; }
+
 	int64 GetEntityId() const { return EntityId; }
 	const FString& GetDisplayName() const { return DisplayName; }
 	const FString& GetEntityKind() const { return EntityKind; }
@@ -62,6 +68,9 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, Category = "Aethervale")
 	TObjectPtr<UTextRenderComponent> NameplateShadowText;
+
+	UPROPERTY(VisibleAnywhere, Category = "Aethervale")
+	TObjectPtr<UStaticMeshComponent> NameplateBackplate;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
 	TObjectPtr<UTextRenderComponent> QuestMarkerText;
