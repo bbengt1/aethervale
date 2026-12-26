@@ -1602,13 +1602,21 @@ void SAethervaleZoneChatWidget::UpdateMapState(
 
 void SAethervaleZoneChatWidget::SetZoneId(int32 InZoneId)
 {
+	const int32 ClampedZone = (InZoneId == 2) ? 2 : 1;
+	if (HudStatusBlock.IsValid())
+	{
+		HudStatusBlock->SetText(FText::FromString(FString::Printf(
+			TEXT("Zone %d: %s | Connected"),
+			ClampedZone,
+			*FAethervaleMapProjection::GetZoneDisplayName(ClampedZone))));
+	}
 	if (MinimapWidget.IsValid())
 	{
-		MinimapWidget->SetZoneId(InZoneId);
+		MinimapWidget->SetZoneId(ClampedZone);
 	}
 	if (WorldMapWidget.IsValid())
 	{
-		WorldMapWidget->SetZoneId(InZoneId);
+		WorldMapWidget->SetZoneId(ClampedZone);
 	}
 }
 

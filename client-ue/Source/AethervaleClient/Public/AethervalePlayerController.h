@@ -50,6 +50,7 @@ private:
 	bool IsNearActivePortal(FString* OutPortalId = nullptr, FString* OutDestName = nullptr) const;
 	void PollInWorldHotkeys();
 	void RefreshInWorldHud();
+	static FString FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos);
 	int64 FindNearestLootDropId(double MaxRangeMeters) const;
 	AAethervaleRemoteCharacter* FindNearestFriendlyNpc(double MaxRangeMeters) const;
 	void RefreshFriendlyNpcQuestMarkers();

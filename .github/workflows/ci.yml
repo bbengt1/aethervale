@@ -141,6 +141,7 @@ jobs:
           python3 client-ue/Scripts/setup_zone1_landscape.py --dry-run
           python3 client-ue/Scripts/build_zone1_pbr_materials.py --dry-run
           python3 client-ue/Scripts/build_zone1_props_and_lods.py --dry-run
+          python3 client-ue/Scripts/build_zone2_foliage_and_lods.py --dry-run
           python3 client-ue/Scripts/setup_zone1_world_partition.py --dry-run
           python3 client-ue/Scripts/build_m12_characters_and_anims.py --dry-run
           python3 scripts/fetch_assets.py --ci-skip

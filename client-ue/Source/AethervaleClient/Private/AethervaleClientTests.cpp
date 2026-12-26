@@ -24,6 +24,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "AethervaleCombatVfxActor.h"
 #include "AethervalePlayerCharacter.h"
+#include "AethervalePlayerController.h"
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
@@ -2766,5 +2767,30 @@ bool FAethervalePhase14BMinimapZone2AndClockTest::RunTest(const FString& Paramet
 	TSharedRef<SAethervaleWorldMap> WorldMap = SNew(SAethervaleWorldMap);
 	WorldMap->SetZoneId(2);
 	TestEqual(TEXT("WorldMap zone id set to 2"), WorldMap->GetZoneId(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase14BPolishHudAndNameplatesTest,
+	"Aethervale.Phase14B.PolishHudAndNameplates",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase14BPolishHudAndNameplatesTest::RunTest(const FString& Parameters)
+{
+	const FString Z1Hud = AAethervalePlayerController::FormatHudStatus(1, 18.0, FVector(1.0, 0.0, 2.0));
+	const FString Z2Hud = AAethervalePlayerController::FormatHudStatus(2, 17.0, FVector(1.0, 0.0, 8.4));
+	TestTrue(TEXT("Zone 1 HUD banner includes Zone 1 name"), Z1Hud.Contains(TEXT("Zone 1: Aethervale")));
+	TestTrue(TEXT("Zone 2 HUD banner includes Ashenwood Hollow"), Z2Hud.Contains(TEXT("Zone 2: Ashenwood Hollow")));
+	TestFalse(TEXT("Zone 2 HUD banner does not claim Zone 1"), Z2Hud.Contains(TEXT("Zone 1")));
+
+	const FColor FriendlyCol = AAethervaleRemoteCharacter::ResolveNameplateColor(false, true, true, false, 0);
+	const FColor HostileCol = AAethervaleRemoteCharacter::ResolveNameplateColor(false, true, false, true, 0);
+	const FColor TargetCol = AAethervaleRemoteCharacter::ResolveNameplateColor(true, true, false, true, 0);
+	TestTrue(TEXT("Friendly NPC nameplate is high-luminance green for dusk readability"), FriendlyCol.G >= 240 && FriendlyCol.R >= 100);
+	TestTrue(TEXT("Hostile NPC nameplate is high-luminance red for dusk readability"), HostileCol.R >= 240 && HostileCol.G >= 100);
+	TestTrue(TEXT("Targeted nameplate is bright gold"), TargetCol.R >= 245 && TargetCol.G >= 225);
+
+	const AAethervaleRemoteCharacter* DefaultRemote = GetDefault<AAethervaleRemoteCharacter>();
+	TestNotNull(TEXT("Remote character has dark nameplate backing plate"), DefaultRemote ? DefaultRemote->GetNameplateBackplate() : nullptr);
 	return true;
 }

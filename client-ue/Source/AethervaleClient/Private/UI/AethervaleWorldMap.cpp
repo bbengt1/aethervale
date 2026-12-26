@@ -211,10 +211,10 @@ void SAethervaleWorldMap::Construct(const FArguments& InArgs)
 				.FillWidth(1.0f)
 				.VAlign(VAlign_Center)
 				[
-					SNew(STextBlock)
+					SAssignNew(TitleBlock, STextBlock)
 					.Font(FAethervaleUITheme::MakeFont(13, true))
 					.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
-					.Text(FText::FromString(TEXT("Zone 1: Aethervale Starter Valley")))
+					.Text(FText::FromString(TEXT("AETHERVALE WORLD MAP — ZONE 1: AETHERVALE")))
 				]
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
