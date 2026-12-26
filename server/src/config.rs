@@ -241,8 +241,10 @@ mod tests {
 
     #[test]
     fn explicit_synthetic_or_overrides_select_synthetic_clock() {
-        let mut cfg = ServerConfig::default();
-        cfg.world_clock = Some(WorldClockMode::Synthetic);
+        let cfg = ServerConfig {
+            world_clock: Some(WorldClockMode::Synthetic),
+            ..Default::default()
+        };
         assert_eq!(
             cfg.effective_world_clock(),
             WorldClockConfig::Synthetic {
@@ -251,9 +253,11 @@ mod tests {
             }
         );
 
-        let mut override_cfg = ServerConfig::default();
-        override_cfg.day_length_secs = Some(600.0);
-        override_cfg.start_time_hours = Some(18.5);
+        let mut override_cfg = ServerConfig {
+            day_length_secs: Some(600.0),
+            start_time_hours: Some(18.5),
+            ..Default::default()
+        };
         assert_eq!(
             override_cfg.effective_world_clock(),
             WorldClockConfig::Synthetic {
