@@ -37,6 +37,7 @@ public:
 
 	/** True while the zone chat input box has keyboard focus. */
 	bool IsChatInputFocused() const;
+	static FString FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos);
 
 private:
 	void BindNetEvents(UAethervaleNetSubsystem* Net);
@@ -50,7 +51,6 @@ private:
 	bool IsNearActivePortal(FString* OutPortalId = nullptr, FString* OutDestName = nullptr) const;
 	void PollInWorldHotkeys();
 	void RefreshInWorldHud();
-	static FString FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos);
 	int64 FindNearestLootDropId(double MaxRangeMeters) const;
 	AAethervaleRemoteCharacter* FindNearestFriendlyNpc(double MaxRangeMeters) const;
 	void RefreshFriendlyNpcQuestMarkers();
