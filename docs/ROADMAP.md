@@ -4,18 +4,15 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Active
 
-### Milestone 15 — Forest Visuals & Nanite Foliage
-
-**Status:** Active (approved by Brent on December 27, 2026; spec in [ADR-0016](ADR-0016-forest-visuals-and-nanite-foliage.md) and [MILESTONE-15.md](MILESTONE-15.md); visual north star: Chlorophyll Engine forest demo).
-
-**Scope:**
-- **UE 5.9 Nanite Foliage & Zero VSM Overflow:** Migrate Zone 1 and Zone 2 forest meshes to Nanite `UInstancedStaticMeshComponent`s (with a Phase 15A Apple Silicon Metal verification spike for Nanite Foliage Voxels / PVE and clean geometry-modeled Nanite fallback), normalize `SM_Z2_Basalt_River` bounds, clamp WPO wind distance, and eliminate non-Nanite VSM queue overflow warnings.
-- **Deterministic Layered Biomes (`AethervaleCore::BiomeScatter`):** Four-layer woodland scattering (canopy, understory ferns/shrubs, mossy rocks/fallen logs, and explicit clearing masks for sanctuaries, NPCs, portals, and trails) grounded to ADR-0004 heightmaps, with open-license assets packaged via `assets-forest-v1`.
-- **Volumetric Clouds & Canopy Lighting:** Upgrade `AAethervaleAtmosphereActor` with live Central Time volumetric clouds, dappled sun-shafts, volumetric fog scattering, and balanced woodland tone mapping while sustaining `>= 60 FPS` on M-series macOS (Metal).
+_No active milestone — Milestone 15 signed off on December 27, 2026. Ready for Brent to pick Milestone 16._
 
 ---
 
 ## Recently Completed
+
+### Milestone 15 — Forest Visuals & Nanite Foliage
+
+**Status:** Complete (signed off by Brent on December 27, 2026 on `main` @ `9c82114`; PRs #110–#117; spec in [ADR-0016](ADR-0016-forest-visuals-and-nanite-foliage.md), [MILESTONE-15.md](MILESTONE-15.md), and [QA-MILESTONE-15-CHECKLIST.md](QA-MILESTONE-15-CHECKLIST.md)).
 
 ### Milestone 14 — World Expansion & Atmosphere
 
@@ -33,11 +30,19 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Planned Future Milestones
 
-### Milestone 16 (Candidate) — Living World & Social
+### Milestone 16 (Candidate A) — Living World & Social
 
-**Status:** Planned (documented per Brent's request on December 25, 2026; shifted to Milestone 16 after prioritizing Forest Visuals & Nanite Foliage for Milestone 15).
+**Status:** Planned (documented per Brent's request on December 25, 2026).
 
 **Scope:**
 - **Interactive World Objects:** Sit-able chairs, benches, and camp stools (unlocking the deferred `/sit` emote with proper seat alignment), interactive doors/gates, and harvestable world nodes.
 - **Server-Side NPC Patrols & Living Behavior:** Authoritative patrol routes and schedules for friendly guards/villagers and roaming wildlife without breaking quest/vendor interaction.
 - **Player Parties & Social:** Party invite/accept/leave, shared party unit frames, party chat channel, and shared quest-kill credit / loot rules.
+
+### Milestone 16 (Candidate B) — Forest Visuals Part 2 (`assets-forest-v1`)
+
+**Status:** Planned follow-up to Milestone 15 toward the Chlorophyll Engine forest north star.
+
+**Scope:**
+- **Zone 1 Realistic Deciduous Canopy:** Replace Zone 1's remaining stylized sphere oaks with open-license (CC0/MIT/CC-BY 4.0) Nanite deciduous oaks/beeches packaged in `assets-forest-v1`.
+- **PBR Forest Floor & Micro-Detail:** Upgrade Zone 1 & Zone 2 terrain materials (layered moss/pine-needle/soil PBR splats), fallen logs, and woodland detail.
