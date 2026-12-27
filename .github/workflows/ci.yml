@@ -129,6 +129,7 @@ jobs:
             client-ue/Source/AethervaleCore/Private/ProtocolV5.cpp \
             client-ue/Source/AethervaleCore/Private/RemoteInterpolator.cpp \
             client-ue/Source/AethervaleCore/Private/AudioModel.cpp \
+            client-ue/Source/AethervaleCore/Private/BiomeScatter.cpp \
             client-ue/Source/AethervaleCore/Private/TileManifest.cpp \
             client-ue/Source/AethervaleCore/tests/test_aethervale_core.cpp \
             -o /tmp/test_aethervale_core

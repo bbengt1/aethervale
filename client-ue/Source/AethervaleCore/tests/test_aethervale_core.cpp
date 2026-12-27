@@ -16,6 +16,7 @@
 #include "CombatState.h"
 #include "RemoteInterpolator.h"
 #include "AudioModel.h"
+#include "BiomeScatter.h"
 
 namespace {
 
@@ -618,6 +619,82 @@ int main(int argc, char** argv) {
 		Expect(run_steps >= 13 && run_steps <= 17, "run cadence ~0.33 s/step over 5 s (got " + std::to_string(run_steps) + ")");
 		Expect(fc.LastStepWasRun(), "run steps are run");
 		Expect(fc.Update(0.05, 0.0) == 0, "standing still makes no footsteps");
+	}
+
+
+	// Phase 15B: AethervaleCore::BiomeScatter deterministic 4-layer biome tests
+	{
+		using namespace aethervale;
+
+		FHeightmapSampler biome_sampler;
+		if (argc > 1) {
+			Expect(biome_sampler.LoadFromR16File(argv[1]), "BiomeScatter loads zone_1_heightmap.r16");
+		} else {
+			std::vector<uint16_t> flat(256u * 256u, static_cast<uint16_t>(12000));
+			Expect(biome_sampler.LoadFromSamples(std::move(flat)), "BiomeScatter loads synthetic heightmap");
+		}
+
+		// Zone 1 scatter with real heightmap + sample trail corridor
+		BiomeScatterConfig cfg1 = DefaultBiomeScatterConfig(1);
+		cfg1.trails.push_back({ -40.0, 0.0, 40.0, 0.0, 5.0 });
+
+		const BiomeScatterResult res1a = GenerateBiomeScatter(biome_sampler, cfg1);
+		const BiomeScatterResult res1b = GenerateBiomeScatter(biome_sampler, cfg1);
+
+		Expect(res1a.instances.size() == res1b.instances.size(), "BiomeScatter Zone 1 deterministic count");
+		Expect(res1a.canopy_count >= 100, "BiomeScatter Zone 1 places >= 100 canopy trees");
+		Expect(res1a.understory_count >= 100, "BiomeScatter Zone 1 places >= 100 understory ferns/shrubs");
+		Expect(res1a.ground_cover_count >= 500, "BiomeScatter Zone 1 places >= 500 ground cover instances");
+		Expect(res1a.affinity_understory_count >= res1a.understory_count / 2,
+			"BiomeScatter Zone 1 understory uses trunk/outcrop ecological affinity");
+
+		bool exact_match = (res1a.instances.size() == res1b.instances.size());
+		for (size_t i = 0; exact_match && i < res1a.instances.size(); ++i) {
+			const auto& a = res1a.instances[i];
+			const auto& b = res1b.instances[i];
+			if (a.kind != b.kind || a.wire_x != b.wire_x || a.wire_y != b.wire_y || a.wire_z != b.wire_z ||
+			    a.yaw_deg != b.yaw_deg || a.scale_x != b.scale_x) {
+				exact_match = false;
+			}
+		}
+		Expect(exact_match, "BiomeScatter Zone 1 byte-for-byte deterministic transforms");
+
+		// Verify all exclusion masks, waterline, slope, and canopy Poisson spacing
+		std::vector<const BiomeScatterInstance*> canopies;
+		for (const BiomeScatterInstance& inst : res1a.instances) {
+			Expect(!IsExcludedByBiomeMasks(inst.wire_x, inst.wire_z, inst.layer, cfg1),
+				"BiomeScatter instance outside all exclusion circles and trails");
+			Expect(DistanceToSegment2D(inst.wire_x, inst.wire_z, -40.0, 0.0, 40.0, 0.0) >= 5.0 - 1e-6,
+				"BiomeScatter instance respects >= 5 m trail corridor");
+			Expect(inst.wire_y > cfg1.water_level_m, "BiomeScatter instance strictly above waterline");
+			if (inst.layer == EBiomeLayer::Canopy) {
+				Expect(inst.slope_deg <= cfg1.canopy_max_slope_deg + 1e-6, "Canopy slope <= 32 deg");
+				canopies.push_back(&inst);
+			}
+		}
+
+		bool spacing_ok = true;
+		for (size_t i = 0; spacing_ok && i < canopies.size(); ++i) {
+			for (size_t j = i + 1; j < canopies.size(); ++j) {
+				const double dx = canopies[i]->wire_x - canopies[j]->wire_x;
+				const double dz = canopies[i]->wire_z - canopies[j]->wire_z;
+				if (dx * dx + dz * dz < (cfg1.canopy_min_spacing_m - 1e-6) * (cfg1.canopy_min_spacing_m - 1e-6)) {
+					spacing_ok = false;
+					break;
+				}
+			}
+		}
+		Expect(spacing_ok, "Canopy trees satisfy Poisson-disk >= 6.5 m spacing");
+
+		// Zone 2 produces a distinct, denser conifer layout
+		BiomeScatterConfig cfg2 = DefaultBiomeScatterConfig(2);
+		const BiomeScatterResult res2 = GenerateBiomeScatter(biome_sampler, cfg2);
+		Expect(res2.zone_id == 2 && res2.seed != res1a.seed, "Zone 2 uses distinct biome seed");
+		Expect(res2.canopy_count >= 120, "Zone 2 places >= 120 highland conifers");
+		Expect(!res2.instances.empty() && !res1a.instances.empty() &&
+		       (res2.instances[0].wire_x != res1a.instances[0].wire_x ||
+		        res2.instances[0].wire_z != res1a.instances[0].wire_z),
+			"Zone 2 scatter differs from Zone 1");
 	}
 
 	if (g_failures > 0) {
