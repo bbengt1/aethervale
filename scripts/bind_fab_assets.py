@@ -13,7 +13,7 @@ Writes resolved bindings to gitignored client-ue/Saved/Config/AethervaleFabBindi
 
 Usage:
   Inside UE 5.9 Editor / UnrealEditor-Cmd (NOTE: never pass -NullRHI on macOS):
-    UnrealEditor-Cmd client-ue/Aethervale.uproject -run=pythonscript -script=scripts/bind_fab_assets.py
+    UnrealEditor-Cmd client-ue/Aethervale.uproject -ExecutePythonScript=scripts/bind_fab_assets.py
 
   Headless CI / dry-run validation (pure Python 3, no UE required):
     python3 scripts/bind_fab_assets.py --dry-run
