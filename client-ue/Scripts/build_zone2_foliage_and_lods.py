@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
+import struct
+import zlib
 import sys
 from dataclasses import dataclass
 from typing import Dict, Tuple
@@ -108,7 +111,7 @@ ZONE2_SLOTS: Tuple[Zone2SlotSpec, ...] = (
         category="boulders",
         lod_percents=(1.0, 0.55, 0.28, 0.12),
         two_sided_foliage=False,
-        primary_rgb=(0.17, 0.19, 0.21),   # wet slate river stone
+        primary_rgb=(0.26, 0.28, 0.30),   # wet slate river stone
         secondary_rgb=(0.19, 0.21, 0.22),
         roughness=0.62,
         # Raw FBX bounds are ~6.6x5.4x3.5 cm; scale 25x -> ~1.65x1.35x0.88 m metric river boulder.
@@ -162,6 +165,13 @@ def run_dry_run() -> int:
         if "Content/Props/" not in gi_text:
             errors.append(f"{GITIGNORE_PATH} must ignore Content/Props/")
 
+    for mask_kind in ("pine", "fern"):
+        png_bytes, cov = _generate_foliage_mask_png(mask_kind, size=64)
+        if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            errors.append(f"Invalid PNG header for procedural {mask_kind} foliage mask")
+        if not (0.20 <= cov <= 0.80):
+            errors.append(f"Procedural {mask_kind} foliage mask coverage out of [0.20, 0.80]: {cov:.3f}")
+
     if errors:
         for err in errors:
             print(f"[ERROR] {err}", file=sys.stderr)
@@ -175,12 +185,128 @@ def run_dry_run() -> int:
     return 0
 
 
+def _encode_rgba_png(width: int, height: int, rgba_rows: list[bytes]) -> bytes:
+    """Pure-Python deterministic RGBA PNG encoder (zero Pillow/numpy dependency)."""
+    def _chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    raw = b"".join(b"\x00" + row for row in rgba_rows)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(raw, level=6))
+        + _chunk(b"IEND", b"")
+    )
+
+
+def _generate_foliage_mask_png(kind: str, size: int = 256) -> Tuple[bytes, float]:
+    """Generate a crisp feathery pine-needle cluster or sword-fern frond RGBA PNG.
+
+    Returns (png_bytes, opaque_fraction).
+    """
+    rows: list[bytes] = []
+    opaque_pixels = 0
+    total_pixels = size * size
+
+    for py in range(size):
+        v = py / float(size - 1)  # 0 at top, 1 at bottom stem
+        row = bytearray(size * 4)
+        for px in range(size):
+            u = px / float(size - 1)
+            dx = (u - 0.5) * 2.0  # -1..1
+            dy = (v - 0.5) * 2.0  # -1..1
+
+            alpha = 0.0
+            shade = 0.75
+            if kind == "fern":
+                # Tapered central rachis + angled pinnate leaflets
+                stem = math.exp(-((dx / 0.045) ** 2)) * (1.0 if v > 0.08 else 0.0)
+                envelope = max(0.0, math.sin(math.pi * min(1.0, max(0.0, (v - 0.05) / 0.90))))
+                leaflet_wave = 0.5 + 0.5 * math.sin((v * 18.0 - abs(dx) * 3.8) * math.pi)
+                max_w = 0.88 * (envelope ** 0.7) * (0.45 + 0.55 * leaflet_wave)
+                if abs(dx) < max_w and v > 0.05 and v < 0.97:
+                    edge = (max_w - abs(dx)) / max(0.04, max_w)
+                    alpha = min(1.0, max(stem, edge * 2.6))
+                    shade = 0.65 + 0.35 * (1.0 - v * 0.5) * (0.6 + 0.4 * leaflet_wave)
+                elif stem > 0.35:
+                    alpha = stem
+                    shade = 0.55
+            else:
+                # Multi-sprig evergreen pine-needle bough with radial feathery needles
+                r = math.hypot(dx, dy)
+                angle = math.atan2(dy, dx)
+                # 5 radiating twig clusters + fine pine needles along each angle
+                branch_lobe = 0.78 + 0.20 * math.cos(angle * 5.0 + 0.4) + 0.10 * math.sin(angle * 11.0)
+                needle_spokes = 0.5 + 0.5 * math.cos(angle * 28.0 + r * 7.5)
+                needle_fine = 0.5 + 0.5 * math.sin(angle * 46.0 - r * 11.0)
+                boundary = min(0.98, branch_lobe * (0.78 + 0.22 * needle_spokes) * (0.88 + 0.12 * needle_fine))
+                if r < boundary:
+                    # Slight interior gaps between needle clusters for dappled light
+                    gap = 1.0 if (r < 0.24 or needle_spokes > 0.22 or needle_fine > 0.30) else 0.0
+                    edge_fade = min(1.0, (boundary - r) * 9.0)
+                    alpha = gap * edge_fade
+                    shade = 0.58 + 0.42 * min(1.0, r / max(0.2, boundary)) * (0.7 + 0.3 * needle_spokes)
+
+            a_byte = int(max(0.0, min(1.0, alpha)) * 255.0)
+            if a_byte >= 90:
+                opaque_pixels += 1
+            # Neutral-warm sunlit tint (multiplied by material's evergreen base RGB)
+            r_byte = int(max(0.0, min(1.0, shade * 0.92)) * 255.0)
+            g_byte = int(max(0.0, min(1.0, shade * 1.05)) * 255.0)
+            b_byte = int(max(0.0, min(1.0, shade * 0.85)) * 255.0)
+            off = px * 4
+            row[off] = r_byte
+            row[off + 1] = g_byte
+            row[off + 2] = b_byte
+            row[off + 3] = a_byte
+        rows.append(bytes(row))
+
+    return _encode_rgba_png(size, size, rows), opaque_pixels / float(total_pixels)
+
+
+def _import_or_load_foliage_texture(asset_tools, tex_name: str, kind: str):
+    import unreal  # type: ignore
+
+    tex_dir = ZONE2_CONTENT_DIR / "generated_textures"
+    tex_dir.mkdir(parents=True, exist_ok=True)
+    png_path = tex_dir / f"{tex_name}.png"
+    png_bytes, _ = _generate_foliage_mask_png(kind)
+    png_path.write_bytes(png_bytes)
+
+    t_task = unreal.AssetImportTask()
+    t_task.filename = str(png_path)
+    t_task.destination_path = UE_ZONE2_TEX_PATH
+    t_task.destination_name = tex_name
+    t_task.replace_existing = True
+    t_task.automated = True
+    t_task.save = True
+    asset_tools.import_asset_tasks([t_task])
+
+    tex = unreal.load_asset(f"{UE_ZONE2_TEX_PATH}/{tex_name}.{tex_name}")
+    if tex:
+        tex.set_editor_property("srgb", True)
+        unreal.EditorAssetLibrary.save_loaded_asset(tex)
+    return tex
+
+
+def _set_nanite_ism_usage(mat) -> None:
+    """Ensure UE 5.9 materials compile ISM + Nanite shader permutations instead of falling back to grey."""
+    mat.set_editor_property("used_with_instanced_static_meshes", True)
+    try:
+        mat.set_editor_property("used_with_nanite", True)
+    except Exception:
+        pass
+
+
 def _build_zone2_material(
     asset_tools,
     mat_name: str,
     rgb: Tuple[float, float, float],
     roughness: float,
     two_sided: bool,
+    foliage_texture=None,
 ):
     import unreal  # type: ignore
 
@@ -191,18 +317,56 @@ def _build_zone2_material(
         mat = asset_tools.create_asset(mat_name, UE_ZONE2_MAT_PATH, unreal.Material, unreal.MaterialFactoryNew())
 
     mel.delete_all_material_expressions(mat)
+    _set_nanite_ism_usage(mat)
     mat.set_editor_property("two_sided", bool(two_sided))
 
-    base_col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -360, -80)
+    base_col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -520, -120)
     base_col.set_editor_property("constant", unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0))
-    mel.connect_material_property(base_col, "", unreal.MaterialProperty.MP_BASE_COLOR)
 
-    rough_node = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -360, 100)
+    if two_sided and foliage_texture is not None:
+        mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+        mat.set_editor_property("opacity_mask_clip_value", 0.35)
+        try:
+            mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
+        except Exception:
+            pass
+
+        tex_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -520, 80)
+        tex_node.set_editor_property("texture", foliage_texture)
+        tex_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+        tex_node.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
+
+        mul_node = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -240, -60)
+        mel.connect_material_expressions(base_col, "", mul_node, "A")
+        mel.connect_material_expressions(tex_node, "", mul_node, "B")
+        mel.connect_material_property(mul_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
+        mel.connect_material_property(tex_node, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
+
+        # Warm sunlit subsurface green so canopy needles glow softly instead of shadowing to black
+        sss_col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -240, 260)
+        sss_col.set_editor_property(
+            "constant",
+            unreal.LinearColor(
+                min(1.0, rgb[0] * 1.65 + 0.04),
+                min(1.0, rgb[1] * 1.55 + 0.06),
+                min(1.0, rgb[2] * 1.15),
+                1.0,
+            ),
+        )
+        try:
+            mel.connect_material_property(sss_col, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
+        except Exception:
+            pass
+    else:
+        mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+        mel.connect_material_property(base_col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+
+    rough_node = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -360, 140)
     rough_node.set_editor_property("r", float(roughness))
     mel.connect_material_property(rough_node, "", unreal.MaterialProperty.MP_ROUGHNESS)
 
-    spec_node = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -360, 190)
-    spec_node.set_editor_property("r", 0.22 if two_sided else 0.35)
+    spec_node = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -360, 220)
+    spec_node.set_editor_property("r", 0.20 if two_sided else 0.35)
     mel.connect_material_property(spec_node, "", unreal.MaterialProperty.MP_SPECULAR)
 
     try:
@@ -232,6 +396,9 @@ def import_into_unreal(enable_nanite: bool = True) -> int:
 
     asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
     mesh_editor = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+
+    pine_foliage_tex = _import_or_load_foliage_texture(asset_tools, "T_Z2_PineNeedle_Cluster", "pine")
+    fern_foliage_tex = _import_or_load_foliage_texture(asset_tools, "T_Z2_FernFrond", "fern")
 
     imported_count = 0
     for spec in ZONE2_SLOTS:
@@ -280,12 +447,14 @@ def import_into_unreal(enable_nanite: bool = True) -> int:
         mesh.set_editor_property("nanite_settings", nanite_settings)
 
         # Bind clean PBR materials (trunk/bark vs foliage needles on multi-material trees)
+        foliage_tex = fern_foliage_tex if spec.category == "shrubs" else (pine_foliage_tex if spec.two_sided_foliage else None)
         primary_mat = _build_zone2_material(
             asset_tools,
             f"M_Z2_{spec.slot_name}_Primary",
             spec.primary_rgb,
             spec.roughness,
             two_sided=(spec.category == "shrubs"),
+            foliage_texture=(fern_foliage_tex if spec.category == "shrubs" else None),
         )
         secondary_mat = _build_zone2_material(
             asset_tools,
@@ -293,6 +462,7 @@ def import_into_unreal(enable_nanite: bool = True) -> int:
             spec.secondary_rgb,
             spec.roughness,
             two_sided=spec.two_sided_foliage,
+            foliage_texture=foliage_tex,
         )
 
         static_mats = list(mesh.get_editor_property("static_materials"))
