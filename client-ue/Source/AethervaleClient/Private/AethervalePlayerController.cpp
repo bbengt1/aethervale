@@ -440,6 +440,10 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	{
 		ZoneChatWidget->ToggleCharacterSheet();
 	}
+	if ((WasInputKeyJustPressed(EKeys::O) || WasInputKeyJustPressed(EKeys::F10)) && ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ToggleSettingsPanel();
+	}
 }
 
 FString AAethervalePlayerController::FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos)
