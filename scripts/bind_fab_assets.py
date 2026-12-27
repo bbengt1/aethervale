@@ -159,7 +159,7 @@ def scan_content_dir_offline(content_dir: pathlib.Path) -> list[DiscoveredAsset]
         stem = parts[-1]
         package_path = "/Game/" + "/".join(parts)
         object_path = f"{package_path}.{stem}"
-        kind = infer_asset_kind_from_name(stem)
+        kind = infer_asset_kind_from_name(stem, package_path)
         discovered.append(
             DiscoveredAsset(
                 object_path=object_path,
