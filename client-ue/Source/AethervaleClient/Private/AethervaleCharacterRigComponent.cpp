@@ -812,6 +812,76 @@ float UAethervaleCharacterRigComponent::ComputeCreatureMeshScale(EAethervaleVisu
 	return FMath::Clamp(TargetHeightCm / ImportedBoundsHeightCm, 0.05f, 3.0f);
 }
 
+bool UAethervaleCharacterRigComponent::TryActivateLocalFabSkeletalRig(EAethervaleVisualArchetype InArchetype)
+{
+	const FString SlotId = GetFabSlotIdForArchetype(InArchetype);
+	if (SlotId.IsEmpty())
+	{
+		return false;
+	}
+
+	double FabScale = 1.0;
+	double FabYawDeg = 0.0;
+	FString FabObjectPath;
+	USkeletalMesh* LoadedMesh = FAethervaleFabAssetRegistry::Get().TryLoadLocalFabSkeletalMesh(
+		SlotId,
+		&FabScale,
+		&FabYawDeg,
+		&FabObjectPath);
+	if (!LoadedMesh || !LoadedMesh->GetSkeleton())
+	{
+		return false;
+	}
+
+	UObject* OuterObj = GetOwner() ? static_cast<UObject*>(GetOwner()) : static_cast<UObject*>(this);
+	UAethervaleSkeletalMeshComponent* SkelComp = NewObject<UAethervaleSkeletalMeshComponent>(
+		OuterObj,
+		MakeUniqueObjectName(OuterObj, UAethervaleSkeletalMeshComponent::StaticClass(), TEXT("FabSkeletalMesh"))
+	);
+	if (!SkelComp)
+	{
+		return false;
+	}
+
+	SkelComp->SetupAttachment(this);
+	SkelComp->SetSkeletalMesh(LoadedMesh);
+	SkelComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SkelComp->SetCastShadow(true);
+
+	const float ClampedScale = FMath::Clamp(static_cast<float>(FabScale), 0.05f, 10.0f);
+	SkelComp->SetRelativeRotation(FRotator(0.0f, static_cast<float>(FabYawDeg), 0.0f));
+	SkelComp->SetRelativeScale3D(FVector(ClampedScale));
+
+	// Seat mesh feet/paws flush on the ground using its imported bounds.
+	const FBoxSphereBounds MeshBounds = LoadedMesh->GetBounds();
+	const float MinZ = static_cast<float>(MeshBounds.Origin.Z - MeshBounds.BoxExtent.Z) * ClampedScale;
+	const float GroundOffsetZ = (MinZ < -2.0f || MinZ > 2.0f) ? -MinZ : 0.0f;
+	SkelComp->SetRelativeLocation(FVector(0.0f, 0.0f, GroundOffsetZ));
+
+	if (GetWorld())
+	{
+		SkelComp->RegisterComponent();
+	}
+
+	OptionalSkeletalMesh = SkelComp;
+	bUsingLocalFabRig = true;
+	ActiveFabSlotId = SlotId;
+	PlayingSkeletalClip.Empty();
+	BuiltParts.Add(OptionalSkeletalMesh);
+
+	UE_LOG(
+		LogTemp,
+		Log,
+		TEXT("AethervaleCharacterRig: Activated Tier 1 Fab skeletal mesh '%s' for slot '%s' (scale=%.3f yaw=%.1f)."),
+		*FabObjectPath,
+		*SlotId,
+		ClampedScale,
+		static_cast<float>(FabYawDeg));
+
+	UpdateSkeletalPlayback();
+	return true;
+}
+
 bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass)
 {
 	const bool bUniversalMeshOnly = UsesUniversalCharacter(VisualArchetype)

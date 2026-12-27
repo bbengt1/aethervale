@@ -205,7 +205,7 @@ static void ResolveFabPropTuning(
 		return;
 	}
 	const aethervale::FLocalFabBinding* Binding = FAethervaleFabAssetRegistry::Get().FindBinding(FString(FabSlotId));
-	if (!Binding || Binding->object_path.empty())
+	if (!Binding || Binding->asset_path.empty())
 	{
 		return;
 	}

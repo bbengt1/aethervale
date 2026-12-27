@@ -262,6 +262,7 @@ public:
 	static float ComputeCreatureMeshScale(EAethervaleVisualArchetype InArchetype, float ImportedBoundsHeightCm);
 
 	/** Attempt to activate the skeletal rig atomically; returns false and leaves procedural fallback intact on partial/missing assets. */
+	bool TryActivateLocalFabSkeletalRig(EAethervaleVisualArchetype InArchetype);
 	bool TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass);
 
 	EAethervaleVisualArchetype GetVisualArchetype() const { return VisualArchetype; }
