@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Offline unit tests for ADR-0017 Phase 16A Fab guard & binder scripts."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import bind_fab_assets  # noqa: E402
+import check_fab_leakage  # noqa: E402
+
+
+class TestFabLeakageGuard(unittest.TestCase):
+    def test_repo_passes_fab_leakage_guard(self) -> None:
+        errors = check_fab_leakage.run_guard(REPO_ROOT)
+        self.assertEqual(errors, [], f"Unexpected ADR-0017 guard errors: {errors}")
+
+    def test_forbidden_fab_paths_are_detected(self) -> None:
+        sample = [
+            "client-ue/Content/asset_manifest.json",
+            "client-ue/Content/Fab/Megascans/SM_Rock.uasset",
+            "client-ue/Content/ParagonGreystone/Characters/SK_Greystone.uasset",
+            "client-ue/Content/MetaHumans/Lyra/BP_Lyra.uasset",
+            "client-ue/Content/Frostscape/Foliage/SM_Hemlock.uasset",
+            "client-ue/Content/ElectricDreamsEnv/Rocks/SM_Cliff.uasset",
+            "client-ue/Content/ForestAnimalsPack/Meshes/SK_GrayWolf.uasset",
+            "client-ue/Config/LocalFabBindings.json",
+        ]
+        found = check_fab_leakage.find_forbidden_tracked_paths(sample)
+        self.assertEqual(len(found), 7)
+        self.assertNotIn("client-ue/Content/asset_manifest.json", found)
+
+    def test_public_manifest_rejects_fab_urls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = pathlib.Path(tmp) / "asset_manifest.json"
+            bad.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "packs": [
+                            {
+                                "id": "illegal-fab",
+                                "url": "https://www.fab.com/listings/example",
+                                "license": "Fab-Standard",
+                                "extract_to": "client-ue/Content/Fab",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            errs = check_fab_leakage.validate_public_manifest_no_fab(bad)
+            self.assertGreaterEqual(len(errs), 3)
+
+
+class TestBindFabAssets(unittest.TestCase):
+    def test_dry_run_succeeds_on_real_slots(self) -> None:
+        rc = bind_fab_assets.main(["--dry-run"])
+        self.assertEqual(rc, 0)
+
+    def test_metric_scale_and_forward_yaw_helpers(self) -> None:
+        self.assertAlmostEqual(
+            bind_fab_assets.compute_metric_scale_multiplier(200.0, 100.0), 0.5, places=4
+        )
+        self.assertAlmostEqual(
+            bind_fab_assets.compute_metric_scale_multiplier(0.0, 100.0), 1.0, places=4
+        )
+        self.assertAlmostEqual(
+            bind_fab_assets.compute_metric_scale_multiplier(1.0, 10000.0),
+            bind_fab_assets.MAX_SCALE_CLAMP,
+            places=4,
+        )
+        self.assertEqual(bind_fab_assets.compute_forward_yaw_offset_deg("+X"), 0.0)
+        self.assertEqual(bind_fab_assets.compute_forward_yaw_offset_deg("+Y"), -90.0)
+        self.assertEqual(bind_fab_assets.compute_forward_yaw_offset_deg("-X"), 180.0)
+        self.assertEqual(bind_fab_assets.compute_forward_yaw_offset_deg("-Y"), 90.0)
+
+    def test_offline_scan_binds_all_four_pillars(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            content = tmp_path / "Content"
+            files = [
+                content / "Fab" / "Megaplants" / "SM_European_Oak_01.uasset",
+                content / "Frostscape" / "Trees" / "SM_Western_Hemlock_01.uasset",
+                content / "ElectricDreamsEnv" / "Rocks" / "SM_Mossy_Boulder_02.uasset",
+                content / "ParagonGreystone" / "Characters" / "SK_Greystone_Hero.uasset",
+                content / "ForestAnimalsPack" / "Meshes" / "SK_Gray_Wolf.uasset",
+                content / "Fab" / "ForestAnimals" / "SK_Wild_Boar.uasset",
+            ]
+            for f in files:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(b"MOCK_UASSET")
+
+            out_json = tmp_path / "AethervaleFabBindings.json"
+            rc = bind_fab_assets.main(
+                ["--scan-dir", str(content), "--output", str(out_json)]
+            )
+            self.assertEqual(rc, 0)
+            doc = json.loads(out_json.read_text(encoding="utf-8"))
+            by_id = {b["slot_id"]: b for b in doc["bindings"]}
+            self.assertIn("z1_oak_tree", by_id)
+            self.assertIn("z2_pine_scots", by_id)
+            self.assertIn("boulder", by_id)
+            self.assertIn("hero_warrior", by_id)
+            self.assertIn("creature_timber_wolf", by_id)
+            self.assertIn("creature_wild_boar", by_id)
+            self.assertEqual(by_id["hero_warrior"]["forward_yaw_offset_deg"], 0.0)
+            self.assertTrue(by_id["z1_oak_tree"]["nanite_enabled"])
+            self.assertEqual(by_id["z1_oak_tree"]["wpo_disable_distance_cm"], 4500)
+
+
+if __name__ == "__main__":
+    unittest.main()

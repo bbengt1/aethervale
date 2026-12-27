@@ -1,4 +1,5 @@
 #include "AethervaleTerrainActor.h"
+#include "AethervaleFabAssetRegistry.h"
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -411,6 +412,15 @@ UMaterialInterface* AAethervaleTerrainActor::ResolveTerrainMaterial()
 {
 	if (CachedTerrainMaterial)
 	{
+		return CachedTerrainMaterial;
+	}
+
+	// 0. ADR-0017 Phase 16A: Tier 1 Local AAA Fab terrain material override if bound & present on disk.
+	const FString TerrainFabSlot = (ActiveZoneId == 2) ? TEXT("terrain_material_z2") : TEXT("terrain_material_z1");
+	if (UMaterialInterface* FabTerrainMat = FAethervaleFabAssetRegistry::Get().TryLoadLocalFabMaterial(TerrainFabSlot))
+	{
+		CachedTerrainMaterial = FabTerrainMat;
+		ActiveMaterialMode = EAethervaleTerrainMaterialMode::AuthoredPbr;
 		return CachedTerrainMaterial;
 	}
 

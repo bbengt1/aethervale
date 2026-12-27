@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""CI guard for ADR-0017: prevent Fab asset leakage and enforce < 50 MB Content budget.
+
+Checks:
+1. Zero git-tracked files live under forbidden Fab directories:
+   - client-ue/Content/Fab/
+   - client-ue/Content/Megascans/
+   - client-ue/Content/MetaHumans/
+   - client-ue/Content/Paragon*
+   - client-ue/Content/Frostscape/
+   - client-ue/Content/FabOverrides/
+   - client-ue/Config/LocalFabBindings.json
+2. Total byte size of all git-tracked files under client-ue/Content/ is strictly < 50 MB.
+3. client-ue/Config/fab_asset_slots.json has a valid schema and unique slot_ids across all 4 pillars.
+4. client-ue/Content/asset_manifest.json contains zero Fab URLs or non-open-source licenses.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+from typing import Iterable
+
+
+DEFAULT_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+MAX_COMMITTED_CONTENT_BYTES = 50 * 1024 * 1024  # 50 MiB hard ceiling (ADR-0012 / ADR-0017)
+
+FORBIDDEN_PREFIXES = (
+    "client-ue/Content/Fab/",
+    "client-ue/Content/Megascans/",
+    "client-ue/Content/MetaHumans/",
+    "client-ue/Content/Paragon",
+    "client-ue/Content/Frostscape/",
+    "client-ue/Content/FabOverrides/",
+    "client-ue/Content/ElectricDreams",
+    "client-ue/Content/ForestAnimals",
+    "client-ue/Content/RipVertices",
+    "client-ue/Config/LocalFabBindings.json",
+)
+
+REQUIRED_PILLARS = frozenset({"foliage", "terrain", "characters", "wildlife"})
+VALID_ASSET_KINDS = frozenset({"static_mesh", "skeletal_mesh", "material"})
+OPEN_SOURCE_LICENSES = frozenset({"CC0-1.0", "MIT", "CC-BY-4.0"})
+
+
+def list_tracked_files(repo_root: pathlib.Path) -> list[str]:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-files", "-z"],
+        check=True,
+        capture_output=True,
+    )
+    raw = proc.stdout.decode("utf-8", errors="replace")
+    return [entry for entry in raw.split("\0") if entry]
+
+
+def find_forbidden_tracked_paths(tracked_files: Iterable[str]) -> list[str]:
+    violations: list[str] = []
+    for rel in tracked_files:
+        norm = rel.replace("\\", "/")
+        for prefix in FORBIDDEN_PREFIXES:
+            if norm == prefix or norm.startswith(prefix):
+                violations.append(norm)
+                break
+    return sorted(violations)
+
+
+def compute_tracked_content_bytes(repo_root: pathlib.Path, tracked_files: Iterable[str]) -> int:
+    total = 0
+    for rel in tracked_files:
+        norm = rel.replace("\\", "/")
+        if not norm.startswith("client-ue/Content/"):
+            continue
+        full = repo_root / norm
+        if full.is_file():
+            total += full.stat().st_size
+    return total
+
+
+def validate_fab_slots_schema(slots_path: pathlib.Path) -> list[str]:
+    errors: list[str] = []
+    if not slots_path.is_file():
+        return [f"Missing slot manifest: {slots_path}"]
+    try:
+        data = json.loads(slots_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"Failed to parse {slots_path}: {exc}"]
+
+    if data.get("schema_version") != 1:
+        errors.append(f"Expected schema_version == 1 in {slots_path}")
+
+    slots = data.get("slots")
+    if not isinstance(slots, list) or not slots:
+        errors.append("fab_asset_slots.json 'slots' must be a non-empty list")
+        return errors
+
+    seen_ids: set[str] = set()
+    seen_pillars: set[str] = set()
+    for idx, slot in enumerate(slots):
+        if not isinstance(slot, dict):
+            errors.append(f"slots[{idx}] must be an object")
+            continue
+        sid = slot.get("slot_id")
+        pillar = slot.get("pillar")
+        kind = slot.get("asset_kind")
+        if not isinstance(sid, str) or not sid:
+            errors.append(f"slots[{idx}] missing non-empty slot_id")
+        elif sid in seen_ids:
+            errors.append(f"Duplicate slot_id: {sid}")
+        else:
+            seen_ids.add(sid)
+
+        if pillar not in REQUIRED_PILLARS:
+            errors.append(f"slots[{idx}] ({sid}) has invalid pillar: {pillar!r}")
+        else:
+            seen_pillars.add(pillar)
+
+        if kind not in VALID_ASSET_KINDS:
+            errors.append(f"slots[{idx}] ({sid}) has invalid asset_kind: {kind!r}")
+
+        for req_key in ("cc0_baseline_path", "engine_fallback_path"):
+            val = slot.get(req_key)
+            if not isinstance(val, str) or not val.startswith("/"):
+                errors.append(f"slots[{idx}] ({sid}) must provide UE object path for {req_key}")
+
+        roots = slot.get("fab_search_roots")
+        if not isinstance(roots, list) or not roots or not all(isinstance(r, str) and r.startswith("/Game/") for r in roots):
+            errors.append(f"slots[{idx}] ({sid}) fab_search_roots must be non-empty /Game/... paths")
+
+    missing_pillars = sorted(REQUIRED_PILLARS - seen_pillars)
+    if missing_pillars:
+        errors.append(f"fab_asset_slots.json missing required pillars: {missing_pillars}")
+
+    return errors
+
+
+def validate_public_manifest_no_fab(manifest_path: pathlib.Path) -> list[str]:
+    errors: list[str] = []
+    if not manifest_path.is_file():
+        return [f"Missing public asset manifest: {manifest_path}"]
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"Failed to parse {manifest_path}: {exc}"]
+
+    for pack in data.get("packs", []):
+        pid = pack.get("id", "<unknown>")
+        url = str(pack.get("url", "")).lower()
+        lic = str(pack.get("license", ""))
+        extract_to = str(pack.get("extract_to", "")).replace("\\", "/")
+        if "fab.com" in url or "quixel.com" in url or "megascans" in url:
+            errors.append(f"Public manifest pack {pid!r} references forbidden Fab/Quixel URL: {url}")
+        if lic not in OPEN_SOURCE_LICENSES:
+            errors.append(f"Public manifest pack {pid!r} has non-open-source license: {lic!r}")
+        for prefix in FORBIDDEN_PREFIXES:
+            if extract_to.startswith(prefix.rstrip("/")):
+                errors.append(f"Public manifest pack {pid!r} extracts into forbidden Fab path: {extract_to}")
+    return errors
+
+
+def run_guard(repo_root: pathlib.Path, max_content_bytes: int = MAX_COMMITTED_CONTENT_BYTES) -> list[str]:
+    errors: list[str] = []
+    tracked = list_tracked_files(repo_root)
+
+    forbidden = find_forbidden_tracked_paths(tracked)
+    for path in forbidden:
+        errors.append(f"ADR-0017 violation: Fab asset or local binding is git-tracked: {path}")
+
+    content_bytes = compute_tracked_content_bytes(repo_root, tracked)
+    if content_bytes >= max_content_bytes:
+        errors.append(
+            f"Committed client-ue/Content size ({content_bytes:,} bytes) exceeds "
+            f"50 MiB limit ({max_content_bytes:,} bytes)"
+        )
+
+    errors.extend(validate_fab_slots_schema(repo_root / "client-ue" / "Config" / "fab_asset_slots.json"))
+    errors.extend(validate_public_manifest_no_fab(repo_root / "client-ue" / "Content" / "asset_manifest.json"))
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="ADR-0017 Fab leakage & Content budget CI guard.")
+    parser.add_argument("--repo-root", type=pathlib.Path, default=DEFAULT_REPO_ROOT)
+    args = parser.parse_args(argv)
+
+    repo_root = args.repo_root.resolve()
+    errors = run_guard(repo_root)
+    if errors:
+        for err in errors:
+            print(f"[FAIL] {err}", file=sys.stderr)
+        return 1
+
+    tracked = list_tracked_files(repo_root)
+    content_bytes = compute_tracked_content_bytes(repo_root, tracked)
+    print(
+        f"[OK] ADR-0017 Fab-leakage guard passed: 0 forbidden tracked files, "
+        f"client-ue/Content = {content_bytes:,} bytes (< {MAX_COMMITTED_CONTENT_BYTES:,} bytes)."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

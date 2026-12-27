@@ -34,3 +34,15 @@ Content/QuaterniusTrial/
 
 # Phase 14C procedural audio pack (assets-audio-v1) and derived SoundWave uassets
 Content/Audio/
+
+# ADR-0017 Local AAA Fab / Megascans / MetaHuman / Paragon / Frostscape packs (never committed)
+Content/Fab/
+Content/Megascans/
+Content/MetaHumans/
+Content/Paragon*/
+Content/Frostscape/
+Content/FabOverrides/
+Content/ElectricDreams*/
+Content/ForestAnimals*/
+Content/RipVertices*/
+Config/LocalFabBindings.json

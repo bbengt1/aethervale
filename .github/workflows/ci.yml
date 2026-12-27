@@ -129,6 +129,7 @@ jobs:
             client-ue/Source/AethervaleCore/Private/ProtocolV5.cpp \
             client-ue/Source/AethervaleCore/Private/RemoteInterpolator.cpp \
             client-ue/Source/AethervaleCore/Private/AudioModel.cpp \
+            client-ue/Source/AethervaleCore/Private/AssetSlotResolver.cpp \
             client-ue/Source/AethervaleCore/Private/BiomeScatter.cpp \
             client-ue/Source/AethervaleCore/Private/TileManifest.cpp \
             client-ue/Source/AethervaleCore/tests/test_aethervale_core.cpp \
@@ -150,5 +151,8 @@ jobs:
           python3 client-ue/Scripts/build_m12_characters_and_anims.py --dry-run
           python3 scripts/fetch_assets.py --ci-skip
           python3 -m unittest scripts/test_fetch_assets.py -v
+          python3 scripts/check_fab_leakage.py
+          python3 scripts/bind_fab_assets.py --dry-run
+          python3 -m unittest scripts/test_fab_pipeline.py -v
           python3 protocol/terrain/validate_tile_manifest.py
           python3 -m unittest protocol/terrain/test_tile_manifest.py -v
