@@ -120,7 +120,7 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
         lod0_max_tris=6000,
         lod3_max_tris=300,
         lod_percents=(1.00, 0.55, 0.25, 0.08),
-        nanite_eligible=False,
+        nanite_eligible=True,
         procedural_kind="tree_trunk",
     ),
     PropSlotSpec(
@@ -131,7 +131,7 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
         lod0_max_tris=6000,
         lod3_max_tris=300,
         lod_percents=(1.00, 0.55, 0.25, 0.08),
-        nanite_eligible=False,
+        nanite_eligible=True,
         procedural_kind="pine_canopy",
     ),
     PropSlotSpec(
@@ -142,7 +142,7 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
         lod0_max_tris=6000,
         lod3_max_tris=300,
         lod_percents=(1.00, 0.55, 0.28, 0.12),
-        nanite_eligible=False,
+        nanite_eligible=True,
         procedural_kind="oak_canopy",
     ),
     PropSlotSpec(
@@ -209,7 +209,7 @@ PROP_SLOTS: Tuple[PropSlotSpec, ...] = (
         lod0_max_tris=400,
         lod3_max_tris=40,
         lod_percents=(1.00, 0.55, 0.25, 0.10),
-        nanite_eligible=False,
+        nanite_eligible=True,
         procedural_kind="grass_tuft",
     ),
     PropSlotSpec(
@@ -792,7 +792,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Aethervale Zone 1 Phase 11B 3D Props & LOD0-LOD3 Builder")
     parser.add_argument("--dry-run", action="store_true", help="Validate specs, LOD budgets, licenses, and .gitignore offline")
     parser.add_argument("--download-only", action="store_true", help="Download CC0 FBX models and generate MIT procedural .obj meshes without Unreal")
-    parser.add_argument("--enable-nanite", action="store_true", help="Opt-in Nanite evaluation for static rock/camp props on M-series Metal")
+    parser.add_argument("--enable-nanite", action="store_true", help="(Default since ADR-0016) Enable Nanite on static forest/rock/camp meshes")
+    parser.add_argument("--disable-nanite", action="store_true", help="Fallback: import without Nanite enabled")
     args = parser.parse_args(argv)
 
     if args.dry_run:
@@ -803,7 +804,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[OK] Prepared {len(prepared)} raw prop meshes under {RAW_PROPS_DIR}")
         return 0
 
-    return import_into_unreal(prepared, enable_nanite=args.enable_nanite)
+    return import_into_unreal(prepared, enable_nanite=(not args.disable_nanite))
 
 
 if __name__ == "__main__":
