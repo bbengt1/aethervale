@@ -42,6 +42,7 @@ GITIGNORE_PATH = CLIENT_UE_DIR / ".gitignore"
 PACK_ID = "zone2-ashenwood-foliage"
 UE_ZONE2_PATH = "/Game/Props/Zone2"
 UE_ZONE2_MAT_PATH = "/Game/Props/Zone2/Materials"
+UE_ZONE2_TEX_PATH = "/Game/Props/Zone2/Textures"
 
 
 @dataclass(frozen=True)
