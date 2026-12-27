@@ -10,6 +10,7 @@ class SBorder;
 class SEditableTextBox;
 class SProgressBar;
 class SScrollBox;
+class SSlider;
 class STextBlock;
 class SVerticalBox;
 class SAethervaleCastBar;
@@ -31,6 +32,7 @@ DECLARE_DELEGATE_OneParam(FAethervaleStringAction, const FString& /*SlotOrId*/);
 DECLARE_DELEGATE_TwoParams(FAethervaleQuestNpcAction, int64 /*NpcEntityId*/, const FString& /*QuestId*/);
 DECLARE_DELEGATE_ThreeParams(FAethervaleVendorBuyAction, int64 /*NpcEntityId*/, const FString& /*ItemId*/, int32 /*Quantity*/);
 DECLARE_DELEGATE_ThreeParams(FAethervaleVendorSellAction, int64 /*NpcEntityId*/, int32 /*BagSlot*/, int32 /*Quantity*/);
+DECLARE_DELEGATE_OneParam(FAethervaleFloatAction, float /*Value*/);
 DECLARE_DELEGATE(FAethervaleSimpleAction);
 
 class AETHERVALECLIENT_API SAethervaleLoginWidget : public SCompoundWidget
@@ -117,6 +119,7 @@ public:
 		SLATE_EVENT(FAethervaleVendorBuyAction, OnVendorBuyClicked)
 		SLATE_EVENT(FAethervaleVendorSellAction, OnVendorSellClicked)
 		SLATE_EVENT(FAethervaleSimpleAction, OnMuteToggleClicked)
+		SLATE_EVENT(FAethervaleFloatAction, OnMouseSensitivityChanged)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -145,6 +148,10 @@ public:
 	void SetZoneId(int32 InZoneId);
 	/** Phase 14C: updates the compact HUD mute toggle label. */
 	void SetAudioMuted(bool bMuted);
+	void SetMouseSensitivityScale(float InScale);
+	void ToggleSettingsPanel();
+	void SetSettingsPanelOpen(bool bOpen);
+	bool IsSettingsPanelOpen() const { return bSettingsPanelOpen; }
 	void SetWorldClockText(const FString& InClockText);
 	void ToggleWorldMap();
 	void SetWorldMapOpen(bool bOpen);
@@ -194,6 +201,12 @@ private:
 	TSharedPtr<STextBlock> AudioMuteLabel;
 	FAethervaleSimpleAction OnMuteToggleClicked;
 	bool bAudioMuted = false;
+	FAethervaleFloatAction OnMouseSensitivityChanged;
+	TSharedPtr<SBorder> SettingsContainer;
+	TSharedPtr<SSlider> MouseSensitivitySlider;
+	TSharedPtr<STextBlock> MouseSensitivityValueText;
+	float MouseSensitivityScale = 1.0f;
+	bool bSettingsPanelOpen = false;
 	void HandleFrameOffsetCommitted(const FString& FrameId, FVector2D NewOffset);
 
 	TSharedPtr<SAethervaleDraggableFrame> PlayerDragFrame;

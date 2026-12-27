@@ -16,6 +16,7 @@
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Input/SSlider.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
@@ -455,6 +456,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 	OnVendorBuyClicked = InArgs._OnVendorBuyClicked;
 	OnVendorSellClicked = InArgs._OnVendorSellClicked;
 	OnMuteToggleClicked = InArgs._OnMuteToggleClicked;
+	OnMouseSensitivityChanged = InArgs._OnMouseSensitivityChanged;
 
 	FAethervaleHudLayoutStore::LoadFromFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
 	auto GetSavedOffset = [this](const TCHAR* Id) -> FVector2D
@@ -517,6 +519,14 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 						.ToolTipText(FText::FromString(TEXT("Toggle sound (/mute, /volume <bus> <0-100>)")))
 						.OnClicked_Lambda([this]() { OnMuteToggleClicked.ExecuteIfBound(); return FReply::Handled(); })
 						[ SAssignNew(AudioMuteLabel, STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Sound: On"))) ]
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(6.0f, 2.0f))
+						.ToolTipText(FText::FromString(TEXT("Settings & Mouse Sensitivity [Esc]")))
+						.OnClicked_Lambda([this]() { ToggleSettingsPanel(); return FReply::Handled(); })
+						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Settings"))) ]
 					]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
 					[
@@ -801,6 +811,106 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 										]
 									]
 								]
+							]
+						]
+					]
+				]
+			]
+		]
+		// Centered Settings Panel (Mouse Sensitivity, persisted in GameUserSettings.ini)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		[
+			SAssignNew(SettingsContainer, SBorder)
+			.Visibility(EVisibility::Collapsed)
+			.BorderImage(FAethervaleUITheme::WhiteBrush())
+			.BorderBackgroundColor(FAethervaleUITheme::GoldTrimMuted())
+			.Padding(FMargin(1.5f))
+			[
+				SNew(SBorder)
+				.BorderImage(FAethervaleUITheme::WhiteBrush())
+				.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
+				.Padding(FMargin(16.0f))
+				[
+					SNew(SBox)
+					.WidthOverride(360.0f)
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 10.0f)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+							[
+								SNew(STextBlock)
+								.Text(FText::FromString(TEXT("SETTINGS")))
+								.Font(FAethervaleUITheme::MakeFont(12, true))
+								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+							]
+							+ SHorizontalBox::Slot().AutoWidth()
+							[
+								SNew(SButton)
+								.ContentPadding(FMargin(8.0f, 2.0f))
+								.OnClicked_Lambda([this]() { SetSettingsPanelOpen(false); return FReply::Handled(); })
+								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, true)).Text(FText::FromString(TEXT("Close [Esc]"))) ]
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 4.0f)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+							[
+								SNew(STextBlock)
+								.Text(FText::FromString(TEXT("Mouse Camera & Turn Sensitivity")))
+								.Font(FAethervaleUITheme::MakeFont(10, true))
+							]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+							[
+								SAssignNew(MouseSensitivityValueText, STextBlock)
+								.Text(FText::FromString(TEXT("1.00x")))
+								.Font(FAethervaleUITheme::MakeFont(10, true))
+								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 10.0f)
+						[
+							SAssignNew(MouseSensitivitySlider, SSlider)
+							.MinValue(0.25f)
+							.MaxValue(3.0f)
+							.StepSize(0.05f)
+							.Value_Lambda([this]() { return MouseSensitivityScale; })
+							.OnValueChanged_Lambda([this](float NewVal)
+							{
+								SetMouseSensitivityScale(NewVal);
+								OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale);
+							})
+						]
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)
+							[
+								SNew(SButton).HAlign(HAlign_Center)
+								.OnClicked_Lambda([this]() { SetMouseSensitivityScale(0.5f); OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale); return FReply::Handled(); })
+								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, false)).Text(FText::FromString(TEXT("0.5x"))) ]
+							]
+							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)
+							[
+								SNew(SButton).HAlign(HAlign_Center)
+								.OnClicked_Lambda([this]() { SetMouseSensitivityScale(1.0f); OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale); return FReply::Handled(); })
+								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, true)).Text(FText::FromString(TEXT("1.0x"))) ]
+							]
+							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)
+							[
+								SNew(SButton).HAlign(HAlign_Center)
+								.OnClicked_Lambda([this]() { SetMouseSensitivityScale(1.5f); OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale); return FReply::Handled(); })
+								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, false)).Text(FText::FromString(TEXT("1.5x"))) ]
+							]
+							+ SHorizontalBox::Slot().FillWidth(1.0f)
+							[
+								SNew(SButton).HAlign(HAlign_Center)
+								.OnClicked_Lambda([this]() { SetMouseSensitivityScale(2.0f); OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale); return FReply::Handled(); })
+								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, false)).Text(FText::FromString(TEXT("2.0x"))) ]
 							]
 						]
 					]
@@ -1619,6 +1729,29 @@ void SAethervaleZoneChatWidget::SetAudioMuted(bool bMuted)
 	if (AudioMuteLabel.IsValid())
 	{
 		AudioMuteLabel->SetText(FText::FromString(bMuted ? TEXT("Sound: Muted") : TEXT("Sound: On")));
+	}
+}
+
+void SAethervaleZoneChatWidget::SetMouseSensitivityScale(float InScale)
+{
+	MouseSensitivityScale = FMath::Clamp(InScale, 0.25f, 3.0f);
+	if (MouseSensitivityValueText.IsValid())
+	{
+		MouseSensitivityValueText->SetText(FText::FromString(FString::Printf(TEXT("%.2fx"), MouseSensitivityScale)));
+	}
+}
+
+void SAethervaleZoneChatWidget::ToggleSettingsPanel()
+{
+	SetSettingsPanelOpen(!bSettingsPanelOpen);
+}
+
+void SAethervaleZoneChatWidget::SetSettingsPanelOpen(bool bOpen)
+{
+	bSettingsPanelOpen = bOpen;
+	if (SettingsContainer.IsValid())
+	{
+		SettingsContainer->SetVisibility(bSettingsPanelOpen ? EVisibility::Visible : EVisibility::Collapsed);
 	}
 }
 

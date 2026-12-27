@@ -53,6 +53,20 @@ public:
 	FVector GetPredictedWirePosition() const;
 	double GetPredictedWireYawRad() const;
 
+	/** Tighter WoW-style base mouse drag sensitivity (degrees per UE GetInputMouseDelta unit). */
+	static constexpr float MouseYawDegPerDelta = 2.0f;
+	static constexpr float MousePitchDegPerDelta = 1.4f;
+	static constexpr float MinMouseSensitivityScale = 0.25f;
+	static constexpr float MaxMouseSensitivityScale = 3.0f;
+	static constexpr float DefaultMouseSensitivityScale = 1.0f;
+
+	/** Clamp, load, and save user mouse sensitivity multiplier in GameUserSettings.ini. */
+	static float ClampMouseSensitivityScale(float InScale);
+	static float LoadMouseSensitivityScale();
+	static void SaveMouseSensitivityScale(float InScale);
+	float GetMouseSensitivityScale() const { return MouseSensitivityScale; }
+	void SetMouseSensitivityScale(float InScale, bool bPersist = true);
+
 	/** Maps raw key/mouse state into movement axes (E is reserved for loot; chat focus suppresses all movement). */
 	static void ComputeMovementInput(
 		bool bW,
@@ -102,4 +116,5 @@ private:
 	float CameraYawOffsetDeg = 0.0f;
 	float CameraPitchDeg = -22.0f;
 	float TargetZoomCm = 600.0f;
+	float MouseSensitivityScale = DefaultMouseSensitivityScale;
 };

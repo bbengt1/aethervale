@@ -9,6 +9,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputCoreTypes.h"
+#include "Misc/ConfigCacheIni.h"
 
 AAethervalePlayerCharacter::AAethervalePlayerCharacter()
 {
@@ -61,6 +62,7 @@ void AAethervalePlayerCharacter::BeginPlay()
 		const float CapsuleHalfH = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
 		CharacterRig->ConfigureVisual(EAethervaleVisualArchetype::PlayerWarrior, 0, 3, CapsuleHalfH);
 	}
+	MouseSensitivityScale = LoadMouseSensitivityScale();
 	LastActorWorldPos = GetActorLocation();
 	bHasLastActorWorldPos = true;
 }
@@ -223,6 +225,9 @@ void AAethervalePlayerCharacter::UpdateWoWCamera(float DeltaSeconds, bool bIsMov
 	float MouseDY = 0.0f;
 	PC->GetInputMouseDelta(MouseDX, MouseDY);
 
+	const float EffectiveYawDegPerDelta = MouseYawDegPerDelta * MouseSensitivityScale;
+	const float EffectivePitchDegPerDelta = MousePitchDegPerDelta * MouseSensitivityScale;
+
 	if (bRmb)
 	{
 		// When transitioning from LMB orbit to RMB steer, fold the current camera orbit
@@ -235,17 +240,18 @@ void AAethervalePlayerCharacter::UpdateWoWCamera(float DeltaSeconds, bool bIsMov
 			CameraYawOffsetDeg = 0.0f;
 		}
 		// RMB drag steers both character yaw and camera (WoW-style)
-		const double DeltaYawRad = -static_cast<double>(MouseDX) * 0.008;
+		const double DeltaYawRad = -FMath::DegreesToRadians(static_cast<double>(MouseDX) * static_cast<double>(EffectiveYawDegPerDelta));
 		CharYawRad = aethervale::FAethervaleCoords::NormalizeRadians(CharYawRad + DeltaYawRad);
-		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * 0.35f, -75.0f, 15.0f);
+		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * EffectivePitchDegPerDelta, -75.0f, 15.0f);
 	}
 	else if (bLmb)
 	{
 		// LMB drag orbits camera freely around character
 		CameraYawOffsetDeg = static_cast<float>(
-			aethervale::FAethervaleCoords::NormalizeDegrees(static_cast<double>(CameraYawOffsetDeg + MouseDX * 0.45f))
+			aethervale::FAethervaleCoords::NormalizeDegrees(
+				static_cast<double>(CameraYawOffsetDeg) + static_cast<double>(MouseDX) * static_cast<double>(EffectiveYawDegPerDelta))
 		);
-		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * 0.35f, -75.0f, 15.0f);
+		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * EffectivePitchDegPerDelta, -75.0f, 15.0f);
 	}
 	else if (bIsMoving && FMath::Abs(CameraYawOffsetDeg) > KINDA_SMALL_NUMBER)
 	{
@@ -438,5 +444,49 @@ void AAethervalePlayerCharacter::ApplyEquipment(const FAethervaleEquipmentLoadou
 	if (CharacterRig)
 	{
 		CharacterRig->ApplyEquipment(Loadout);
+	}
+}
+
+namespace
+{
+	const TCHAR* AethervaleUserSettingsSection = TEXT("/Script/AethervaleClient.AethervaleUserSettings");
+	const TCHAR* MouseSensitivityConfigKey = TEXT("MouseSensitivityScale");
+}
+
+float AAethervalePlayerCharacter::ClampMouseSensitivityScale(float InScale)
+{
+	if (!FMath::IsFinite(InScale))
+	{
+		return DefaultMouseSensitivityScale;
+	}
+	return FMath::Clamp(InScale, MinMouseSensitivityScale, MaxMouseSensitivityScale);
+}
+
+float AAethervalePlayerCharacter::LoadMouseSensitivityScale()
+{
+	float Stored = DefaultMouseSensitivityScale;
+	if (GConfig && !GGameUserSettingsIni.IsEmpty())
+	{
+		GConfig->GetFloat(AethervaleUserSettingsSection, MouseSensitivityConfigKey, Stored, GGameUserSettingsIni);
+	}
+	return ClampMouseSensitivityScale(Stored);
+}
+
+void AAethervalePlayerCharacter::SaveMouseSensitivityScale(float InScale)
+{
+	const float Clamped = ClampMouseSensitivityScale(InScale);
+	if (GConfig && !GGameUserSettingsIni.IsEmpty())
+	{
+		GConfig->SetFloat(AethervaleUserSettingsSection, MouseSensitivityConfigKey, Clamped, GGameUserSettingsIni);
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+}
+
+void AAethervalePlayerCharacter::SetMouseSensitivityScale(float InScale, bool bPersist)
+{
+	MouseSensitivityScale = ClampMouseSensitivityScale(InScale);
+	if (bPersist)
+	{
+		SaveMouseSensitivityScale(MouseSensitivityScale);
 	}
 }

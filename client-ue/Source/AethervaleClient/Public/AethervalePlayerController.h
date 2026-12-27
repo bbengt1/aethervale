@@ -65,6 +65,7 @@ private:
 	void HandleReturnToCharSelect();
 	void HandleChatSubmit(const FString& Text);
 	void HandleMuteToggle();
+	void HandleMouseSensitivityChanged(float NewScale);
 	void SelectTargetById(int64 NewTargetId);
 	void HandleClickTarget();
 	void HandleCycleTarget();

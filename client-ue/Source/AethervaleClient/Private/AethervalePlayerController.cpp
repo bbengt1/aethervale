@@ -300,6 +300,7 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 		SAssignNew(ZoneChatWidget, SAethervaleZoneChatWidget)
 			.OnChatSubmitted_UObject(this, &AAethervalePlayerController::HandleChatSubmit)
 			.OnMuteToggleClicked_UObject(this, &AAethervalePlayerController::HandleMuteToggle)
+			.OnMouseSensitivityChanged_UObject(this, &AAethervalePlayerController::HandleMouseSensitivityChanged)
 			.OnReturnToCharSelect_UObject(this, &AAethervalePlayerController::HandleReturnToCharSelect)
 			.OnAbilitySlotClicked_UObject(this, &AAethervalePlayerController::HandleUseAbilitySlot)
 			.OnClearTargetClicked_UObject(this, &AAethervalePlayerController::HandleClearTarget)
@@ -313,6 +314,7 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			.OnQuestTurnInClicked_UObject(this, &AAethervalePlayerController::HandleQuestTurnIn)
 			.OnVendorBuyClicked_UObject(this, &AAethervalePlayerController::HandleVendorBuy)
 			.OnVendorSellClicked_UObject(this, &AAethervalePlayerController::HandleVendorSell);
+		ZoneChatWidget->SetMouseSensitivityScale(AAethervalePlayerCharacter::LoadMouseSensitivityScale());
 		ActiveViewportWidget = ZoneChatWidget;
 		FInputModeGameAndUI Mode;
 		Mode.SetHideCursorDuringCapture(false);
@@ -388,7 +390,11 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	if (WasInputKeyJustPressed(EKeys::Tab)) { HandleCycleTarget(); }
 	if (WasInputKeyJustPressed(EKeys::Escape))
 	{
-		if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsWorldMapOpen())
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsSettingsPanelOpen())
+		{
+			ZoneChatWidget->SetSettingsPanelOpen(false);
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsWorldMapOpen())
 		{
 			ZoneChatWidget->SetWorldMapOpen(false);
 		}
@@ -408,9 +414,13 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 		{
 			ZoneChatWidget->CloseVendorPanel();
 		}
-		else
+		else if (CurrentTargetId != 0)
 		{
 			HandleClearTarget();
+		}
+		else if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->SetSettingsPanelOpen(true);
 		}
 	}
 	if (WasInputKeyJustPressed(EKeys::M) && ZoneChatWidget.IsValid())
@@ -839,6 +849,16 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 		{
 			Net->SendChatSend(Text, TEXT("zone"));
 		}
+	}
+}
+
+void AAethervalePlayerController::HandleMouseSensitivityChanged(float NewScale)
+{
+	const float Clamped = AAethervalePlayerCharacter::ClampMouseSensitivityScale(NewScale);
+	AAethervalePlayerCharacter::SaveMouseSensitivityScale(Clamped);
+	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		LocalChar->SetMouseSensitivityScale(Clamped, false);
 	}
 }
 
