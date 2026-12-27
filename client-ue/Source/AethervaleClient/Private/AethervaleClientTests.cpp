@@ -3450,3 +3450,62 @@ bool FAethervaleCreatureRigAndMouseFeelTest::RunTest(const FString& Parameters)
 	AAethervalePlayerCharacter::SaveMouseSensitivityScale(PreviousScale);
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase15CVolumetricAtmosphereAndCanopyLightingTest,
+	"Aethervale.Phase15C.VolumetricAtmosphereAndCanopyLighting",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase15CVolumetricAtmosphereAndCanopyLightingTest::RunTest(const FString& Parameters)
+{
+	AAethervaleAtmosphereActor* Atmo = NewObject<AAethervaleAtmosphereActor>(GetTransientPackage());
+	if (!TestNotNull(TEXT("AtmosphereActor constructed headlessly"), Atmo))
+	{
+		return false;
+	}
+
+	// Verify continuous 24h volumetric cloud, skylight bounce, light-shaft, and ACES woodland curves across both zones.
+	for (const int32 ZoneId : {1, 2})
+	{
+		Atmo->SetZoneId(ZoneId);
+		const float SampleHours[] = {0.0f, 6.0f, 12.0f, 18.5f, 22.0f};
+		for (const float Hour : SampleHours)
+		{
+			Atmo->ApplyTimeOfDay(Hour);
+			const FAethervaleTimeOfDayPreset Preset = AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(Hour, ZoneId);
+			TestTrue(FString::Printf(TEXT("Zone %d @ %.1fh cloud bottom altitude positive"), ZoneId, Hour),
+				Preset.CloudLayerBottomAltitudeKm >= 3.0f);
+			TestTrue(FString::Printf(TEXT("Zone %d @ %.1fh cloud layer height positive"), ZoneId, Hour),
+				Preset.CloudLayerHeightKm >= 7.0f);
+			TestTrue(FString::Printf(TEXT("Zone %d @ %.1fh Metal view sample scale <= 1.0"), ZoneId, Hour),
+				Preset.CloudViewSampleCountScale > 0.0f && Preset.CloudViewSampleCountScale <= 1.0f);
+			TestTrue(FString::Printf(TEXT("Zone %d @ %.1fh Metal shadow sample scale <= 1.0"), ZoneId, Hour),
+				Preset.CloudShadowSampleCountScale > 0.0f && Preset.CloudShadowSampleCountScale <= 1.0f);
+		}
+
+		if (UDirectionalLightComponent* Sun = Atmo->GetSunLight())
+		{
+			TestTrue(TEXT("Directional light shafts occlusion enabled"), Sun->bEnableLightShaftOcclusion);
+			TestTrue(TEXT("Directional light shafts bloom enabled"), Sun->bEnableLightShaftBloom);
+			TestTrue(TEXT("Directional light casts volumetric shadow"), Sun->bCastVolumetricShadow);
+		}
+		if (USkyLightComponent* Sky = Atmo->GetSkyLight())
+		{
+			TestFalse(TEXT("Lower hemisphere is not black so forest canopy shadows stay legible"), Sky->bLowerHemisphereIsBlack);
+		}
+		if (UPostProcessComponent* PP = Atmo->GetPostProcess())
+		{
+			TestTrue(TEXT("Woodland ACES FilmSlope override active"), PP->Settings.bOverride_FilmSlope);
+			TestTrue(TEXT("Woodland ACES ColorSaturation override active"), PP->Settings.bOverride_ColorSaturation);
+		}
+	}
+
+	// Verify slope-aware Z seating sinks hillside boulders proportionally to terrain slope and stays 0 on flat ground.
+	TestNearlyEqual(TEXT("Flat ground needs zero slope sink"), AAethervaleZonePropsActor::ComputeSlopeSinkCm(0.0, 65.0), 0.0, 1e-4);
+	const double Sink25Deg = AAethervaleZonePropsActor::ComputeSlopeSinkCm(25.0, 65.0);
+	TestTrue(TEXT("25 deg hillside boulder sinks ~30 cm into slope"), Sink25Deg > 25.0 && Sink25Deg < 35.0);
+	TestTrue(TEXT("Steeper slope sinks deeper than gentle slope"),
+		AAethervaleZonePropsActor::ComputeSlopeSinkCm(35.0, 65.0) > Sink25Deg);
+
+	return true;
+}

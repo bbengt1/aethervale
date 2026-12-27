@@ -72,6 +72,34 @@ struct AETHERVALECLIENT_API FAethervaleTimeOfDayPreset
 	UPROPERTY(EditAnywhere)
 	float CloudCoverage = 0.45f;
 
+	// ADR-0016 Phase 15C: Metal-tuned volumetric cloud raymarch & canopy lighting parameters
+	UPROPERTY(EditAnywhere)
+	float CloudViewSampleCountScale = 0.75f;
+
+	UPROPERTY(EditAnywhere)
+	float CloudShadowSampleCountScale = 0.60f;
+
+	UPROPERTY(EditAnywhere)
+	bool bLightShaftOcclusionEnabled = true;
+
+	UPROPERTY(EditAnywhere)
+	float LightShaftOcclusionMaskDarkness = 0.28f;
+
+	UPROPERTY(EditAnywhere)
+	bool bLightShaftBloomEnabled = true;
+
+	UPROPERTY(EditAnywhere)
+	float LightShaftBloomScale = 0.30f;
+
+	UPROPERTY(EditAnywhere)
+	FLinearColor LightShaftBloomTint = FLinearColor(1.0f, 0.88f, 0.68f, 1.0f);
+
+	UPROPERTY(EditAnywhere)
+	float VolumetricScatteringIntensity = 1.25f;
+
+	UPROPERTY(EditAnywhere)
+	FLinearColor CanopyBounceColor = FLinearColor(0.14f, 0.18f, 0.12f, 1.0f);
+
 	UPROPERTY(EditAnywhere)
 	float ExposureBias = 0.15f;
 };

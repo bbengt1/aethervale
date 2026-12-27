@@ -115,8 +115,8 @@ BiomeScatterConfig DefaultBiomeScatterConfig(uint32_t zone_id) {
 		// Exact Zone 2 NPC, portal, and mob/boss anchors from server/src/zone/mod.rs
 		cfg.exclusions = {
 			{  0.0,   0.0, 12.0, false }, // Ashenwood sanctuary / spawn clearing
-			{ -5.0,  -4.0,  8.0, false }, // Ranger Lyra (Quest Giver)
-			{  5.0,  -4.0,  8.0, false }, // Quartermaster Bram (Vendor)
+			{ -5.0,  -4.0, 10.5, false }, // Ranger Lyra (Quest Giver — extra crown clearance)
+			{  5.0,  -4.0, 10.5, false }, // Quartermaster Bram (Vendor — extra crown clearance)
 			{-14.0,  12.0,  9.5, false }, // Zone 2 Runestone Portal back to Zone 1
 			{ 24.0, -18.0,  5.5, false }, // Ashen Stalker 1
 			{-26.0, -22.0,  5.5, false }, // Ashen Stalker 2
