@@ -3434,5 +3434,19 @@ bool FAethervaleCreatureRigAndMouseFeelTest::RunTest(const FString& Parameters)
 	// Tighter WoW-style mouse drag sensitivity (significantly faster than legacy 0.45 deg/delta yaw & 0.35 pitch).
 	TestTrue(TEXT("Mouse yaw sensitivity >= 1.5 deg/delta"), AAethervalePlayerCharacter::MouseYawDegPerDelta >= 1.5f);
 	TestTrue(TEXT("Mouse pitch sensitivity >= 1.0 deg/delta"), AAethervalePlayerCharacter::MousePitchDegPerDelta >= 1.0f);
+
+	// Mouse sensitivity multiplier clamping and GameUserSettings.ini persistence round-trip.
+	TestNearlyEqual(TEXT("Sensitivity clamps low to 0.25"),
+		static_cast<double>(AAethervalePlayerCharacter::ClampMouseSensitivityScale(0.05f)), 0.25, 0.001);
+	TestNearlyEqual(TEXT("Sensitivity clamps high to 3.0"),
+		static_cast<double>(AAethervalePlayerCharacter::ClampMouseSensitivityScale(9.0f)), 3.0, 0.001);
+	TestNearlyEqual(TEXT("Sensitivity preserves valid value"),
+		static_cast<double>(AAethervalePlayerCharacter::ClampMouseSensitivityScale(1.75f)), 1.75, 0.001);
+
+	const float PreviousScale = AAethervalePlayerCharacter::LoadMouseSensitivityScale();
+	AAethervalePlayerCharacter::SaveMouseSensitivityScale(1.65f);
+	TestNearlyEqual(TEXT("Saved mouse sensitivity round-trips via GameUserSettings.ini"),
+		static_cast<double>(AAethervalePlayerCharacter::LoadMouseSensitivityScale()), 1.65, 0.001);
+	AAethervalePlayerCharacter::SaveMouseSensitivityScale(PreviousScale);
 	return true;
 }
