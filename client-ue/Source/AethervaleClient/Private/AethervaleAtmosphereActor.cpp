@@ -57,10 +57,12 @@ AAethervaleAtmosphereActor::AAethervaleAtmosphereActor()
 
 	VolumetricCloud = CreateDefaultSubobject<UVolumetricCloudComponent>(TEXT("VolumetricCloud"));
 	VolumetricCloud->SetupAttachment(AtmosphereRoot);
-	VolumetricCloud->SetLayerBottomAltitude(5.0f);
-	VolumetricCloud->SetLayerHeight(10.0f);
-	VolumetricCloud->SetTracingStartMaxDistance(350.0f);
-	VolumetricCloud->SetTracingMaxDistance(50.0f);
+	VolumetricCloud->SetLayerBottomAltitude(4.5f);
+	VolumetricCloud->SetLayerHeight(9.0f);
+	VolumetricCloud->SetTracingStartMaxDistance(250.0f);
+	VolumetricCloud->SetTracingMaxDistance(42.0f);
+	VolumetricCloud->SetViewSampleCountScale(0.75f);
+	VolumetricCloud->SetShadowViewSampleCountScale(0.60f);
 
 	PostProcess = CreateDefaultSubobject<UPostProcessComponent>(TEXT("PostProcess"));
 	PostProcess->SetupAttachment(AtmosphereRoot);
@@ -169,9 +171,18 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 		Preset.VolumetricFogScatteringDistribution = 0.25f;
 		Preset.VolumetricFogExtinctionScale = 1.15f;
 		Preset.VolumetricFogDistanceCm = 16000.0f;
-		Preset.CloudLayerBottomAltitudeKm = 5.0f;
-		Preset.CloudLayerHeightKm = 10.0f;
-		Preset.CloudCoverage = 0.45f;
+		Preset.CloudLayerBottomAltitudeKm = 4.6f;
+		Preset.CloudLayerHeightKm = 9.0f;
+		Preset.CloudCoverage = 0.48f;
+		Preset.CloudViewSampleCountScale = 0.75f;
+		Preset.CloudShadowSampleCountScale = 0.60f;
+		Preset.bLightShaftOcclusionEnabled = true;
+		Preset.LightShaftOcclusionMaskDarkness = 0.30f;
+		Preset.bLightShaftBloomEnabled = true;
+		Preset.LightShaftBloomScale = 0.42f;
+		Preset.LightShaftBloomTint = FLinearColor(1.0f, 0.84f, 0.60f, 1.0f);
+		Preset.VolumetricScatteringIntensity = 1.45f;
+		Preset.CanopyBounceColor = FLinearColor(0.15f, 0.19f, 0.13f, 1.0f);
 		Preset.ExposureBias = 0.30f;
 		return Preset;
 	}
@@ -204,7 +215,12 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 		FLinearColor(0.45f, 0.55f, 0.78f, 1.0f),
 		FLinearColor(0.88f, 0.93f, 1.0f, 1.0f),
 		DayFactor);
-	Preset.SkyLightIntensity = FMath::Lerp(0.45f, 1.10f, DayFactor) + 0.50f * NightFill;
+	// Phase 15C: lifted skylight fill + forest-floor bounce prevents dense pine canopies from crushing to black.
+	Preset.SkyLightIntensity = FMath::Lerp(0.55f, 1.45f, DayFactor) + 0.48f * NightFill;
+	Preset.CanopyBounceColor = FMath::Lerp(
+		FLinearColor(0.06f, 0.09f, 0.12f, 1.0f),
+		FLinearColor(0.15f, 0.20f, 0.13f, 1.0f),
+		DayFactor);
 
 	Preset.FogDensity = FMath::Lerp(0.011f, 0.0045f, DayFactor) + 0.002f * TwilightFactor;
 	Preset.FogHeightFalloff = 0.25f;
@@ -219,29 +235,54 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 		FLinearColor(0.30f, 0.38f, 0.56f, 1.0f),
 		0.55f * NightFill);
 
+	// Phase 15C: forward Mie scattering & directional sun-shafts through forest canopies
 	Preset.bVolumetricFogEnabled = true;
-	Preset.VolumetricFogScatteringDistribution = FMath::Lerp(0.18f, 0.32f, TwilightFactor);
-	Preset.VolumetricFogExtinctionScale = FMath::Lerp(1.30f, 0.85f, DayFactor);
+	Preset.VolumetricFogScatteringDistribution = FMath::Lerp(0.28f, 0.52f, TwilightFactor);
+	Preset.VolumetricFogExtinctionScale = FMath::Lerp(1.30f, 0.90f, DayFactor);
 	Preset.VolumetricFogDistanceCm = 16000.0f;
 
-	Preset.CloudLayerBottomAltitudeKm = 5.0f;
-	Preset.CloudLayerHeightKm = 10.0f;
-	Preset.CloudCoverage = FMath::Lerp(0.35f, 0.55f, TwilightFactor);
-	Preset.ExposureBias = FMath::Lerp(0.35f, 0.0f, DayFactor) + 0.45f * NightFill;
+	Preset.bLightShaftOcclusionEnabled = true;
+	Preset.LightShaftOcclusionMaskDarkness = FMath::Lerp(0.22f, 0.36f, TwilightFactor);
+	Preset.bLightShaftBloomEnabled = true;
+	Preset.LightShaftBloomScale = FMath::Lerp(0.06f, 0.20f, DayFactor) + 0.34f * TwilightFactor;
+	Preset.LightShaftBloomTint = FMath::Lerp(
+		FLinearColor(0.74f, 0.84f, 1.0f, 1.0f),
+		FLinearColor(1.0f, 0.94f, 0.82f, 1.0f),
+		DayFactor);
+	Preset.LightShaftBloomTint = FMath::Lerp(
+		Preset.LightShaftBloomTint,
+		FLinearColor(1.0f, 0.80f, 0.52f, 1.0f),
+		TwilightFactor * 0.80f);
+	Preset.VolumetricScatteringIntensity = FMath::Lerp(0.85f, 1.25f, DayFactor) + 0.45f * TwilightFactor;
 
-	// Zone 2 (Ashenwood Hollow): cooler, mist-shrouded basalt highlands biome tint (ADR-0015 §2.3).
+	// Smooth 24h volumetric cloud layer curves (lower misty deck at dawn/dusk, higher cumulus at midday)
+	Preset.CloudLayerBottomAltitudeKm = FMath::Lerp(3.9f, 5.2f, DayFactor) - 0.35f * TwilightFactor;
+	Preset.CloudLayerHeightKm = FMath::Lerp(7.8f, 10.2f, DayFactor);
+	Preset.CloudCoverage = FMath::Lerp(0.36f, 0.56f, TwilightFactor);
+	Preset.CloudViewSampleCountScale = 0.75f;
+	Preset.CloudShadowSampleCountScale = 0.60f;
+	Preset.ExposureBias = FMath::Lerp(0.35f, 0.05f, DayFactor) + 0.45f * NightFill;
+
+	// Zone 2 (Ashenwood Hollow): cooler, mist-shrouded basalt highlands biome tint (ADR-0015 §2.3 & ADR-0016 §2.3).
 	if (ZoneId == 2)
 	{
 		Preset.SunColor = FLinearColor::LerpUsingHSV(Preset.SunColor, FLinearColor(0.76f, 0.88f, 0.96f, 1.0f), 0.22f);
-		Preset.SunIntensity *= 0.88f;
-		Preset.SkyLightColor = FLinearColor::LerpUsingHSV(Preset.SkyLightColor, FLinearColor(0.56f, 0.74f, 0.76f, 1.0f), 0.28f);
+		Preset.SunIntensity *= 0.92f;
+		Preset.SkyLightColor = FLinearColor::LerpUsingHSV(Preset.SkyLightColor, FLinearColor(0.60f, 0.78f, 0.78f, 1.0f), 0.26f);
+		Preset.SkyLightIntensity *= 1.08f;
+		Preset.CanopyBounceColor = FMath::Lerp(
+			FLinearColor(0.05f, 0.08f, 0.11f, 1.0f),
+			FLinearColor(0.11f, 0.16f, 0.15f, 1.0f),
+			DayFactor);
 		Preset.FogDensity *= 1.38f;
 		Preset.FogStartDistanceCm *= 0.78f;
 		Preset.FogInscatteringColor = FLinearColor::LerpUsingHSV(
 			Preset.FogInscatteringColor,
 			FLinearColor(0.22f, 0.34f, 0.38f, 1.0f),
 			0.42f);
+		Preset.CloudLayerBottomAltitudeKm = FMath::Max(3.2f, Preset.CloudLayerBottomAltitudeKm - 0.55f);
 		Preset.CloudCoverage = FMath::Clamp(Preset.CloudCoverage + 0.12f, 0.0f, 0.85f);
+		Preset.VolumetricScatteringIntensity *= 1.15f;
 	}
 
 	return Preset;
@@ -282,11 +323,22 @@ void AAethervaleAtmosphereActor::ApplyAtmospherePreset(const FAethervaleTimeOfDa
 		SunLight->SetIntensity(Preset.SunIntensity);
 		SunLight->SetAtmosphereSunLight(true);
 		SunLight->SetAtmosphereSunLightIndex(0);
+		SunLight->LightSourceAngle = 1.6f;
+		SunLight->bCastVolumetricShadow = true;
+		SunLight->VolumetricScatteringIntensity = Preset.VolumetricScatteringIntensity;
+		SunLight->bEnableLightShaftOcclusion = Preset.bLightShaftOcclusionEnabled;
+		SunLight->OcclusionMaskDarkness = Preset.LightShaftOcclusionMaskDarkness;
+		SunLight->bEnableLightShaftBloom = Preset.bLightShaftBloomEnabled;
+		SunLight->BloomScale = Preset.LightShaftBloomScale;
+		SunLight->BloomThreshold = 0.65f;
+		SunLight->BloomTint = Preset.LightShaftBloomTint.ToFColor(true);
 	}
 
 	if (SkyLight)
 	{
 		SkyLight->bRealTimeCapture = true;
+		SkyLight->bLowerHemisphereIsBlack = false;
+		SkyLight->LowerHemisphereColor = Preset.CanopyBounceColor;
 		SkyLight->SetLightColor(Preset.SkyLightColor);
 		SkyLight->SetIntensity(Preset.SkyLightIntensity);
 	}
@@ -308,6 +360,8 @@ void AAethervaleAtmosphereActor::ApplyAtmospherePreset(const FAethervaleTimeOfDa
 	{
 		VolumetricCloud->SetLayerBottomAltitude(Preset.CloudLayerBottomAltitudeKm);
 		VolumetricCloud->SetLayerHeight(Preset.CloudLayerHeightKm);
+		VolumetricCloud->SetViewSampleCountScale(Preset.CloudViewSampleCountScale);
+		VolumetricCloud->SetShadowViewSampleCountScale(Preset.CloudShadowSampleCountScale);
 		VolumetricCloud->SetGroundAlbedo(ActiveZoneId == 2 ? FColor(38, 46, 48, 255) : FColor(52, 62, 54, 255));
 	}
 
@@ -324,5 +378,16 @@ void AAethervaleAtmosphereActor::ApplyAtmospherePreset(const FAethervaleTimeOfDa
 		PostProcess->Settings.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::Lumen;
 		PostProcess->Settings.bOverride_ReflectionMethod = true;
 		PostProcess->Settings.ReflectionMethod = EReflectionMethod::Lumen;
+		// Phase 15C: balanced woodland ACES tone mapping (lush greens without washing out nameplates/HUD)
+		PostProcess->Settings.bOverride_FilmSlope = true;
+		PostProcess->Settings.FilmSlope = 0.88f;
+		PostProcess->Settings.bOverride_FilmToe = true;
+		PostProcess->Settings.FilmToe = 0.52f;
+		PostProcess->Settings.bOverride_FilmShoulder = true;
+		PostProcess->Settings.FilmShoulder = 0.26f;
+		PostProcess->Settings.bOverride_ColorSaturation = true;
+		PostProcess->Settings.ColorSaturation = FVector4(1.06f, 1.08f, 1.02f, 1.0f);
+		PostProcess->Settings.bOverride_BloomIntensity = true;
+		PostProcess->Settings.BloomIntensity = 0.35f;
 	}
 }

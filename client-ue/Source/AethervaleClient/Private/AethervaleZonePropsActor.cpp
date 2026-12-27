@@ -130,6 +130,16 @@ double AAethervaleZonePropsActor::ComputeGroundZOffset(
 	return FallbackCenterOffsetCm;
 }
 
+double AAethervaleZonePropsActor::ComputeSlopeSinkCm(double SlopeDeg, double FootprintRadiusCm)
+{
+	const double ClampedSlopeDeg = FMath::Clamp(SlopeDeg, 0.0, 45.0);
+	if (ClampedSlopeDeg <= 0.5 || FootprintRadiusCm <= 0.0)
+	{
+		return 0.0;
+	}
+	return FMath::Tan(FMath::DegreesToRadians(ClampedSlopeDeg)) * FootprintRadiusCm;
+}
+
 namespace
 {
 	/// Terrain height (UE cm) at a planar offset from a sampled wire anchor. Offset props (second crate,
@@ -734,16 +744,48 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 
 	bool bZ2SubalpineOverride = false;
 	bool bZ2RiverStoneOverride = false;
+	bool bUsingFullProcThreePine = false;
+	bool bShrubUsingOverride = false;
 	UStaticMesh* TreeTrunkMesh = ResolvePropSlot(TEXT("SM_TreeTrunk"), SlotPathTreeTrunk, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), bPineTrunkOverride);
-	UStaticMesh* PineCanopyMesh = (ActiveZoneId == 2)
-		? ResolvePropSlot(TEXT("SM_Z2_Pine_Scots"), SlotPathZ2PineScots, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride)
-		: ResolvePropSlot(TEXT("SM_PineCanopy"), SlotPathPineCanopy, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride);
+	// Phase 15C: prefer real Nanite ProcThreeTree Scots Pine in both Zone 1 and Zone 2 when imported;
+	// fall back cleanly to SM_PineCanopy / primitive cone when absent (e.g. headless CI).
+	UStaticMesh* PineCanopyMesh = nullptr;
+	if (ActiveZoneId == 2)
+	{
+		PineCanopyMesh = ResolvePropSlot(TEXT("SM_Z2_Pine_Scots"), SlotPathZ2PineScots, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride);
+		bUsingFullProcThreePine = bPineCanopyOverride;
+	}
+	else if (UStaticMesh* Z1NanitePine = LoadObject<UStaticMesh>(nullptr, SlotPathZ2PineScots))
+	{
+		PineCanopyMesh = Z1NanitePine;
+		bPineCanopyOverride = true;
+		bUsingFullProcThreePine = true;
+		PropSlotStatuses.Add({TEXT("SM_Z2_Pine_Scots"), SlotPathZ2PineScots, true, Z1NanitePine->GetPathName()});
+	}
+	else
+	{
+		PineCanopyMesh = ResolvePropSlot(TEXT("SM_PineCanopy"), SlotPathPineCanopy, TEXT("/Engine/BasicShapes/Cone.Cone"), bPineCanopyOverride);
+	}
 	UStaticMesh* OakCanopyMesh = (ActiveZoneId == 2)
 		? ResolvePropSlot(TEXT("SM_Z2_Pine_Subalpine"), SlotPathZ2PineSubalpine, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bZ2SubalpineOverride)
 		: ResolvePropSlot(TEXT("SM_FoliageCluster"), SlotPathFoliageCluster, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride);
-	UStaticMesh* ShrubMesh = (ActiveZoneId == 2)
-		? ResolvePropSlot(TEXT("SM_Z2_Fern_Sword"), SlotPathZ2FernSword, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride)
-		: OakCanopyMesh;
+	UStaticMesh* ShrubMesh = nullptr;
+	if (ActiveZoneId == 2)
+	{
+		ShrubMesh = ResolvePropSlot(TEXT("SM_Z2_Fern_Sword"), SlotPathZ2FernSword, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride);
+		bShrubUsingOverride = bFoliageOverride;
+	}
+	else if (UStaticMesh* Z1NaniteFern = LoadObject<UStaticMesh>(nullptr, SlotPathZ2FernSword))
+	{
+		ShrubMesh = Z1NaniteFern;
+		bShrubUsingOverride = true;
+		PropSlotStatuses.Add({TEXT("SM_Z2_Fern_Sword"), SlotPathZ2FernSword, true, Z1NaniteFern->GetPathName()});
+	}
+	else
+	{
+		ShrubMesh = OakCanopyMesh;
+		bShrubUsingOverride = bFoliageOverride;
+	}
 	UStaticMesh* BoulderMesh = (ActiveZoneId == 2)
 		? ResolvePropSlot(TEXT("SM_Z2_Basalt_Columnar"), SlotPathZ2BasaltColumnar, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bBoulderOverride)
 		: ResolvePropSlot(TEXT("SM_Boulder"), SlotPathBoulder, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bBoulderOverride);
@@ -767,7 +809,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	OakCanopyHism = CreateHism(TEXT("OakCanopyHism"), OakCanopyMesh, bOakCanopyUsingOverride, FLinearColor(0.15f, 0.30f, 0.12f, 1.0f), true, TreeCullStartCm, TreeCullEndCm, ForestWpoDisableDistanceCm);
 
 	BoulderHism = CreateHism(TEXT("BoulderHism"), BoulderMesh, bBoulderOverride, FLinearColor(0.29f, 0.30f, 0.32f, 1.0f), true, BoulderCullStartCm, BoulderCullEndCm);
-	ShrubHism = CreateHism(TEXT("ShrubHism"), ShrubMesh, bFoliageOverride, FLinearColor(0.14f, 0.28f, 0.11f, 1.0f), false, ShrubCullStartCm, ShrubCullEndCm, UnderstoryWpoDisableDistanceCm);
+	ShrubHism = CreateHism(TEXT("ShrubHism"), ShrubMesh, bShrubUsingOverride, FLinearColor(0.14f, 0.28f, 0.11f, 1.0f), false, ShrubCullStartCm, ShrubCullEndCm, UnderstoryWpoDisableDistanceCm);
 	GrassClumpHism = CreateHism(TEXT("GrassClumpHism"), GrassClumpMesh, bGrassOverride, FLinearColor(0.16f, 0.31f, 0.10f, 1.0f), false, GrassCullStartCm, GrassCullEndCm, UnderstoryWpoDisableDistanceCm);
 
 	CampWoodHism = CreateHism(TEXT("CampWoodHism"), WoodCrateMesh, bCampCrateOverride, FLinearColor(0.28f, 0.18f, 0.10f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
@@ -827,37 +869,38 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		const FVector BaseLoc(UePos.x, UePos.y, UePos.z);
 		const double Scale = Inst.scale_x;
 		const double Yaw = Inst.yaw_deg;
+		const double SlopeDeg = Sampler.SampleSlopeDegrees(Inst.wire_x, Inst.wire_z);
 
 		switch (Inst.kind)
 		{
 		case aethervale::EBiomePropKind::PineTree:
 		{
-			const bool bZ2FullScotsPine = (ActiveZoneId == 2 && bPineCanopyOverride);
-			if (PineTrunkHism && !bZ2FullScotsPine)
+			const double TreeSlopeSink = ComputeSlopeSinkCm(SlopeDeg, 38.0 * Scale);
+			if (PineTrunkHism && !bUsingFullProcThreePine)
 			{
 				if (bPineTrunkOverride)
 				{
-					// Bottom-pivoted 260 cm trunk; embed 14 cm for slope grounding, keeping >= 2.8 m canopy clearance.
+					// Bottom-pivoted 260 cm trunk; embed for slope grounding, keeping >= 2.8 m canopy clearance.
 					PineTrunkHism->AddInstance(FTransform(
 						FRotator(0.0, Yaw, 0.0),
-						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale),
+						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale - TreeSlopeSink),
 						FVector(1.00 * Scale, 1.00 * Scale, 1.15 * Scale)));
 				}
 				else
 				{
 					PineTrunkHism->AddInstance(FTransform(
 						FRotator(0.0, Yaw, 0.0),
-						BaseLoc + FVector(0.0, 0.0, 150.0 * Scale),
+						BaseLoc + FVector(0.0, 0.0, 150.0 * Scale - TreeSlopeSink),
 						FVector(0.36 * Scale, 0.36 * Scale, 3.20 * Scale)));
 				}
 			}
 			if (PineCanopyLowerHism)
 			{
-				if (bZ2FullScotsPine)
+				if (bUsingFullProcThreePine)
 				{
 					PineCanopyLowerHism->AddInstance(FTransform(
 						FRotator(0.0, Yaw, 0.0),
-						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale),
+						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale - TreeSlopeSink),
 						FVector(Scale, Scale, Scale)));
 				}
 				else if (bPineCanopyOverride)
@@ -940,9 +983,12 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		{
 			if (BoulderHism)
 			{
-				const double EmbedCm = 14.0 * Inst.scale_z;
+				const double FootprintRadiusCm = 65.0 * FMath::Max(Inst.scale_x, Inst.scale_y);
+				const double SlopeSinkCm = ComputeSlopeSinkCm(SlopeDeg, FootprintRadiusCm);
+				const double EmbedCm = 16.0 * Inst.scale_z + SlopeSinkCm;
 				const double BoulderZOffset = ComputeGroundZOffset(
-					BoulderStaticMesh, Inst.scale_z, EmbedCm, bBoulderOverride ? (-12.0 * Inst.scale_z) : (Inst.scale_z * 28.0));
+					BoulderStaticMesh, Inst.scale_z, EmbedCm,
+					(bBoulderOverride ? (-14.0 * Inst.scale_z) : (Inst.scale_z * 28.0)) - SlopeSinkCm);
 				BoulderHism->AddInstance(FTransform(
 					FRotator(Inst.pitch_deg, Yaw, Inst.roll_deg),
 					BaseLoc + FVector(0.0, 0.0, BoulderZOffset),
@@ -955,11 +1001,14 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		{
 			if (ShrubHism)
 			{
-				const FVector ShrubScale = bFoliageOverride
+				const FVector ShrubScale = bShrubUsingOverride
 					? FVector(1.10 * Inst.scale_x, 1.05 * Inst.scale_y, 0.95 * Inst.scale_z)
 					: FVector(1.05 * Inst.scale_x, 0.95 * Inst.scale_y, 0.65 * Inst.scale_z);
+				const double SlopeSinkCm = ComputeSlopeSinkCm(SlopeDeg, 42.0 * FMath::Max(Inst.scale_x, Inst.scale_y));
+				const double EmbedCm = 8.0 * Inst.scale_z + SlopeSinkCm;
 				const double ShrubZOffset = ComputeGroundZOffset(
-					ShrubStaticMesh, ShrubScale.Z, 6.0 * Inst.scale_z, bFoliageOverride ? (-6.0 * Inst.scale_z) : (24.0 * Inst.scale_z));
+					ShrubStaticMesh, ShrubScale.Z, EmbedCm,
+					(bShrubUsingOverride ? (-8.0 * Inst.scale_z) : (24.0 * Inst.scale_z)) - SlopeSinkCm);
 				ShrubHism->AddInstance(FTransform(
 					FRotator(0.0, Yaw, 0.0),
 					BaseLoc + FVector(0.0, 0.0, ShrubZOffset),
@@ -976,8 +1025,10 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 				const FVector GrassScale = bGrassOverride
 					? FVector(GrassS, GrassS, GrassS)
 					: FVector(0.22 * GrassS, 0.22 * GrassS, 0.34 * GrassS);
+				const double SlopeSinkCm = ComputeSlopeSinkCm(SlopeDeg, 24.0 * GrassS);
 				const double GrassZOffset = ComputeGroundZOffset(
-					GrassStaticMesh, GrassScale.Z, 3.0, bGrassOverride ? -3.0 : (14.0 * GrassS));
+					GrassStaticMesh, GrassScale.Z, 4.0 + SlopeSinkCm,
+					(bGrassOverride ? -4.0 : (14.0 * GrassS)) - SlopeSinkCm);
 				GrassClumpHism->AddInstance(FTransform(
 					FRotator(0.0, Yaw, 0.0),
 					BaseLoc + FVector(0.0, 0.0, GrassZOffset),

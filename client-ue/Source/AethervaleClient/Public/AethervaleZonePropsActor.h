@@ -139,6 +139,9 @@ public:
 	/// to the legacy center-pivot offset.
 	static double ComputeGroundZOffset(const UStaticMesh* Mesh, double ScaleZ, double EmbedCm, double FallbackCenterOffsetCm);
 
+	/// Extra vertical embed (UE cm) needed to keep a prop's downhill edge seated into a sloped hillside.
+	static double ComputeSlopeSinkCm(double SlopeDeg, double FootprintRadiusCm);
+
 	const TArray<FAethervalePlacedPropRecord>& GetPlacedProps() const { return PlacedProps; }
 	int32 GetPropCountByKind(EAethervalePropKind Kind) const;
 
