@@ -91,10 +91,13 @@ class TestBindFabAssets(unittest.TestCase):
                 content / "Frostscape" / "Trees" / "SM_Western_Hemlock_01.uasset",
                 content / "ElectricDreamsEnv" / "Rocks" / "SM_Mossy_Boulder_02.uasset",
                 content / "ParagonGreystone" / "Characters" / "SK_Greystone_Hero.uasset",
-                content / "ForestAnimalsPack" / "Meshes" / "SK_Gray_Wolf.uasset",
-                content / "ForestAnimalsPack" / "Anims" / "AS_Wolf_Idle.uasset",
-                content / "ForestAnimalsPack" / "Anims" / "AS_Wolf_Run.uasset",
-                content / "ForestAnimalsPack" / "Anims" / "AS_Wolf_Bite_Attack.uasset",
+                content / "ForestAnimals" / "Animals" / "Wolf" / "Animations" / "A_Wolf_Run.uasset",
+                content / "ForestAnimals" / "Animals" / "Wolf" / "Animations" / "A_Wolf_Attack_Bite_Forward_Lunge_Tear.uasset",
+                content / "Frostscape" / "Maps" / "HemlockForest_BuiltData.uasset",
+                content / "EuropeanHornbeam" / "Foliage" / "FT_EuropeanHornbeam_01.uasset",
+                content / "ForestAnimals" / "Animals" / "Wolf" / "Meshes" / "SK_Wolf.uasset",
+                content / "ForestAnimals" / "Animals" / "Wolf" / "Animations" / "A_Wolf_Idle.uasset",
+                content / "ForestAnimals" / "Animals" / "Doe" / "Animations" / "A_Doe_Death.uasset",
                 content / "Fab" / "ForestAnimals" / "SK_Wild_Boar.uasset",
             ]
             for f in files:
@@ -117,9 +120,12 @@ class TestBindFabAssets(unittest.TestCase):
             self.assertEqual(by_id["hero_warrior"]["forward_yaw_offset_deg"], 0.0)
             self.assertTrue(by_id["z1_oak_tree"]["nanite_enabled"])
             self.assertEqual(by_id["z1_oak_tree"]["wpo_disable_distance_cm"], 4500)
-            self.assertIn("AS_Wolf_Idle", by_id["creature_timber_wolf"].get("anim_idle", ""))
-            self.assertIn("AS_Wolf_Run", by_id["creature_timber_wolf"].get("anim_run", ""))
-            self.assertIn("AS_Wolf_Bite_Attack", by_id["creature_timber_wolf"].get("anim_attack", ""))
+            self.assertIn("A_Wolf_Idle", by_id["creature_timber_wolf"].get("anim_idle", ""))
+            self.assertIn("A_Wolf_Run", by_id["creature_timber_wolf"].get("anim_run", ""))
+            self.assertIn("A_Wolf_Attack_Bite", by_id["creature_timber_wolf"].get("anim_attack", ""))
+            self.assertNotIn("BuiltData", by_id["z1_pine_tree"]["asset_path"])
+            self.assertNotIn("FT_", by_id["z1_oak_tree"]["asset_path"])
+            self.assertNotIn("Doe", by_id["creature_timber_wolf"].get("anim_death", ""))
 
 
 if __name__ == "__main__":

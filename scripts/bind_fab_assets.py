@@ -112,15 +112,27 @@ def score_candidate_for_slot(candidate: DiscoveredAsset, slot: dict[str, Any]) -
     return root_rank * 100 + pattern_score - penalty
 
 
-def infer_asset_kind_from_name(stem: str) -> str:
+def infer_asset_kind_from_name(stem: str, rel_path: str = "") -> str:
     upper = stem.upper()
+    path_lower = rel_path.lower()
+    # Reject non-mesh UE asset types (FoliageTypes, Map BuiltData, Textures, Blueprints, Skeletons, etc.)
+    if upper.endswith("_BUILDDATA") or "/maps/" in path_lower or "/levels/" in path_lower:
+        return "other"
+    if upper.startswith(("FT_", "T_", "BP_", "ABP_", "WBP_", "SKEL_", "PA_", "PHYS_", "CR_", "NS_", "MF_", "MPC_", "DT_", "PCG_", "BS_", "AO_", "SC_", "SW_", "L_")):
+        return "other"
+    if "/foliagetypes/" in path_lower or "/textures/" in path_lower:
+        return "other"
     if upper.startswith(("AS_", "A_", "ANIM_", "AM_")) or "_ANIM" in upper:
         return "anim_sequence"
     if upper.startswith(("SK_", "SKM_")) or "SKELETAL" in upper:
         return "skeletal_mesh"
     if upper.startswith(("M_", "MI_", "MAT_")):
         return "material"
-    return "static_mesh"
+    if upper.startswith(("SM_", "S_", "ST_")) or "_TIER_" in upper or any(
+        seg in path_lower for seg in ("/meshes/", "/staticmeshes/", "/geometry/", "/models/", "/props/")
+    ):
+        return "static_mesh"
+    return "other"
 
 
 def infer_forward_axis_from_path(object_path: str) -> str:
@@ -257,7 +269,13 @@ def match_anim_clips_for_slot(
 ) -> dict[str, str]:
     """Find best-matching AnimSequence clips in the same Fab pack for a skeletal mesh slot."""
     mesh_parts = mesh_asset.object_path.split("/")
-    pack_prefix = "/".join(mesh_parts[:3]) + "/" if len(mesh_parts) >= 3 else "/Game/"
+    # Scope to the animal/character's own parent folder when meshes sit in .../Meshes/SK_*
+    if len(mesh_parts) >= 5 and mesh_parts[-2].lower() in ("meshes", "mesh", "skeletalmeshes", "skm"):
+        pack_prefix = "/".join(mesh_parts[:-2]) + "/"
+    elif len(mesh_parts) >= 4:
+        pack_prefix = "/".join(mesh_parts[:-1]) + "/"
+    else:
+        pack_prefix = "/".join(mesh_parts[:3]) + "/" if len(mesh_parts) >= 3 else "/Game/"
     slot_patterns = [p.lower() for p in slot.get("fab_name_patterns", [])]
     anims = [a for a in discovered if a.asset_kind == "anim_sequence" and a.object_path.startswith(pack_prefix)]
     if not anims:
@@ -337,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=pathlib.Path, default=DEFAULT_OUTPUT_FILE)
     parser.add_argument("--scan-dir", type=pathlib.Path, default=None, help="Offline Content/ dir for testing")
     parser.add_argument("--dry-run", action="store_true", help="Validate slots and print summary without writing")
-    args = parser.parse_args(argv)
+    args, _ = parser.parse_known_args(argv)
 
     slots_doc = json.loads(args.slots.read_text(encoding="utf-8"))
     slots = slots_doc.get("slots", [])
