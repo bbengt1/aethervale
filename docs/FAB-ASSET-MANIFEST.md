@@ -14,7 +14,7 @@ Fresh clones that skip this step automatically fall back to **Tier 2 (Poly Haven
 4. Close Unreal Editor (or run inside Editor Python console) and run the one-command binder on macOS (M-series):
 
 ```bash
-"/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor-Cmd"   "$PWD/client-ue/Aethervale.uproject"   -run=pythonscript   -script="$PWD/scripts/bind_fab_assets.py"
+"/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor-Cmd"   "$PWD/client-ue/Aethervale.uproject"   -ExecutePythonScript="$PWD/scripts/bind_fab_assets.py"
 ```
 
 > **Important (macOS Metal):** Never pass `-NullRHI` when running `bind_fab_assets.py` or UE material/mesh import scripts — Metal shader compilation and Nanite/ISM material flag saves require the normal RHI.

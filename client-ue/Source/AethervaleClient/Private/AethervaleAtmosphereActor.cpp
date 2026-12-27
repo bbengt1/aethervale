@@ -179,7 +179,7 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 		Preset.bLightShaftOcclusionEnabled = true;
 		Preset.LightShaftOcclusionMaskDarkness = 0.30f;
 		Preset.bLightShaftBloomEnabled = true;
-		Preset.LightShaftBloomScale = 0.42f;
+		Preset.LightShaftBloomScale = 0.14f;
 		Preset.LightShaftBloomTint = FLinearColor(1.0f, 0.84f, 0.60f, 1.0f);
 		Preset.VolumetricScatteringIntensity = 1.45f;
 		Preset.CanopyBounceColor = FLinearColor(0.15f, 0.19f, 0.13f, 1.0f);
@@ -244,7 +244,7 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 	Preset.bLightShaftOcclusionEnabled = true;
 	Preset.LightShaftOcclusionMaskDarkness = FMath::Lerp(0.22f, 0.36f, TwilightFactor);
 	Preset.bLightShaftBloomEnabled = true;
-	Preset.LightShaftBloomScale = FMath::Lerp(0.06f, 0.20f, DayFactor) + 0.34f * TwilightFactor;
+	Preset.LightShaftBloomScale = FMath::Lerp(0.03f, 0.10f, DayFactor) + 0.08f * TwilightFactor;
 	Preset.LightShaftBloomTint = FMath::Lerp(
 		FLinearColor(0.74f, 0.84f, 1.0f, 1.0f),
 		FLinearColor(1.0f, 0.94f, 0.82f, 1.0f),
@@ -330,7 +330,8 @@ void AAethervaleAtmosphereActor::ApplyAtmospherePreset(const FAethervaleTimeOfDa
 		SunLight->OcclusionMaskDarkness = Preset.LightShaftOcclusionMaskDarkness;
 		SunLight->bEnableLightShaftBloom = Preset.bLightShaftBloomEnabled;
 		SunLight->BloomScale = Preset.LightShaftBloomScale;
-		SunLight->BloomThreshold = 0.65f;
+		SunLight->BloomThreshold = 2.0f;
+		SunLight->BloomMaxBrightness = 1.6f;
 		SunLight->BloomTint = Preset.LightShaftBloomTint.ToFColor(true);
 	}
 
