@@ -760,7 +760,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		PineCanopyMesh = Z1NanitePine;
 		bPineCanopyOverride = true;
 		bUsingFullProcThreePine = true;
-		PropSlotStatuses.Add({TEXT("SM_Z2_Pine_Scots"), SlotPathZ2PineScots, true, Z1NanitePine->GetPathName()});
+		PropSlotStatuses.Add({FName(TEXT("SM_Z2_Pine_Scots")), SlotPathZ2PineScots, TEXT("/Engine/BasicShapes/Cone.Cone"), true, true});
 	}
 	else
 	{
@@ -779,7 +779,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	{
 		ShrubMesh = Z1NaniteFern;
 		bShrubUsingOverride = true;
-		PropSlotStatuses.Add({TEXT("SM_Z2_Fern_Sword"), SlotPathZ2FernSword, true, Z1NaniteFern->GetPathName()});
+		PropSlotStatuses.Add({FName(TEXT("SM_Z2_Fern_Sword")), SlotPathZ2FernSword, TEXT("/Engine/BasicShapes/Sphere.Sphere"), true, true});
 	}
 	else
 	{
@@ -869,7 +869,12 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		const FVector BaseLoc(UePos.x, UePos.y, UePos.z);
 		const double Scale = Inst.scale_x;
 		const double Yaw = Inst.yaw_deg;
-		const double SlopeDeg = Sampler.SampleSlopeDegrees(Inst.wire_x, Inst.wire_z);
+		const double Hx0 = Sampler.HeightAtWireMeters(Inst.wire_x - 0.5, Inst.wire_z);
+		const double Hx1 = Sampler.HeightAtWireMeters(Inst.wire_x + 0.5, Inst.wire_z);
+		const double Hz0 = Sampler.HeightAtWireMeters(Inst.wire_x, Inst.wire_z - 0.5);
+		const double Hz1 = Sampler.HeightAtWireMeters(Inst.wire_x, Inst.wire_z + 0.5);
+		const double Grad = FMath::Sqrt((Hx1 - Hx0) * (Hx1 - Hx0) + (Hz1 - Hz0) * (Hz1 - Hz0));
+		const double SlopeDeg = FMath::RadiansToDegrees(FMath::Atan(Grad));
 
 		switch (Inst.kind)
 		{
@@ -931,20 +936,21 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		case aethervale::EBiomePropKind::OakTree:
 		{
 			const bool bZ2FullSubalpine = (ActiveZoneId == 2 && bZ2SubalpineOverride);
+			const double OakSlopeSink = ComputeSlopeSinkCm(SlopeDeg, 42.0 * Scale);
 			if (OakTrunkHism && !bZ2FullSubalpine)
 			{
 				if (bPineTrunkOverride)
 				{
 					OakTrunkHism->AddInstance(FTransform(
 						FRotator(0.0, Yaw, 0.0),
-						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale),
+						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale - OakSlopeSink),
 						FVector(1.18 * Scale, 1.18 * Scale, 1.10 * Scale)));
 				}
 				else
 				{
 					OakTrunkHism->AddInstance(FTransform(
 						FRotator(0.0, Yaw, 0.0),
-						BaseLoc + FVector(0.0, 0.0, 145.0 * Scale),
+						BaseLoc + FVector(0.0, 0.0, 145.0 * Scale - OakSlopeSink),
 						FVector(0.46 * Scale, 0.46 * Scale, 2.90 * Scale)));
 				}
 			}
@@ -954,7 +960,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 				{
 					OakCanopyHism->AddInstance(FTransform(
 						FRotator(0.0, Yaw, 0.0),
-						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale),
+						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale - OakSlopeSink),
 						FVector(Scale, Scale, Scale)));
 				}
 				else if (bOakCanopyUsingOverride)
