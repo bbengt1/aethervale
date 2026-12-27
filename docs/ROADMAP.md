@@ -4,18 +4,22 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Active
 
-### Milestone 14 — World Expansion & Atmosphere
+### Milestone 15 — Forest Visuals & Nanite Foliage
 
-**Status:** Active (approved by Brent on December 25, 2026; spec in [ADR-0015](ADR-0015-world-expansion-and-atmosphere.md) and [MILESTONE-14.md](MILESTONE-14.md)).
+**Status:** Proposed (drafted December 27, 2026 for Brent's sign-off; spec in [ADR-0016](ADR-0016-forest-visuals-and-nanite-foliage.md) and [MILESTONE-15.md](MILESTONE-15.md); visual north star: Chlorophyll Engine forest demo).
 
 **Scope:**
-- **Zone 2 (*Ashenwood Hollow*) & Multi-Zone Transitions:** Second playable zone with a distinct misty highland/ruins biome, new L3–L5 hostile mobs, friendly sanctuary NPCs, quests, and vendor, connected to Zone 1 via authoritative bidirectional Runestone Portals (`protocol_version = 7`, SQLite `user_version = 4` unchanged).
-- **Dynamic Day/Night Cycle:** Server-synchronized `WorldTimeSync` driving continuous dawn/day/dusk/night sky, Lumen lighting, volumetric fog, nighttime campfires/torches/portals, and a minimap clock badge.
-- **Audio, Music & SFX:** `UAethervaleAudioSubsystem` with zone/time ambient & music crossfades, locomotion/combat/quest/loot/portal/UI SFX, persistent volume settings, and open-license CC0/CC-BY 4.0 audio via `assets-audio-v1`.
+- **UE 5.9 Nanite Foliage & Zero VSM Overflow:** Migrate Zone 1 and Zone 2 forest meshes to Nanite `UInstancedStaticMeshComponent`s (with a Phase 15A Apple Silicon Metal verification spike for Nanite Foliage Voxels / PVE and clean geometry-modeled Nanite fallback), normalize `SM_Z2_Basalt_River` bounds, clamp WPO wind distance, and eliminate non-Nanite VSM queue overflow warnings.
+- **Deterministic Layered Biomes (`AethervaleCore::BiomeScatter`):** Four-layer woodland scattering (canopy, understory ferns/shrubs, mossy rocks/fallen logs, and explicit clearing masks for sanctuaries, NPCs, portals, and trails) grounded to ADR-0004 heightmaps, with open-license assets packaged via `assets-forest-v1`.
+- **Volumetric Clouds & Canopy Lighting:** Upgrade `AAethervaleAtmosphereActor` with live Central Time volumetric clouds, dappled sun-shafts, volumetric fog scattering, and balanced woodland tone mapping while sustaining `>= 60 FPS` on M-series macOS (Metal).
 
 ---
 
 ## Recently Completed
+
+### Milestone 14 — World Expansion & Atmosphere
+
+**Status:** Complete (signed off by Brent on December 27, 2026 on `main` @ `f02e266`; spec in [ADR-0015](ADR-0015-world-expansion-and-atmosphere.md), [MILESTONE-14.md](MILESTONE-14.md), and [QA-MILESTONE-14-CHECKLIST.md](QA-MILESTONE-14-CHECKLIST.md)).
 
 ### Milestone 13 — World of Warcraft-Style UI & UX Overhaul
 
@@ -29,9 +33,9 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Planned Future Milestones
 
-### Milestone 15 (Candidate) — Living World & Social
+### Milestone 16 (Candidate) — Living World & Social
 
-**Status:** Planned (documented per Brent's request on December 25, 2026; not yet scheduled).
+**Status:** Planned (documented per Brent's request on December 25, 2026; shifted to Milestone 16 after prioritizing Forest Visuals & Nanite Foliage for Milestone 15).
 
 **Scope:**
 - **Interactive World Objects:** Sit-able chairs, benches, and camp stools (unlocking the deferred `/sit` emote with proper seat alignment), interactive doors/gates, and harvestable world nodes.

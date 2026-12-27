@@ -1,6 +1,6 @@
 # Milestone 14: World Expansion & Atmosphere
 
-- **Status:** Active (approved by Brent on 2026-12-25)
+- **Status:** Complete (signed off by Brent on 2026-12-27 on `main` @ `f02e266`, including live Central Time server clock [#107] and audio voice persistence [#109])
 - **Prerequisite:** Milestone 13 complete (`main` @ `271d78c`)
 - **Architecture:** [ADR-0015](ADR-0015-world-expansion-and-atmosphere.md)
 - **Protocol / Server:** Protocol bump to **`protocol_version = 7`** (v0.7); SQLite `user_version = 4` unchanged
