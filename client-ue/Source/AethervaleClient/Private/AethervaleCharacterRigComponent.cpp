@@ -864,6 +864,7 @@ bool UAethervaleCharacterRigComponent::TryActivateLocalFabSkeletalRig(EAetherval
 	}
 
 	OptionalSkeletalMesh = SkelComp;
+	RenderMode = EAethervaleRigRenderMode::Skeletal;
 	bUsingLocalFabRig = true;
 	ActiveFabSlotId = SlotId;
 	PlayingSkeletalClip.Empty();
