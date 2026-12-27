@@ -25,6 +25,7 @@ import argparse
 import json
 import math
 import pathlib
+import re
 import struct
 import zlib
 import sys
@@ -267,14 +268,54 @@ def _generate_foliage_mask_png(kind: str, size: int = 256) -> Tuple[bytes, float
     return _encode_rgba_png(size, size, rows), opaque_pixels / float(total_pixels)
 
 
-def _import_or_load_foliage_texture(asset_tools, tex_name: str, kind: str):
-    import unreal  # type: ignore
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_IEND = b"IEND\xaeB`\x82"
+EMBEDDED_TEX_NAME_RE = re.compile(rb"([a-z0-9_]+-[a-z0-9_]+)\.png")
 
-    tex_dir = ZONE2_CONTENT_DIR / "generated_textures"
-    tex_dir.mkdir(parents=True, exist_ok=True)
-    png_path = tex_dir / f"{tex_name}.png"
-    png_bytes, _ = _generate_foliage_mask_png(kind)
-    png_path.write_bytes(png_bytes)
+
+def extract_embedded_fbx_textures(fbx_path: pathlib.Path, out_dir: pathlib.Path, slot_name: str) -> Dict[str, pathlib.Path]:
+    """Extract embedded ProcThreeTree PBR PNGs (albedo/normal/orm) from a binary FBX file.
+
+    ProcThreeTree FBX meshes embed their own 2x2 leaf sprite-atlas RGBA PNGs (`leaf-albedo`,
+    `leaf-normal`, `leaf-orm`), bark PBR sets (`bark-albedo/normal/orm`), and stone PBR sets
+    (`stone-albedo/normal/orm`). Extracting them directly avoids FBX/Interchange naming drift
+    and guarantees the exact UV-matched alpha cutouts reach Unreal Engine.
+    """
+    data = fbx_path.read_bytes()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    extracted: Dict[str, pathlib.Path] = {}
+
+    pos = 0
+    fallback_idx = 0
+    while True:
+        start = data.find(PNG_SIGNATURE, pos)
+        if start < 0:
+            break
+        end = data.find(PNG_IEND, start)
+        if end < 0:
+            break
+        end += len(PNG_IEND)
+        png_bytes = data[start:end]
+
+        ctx = data[max(0, start - 220):start]
+        matches = EMBEDDED_TEX_NAME_RE.findall(ctx)
+        if matches:
+            tex_key = matches[-1].decode("ascii", errors="ignore").lower()
+        else:
+            tex_key = f"tex-{fallback_idx}"
+        fallback_idx += 1
+
+        safe_key = tex_key.replace("-", "_")
+        out_path = out_dir / f"T_Z2_{slot_name}_{safe_key}.png"
+        out_path.write_bytes(png_bytes)
+        extracted[tex_key] = out_path
+        pos = end
+
+    return extracted
+
+
+def _import_texture_asset(asset_tools, png_path: pathlib.Path, tex_name: str, role: str):
+    import unreal  # type: ignore
 
     t_task = unreal.AssetImportTask()
     t_task.filename = str(png_path)
@@ -286,10 +327,42 @@ def _import_or_load_foliage_texture(asset_tools, tex_name: str, kind: str):
     asset_tools.import_asset_tasks([t_task])
 
     tex = unreal.load_asset(f"{UE_ZONE2_TEX_PATH}/{tex_name}.{tex_name}")
-    if tex:
+    if not tex:
+        print(f"[WARN] Failed to load imported Zone 2 texture {UE_ZONE2_TEX_PATH}/{tex_name}")
+        return None
+
+    if role == "normal":
+        tex.set_editor_property("srgb", False)
+        tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
+    elif role == "orm":
+        tex.set_editor_property("srgb", False)
+        tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_MASKS)
+    else:
         tex.set_editor_property("srgb", True)
-        unreal.EditorAssetLibrary.save_loaded_asset(tex)
+        tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_DEFAULT)
+
+    unreal.EditorAssetLibrary.save_loaded_asset(tex)
     return tex
+
+
+def _import_or_load_foliage_texture(asset_tools, tex_name: str, kind: str):
+    tex_dir = ZONE2_CONTENT_DIR / "generated_textures"
+    tex_dir.mkdir(parents=True, exist_ok=True)
+    png_path = tex_dir / f"{tex_name}.png"
+    png_bytes, _ = _generate_foliage_mask_png(kind)
+    png_path.write_bytes(png_bytes)
+    return _import_texture_asset(asset_tools, png_path, tex_name, "albedo")
+
+
+def _connect_mat_prop(mel, expr, pin_name: str, prop, fallback_pins: Tuple[str, ...] = (), label: str = "") -> bool:
+    for candidate in (pin_name,) + fallback_pins:
+        try:
+            if mel.connect_material_property(expr, candidate, prop):
+                return True
+        except Exception:
+            pass
+    print(f"[WARN] Material property connection failed for {label or prop} (tried pins {(pin_name,) + fallback_pins})")
+    return False
 
 
 def _set_nanite_ism_usage(mat) -> None:
@@ -307,7 +380,10 @@ def _build_zone2_material(
     rgb: Tuple[float, float, float],
     roughness: float,
     two_sided: bool,
-    foliage_texture=None,
+    albedo_texture=None,
+    normal_texture=None,
+    orm_texture=None,
+    multiply_albedo_by_rgb: bool = False,
 ):
     import unreal  # type: ignore
 
@@ -321,54 +397,78 @@ def _build_zone2_material(
     _set_nanite_ism_usage(mat)
     mat.set_editor_property("two_sided", bool(two_sided))
 
-    base_col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -520, -120)
-    base_col.set_editor_property("constant", unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0))
+    if albedo_texture is not None:
+        albedo_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -520, -140)
+        albedo_node.set_editor_property("texture", albedo_texture)
+        albedo_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+        albedo_node.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
 
-    if two_sided and foliage_texture is not None:
-        mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
-        mat.set_editor_property("opacity_mask_clip_value", 0.35)
-        try:
-            mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
-        except Exception:
-            pass
+        if multiply_albedo_by_rgb:
+            tint_col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -520, -340)
+            tint_col.set_editor_property("constant", unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0))
+            mul_node = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -240, -180)
+            mel.connect_material_expressions(tint_col, "", mul_node, "A")
+            mel.connect_material_expressions(albedo_node, "", mul_node, "B")
+            _connect_mat_prop(mel, mul_node, "", unreal.MaterialProperty.MP_BASE_COLOR, label=f"{mat_name}.BaseColor")
+        else:
+            _connect_mat_prop(mel, albedo_node, "", unreal.MaterialProperty.MP_BASE_COLOR, ("RGB",), label=f"{mat_name}.BaseColor")
 
-        tex_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -520, 80)
-        tex_node.set_editor_property("texture", foliage_texture)
-        tex_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
-        tex_node.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
+        if two_sided:
+            mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+            mat.set_editor_property("opacity_mask_clip_value", 0.33)
+            try:
+                mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
+            except Exception:
+                pass
+            _connect_mat_prop(
+                mel,
+                albedo_node,
+                "A",
+                unreal.MaterialProperty.MP_OPACITY_MASK,
+                ("Alpha",),
+                label=f"{mat_name}.OpacityMask",
+            )
 
-        mul_node = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -240, -60)
-        mel.connect_material_expressions(base_col, "", mul_node, "A")
-        mel.connect_material_expressions(tex_node, "", mul_node, "B")
-        mel.connect_material_property(mul_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
-        mel.connect_material_property(tex_node, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
-
-        # Warm sunlit subsurface green so canopy needles glow softly instead of shadowing to black
-        sss_col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -240, 260)
-        sss_col.set_editor_property(
-            "constant",
-            unreal.LinearColor(
-                min(1.0, rgb[0] * 1.65 + 0.04),
-                min(1.0, rgb[1] * 1.55 + 0.06),
-                min(1.0, rgb[2] * 1.15),
-                1.0,
-            ),
-        )
-        try:
-            mel.connect_material_property(sss_col, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
-        except Exception:
-            pass
+            # Warm sunlit subsurface scatter from the real needle albedo so canopies glow instead of crushing to black
+            sss_tint = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -520, 80)
+            sss_tint.set_editor_property("constant", unreal.LinearColor(0.65, 0.78, 0.45, 1.0))
+            sss_mul = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -240, 40)
+            mel.connect_material_expressions(albedo_node, "", sss_mul, "A")
+            mel.connect_material_expressions(sss_tint, "", sss_mul, "B")
+            try:
+                _connect_mat_prop(mel, sss_mul, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR, label=f"{mat_name}.Subsurface")
+            except Exception:
+                pass
+        else:
+            mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
     else:
         mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
-        mel.connect_material_property(base_col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+        base_col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -520, -120)
+        base_col.set_editor_property("constant", unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0))
+        _connect_mat_prop(mel, base_col, "", unreal.MaterialProperty.MP_BASE_COLOR, label=f"{mat_name}.BaseColor")
 
-    rough_node = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -360, 140)
-    rough_node.set_editor_property("r", float(roughness))
-    mel.connect_material_property(rough_node, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    if normal_texture is not None:
+        norm_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -520, 260)
+        norm_node.set_editor_property("texture", normal_texture)
+        norm_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+        norm_node.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
+        _connect_mat_prop(mel, norm_node, "", unreal.MaterialProperty.MP_NORMAL, ("RGB",), label=f"{mat_name}.Normal")
+
+    if orm_texture is not None:
+        orm_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -520, 460)
+        orm_node.set_editor_property("texture", orm_texture)
+        orm_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_MASKS)
+        orm_node.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
+        _connect_mat_prop(mel, orm_node, "R", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION, label=f"{mat_name}.AO")
+        _connect_mat_prop(mel, orm_node, "G", unreal.MaterialProperty.MP_ROUGHNESS, label=f"{mat_name}.Roughness")
+    else:
+        rough_node = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -360, 140)
+        rough_node.set_editor_property("r", float(roughness))
+        _connect_mat_prop(mel, rough_node, "", unreal.MaterialProperty.MP_ROUGHNESS, label=f"{mat_name}.Roughness")
 
     spec_node = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -360, 220)
-    spec_node.set_editor_property("r", 0.20 if two_sided else 0.35)
-    mel.connect_material_property(spec_node, "", unreal.MaterialProperty.MP_SPECULAR)
+    spec_node.set_editor_property("r", 0.22 if two_sided else 0.35)
+    _connect_mat_prop(mel, spec_node, "", unreal.MaterialProperty.MP_SPECULAR, label=f"{mat_name}.Specular")
 
     try:
         mel.recompile_material(mat)
@@ -385,6 +485,20 @@ def _build_zone2_material(
     return mat
 
 
+def _load_embedded_pbr_set(asset_tools, extracted_paths: Dict[str, pathlib.Path], slot_name: str, prefix: str):
+    """Import albedo, normal, and ORM textures for a ProcThreeTree material prefix (`bark`, `leaf`, `stone`)."""
+    loaded = {}
+    for role in ("albedo", "normal", "orm"):
+        key = f"{prefix}-{role}"
+        png_path = extracted_paths.get(key)
+        if png_path and png_path.exists():
+            tex_name = f"T_Z2_{slot_name}_{prefix}_{role}"
+            loaded[role] = _import_texture_asset(asset_tools, png_path, tex_name, role)
+        else:
+            loaded[role] = None
+    return loaded
+
+
 def import_into_unreal(enable_nanite: bool = True) -> int:
     import unreal  # type: ignore
 
@@ -397,13 +511,17 @@ def import_into_unreal(enable_nanite: bool = True) -> int:
 
     asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
     mesh_editor = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+    extracted_dir = ZONE2_CONTENT_DIR / "extracted_textures"
 
-    pine_foliage_tex = _import_or_load_foliage_texture(asset_tools, "T_Z2_PineNeedle_Cluster", "pine")
-    fern_foliage_tex = _import_or_load_foliage_texture(asset_tools, "T_Z2_FernFrond", "fern")
+    # Procedural fallback textures kept only if an FBX lacks an embedded leaf-albedo PNG
+    fallback_pine_tex = _import_or_load_foliage_texture(asset_tools, "T_Z2_PineNeedle_Cluster", "pine")
+    fallback_fern_tex = _import_or_load_foliage_texture(asset_tools, "T_Z2_FernFrond", "fern")
 
     imported_count = 0
     for spec in ZONE2_SLOTS:
         src_fbx = ZONE2_CONTENT_DIR / spec.fbx_filename
+        embedded_pngs = extract_embedded_fbx_textures(src_fbx, extracted_dir, spec.slot_name)
+
         task = unreal.AssetImportTask()
         task.filename = str(src_fbx)
         task.destination_path = UE_ZONE2_PATH
@@ -447,44 +565,89 @@ def import_into_unreal(enable_nanite: bool = True) -> int:
             nanite_settings.preserve_area = bool(spec.two_sided_foliage)
         mesh.set_editor_property("nanite_settings", nanite_settings)
 
-        # Bind clean PBR materials (trunk/bark vs foliage needles on multi-material trees)
-        foliage_tex = fern_foliage_tex if spec.category == "shrubs" else (pine_foliage_tex if spec.two_sided_foliage else None)
-        primary_mat = _build_zone2_material(
-            asset_tools,
-            f"M_Z2_{spec.slot_name}_Primary",
-            spec.primary_rgb,
-            spec.roughness,
-            two_sided=(spec.category == "shrubs"),
-            foliage_texture=(fern_foliage_tex if spec.category == "shrubs" else None),
-        )
-        secondary_mat = _build_zone2_material(
-            asset_tools,
-            f"M_Z2_{spec.slot_name}_Secondary",
-            spec.secondary_rgb,
-            spec.roughness,
-            two_sided=spec.two_sided_foliage,
-            foliage_texture=foliage_tex,
-        )
+        # Import embedded ProcThreeTree PBR textures and wire real UV-matched bark/leaf/stone materials
+        if spec.category == "trees":
+            primary_pbr = _load_embedded_pbr_set(asset_tools, embedded_pngs, spec.slot_name, "bark")
+            secondary_pbr = _load_embedded_pbr_set(asset_tools, embedded_pngs, spec.slot_name, "leaf")
+            sec_albedo = secondary_pbr["albedo"] or fallback_pine_tex
+            primary_mat = _build_zone2_material(
+                asset_tools,
+                f"M_Z2_{spec.slot_name}_Primary",
+                spec.primary_rgb,
+                spec.roughness,
+                two_sided=False,
+                albedo_texture=primary_pbr["albedo"],
+                normal_texture=primary_pbr["normal"],
+                orm_texture=primary_pbr["orm"],
+                multiply_albedo_by_rgb=False,
+            )
+            secondary_mat = _build_zone2_material(
+                asset_tools,
+                f"M_Z2_{spec.slot_name}_Secondary",
+                spec.secondary_rgb,
+                spec.roughness,
+                two_sided=True,
+                albedo_texture=sec_albedo,
+                normal_texture=secondary_pbr["normal"],
+                orm_texture=secondary_pbr["orm"],
+                multiply_albedo_by_rgb=(secondary_pbr["albedo"] is None),
+            )
+        elif spec.category == "shrubs":
+            leaf_pbr = _load_embedded_pbr_set(asset_tools, embedded_pngs, spec.slot_name, "leaf")
+            leaf_albedo = leaf_pbr["albedo"] or fallback_fern_tex
+            primary_mat = _build_zone2_material(
+                asset_tools,
+                f"M_Z2_{spec.slot_name}_Primary",
+                spec.primary_rgb,
+                spec.roughness,
+                two_sided=True,
+                albedo_texture=leaf_albedo,
+                normal_texture=leaf_pbr["normal"],
+                orm_texture=leaf_pbr["orm"],
+                multiply_albedo_by_rgb=(leaf_pbr["albedo"] is None),
+            )
+            secondary_mat = primary_mat
+        else:
+            stone_pbr = _load_embedded_pbr_set(asset_tools, embedded_pngs, spec.slot_name, "stone")
+            primary_mat = _build_zone2_material(
+                asset_tools,
+                f"M_Z2_{spec.slot_name}_Primary",
+                spec.primary_rgb,
+                spec.roughness,
+                two_sided=False,
+                albedo_texture=stone_pbr["albedo"],
+                normal_texture=stone_pbr["normal"],
+                orm_texture=stone_pbr["orm"],
+                multiply_albedo_by_rgb=False,
+            )
+            secondary_mat = primary_mat
 
         static_mats = list(mesh.get_editor_property("static_materials"))
+        slot_summary = []
         if not static_mats:
             mesh.set_material(0, primary_mat)
+            slot_summary.append("0:default->Primary")
         else:
             for slot_idx, smat in enumerate(static_mats):
                 slot_label = str(smat.material_slot_name).lower()
                 is_foliage = any(k in slot_label for k in ("leaf", "leaves", "needle", "foliage", "frond", "canopy"))
                 if is_foliage or (spec.category == "trees" and slot_idx > 0):
                     mesh.set_material(slot_idx, secondary_mat)
+                    slot_summary.append(f"{slot_idx}:{slot_label}->Secondary")
                 else:
                     mesh.set_material(slot_idx, primary_mat)
+                    slot_summary.append(f"{slot_idx}:{slot_label}->Primary")
 
         unreal.EditorAssetLibrary.save_loaded_asset(mesh)
         imported_count += 1
-        print(f"[OK] Imported {UE_ZONE2_PATH}/{spec.slot_name} (slots={max(1, len(static_mats))})")
+        print(
+            f"[OK] Imported {UE_ZONE2_PATH}/{spec.slot_name} "
+            f"(slots={max(1, len(static_mats))}: {', '.join(slot_summary)}; "
+            f"embedded_textures={len(embedded_pngs)})"
+        )
 
     print(f"[OK] Imported all {imported_count} Zone 2 ProcThreeTree StaticMeshes into {UE_ZONE2_PATH}.")
     return 0
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Zone 2 ProcThreeTree FBX -> UE 5.9 .uasset importer")

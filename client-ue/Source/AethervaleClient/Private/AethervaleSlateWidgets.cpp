@@ -524,7 +524,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					[
 						SNew(SButton)
 						.ContentPadding(FMargin(6.0f, 2.0f))
-						.ToolTipText(FText::FromString(TEXT("Settings & Mouse Sensitivity [Esc]")))
+						.ToolTipText(FText::FromString(TEXT("Settings & Mouse Sensitivity [O / F10 / Esc]")))
 						.OnClicked_Lambda([this]() { ToggleSettingsPanel(); return FReply::Handled(); })
 						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Settings"))) ]
 					]
