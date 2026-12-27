@@ -989,12 +989,12 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		{
 			if (BoulderHism)
 			{
-				const double FootprintRadiusCm = 65.0 * FMath::Max(Inst.scale_x, Inst.scale_y);
+				const double FootprintRadiusCm = 48.0 * FMath::Max(Inst.scale_x, Inst.scale_y);
 				const double SlopeSinkCm = ComputeSlopeSinkCm(SlopeDeg, FootprintRadiusCm);
-				const double EmbedCm = 16.0 * Inst.scale_z + SlopeSinkCm;
+				const double EmbedCm = FMath::Min(72.0, 16.0 * Inst.scale_z + SlopeSinkCm);
 				const double BoulderZOffset = ComputeGroundZOffset(
 					BoulderStaticMesh, Inst.scale_z, EmbedCm,
-					(bBoulderOverride ? (-14.0 * Inst.scale_z) : (Inst.scale_z * 28.0)) - SlopeSinkCm);
+					(bBoulderOverride ? (-14.0 * Inst.scale_z) : (Inst.scale_z * 28.0)) - FMath::Min(56.0, SlopeSinkCm));
 				BoulderHism->AddInstance(FTransform(
 					FRotator(Inst.pitch_deg, Yaw, Inst.roll_deg),
 					BaseLoc + FVector(0.0, 0.0, BoulderZOffset),
