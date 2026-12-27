@@ -855,8 +855,8 @@ bool UAethervaleCharacterRigComponent::TryActivateLocalFabSkeletalRig(EAetherval
 	// Seat mesh feet/paws flush on the ground using its imported bounds.
 	const FBoxSphereBounds MeshBounds = LoadedMesh->GetBounds();
 	const float MinZ = static_cast<float>(MeshBounds.Origin.Z - MeshBounds.BoxExtent.Z) * ClampedScale;
-	const float GroundOffsetZ = (MinZ < -2.0f || MinZ > 2.0f) ? -MinZ : 0.0f;
-	SkelComp->SetRelativeLocation(FVector(0.0f, 0.0f, GroundOffsetZ));
+	const float FabMeshZOffset = GroundOffsetZ + ((MinZ < -2.0f || MinZ > 2.0f) ? -MinZ : 0.0f);
+	SkelComp->SetRelativeLocation(FVector(0.0f, 0.0f, FabMeshZOffset));
 
 	if (GetWorld())
 	{
