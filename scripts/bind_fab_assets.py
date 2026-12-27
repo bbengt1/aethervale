@@ -114,6 +114,8 @@ def score_candidate_for_slot(candidate: DiscoveredAsset, slot: dict[str, Any]) -
 
 def infer_asset_kind_from_name(stem: str) -> str:
     upper = stem.upper()
+    if upper.startswith(("AS_", "A_", "ANIM_", "AM_")) or "_ANIM" in upper:
+        return "anim_sequence"
     if upper.startswith(("SK_", "SKM_")) or "SKELETAL" in upper:
         return "skeletal_mesh"
     if upper.startswith(("M_", "MI_", "MAT_")):
@@ -179,6 +181,8 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
                 kind = "static_mesh"
             elif class_name == "SkeletalMesh":
                 kind = "skeletal_mesh"
+            elif class_name == "AnimSequence":
+                kind = "anim_sequence"
             elif class_name in ("Material", "MaterialInstanceConstant", "MaterialInstance"):
                 kind = "material"
             else:
@@ -236,6 +240,51 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
     return discovered
 
 
+
+ANIM_STATE_PATTERNS: dict[str, tuple[str, ...]] = {
+    "anim_idle": ("idle", "breathe", "stand", "wait"),
+    "anim_walk": ("walk", "trot", "prowl", "sneak"),
+    "anim_run": ("run", "gallop", "sprint", "jog"),
+    "anim_attack": ("attack", "bite", "charge", "swipe", "cast", "melee", "primary"),
+    "anim_death": ("death", "die", "dead", "fall"),
+}
+
+
+def match_anim_clips_for_slot(
+    mesh_asset: DiscoveredAsset,
+    slot: dict[str, Any],
+    discovered: list[DiscoveredAsset],
+) -> dict[str, str]:
+    """Find best-matching AnimSequence clips in the same Fab pack for a skeletal mesh slot."""
+    mesh_parts = mesh_asset.object_path.split("/")
+    pack_prefix = "/".join(mesh_parts[:3]) + "/" if len(mesh_parts) >= 3 else "/Game/"
+    slot_patterns = [p.lower() for p in slot.get("fab_name_patterns", [])]
+    anims = [a for a in discovered if a.asset_kind == "anim_sequence" and a.object_path.startswith(pack_prefix)]
+    if not anims:
+        return {}
+
+    matched: dict[str, str] = {}
+    for field, keywords in ANIM_STATE_PATTERNS.items():
+        best_path = ""
+        best_score = -1
+        for anim in anims:
+            hay = f"{anim.object_path} {anim.asset_name}".lower()
+            kw_score = 0
+            for idx, kw in enumerate(keywords):
+                if kw in hay:
+                    kw_score = max(kw_score, (len(keywords) - idx) * 20)
+            if kw_score == 0:
+                continue
+            species_bonus = 50 if any(sp in hay for sp in slot_patterns) else 0
+            score = kw_score + species_bonus
+            if score > best_score:
+                best_score = score
+                best_path = anim.object_path
+        if best_path:
+            matched[field] = best_path
+    return matched
+
+
 def resolve_bindings(
     slots_doc: dict[str, Any],
     discovered: list[DiscoveredAsset],
@@ -269,6 +318,7 @@ def resolve_bindings(
                 "nanite_enabled": bool(best.nanite_enabled or not slot.get("require_nanite", False)),
                 "ism_material_flags_ok": bool(best.ism_material_flags_ok),
                 "wpo_disable_distance_cm": int(slot.get("wpo_disable_distance_cm", 0)),
+                **(match_anim_clips_for_slot(best, slot, discovered) if slot.get("asset_kind") == "skeletal_mesh" else {}),
             }
         )
 

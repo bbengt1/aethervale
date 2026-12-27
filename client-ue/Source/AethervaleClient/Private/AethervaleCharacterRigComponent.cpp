@@ -1,4 +1,5 @@
 #include "AethervaleCharacterRigComponent.h"
+#include "AethervaleFabAssetRegistry.h"
 
 #include "AethervaleAnimInstance.h"
 #include "AethervaleClientTypes.h"
@@ -85,6 +86,31 @@ EAethervaleVisualArchetype UAethervaleCharacterRigComponent::ResolveVisualArchet
 		return EAethervaleVisualArchetype::PlayerCleric;
 	}
 	return EAethervaleVisualArchetype::PlayerWarrior;
+}
+
+
+FString UAethervaleCharacterRigComponent::GetFabSlotIdForArchetype(EAethervaleVisualArchetype InArchetype)
+{
+	switch (InArchetype)
+	{
+	case EAethervaleVisualArchetype::PlayerWarrior:
+		return TEXT("hero_warrior");
+	case EAethervaleVisualArchetype::PlayerMage:
+		return TEXT("hero_mage");
+	case EAethervaleVisualArchetype::PlayerCleric:
+		return TEXT("hero_cleric");
+	case EAethervaleVisualArchetype::NpcQuestGiver:
+		return TEXT("npc_ranger_lyra");
+	case EAethervaleVisualArchetype::NpcVendor:
+		return TEXT("npc_quartermaster_bram");
+	case EAethervaleVisualArchetype::NpcTimberWolf:
+		return TEXT("creature_timber_wolf");
+	case EAethervaleVisualArchetype::NpcWildBoar:
+		return TEXT("creature_wild_boar");
+	case EAethervaleVisualArchetype::NpcTrainingDummy:
+	default:
+		return FString();
+	}
 }
 
 FString UAethervaleCharacterRigComponent::GetOptionalSkeletalMeshAssetPath(EAethervaleVisualArchetype InArchetype)
@@ -237,6 +263,8 @@ void UAethervaleCharacterRigComponent::ClearBuiltParts()
 	}
 	UniversalOverlayDelegateHandle.Reset();
 	OptionalSkeletalMesh = nullptr;
+	bUsingLocalFabRig = false;
+	ActiveFabSlotId.Empty();
 	SkeletalPoseOverlay = nullptr;
 	PlayingSkeletalClip.Reset();
 	RenderMode = EAethervaleRigRenderMode::Procedural;
@@ -364,6 +392,12 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 
 	// ADR-0013 §1.3 atomic fallback: activate skeletal rig ONLY when BOTH mesh (with valid skeleton)
 	// AND its paired Animation Blueprint class load cleanly; otherwise fall back to procedural rig.
+	// Phase 16C/16D (ADR-0017): Tier 1 local Fab skeletal mesh takes priority when bound on disk.
+	if (TryActivateLocalFabSkeletalRig(InArchetype))
+	{
+		return;
+	}
+
 	const FString OptionalPath = GetOptionalSkeletalMeshAssetPath(InArchetype);
 	const FString AnimBpPath = GetOptionalAnimBlueprintAssetPath(InArchetype);
 	const bool bUniversal = UsesUniversalCharacter(InArchetype);
@@ -1039,7 +1073,7 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 			AnimInst->SyncBehaviorState(ActiveEmote, ActiveIdleVariation, ActiveGesture, FacingYawOffsetDeg);
 		}
 		UpdateSkeletalPlayback();
-		if (UsesUniversalCharacter(VisualArchetype) && OptionalSkeletalMesh)
+		if (!bUsingLocalFabRig && UsesUniversalCharacter(VisualArchetype) && OptionalSkeletalMesh)
 		{
 			// UAL1 has no backward walk clip, so walking backward plays the walk in reverse
 			// instead of the forward walk sliding backward (the moonwalk).
@@ -2620,14 +2654,54 @@ void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
 	}
 
 	bool bLoop = true;
-	const FString ClipPath = GetSkeletalClipAssetPath(
-		VisualArchetype,
-		CurrentAnimState,
-		bIsDead,
-		HitReactTimerSec > 0.0f,
-		ActiveGesture,
-		bLoop,
-		ActiveEmote);
+	FString ClipPath;
+	if (bUsingLocalFabRig && !ActiveFabSlotId.IsEmpty())
+	{
+		if (const aethervale::FLocalFabBinding* FabBinding = FAethervaleFabAssetRegistry::Get().FindBinding(ActiveFabSlotId))
+		{
+			const auto PickClip = [](const std::string& Primary, const std::string& Fallback) -> FString
+			{
+				const std::string& Chosen = !Primary.empty() ? Primary : Fallback;
+				return Chosen.empty() ? FString() : UTF8_TO_TCHAR(Chosen.c_str());
+			};
+			if (bIsDead)
+			{
+				bLoop = false;
+				ClipPath = PickClip(FabBinding->anim_death, FabBinding->anim_idle);
+			}
+			else if (CurrentAnimState == EAethervaleAnimState::Attack || CurrentAnimState == EAethervaleAnimState::Cast)
+			{
+				bLoop = false;
+				ClipPath = PickClip(FabBinding->anim_attack, FabBinding->anim_idle);
+			}
+			else if (CurrentAnimState == EAethervaleAnimState::Run)
+			{
+				bLoop = true;
+				ClipPath = PickClip(FabBinding->anim_run, !FabBinding->anim_walk.empty() ? FabBinding->anim_walk : FabBinding->anim_idle);
+			}
+			else if (CurrentAnimState == EAethervaleAnimState::Walk)
+			{
+				bLoop = true;
+				ClipPath = PickClip(FabBinding->anim_walk, !FabBinding->anim_run.empty() ? FabBinding->anim_run : FabBinding->anim_idle);
+			}
+			else
+			{
+				bLoop = true;
+				ClipPath = PickClip(FabBinding->anim_idle, FabBinding->anim_walk);
+			}
+		}
+	}
+	else
+	{
+		ClipPath = GetSkeletalClipAssetPath(
+			VisualArchetype,
+			CurrentAnimState,
+			bIsDead,
+			HitReactTimerSec > 0.0f,
+			ActiveGesture,
+			bLoop,
+			ActiveEmote);
+	}
 	if (ClipPath.IsEmpty() || ClipPath == PlayingSkeletalClip)
 	{
 		return;
@@ -2646,7 +2720,7 @@ void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
 
 bool UAethervaleCharacterRigComponent::ShouldApplyUniversalBoneOverlay() const
 {
-	if (!UsesUniversalCharacter(VisualArchetype) || !OptionalSkeletalMesh || bIsDead || ActionTimerSec > 0.0f)
+	if (bUsingLocalFabRig || !UsesUniversalCharacter(VisualArchetype) || !OptionalSkeletalMesh || bIsDead || ActionTimerSec > 0.0f)
 	{
 		return false;
 	}

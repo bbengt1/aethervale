@@ -92,6 +92,9 @@ class TestBindFabAssets(unittest.TestCase):
                 content / "ElectricDreamsEnv" / "Rocks" / "SM_Mossy_Boulder_02.uasset",
                 content / "ParagonGreystone" / "Characters" / "SK_Greystone_Hero.uasset",
                 content / "ForestAnimalsPack" / "Meshes" / "SK_Gray_Wolf.uasset",
+                content / "ForestAnimalsPack" / "Anims" / "AS_Wolf_Idle.uasset",
+                content / "ForestAnimalsPack" / "Anims" / "AS_Wolf_Run.uasset",
+                content / "ForestAnimalsPack" / "Anims" / "AS_Wolf_Bite_Attack.uasset",
                 content / "Fab" / "ForestAnimals" / "SK_Wild_Boar.uasset",
             ]
             for f in files:
@@ -114,6 +117,9 @@ class TestBindFabAssets(unittest.TestCase):
             self.assertEqual(by_id["hero_warrior"]["forward_yaw_offset_deg"], 0.0)
             self.assertTrue(by_id["z1_oak_tree"]["nanite_enabled"])
             self.assertEqual(by_id["z1_oak_tree"]["wpo_disable_distance_cm"], 4500)
+            self.assertIn("AS_Wolf_Idle", by_id["creature_timber_wolf"].get("anim_idle", ""))
+            self.assertIn("AS_Wolf_Run", by_id["creature_timber_wolf"].get("anim_run", ""))
+            self.assertIn("AS_Wolf_Bite_Attack", by_id["creature_timber_wolf"].get("anim_attack", ""))
 
 
 if __name__ == "__main__":

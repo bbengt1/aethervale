@@ -761,7 +761,9 @@ int main(int argc, char** argv) {
 					"measured_height_cm": 826.0,
 					"nanite_enabled": true,
 					"ism_material_flags_ok": true,
-					"wpo_disable_distance_cm": 4500
+					"wpo_disable_distance_cm": 4500,
+					"anim_idle": "/Game/ForestAnimalsPack/Anims/AS_Wolf_Idle.AS_Wolf_Idle",
+					"anim_run": "/Game/ForestAnimalsPack/Anims/AS_Wolf_Run.AS_Wolf_Run"
 				}
 			]
 		})JSON";
@@ -769,6 +771,7 @@ int main(int argc, char** argv) {
 		Expect(ParseLocalFabBindingsJson(sampleJson, parsed), "ParseLocalFabBindingsJson parses valid JSON");
 		Expect(parsed.size() == 1 && parsed[0].slot_id == "z1_oak_tree", "Parsed 1 binding with expected slot_id");
 		Expect(parsed[0].wpo_disable_distance_cm == 4500 && parsed[0].nanite_enabled, "Parsed WPO clamp and Nanite flag");
+		Expect(parsed[0].anim_idle == "/Game/ForestAnimalsPack/Anims/AS_Wolf_Idle.AS_Wolf_Idle" && parsed[0].anim_run == "/Game/ForestAnimalsPack/Anims/AS_Wolf_Run.AS_Wolf_Run", "Parsed Fab anim clip paths");
 	}
 
 	if (g_failures > 0) {

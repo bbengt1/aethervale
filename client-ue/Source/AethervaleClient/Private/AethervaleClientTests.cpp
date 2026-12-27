@@ -3581,3 +3581,27 @@ bool FAethervalePhase16AHybridFabSlotPipelineTest::RunTest(const FString& Parame
 	Reg.ReloadFromDisk();
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase16BFabRigBindingTest,
+	"Aethervale.Phase16B.FabRigAndEnvironmentBinding",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAethervalePhase16BFabRigBindingTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	TestEqual(TEXT("Warrior slot"), UAethervaleCharacterRigComponent::GetFabSlotIdForArchetype(EAethervaleVisualArchetype::PlayerWarrior), FString(TEXT("hero_warrior")));
+	TestEqual(TEXT("Mage slot"), UAethervaleCharacterRigComponent::GetFabSlotIdForArchetype(EAethervaleVisualArchetype::PlayerMage), FString(TEXT("hero_mage")));
+	TestEqual(TEXT("Cleric slot"), UAethervaleCharacterRigComponent::GetFabSlotIdForArchetype(EAethervaleVisualArchetype::PlayerCleric), FString(TEXT("hero_cleric")));
+	TestEqual(TEXT("QuestGiver slot"), UAethervaleCharacterRigComponent::GetFabSlotIdForArchetype(EAethervaleVisualArchetype::NpcQuestGiver), FString(TEXT("npc_ranger_lyra")));
+	TestEqual(TEXT("Vendor slot"), UAethervaleCharacterRigComponent::GetFabSlotIdForArchetype(EAethervaleVisualArchetype::NpcVendor), FString(TEXT("npc_quartermaster_bram")));
+	TestEqual(TEXT("Timber Wolf slot"), UAethervaleCharacterRigComponent::GetFabSlotIdForArchetype(EAethervaleVisualArchetype::NpcTimberWolf), FString(TEXT("creature_timber_wolf")));
+	TestEqual(TEXT("Wild Boar slot"), UAethervaleCharacterRigComponent::GetFabSlotIdForArchetype(EAethervaleVisualArchetype::NpcWildBoar), FString(TEXT("creature_wild_boar")));
+	TestTrue(TEXT("Training Dummy stays non-Fab"), UAethervaleCharacterRigComponent::GetFabSlotIdForArchetype(EAethervaleVisualArchetype::NpcTrainingDummy).IsEmpty());
+
+	double OutScale = 0.0;
+	double OutYaw = 0.0;
+	TestNull(TEXT("No Fab wolf mesh in clean CI checkout"),
+		FAethervaleFabAssetRegistry::Get().TryLoadLocalFabSkeletalMesh(TEXT("creature_timber_wolf"), &OutScale, &OutYaw));
+	return true;
+}
