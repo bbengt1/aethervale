@@ -112,13 +112,18 @@ BiomeScatterConfig DefaultBiomeScatterConfig(uint32_t zone_id) {
 
 		// ADR-0016 §2.2 mandatory exclusion radii:
 		// Sanctuary >= 12 m, NPCs >= 8 m, Runestone Portal >= 9 m.
+		// Exact Zone 2 NPC, portal, and mob/boss anchors from server/src/zone/mod.rs
 		cfg.exclusions = {
 			{  0.0,   0.0, 12.0, false }, // Ashenwood sanctuary / spawn clearing
-			{ -4.0,  -3.0,  8.0, false }, // Watcher Ranger Kaelen hub
+			{ -5.0,  -4.0,  8.0, false }, // Ranger Lyra (Quest Giver)
+			{  5.0,  -4.0,  8.0, false }, // Quartermaster Bram (Vendor)
 			{-14.0,  12.0,  9.5, false }, // Zone 2 Runestone Portal back to Zone 1
-			{ 18.0, -16.0,  5.5, false }, // Highland mob clearing
-			{-24.0, -20.0,  5.5, false }, // Highland mob clearing
-			{ 26.0,  22.0,  5.5, false }, // Highland mob clearing
+			{ 24.0, -18.0,  5.5, false }, // Ashen Stalker 1
+			{-26.0, -22.0,  5.5, false }, // Ashen Stalker 2
+			{ 18.0,  26.0,  5.5, false }, // Ashen Stalker 3
+			{-34.0,  24.0,  5.5, false }, // Highland mob clearing 4
+			{ 36.0, -32.0,  5.5, false }, // Highland mob clearing 5
+			{  0.0, -58.0,  8.0, false }, // Hollow Ravager mini-boss arena
 		};
 	} else {
 		// Zone 1: Aethervale Starter Valley — temperate fantasy valley woodland.
