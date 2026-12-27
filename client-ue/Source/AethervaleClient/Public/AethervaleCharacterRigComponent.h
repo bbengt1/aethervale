@@ -246,6 +246,15 @@ public:
 	/** Left lower-leg direction in this rig's space. Straight down is (0, 0, -1). */
 	FVector GetLeftLowerLegDirection() const;
 
+	/** Component-space relative yaw offset (degrees) to align an imported skeletal rig's forward axis with UE +X. */
+	static float GetSkeletalMeshForwardYawOffsetDeg(EAethervaleVisualArchetype InArchetype);
+
+	/** Target standing height (cm) for creature skeletal meshes, or 0.0f when no bounds normalization applies. */
+	static float GetTargetCreatureHeightCm(EAethervaleVisualArchetype InArchetype);
+
+	/** Computes uniform scale to normalize a creature skeletal mesh's imported full height to its archetype target. */
+	static float ComputeCreatureMeshScale(EAethervaleVisualArchetype InArchetype, float ImportedBoundsHeightCm);
+
 	/** Attempt to activate the skeletal rig atomically; returns false and leaves procedural fallback intact on partial/missing assets. */
 	bool TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass);
 

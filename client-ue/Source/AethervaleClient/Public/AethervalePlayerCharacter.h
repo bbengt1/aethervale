@@ -53,6 +53,10 @@ public:
 	FVector GetPredictedWirePosition() const;
 	double GetPredictedWireYawRad() const;
 
+	/** Tighter WoW-style mouse drag sensitivity (degrees per UE GetInputMouseDelta unit). */
+	static constexpr float MouseYawDegPerDelta = 2.0f;
+	static constexpr float MousePitchDegPerDelta = 1.4f;
+
 	/** Maps raw key/mouse state into movement axes (E is reserved for loot; chat focus suppresses all movement). */
 	static void ComputeMovementInput(
 		bool bW,

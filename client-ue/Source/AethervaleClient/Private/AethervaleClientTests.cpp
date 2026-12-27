@@ -3388,3 +3388,51 @@ bool FAethervalePhase15BBiomeScatterLayeredForestTest::RunTest(const FString& Pa
 	}
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleCreatureRigAndMouseFeelTest,
+	"Aethervale.CreatureRigAndMouseFeel",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleCreatureRigAndMouseFeelTest::RunTest(const FString& Parameters)
+{
+	// Quadruped creature rigs (Timber Wolf & Wild Boar) share the +Y forward convention with UAL1 humanoids.
+	TestNearlyEqual(TEXT("TimberWolf yaw offset is -90 deg"),
+		static_cast<double>(UAethervaleCharacterRigComponent::GetSkeletalMeshForwardYawOffsetDeg(EAethervaleVisualArchetype::NpcTimberWolf)),
+		-90.0, 0.001);
+	TestNearlyEqual(TEXT("WildBoar yaw offset is -90 deg"),
+		static_cast<double>(UAethervaleCharacterRigComponent::GetSkeletalMeshForwardYawOffsetDeg(EAethervaleVisualArchetype::NpcWildBoar)),
+		-90.0, 0.001);
+	TestNearlyEqual(TEXT("PlayerWarrior yaw offset is -90 deg"),
+		static_cast<double>(UAethervaleCharacterRigComponent::GetSkeletalMeshForwardYawOffsetDeg(EAethervaleVisualArchetype::PlayerWarrior)),
+		-90.0, 0.001);
+	TestNearlyEqual(TEXT("TrainingDummy yaw offset is 0 deg"),
+		static_cast<double>(UAethervaleCharacterRigComponent::GetSkeletalMeshForwardYawOffsetDeg(EAethervaleVisualArchetype::NpcTrainingDummy)),
+		0.0, 0.001);
+
+	// Oversized Wild Boar bounds normalize cleanly to ~95 cm standing height without distorting normal wolves or humanoids.
+	const float OversizedBoarScale = UAethervaleCharacterRigComponent::ComputeCreatureMeshScale(
+		EAethervaleVisualArchetype::NpcWildBoar, 350.0f);
+	TestNearlyEqual(TEXT("350 cm WildBoar scales to 95/350"),
+		static_cast<double>(OversizedBoarScale), 95.0 / 350.0, 0.001);
+
+	const float NormalWolfScale = UAethervaleCharacterRigComponent::ComputeCreatureMeshScale(
+		EAethervaleVisualArchetype::NpcTimberWolf, 100.0f);
+	TestNearlyEqual(TEXT("100 cm TimberWolf keeps 1.0 scale"),
+		static_cast<double>(NormalWolfScale), 1.0, 0.001);
+
+	const float HumanoidScale = UAethervaleCharacterRigComponent::ComputeCreatureMeshScale(
+		EAethervaleVisualArchetype::PlayerWarrior, 350.0f);
+	TestNearlyEqual(TEXT("Humanoids ignore creature bounds scaling"),
+		static_cast<double>(HumanoidScale), 1.0, 0.001);
+
+	const float ZeroBoundsScale = UAethervaleCharacterRigComponent::ComputeCreatureMeshScale(
+		EAethervaleVisualArchetype::NpcWildBoar, 0.0f);
+	TestNearlyEqual(TEXT("Zero bounds returns safe 1.0 scale"),
+		static_cast<double>(ZeroBoundsScale), 1.0, 0.001);
+
+	// Tighter WoW-style mouse drag sensitivity (significantly faster than legacy 0.45 deg/delta yaw & 0.35 pitch).
+	TestTrue(TEXT("Mouse yaw sensitivity >= 1.5 deg/delta"), AAethervalePlayerCharacter::MouseYawDegPerDelta >= 1.5f);
+	TestTrue(TEXT("Mouse pitch sensitivity >= 1.0 deg/delta"), AAethervalePlayerCharacter::MousePitchDegPerDelta >= 1.0f);
+	return true;
+}

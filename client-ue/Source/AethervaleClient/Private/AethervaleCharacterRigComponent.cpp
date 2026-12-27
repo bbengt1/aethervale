@@ -744,6 +744,40 @@ void UAethervaleCharacterRigComponent::SetDead(bool bInDead)
 	RefreshDeathTint();
 }
 
+float UAethervaleCharacterRigComponent::GetSkeletalMeshForwardYawOffsetDeg(EAethervaleVisualArchetype InArchetype)
+{
+	if (UsesUniversalCharacter(InArchetype)
+		|| InArchetype == EAethervaleVisualArchetype::NpcTimberWolf
+		|| InArchetype == EAethervaleVisualArchetype::NpcWildBoar)
+	{
+		return -90.0f;
+	}
+	return 0.0f;
+}
+
+float UAethervaleCharacterRigComponent::GetTargetCreatureHeightCm(EAethervaleVisualArchetype InArchetype)
+{
+	switch (InArchetype)
+	{
+	case EAethervaleVisualArchetype::NpcWildBoar:
+		return 95.0f;
+	case EAethervaleVisualArchetype::NpcTimberWolf:
+		return 100.0f;
+	default:
+		return 0.0f;
+	}
+}
+
+float UAethervaleCharacterRigComponent::ComputeCreatureMeshScale(EAethervaleVisualArchetype InArchetype, float ImportedBoundsHeightCm)
+{
+	const float TargetHeightCm = GetTargetCreatureHeightCm(InArchetype);
+	if (TargetHeightCm <= 0.0f || ImportedBoundsHeightCm <= KINDA_SMALL_NUMBER)
+	{
+		return 1.0f;
+	}
+	return FMath::Clamp(TargetHeightCm / ImportedBoundsHeightCm, 0.05f, 3.0f);
+}
+
 bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass)
 {
 	const bool bUniversalMeshOnly = UsesUniversalCharacter(VisualArchetype)
@@ -765,12 +799,18 @@ bool UAethervaleCharacterRigComponent::TryActivateSkeletalRig(USkeletalMesh* Loa
 
 	SkelComp->SetupAttachment(this);
 	SkelComp->SetSkeletalMesh(LoadedMesh);
-	if (UsesUniversalCharacter(VisualArchetype))
+	// Universal Base Characters (UAL1) and Quaternius quadruped creature rigs (SK_TimberWolf,
+	// SK_WildBoar) are authored facing +Y in component space while UE actor forward is +X.
+	const float MeshYawOffsetDeg = GetSkeletalMeshForwardYawOffsetDeg(VisualArchetype);
+	if (!FMath::IsNearlyZero(MeshYawOffsetDeg))
 	{
-		// The Universal Base Characters / UAL1 rig faces +Y in component space, while the actor's
-		// forward is +X. Without this the body faces 90 degrees off its movement direction, so it
-		// looks like it runs sideways and the behind-the-character camera sees its side.
-		SkelComp->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+		SkelComp->SetRelativeRotation(FRotator(0.0f, MeshYawOffsetDeg, 0.0f));
+	}
+	const float ImportedHeightCm = LoadedMesh->GetImportedBounds().BoxExtent.Z * 2.0f;
+	const float CreatureScale = ComputeCreatureMeshScale(VisualArchetype, ImportedHeightCm);
+	if (!FMath::IsNearlyEqual(CreatureScale, 1.0f, 0.001f))
+	{
+		SkelComp->SetRelativeScale3D(FVector(CreatureScale));
 	}
 	if (LoadedAnimBpClass)
 	{
@@ -837,11 +877,36 @@ void UAethervaleCharacterRigComponent::ApplyPaletteTintToSkeletalMesh()
 		Primary = FLinearColor(0.18f, 0.48f, 0.28f, 1.0f);
 		Accent = FLinearColor(0.85f, 0.68f, 0.28f, 1.0f);
 	}
+	else if (VisualArchetype == EAethervaleVisualArchetype::NpcWildBoar)
+	{
+		Primary = FLinearColor(0.38f, 0.25f, 0.16f, 1.0f); // Warm russet-brown bristle hide
+		Accent = FLinearColor(0.76f, 0.68f, 0.54f, 1.0f);  // Ivory-tan tusks & underbelly
+	}
+	else if (VisualArchetype == EAethervaleVisualArchetype::NpcTimberWolf)
+	{
+		Primary = FLinearColor(0.44f, 0.42f, 0.39f, 1.0f); // Warm timber-grey pelt
+		Accent = FLinearColor(0.74f, 0.72f, 0.68f, 1.0f);  // Light cream ruff
+	}
 
 	const int32 NumMaterials = OptionalSkeletalMesh->GetNumMaterials();
 	for (int32 SlotIdx = 0; SlotIdx < NumMaterials; ++SlotIdx)
 	{
 		UMaterialInterface* Mat = OptionalSkeletalMesh->GetMaterial(SlotIdx);
+		if (Mat && VisualArchetype == EAethervaleVisualArchetype::NpcWildBoar && BaseMaterial && Mat != BaseMaterial)
+		{
+			// Imported FBX creature materials with no color/texture parameters bake near-black albedo;
+			// fall back to tintable BaseMaterial so the lifted hide color renders cleanly.
+			TArray<FMaterialParameterInfo> VecParams;
+			TArray<FGuid> VecGuids;
+			Mat->GetAllVectorParameterInfo(VecParams, VecGuids);
+			TArray<FMaterialParameterInfo> TexParams;
+			TArray<FGuid> TexGuids;
+			Mat->GetAllTextureParameterInfo(TexParams, TexGuids);
+			if (VecParams.IsEmpty() && TexParams.IsEmpty())
+			{
+				Mat = BaseMaterial;
+			}
+		}
 		if (!Mat)
 		{
 			Mat = BaseMaterial;
@@ -859,6 +924,8 @@ void UAethervaleCharacterRigComponent::ApplyPaletteTintToSkeletalMesh()
 			Mid->SetVectorParameterValue(TEXT("PrimaryColor"), Primary);
 			Mid->SetVectorParameterValue(TEXT("AccentColor"), Accent);
 			Mid->SetVectorParameterValue(TEXT("Color"), SlotColor);
+			Mid->SetVectorParameterValue(TEXT("BaseColor"), SlotColor);
+			Mid->SetVectorParameterValue(TEXT("BaseColorFactor"), SlotColor);
 			DynamicMaterials.Add(Mid);
 			OriginalMaterialColors.Add(SlotColor);
 		}

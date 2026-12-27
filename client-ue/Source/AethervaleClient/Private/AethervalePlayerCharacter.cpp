@@ -235,17 +235,18 @@ void AAethervalePlayerCharacter::UpdateWoWCamera(float DeltaSeconds, bool bIsMov
 			CameraYawOffsetDeg = 0.0f;
 		}
 		// RMB drag steers both character yaw and camera (WoW-style)
-		const double DeltaYawRad = -static_cast<double>(MouseDX) * 0.008;
+		const double DeltaYawRad = -FMath::DegreesToRadians(static_cast<double>(MouseDX) * static_cast<double>(MouseYawDegPerDelta));
 		CharYawRad = aethervale::FAethervaleCoords::NormalizeRadians(CharYawRad + DeltaYawRad);
-		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * 0.35f, -75.0f, 15.0f);
+		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * MousePitchDegPerDelta, -75.0f, 15.0f);
 	}
 	else if (bLmb)
 	{
 		// LMB drag orbits camera freely around character
 		CameraYawOffsetDeg = static_cast<float>(
-			aethervale::FAethervaleCoords::NormalizeDegrees(static_cast<double>(CameraYawOffsetDeg + MouseDX * 0.45f))
+			aethervale::FAethervaleCoords::NormalizeDegrees(
+				static_cast<double>(CameraYawOffsetDeg) + static_cast<double>(MouseDX) * static_cast<double>(MouseYawDegPerDelta))
 		);
-		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * 0.35f, -75.0f, 15.0f);
+		CameraPitchDeg = FMath::Clamp(CameraPitchDeg + MouseDY * MousePitchDegPerDelta, -75.0f, 15.0f);
 	}
 	else if (bIsMoving && FMath::Abs(CameraYawOffsetDeg) > KINDA_SMALL_NUMBER)
 	{
