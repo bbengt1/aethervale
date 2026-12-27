@@ -1,6 +1,6 @@
 # Milestone 15: Forest Visuals & Nanite Foliage
 
-- **Status:** Proposed (drafted 2026-12-27; awaiting Brent's approval)
+- **Status:** Active (approved by Brent on 2026-12-27)
 - **Prerequisite:** Milestone 14 complete (`main` @ `f02e266`)
 - **Architecture:** [ADR-0016](ADR-0016-forest-visuals-and-nanite-foliage.md)
 - **Visual North Star:** Chlorophyll Engine forest demo (`https://www.youtube.com/watch?v=VC_NUxbeA0E`)

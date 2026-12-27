@@ -6,7 +6,7 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ### Milestone 15 — Forest Visuals & Nanite Foliage
 
-**Status:** Proposed (drafted December 27, 2026 for Brent's sign-off; spec in [ADR-0016](ADR-0016-forest-visuals-and-nanite-foliage.md) and [MILESTONE-15.md](MILESTONE-15.md); visual north star: Chlorophyll Engine forest demo).
+**Status:** Active (approved by Brent on December 27, 2026; spec in [ADR-0016](ADR-0016-forest-visuals-and-nanite-foliage.md) and [MILESTONE-15.md](MILESTONE-15.md); visual north star: Chlorophyll Engine forest demo).
 
 **Scope:**
 - **UE 5.9 Nanite Foliage & Zero VSM Overflow:** Migrate Zone 1 and Zone 2 forest meshes to Nanite `UInstancedStaticMeshComponent`s (with a Phase 15A Apple Silicon Metal verification spike for Nanite Foliage Voxels / PVE and clean geometry-modeled Nanite fallback), normalize `SM_Z2_Basalt_River` bounds, clamp WPO wind distance, and eliminate non-Nanite VSM queue overflow warnings.

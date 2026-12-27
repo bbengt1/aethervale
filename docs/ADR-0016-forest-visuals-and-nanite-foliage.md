@@ -1,6 +1,6 @@
 # ADR-0016: Forest Visuals, Nanite Foliage & Atmospheric Canopy Lighting
 
-- **Status:** Proposed (Milestone 15 — drafted 2026-12-27 for Brent's sign-off)
+- **Status:** Accepted (Milestone 15 — approved by Brent on 2026-12-27)
 - **Date:** 2026-12-27
 - **Supersedes / Extends:** Extends [ADR-0010](ADR-0010-ue5-realistic-world-and-character-pipeline.md) (UE 5.9 world pipeline), [ADR-0012](ADR-0012-ue5-high-fidelity-world-streaming-and-assets.md) (`AAethervaleAtmosphereActor`, external asset packs), and [ADR-0015](ADR-0015-world-expansion-and-atmosphere.md) (Zone 2 *Ashenwood Hollow* & live Central Time day/night cycle).
 - **Protocol / Server Impact:** **None.** `protocol_version = 7` and SQLite `user_version = 4` remain **unchanged**. Authoritative terrain heightmaps (`protocol/terrain/zone_1.*`, `zone_2.*`) remain the single source of truth for movement, collision, and prop grounding.
