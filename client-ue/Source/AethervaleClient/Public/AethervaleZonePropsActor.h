@@ -4,7 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "AethervaleZonePropsActor.generated.h"
 
-class UHierarchicalInstancedStaticMeshComponent;
+class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UPointLightComponent;
@@ -53,6 +53,7 @@ struct AETHERVALECLIENT_API FAethervaleHismCullConfig
 	FName CategoryName = NAME_None;
 	int32 StartCullDistanceCm = 0;
 	int32 EndCullDistanceCm = 0;
+	int32 WpoDisableDistanceCm = 0;
 	int32 InstanceCount = 0;
 	bool bUsingOverride = false;
 };
@@ -68,7 +69,7 @@ struct AETHERVALECLIENT_API FAethervalePropMaterialAudit
 };
 
 /// Deterministic, heightmap-grounded Zone 1 environment dressing actor using
-/// UHierarchicalInstancedStaticMeshComponent for trees, boulders, shrubs, grass clumps,
+/// UInstancedStaticMeshComponent for trees, boulders, shrubs, grass clumps,
 /// and starter camp props with ADR-0012 soft override slots, LOD-ready meshes, and cull distances.
 UCLASS()
 class AETHERVALECLIENT_API AAethervaleZonePropsActor : public AActor
@@ -107,6 +108,10 @@ public:
 	static constexpr int32 GrassCullStartCm = 3000;     //  30 m
 	static constexpr int32 GrassCullEndCm = 4500;       //  45 m (ADR-0012: 35-50 m)
 
+	// ADR-0016 Phase 15A: clamp wind WPO distance on forest ISMs to stop distant VSM page thrashing
+	static constexpr int32 ForestWpoDisableDistanceCm = 4500;     // 45 m (canopy/trees)
+	static constexpr int32 UnderstoryWpoDisableDistanceCm = 3500; // 35 m (ferns/shrubs/grass)
+
 	AAethervaleZonePropsActor();
 
 	virtual void OnConstruction(const FTransform& Transform) override;
@@ -141,15 +146,15 @@ public:
 	TArray<FAethervaleHismCullConfig> GetHismCullConfigs() const;
 	TArray<FAethervalePropMaterialAudit> GetPropMaterialAudits() const;
 
-	UHierarchicalInstancedStaticMeshComponent* GetPineTrunkHism() const { return PineTrunkHism; }
-	UHierarchicalInstancedStaticMeshComponent* GetPineCanopyLowerHism() const { return PineCanopyLowerHism; }
-	UHierarchicalInstancedStaticMeshComponent* GetShrubHism() const { return ShrubHism; }
-	UHierarchicalInstancedStaticMeshComponent* GetBoulderHism() const { return BoulderHism; }
-	UHierarchicalInstancedStaticMeshComponent* GetGrassClumpHism() const { return GrassClumpHism; }
-	UHierarchicalInstancedStaticMeshComponent* GetCampCrateHism() const { return CampCrateHism; }
-	UHierarchicalInstancedStaticMeshComponent* GetCampTentHism() const { return CampTentHism; }
-	UHierarchicalInstancedStaticMeshComponent* GetCampSignpostHism() const { return CampSignpostHism; }
-	UHierarchicalInstancedStaticMeshComponent* GetCampfireLogsHism() const { return CampfireLogsHism; }
+	UInstancedStaticMeshComponent* GetPineTrunkHism() const { return PineTrunkHism; }
+	UInstancedStaticMeshComponent* GetPineCanopyLowerHism() const { return PineCanopyLowerHism; }
+	UInstancedStaticMeshComponent* GetShrubHism() const { return ShrubHism; }
+	UInstancedStaticMeshComponent* GetBoulderHism() const { return BoulderHism; }
+	UInstancedStaticMeshComponent* GetGrassClumpHism() const { return GrassClumpHism; }
+	UInstancedStaticMeshComponent* GetCampCrateHism() const { return CampCrateHism; }
+	UInstancedStaticMeshComponent* GetCampTentHism() const { return CampTentHism; }
+	UInstancedStaticMeshComponent* GetCampSignpostHism() const { return CampSignpostHism; }
+	UInstancedStaticMeshComponent* GetCampfireLogsHism() const { return CampfireLogsHism; }
 	UStaticMeshComponent* GetCampfireFlameMesh() const { return CampfireFlameMesh; }
 
 private:
@@ -159,14 +164,15 @@ private:
 		const TCHAR* FallbackPath,
 		bool& bOutUsingOverride);
 
-	UHierarchicalInstancedStaticMeshComponent* CreateHism(
+	UInstancedStaticMeshComponent* CreateHism(
 		const TCHAR* Name,
 		UStaticMesh* Mesh,
 		bool bUsingOverride,
 		const FLinearColor& TintColor,
 		bool bCastShadow,
 		int32 StartCullDistanceCm,
-		int32 EndCullDistanceCm);
+		int32 EndCullDistanceCm,
+		int32 WpoDisableDistanceCm = 0);
 
 	void BuildStarterCamp(
 		const aethervale::FHeightmapSampler& Sampler,
@@ -192,46 +198,46 @@ private:
 	TObjectPtr<USceneComponent> PropsRoot;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> PineTrunkHism;
+	TObjectPtr<UInstancedStaticMeshComponent> PineTrunkHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> PineCanopyLowerHism;
+	TObjectPtr<UInstancedStaticMeshComponent> PineCanopyLowerHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> PineCanopyUpperHism;
+	TObjectPtr<UInstancedStaticMeshComponent> PineCanopyUpperHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> OakTrunkHism;
+	TObjectPtr<UInstancedStaticMeshComponent> OakTrunkHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> OakCanopyHism;
+	TObjectPtr<UInstancedStaticMeshComponent> OakCanopyHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> BoulderHism;
+	TObjectPtr<UInstancedStaticMeshComponent> BoulderHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> ShrubHism;
+	TObjectPtr<UInstancedStaticMeshComponent> ShrubHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> GrassClumpHism;
+	TObjectPtr<UInstancedStaticMeshComponent> GrassClumpHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampWoodHism;
+	TObjectPtr<UInstancedStaticMeshComponent> CampWoodHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampCrateHism;
+	TObjectPtr<UInstancedStaticMeshComponent> CampCrateHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampStoneHism;
+	TObjectPtr<UInstancedStaticMeshComponent> CampStoneHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampTentHism;
+	TObjectPtr<UInstancedStaticMeshComponent> CampTentHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampSignpostHism;
+	TObjectPtr<UInstancedStaticMeshComponent> CampSignpostHism;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> CampfireLogsHism;
+	TObjectPtr<UInstancedStaticMeshComponent> CampfireLogsHism;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UStaticMeshComponent> CampfireFlameMesh;

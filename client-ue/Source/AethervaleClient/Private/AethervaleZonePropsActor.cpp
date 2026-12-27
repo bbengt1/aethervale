@@ -2,7 +2,7 @@
 
 #include "AethervaleTerrainActor.h"
 #include "AethervaleAtmosphereActor.h"
-#include "Components/HierarchicalInstancedStaticMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -249,20 +249,22 @@ UStaticMesh* AAethervaleZonePropsActor::ResolvePropSlot(
 	return Resolved;
 }
 
-UHierarchicalInstancedStaticMeshComponent* AAethervaleZonePropsActor::CreateHism(
+UInstancedStaticMeshComponent* AAethervaleZonePropsActor::CreateHism(
 	const TCHAR* Name,
 	UStaticMesh* Mesh,
 	bool bUsingOverride,
 	const FLinearColor& TintColor,
 	bool bCastShadow,
 	int32 StartCullDistanceCm,
-	int32 EndCullDistanceCm)
+	int32 EndCullDistanceCm,
+	int32 WpoDisableDistanceCm)
 {
-	UHierarchicalInstancedStaticMeshComponent* Hism = FindObject<UHierarchicalInstancedStaticMeshComponent>(this, Name);
+	// ADR-0016 Phase 15A: use UInstancedStaticMeshComponent (ISM) so Nanite handles GPU cluster LOD natively.
+	UInstancedStaticMeshComponent* Hism = FindObject<UInstancedStaticMeshComponent>(this, Name);
 	const bool bReused = (Hism != nullptr);
 	if (!Hism)
 	{
-		Hism = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, Name);
+		Hism = NewObject<UInstancedStaticMeshComponent>(this, Name);
 	}
 	if (!Hism)
 	{
@@ -277,11 +279,11 @@ UHierarchicalInstancedStaticMeshComponent* AAethervaleZonePropsActor::CreateHism
 		Hism->SetupAttachment(PropsRoot);
 	}
 
-	Hism->bAutoRebuildTreeOnInstanceChanges = false;
 	Hism->SetStaticMesh(Mesh);
 	Hism->SetCastShadow(bCastShadow);
 	Hism->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Hism->SetCullDistances(StartCullDistanceCm, EndCullDistanceCm);
+	Hism->WorldPositionOffsetDisableDistance = FMath::Max(0, WpoDisableDistanceCm);
 	if (!bReused && GetWorld())
 	{
 		Hism->RegisterComponent();
@@ -805,18 +807,18 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	UStaticMesh* CampfireMesh = ResolvePropSlot(TEXT("SM_Campfire"), SlotPathCampfire, TEXT("/Engine/BasicShapes/Cone.Cone"), bCampfireOverride);
 	UStaticMesh* CampfireLogsMesh = ResolvePropSlot(TEXT("SM_CampfireLogs"), SlotPathCampfireLogs, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), bCampfireLogsOverride);
 
-	PineTrunkHism = CreateHism(TEXT("PineTrunkHism"), TreeTrunkMesh, bPineTrunkOverride, FLinearColor(0.20f, 0.13f, 0.08f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
-	PineCanopyLowerHism = CreateHism(TEXT("PineCanopyLowerHism"), PineCanopyMesh, bPineCanopyOverride, FLinearColor(0.08f, 0.21f, 0.11f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
-	PineCanopyUpperHism = CreateHism(TEXT("PineCanopyUpperHism"), PineCanopyMesh, bPineCanopyOverride, FLinearColor(0.11f, 0.26f, 0.13f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
+	PineTrunkHism = CreateHism(TEXT("PineTrunkHism"), TreeTrunkMesh, bPineTrunkOverride, FLinearColor(0.20f, 0.13f, 0.08f, 1.0f), true, TreeCullStartCm, TreeCullEndCm, ForestWpoDisableDistanceCm);
+	PineCanopyLowerHism = CreateHism(TEXT("PineCanopyLowerHism"), PineCanopyMesh, bPineCanopyOverride, FLinearColor(0.08f, 0.21f, 0.11f, 1.0f), true, TreeCullStartCm, TreeCullEndCm, ForestWpoDisableDistanceCm);
+	PineCanopyUpperHism = CreateHism(TEXT("PineCanopyUpperHism"), PineCanopyMesh, bPineCanopyOverride, FLinearColor(0.11f, 0.26f, 0.13f, 1.0f), true, TreeCullStartCm, TreeCullEndCm, ForestWpoDisableDistanceCm);
 
 	const bool bOakCanopyUsingOverride = (ActiveZoneId == 2) ? bZ2SubalpineOverride : bFoliageOverride;
 	const bool bCampStoneUsingOverride = (ActiveZoneId == 2) ? bZ2RiverStoneOverride : bBoulderOverride;
-	OakTrunkHism = CreateHism(TEXT("OakTrunkHism"), TreeTrunkMesh, bPineTrunkOverride, FLinearColor(0.24f, 0.16f, 0.10f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
-	OakCanopyHism = CreateHism(TEXT("OakCanopyHism"), OakCanopyMesh, bOakCanopyUsingOverride, FLinearColor(0.15f, 0.30f, 0.12f, 1.0f), true, TreeCullStartCm, TreeCullEndCm);
+	OakTrunkHism = CreateHism(TEXT("OakTrunkHism"), TreeTrunkMesh, bPineTrunkOverride, FLinearColor(0.24f, 0.16f, 0.10f, 1.0f), true, TreeCullStartCm, TreeCullEndCm, ForestWpoDisableDistanceCm);
+	OakCanopyHism = CreateHism(TEXT("OakCanopyHism"), OakCanopyMesh, bOakCanopyUsingOverride, FLinearColor(0.15f, 0.30f, 0.12f, 1.0f), true, TreeCullStartCm, TreeCullEndCm, ForestWpoDisableDistanceCm);
 
 	BoulderHism = CreateHism(TEXT("BoulderHism"), BoulderMesh, bBoulderOverride, FLinearColor(0.29f, 0.30f, 0.32f, 1.0f), true, BoulderCullStartCm, BoulderCullEndCm);
-	ShrubHism = CreateHism(TEXT("ShrubHism"), ShrubMesh, bFoliageOverride, FLinearColor(0.14f, 0.28f, 0.11f, 1.0f), false, ShrubCullStartCm, ShrubCullEndCm);
-	GrassClumpHism = CreateHism(TEXT("GrassClumpHism"), GrassClumpMesh, bGrassOverride, FLinearColor(0.16f, 0.31f, 0.10f, 1.0f), false, GrassCullStartCm, GrassCullEndCm);
+	ShrubHism = CreateHism(TEXT("ShrubHism"), ShrubMesh, bFoliageOverride, FLinearColor(0.14f, 0.28f, 0.11f, 1.0f), false, ShrubCullStartCm, ShrubCullEndCm, UnderstoryWpoDisableDistanceCm);
+	GrassClumpHism = CreateHism(TEXT("GrassClumpHism"), GrassClumpMesh, bGrassOverride, FLinearColor(0.16f, 0.31f, 0.10f, 1.0f), false, GrassCullStartCm, GrassCullEndCm, UnderstoryWpoDisableDistanceCm);
 
 	CampWoodHism = CreateHism(TEXT("CampWoodHism"), WoodCrateMesh, bCampCrateOverride, FLinearColor(0.28f, 0.18f, 0.10f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
 	CampCrateHism = CreateHism(TEXT("CampCrateHism"), WoodCrateMesh, bCampCrateOverride, FLinearColor(0.32f, 0.21f, 0.12f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
@@ -1154,35 +1156,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		++GrassPlaced;
 	}
 
-	// Build all HISM cluster trees synchronously once population finishes to avoid the UE5 async
-	// FClusterBuilder race (InstanceReorderTable.Num() == PerInstanceSMData.Num() in ApplyBuildTree).
-	UHierarchicalInstancedStaticMeshComponent* AllHisms[] = {
-		PineTrunkHism,
-		PineCanopyLowerHism,
-		PineCanopyUpperHism,
-		OakTrunkHism,
-		OakCanopyHism,
-		BoulderHism,
-		ShrubHism,
-		GrassClumpHism,
-		CampWoodHism,
-		CampCrateHism,
-		CampStoneHism,
-		CampTentHism,
-		CampSignpostHism,
-		CampfireLogsHism,
-	};
-	for (UHierarchicalInstancedStaticMeshComponent* Hism : AllHisms)
-	{
-		if (Hism && Hism->GetInstanceCount() > 0)
-		{
-			Hism->BuildTreeIfOutdated(false, true);
-		}
-		if (Hism)
-		{
-			Hism->bAutoRebuildTreeOnInstanceChanges = true;
-		}
-	}
+	// ADR-0016 Phase 15A: ISM needs no CPU HISM cluster tree rebuild (Nanite handles GPU culling).
 
 	bPropsBuilt = true;
 	return true;
@@ -1204,7 +1178,7 @@ int32 AAethervaleZonePropsActor::GetPropCountByKind(EAethervalePropKind Kind) co
 TArray<FAethervaleHismCullConfig> AAethervaleZonePropsActor::GetHismCullConfigs() const
 {
 	TArray<FAethervaleHismCullConfig> Configs;
-	auto Append = [&Configs](FName Category, const UHierarchicalInstancedStaticMeshComponent* Hism, bool bOverride)
+	auto Append = [&Configs](FName Category, const UInstancedStaticMeshComponent* Hism, bool bOverride)
 	{
 		if (!Hism)
 		{
@@ -1214,6 +1188,7 @@ TArray<FAethervaleHismCullConfig> AAethervaleZonePropsActor::GetHismCullConfigs(
 		Cfg.CategoryName = Category;
 		Cfg.StartCullDistanceCm = Hism->InstanceStartCullDistance;
 		Cfg.EndCullDistanceCm = Hism->InstanceEndCullDistance;
+		Cfg.WpoDisableDistanceCm = Hism->WorldPositionOffsetDisableDistance;
 		Cfg.InstanceCount = Hism->GetInstanceCount();
 		Cfg.bUsingOverride = bOverride;
 		Configs.Add(Cfg);

@@ -35,6 +35,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "AethervaleZonePropsActor.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
@@ -2953,8 +2954,8 @@ bool FAethervalePhase14BPropGroundingTest::RunTest(const FString& Parameters)
 
 		auto CheckGrounded = [&](const TCHAR* CompName, double MaxSinkCm, double MaxFloatCm)
 		{
-			UHierarchicalInstancedStaticMeshComponent* Hism =
-				FindObject<UHierarchicalInstancedStaticMeshComponent>(Props, CompName);
+			UInstancedStaticMeshComponent* Hism =
+				FindObject<UInstancedStaticMeshComponent>(Props, CompName);
 			if (!Hism || !Hism->GetStaticMesh())
 			{
 				AddWarning(FString::Printf(TEXT("%s not found; skipping instance grounding check"), CompName));
@@ -3265,5 +3266,75 @@ bool FAethervalePhase14CAudioVoicePersistenceTest::RunTest(const FString& Parame
 		Proc->GetAvailableAudioByteCount(), Clip.Pcm.Num() * 2);
 	TestTrue(TEXT("SFX voice concurrency cap is positive and bounded"),
 		UAethervaleAudioSubsystem::MaxConcurrentSfxVoices > 0 && UAethervaleAudioSubsystem::MaxConcurrentSfxVoices <= 32);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase15ANaniteIsmAndVsmConfigTest,
+	"Aethervale.Phase15A.NaniteIsmAndVsmConfig",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase15ANaniteIsmAndVsmConfigTest::RunTest(const FString& Parameters)
+{
+	AAethervaleZonePropsActor* Props = NewObject<AAethervaleZonePropsActor>(GetTransientPackage());
+	if (!TestNotNull(TEXT("ZonePropsActor constructed headlessly"), Props))
+	{
+		return false;
+	}
+	TestTrue(TEXT("Zone 1 props build on ISM components"), Props->BuildZoneProps());
+
+	UInstancedStaticMeshComponent* PineTrunk = Props->GetPineTrunkHism();
+	UInstancedStaticMeshComponent* PineCanopy = Props->GetPineCanopyLowerHism();
+	UInstancedStaticMeshComponent* Shrub = Props->GetShrubHism();
+	UInstancedStaticMeshComponent* Grass = Props->GetGrassClumpHism();
+	UInstancedStaticMeshComponent* Boulder = Props->GetBoulderHism();
+
+	TestNotNull(TEXT("PineTrunk ISM exists"), PineTrunk);
+	TestNotNull(TEXT("PineCanopy ISM exists"), PineCanopy);
+	TestNotNull(TEXT("Shrub ISM exists"), Shrub);
+	TestNotNull(TEXT("Grass ISM exists"), Grass);
+	TestNotNull(TEXT("Boulder ISM exists"), Boulder);
+
+	if (PineTrunk && PineCanopy && Shrub && Grass && Boulder)
+	{
+		// ADR-0016 §2.1: use plain ISM (not HISM) so Nanite handles GPU cluster LOD without CPU tree overhead.
+		TestFalse(TEXT("PineTrunk is plain ISM, not HISM"), PineTrunk->IsA<UHierarchicalInstancedStaticMeshComponent>());
+		TestFalse(TEXT("PineCanopy is plain ISM, not HISM"), PineCanopy->IsA<UHierarchicalInstancedStaticMeshComponent>());
+		TestFalse(TEXT("Shrub is plain ISM, not HISM"), Shrub->IsA<UHierarchicalInstancedStaticMeshComponent>());
+		TestFalse(TEXT("Grass is plain ISM, not HISM"), Grass->IsA<UHierarchicalInstancedStaticMeshComponent>());
+		TestFalse(TEXT("Boulder is plain ISM, not HISM"), Boulder->IsA<UHierarchicalInstancedStaticMeshComponent>());
+
+		// WPO disable distance must be clamped in [3500, 5000] cm on foliage ISMs to avoid VSM page thrashing.
+		TestTrue(TEXT("PineCanopy WPO disable distance in 3500-5000 cm"),
+			PineCanopy->WorldPositionOffsetDisableDistance >= 3500 && PineCanopy->WorldPositionOffsetDisableDistance <= 5000);
+		TestTrue(TEXT("Shrub WPO disable distance in 3500-5000 cm"),
+			Shrub->WorldPositionOffsetDisableDistance >= 3500 && Shrub->WorldPositionOffsetDisableDistance <= 5000);
+		TestTrue(TEXT("Grass WPO disable distance in 3500-5000 cm"),
+			Grass->WorldPositionOffsetDisableDistance >= 3500 && Grass->WorldPositionOffsetDisableDistance <= 5000);
+
+		// Groundcover skips dynamic shadows while canopy/boulders cast shadows.
+		TestFalse(TEXT("Grass skips dynamic shadow casting"), Grass->CastShadow != 0);
+		TestFalse(TEXT("Shrub/fern groundcover skips dynamic shadow casting"), Shrub->CastShadow != 0);
+		TestTrue(TEXT("PineCanopy casts shadows"), PineCanopy->CastShadow != 0);
+		TestTrue(TEXT("Boulder casts shadows"), Boulder->CastShadow != 0);
+	}
+
+	// Verify Zone 2 also builds cleanly on plain ISMs.
+	TestTrue(TEXT("Zone 2 props build on ISM components"), Props->SetZoneId(2));
+	if (Props->GetPineCanopyLowerHism())
+	{
+		TestTrue(TEXT("Zone 2 canopy WPO disable distance clamped"),
+			Props->GetPineCanopyLowerHism()->WorldPositionOffsetDisableDistance >= 3500);
+	}
+
+	// Verify DefaultEngine.ini locks in Nanite + VSM non-Nanite queue headroom.
+	const FString EngineIniPath = FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("DefaultEngine.ini"));
+	FString IniText;
+	if (TestTrue(TEXT("DefaultEngine.ini readable"), FFileHelper::LoadFileToString(IniText, *EngineIniPath)))
+	{
+		TestTrue(TEXT("DefaultEngine.ini enables Nanite"), IniText.Contains(TEXT("r.Nanite=1")));
+		TestTrue(TEXT("DefaultEngine.ini keeps VSM enabled"), IniText.Contains(TEXT("r.Shadow.Virtual.Enable=1")));
+		TestTrue(TEXT("DefaultEngine.ini sets NonNanite VSM queue headroom"), IniText.Contains(TEXT("r.Shadow.Virtual.NonNanite.MaxJobQueueSize=")));
+	}
 	return true;
 }

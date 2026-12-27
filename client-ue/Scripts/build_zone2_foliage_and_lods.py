@@ -52,6 +52,8 @@ class Zone2SlotSpec:
     primary_rgb: Tuple[float, float, float]
     secondary_rgb: Tuple[float, float, float]
     roughness: float
+    import_uniform_scale: float = 1.0
+    nanite_enabled: bool = True
 
 
 ZONE2_SLOTS: Tuple[Zone2SlotSpec, ...] = (
@@ -109,6 +111,8 @@ ZONE2_SLOTS: Tuple[Zone2SlotSpec, ...] = (
         primary_rgb=(0.17, 0.19, 0.21),   # wet slate river stone
         secondary_rgb=(0.19, 0.21, 0.22),
         roughness=0.62,
+        # Raw FBX bounds are ~6.6x5.4x3.5 cm; scale 25x -> ~1.65x1.35x0.88 m metric river boulder.
+        import_uniform_scale=25.0,
     ),
 )
 
@@ -137,6 +141,12 @@ def run_dry_run() -> int:
             errors.append(f"Invalid UE path for {spec.slot_name}: {spec.ue_asset_path}")
         if not (spec.lod_percents[0] > spec.lod_percents[1] > spec.lod_percents[2] > spec.lod_percents[3] > 0.0):
             errors.append(f"Non-monotonic LOD percents for {spec.slot_name}: {spec.lod_percents}")
+        if spec.import_uniform_scale <= 0.0:
+            errors.append(f"Invalid import_uniform_scale for {spec.slot_name}: {spec.import_uniform_scale}")
+        if not spec.nanite_enabled:
+            errors.append(f"ADR-0016 requires nanite_enabled=True for Zone 2 mesh {spec.slot_name}")
+        if spec.slot_name == "SM_Z2_Basalt_River" and spec.import_uniform_scale < 10.0:
+            errors.append(f"SM_Z2_Basalt_River must normalize tiny FBX bounds (scale >= 10x), got {spec.import_uniform_scale}")
 
     if not LICENSES_MD.exists():
         errors.append(f"Missing {LICENSES_MD}")
@@ -210,7 +220,7 @@ def _build_zone2_material(
     return mat
 
 
-def import_into_unreal() -> int:
+def import_into_unreal(enable_nanite: bool = True) -> int:
     import unreal  # type: ignore
 
     missing = [s.fbx_filename for s in ZONE2_SLOTS if not (ZONE2_CONTENT_DIR / s.fbx_filename).exists()]
@@ -241,6 +251,7 @@ def import_into_unreal() -> int:
         fbx_opts.import_textures = False
         fbx_opts.static_mesh_import_data.combine_meshes = True
         fbx_opts.static_mesh_import_data.generate_lightmap_u_vs = True
+        fbx_opts.static_mesh_import_data.import_uniform_scale = float(spec.import_uniform_scale)
         task.options = fbx_opts
 
         asset_tools.import_asset_tasks([task])
@@ -261,9 +272,11 @@ def import_into_unreal() -> int:
         lod_options.reduction_settings = reduction_list
         mesh_editor.set_lods(mesh, lod_options)
 
-        # Keep Nanite disabled by default for safe M-series macOS Metal LOD0-LOD3 rendering
+        # ADR-0016 Phase 15A: enable Nanite on Zone 2 forest meshes by default (Metal SM6 + zero VSM overflow)
         nanite_settings = mesh.get_editor_property("nanite_settings")
-        nanite_settings.enabled = False
+        nanite_settings.enabled = bool(enable_nanite and spec.nanite_enabled)
+        if hasattr(nanite_settings, "preserve_area"):
+            nanite_settings.preserve_area = bool(spec.two_sided_foliage)
         mesh.set_editor_property("nanite_settings", nanite_settings)
 
         # Bind clean PBR materials (trunk/bark vs foliage needles on multi-material trees)
@@ -305,12 +318,13 @@ def import_into_unreal() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Zone 2 ProcThreeTree FBX -> UE 5.9 .uasset importer")
     parser.add_argument("--dry-run", action="store_true", help="Offline CI validation without Unreal Editor")
+    parser.add_argument("--disable-nanite", action="store_true", help="Fallback: import without Nanite enabled")
     args = parser.parse_args(argv)
 
     if args.dry_run:
         return run_dry_run()
 
-    return import_into_unreal()
+    return import_into_unreal(enable_nanite=not args.disable_nanite)
 
 
 if __name__ == "__main__":
