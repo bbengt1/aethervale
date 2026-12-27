@@ -692,6 +692,11 @@ def import_into_unreal(prepared: Dict[str, pathlib.Path], enable_nanite: bool) -
         if not mat:
             mat = asset_tools.create_asset(mat_name, UE_PROPS_MAT_PATH, unreal.Material, unreal.MaterialFactoryNew())
         mel.delete_all_material_expressions(mat)
+        mat.set_editor_property("used_with_instanced_static_meshes", True)
+        try:
+            mat.set_editor_property("used_with_nanite", True)
+        except Exception:
+            pass
 
         if spec.external is not None:
             tex_tasks = []
@@ -761,6 +766,17 @@ def import_into_unreal(prepared: Dict[str, pathlib.Path], enable_nanite: bool) -
             }
             rgb, r_val, two_sided, emissive = procedural_palettes[spec.procedural_kind or "camp_signpost"]
             mat.set_editor_property("two_sided", two_sided)
+            if spec.procedural_kind in ("pine_canopy", "oak_canopy", "grass_tuft"):
+                try:
+                    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
+                    sss = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -360, 240)
+                    sss.set_editor_property(
+                        "constant",
+                        unreal.LinearColor(min(1.0, rgb[0] * 1.5), min(1.0, rgb[1] * 1.45), min(1.0, rgb[2] * 1.15), 1.0),
+                    )
+                    mel.connect_material_property(sss, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
+                except Exception:
+                    pass
             col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -360, -80)
             col.set_editor_property("constant", unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0))
             mel.connect_material_property(col, "", unreal.MaterialProperty.MP_BASE_COLOR)
