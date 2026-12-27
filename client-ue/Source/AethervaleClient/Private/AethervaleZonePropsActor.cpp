@@ -2,6 +2,7 @@
 
 #include "AethervaleTerrainActor.h"
 #include "AethervaleAtmosphereActor.h"
+#include "AethervaleFabAssetRegistry.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -196,11 +197,70 @@ UStaticMesh* AAethervaleZonePropsActor::ResolvePropSlot(
 	const TCHAR* FallbackPath,
 	bool& bOutUsingOverride)
 {
-	UStaticMesh* Resolved = LoadOptionalMeshOrFallback(OverridePath, FallbackPath, bOutUsingOverride);
+	// ADR-0017 Phase 16A: Tier 1 Local AAA Fab override check before Tier 2 CC0 / Tier 3 Engine fallback.
+	FString FabSlotId;
+	if (SlotName == TEXT("SM_Z2_Pine_Scots"))
+	{
+		FabSlotId = (ActiveZoneId == 2) ? TEXT("z2_pine_scots") : TEXT("z1_pine_tree");
+	}
+	else if (SlotName == TEXT("SM_PineCanopy"))
+	{
+		FabSlotId = TEXT("z1_pine_tree");
+	}
+	else if (SlotName == TEXT("SM_Z2_Pine_Subalpine"))
+	{
+		FabSlotId = TEXT("z2_pine_subalpine");
+	}
+	else if (SlotName == TEXT("SM_FoliageCluster"))
+	{
+		FabSlotId = TEXT("z1_oak_tree");
+	}
+	else if (SlotName == TEXT("SM_Z2_Fern_Sword"))
+	{
+		FabSlotId = (ActiveZoneId == 2) ? TEXT("z2_fern_sword") : TEXT("z1_shrub");
+	}
+	else if (SlotName == TEXT("SM_Boulder"))
+	{
+		FabSlotId = TEXT("boulder");
+	}
+	else if (SlotName == TEXT("SM_Z2_Basalt_Columnar"))
+	{
+		FabSlotId = TEXT("z2_basalt_columnar");
+	}
+	else if (SlotName == TEXT("SM_Z2_Basalt_River"))
+	{
+		FabSlotId = TEXT("z2_basalt_river");
+	}
+	else if (SlotName == TEXT("SM_WoodCrate"))
+	{
+		FabSlotId = TEXT("wood_crate");
+	}
+	else if (SlotName == TEXT("SM_GrassClump"))
+	{
+		FabSlotId = TEXT("z1_grass_clump");
+	}
+
+	UStaticMesh* Resolved = nullptr;
+	FString EffectiveOverridePath = OverridePath ? OverridePath : TEXT("");
+	bOutUsingOverride = false;
+	if (!FabSlotId.IsEmpty())
+	{
+		FString LocalFabPath;
+		if (UStaticMesh* FabMesh = FAethervaleFabAssetRegistry::Get().TryLoadLocalFabStaticMesh(FabSlotId, &LocalFabPath))
+		{
+			Resolved = FabMesh;
+			EffectiveOverridePath = MoveTemp(LocalFabPath);
+			bOutUsingOverride = true;
+		}
+	}
+	if (!Resolved)
+	{
+		Resolved = LoadOptionalMeshOrFallback(OverridePath, FallbackPath, bOutUsingOverride);
+	}
 
 	FAethervalePropSlotStatus Status;
 	Status.SlotName = SlotName;
-	Status.OverrideAssetPath = OverridePath ? OverridePath : TEXT("");
+	Status.OverrideAssetPath = MoveTemp(EffectiveOverridePath);
 	Status.FallbackAssetPath = FallbackPath ? FallbackPath : TEXT("");
 	Status.bUsingOverride = bOutUsingOverride;
 	Status.bResolvedNonNull = (Resolved != nullptr);

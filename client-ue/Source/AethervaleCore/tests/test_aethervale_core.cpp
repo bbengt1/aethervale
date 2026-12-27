@@ -16,6 +16,7 @@
 #include "CombatState.h"
 #include "RemoteInterpolator.h"
 #include "AudioModel.h"
+#include "AssetSlotResolver.h"
 #include "BiomeScatter.h"
 
 namespace {
@@ -695,6 +696,79 @@ int main(int argc, char** argv) {
 		       (res2.instances[0].wire_x != res1a.instances[0].wire_x ||
 		        res2.instances[0].wire_z != res1a.instances[0].wire_z),
 			"Zone 2 scatter differs from Zone 1");
+	}
+
+
+	// ---- ADR-0017 Phase 16A: 3-tier AssetSlotResolver (Fab -> CC0 -> Engine Fallback) ----
+	{
+		using namespace aethervale;
+
+		Expect(std::abs(ComputeMetricScaleMultiplier(200.0, 100.0) - 0.5) < 1e-6, "Metric scale halves 200cm mesh to 100cm");
+		Expect(std::abs(ComputeMetricScaleMultiplier(0.0, 100.0) - 1.0) < 1e-6, "Metric scale returns 1.0 on zero height");
+		Expect(std::abs(ComputeMetricScaleMultiplier(1.0, 50000.0) - 25.0) < 1e-6, "Metric scale clamps upper bound");
+		Expect(std::abs(NormalizeForwardYawOffsetDeg(270.0) - (-90.0)) < 1e-6, "Yaw normalizes 270 -> -90");
+		Expect(std::abs(ComputeForwardYawOffsetForAxis("+X") - 0.0) < 1e-6, "+X forward axis -> 0 deg");
+		Expect(std::abs(ComputeForwardYawOffsetForAxis("+Y") - (-90.0)) < 1e-6, "+Y forward axis -> -90 deg");
+
+		FAssetSlotDefinition wolfDef;
+		wolfDef.slot_id = "creature_timber_wolf";
+		wolfDef.cc0_baseline_path = "/Game/Characters/Creatures/SK_TimberWolf.SK_TimberWolf";
+		wolfDef.engine_fallback_path = "/Engine/BasicShapes/Cube.Cube";
+		wolfDef.target_height_cm = 100.0;
+		wolfDef.default_yaw_offset_deg = -90.0;
+		wolfDef.wpo_disable_distance_cm = 0;
+
+		FLocalFabBinding fabWolf;
+		fabWolf.slot_id = "creature_timber_wolf";
+		fabWolf.asset_path = "/Game/Fab/ForestAnimals/SK_Gray_Wolf.SK_Gray_Wolf";
+		fabWolf.scale_multiplier = 0.92;
+		fabWolf.forward_yaw_offset_deg = 0.0;
+		fabWolf.nanite_enabled = false;
+
+		// Tier 1 wins when Fab asset exists
+		const FResolvedAssetSlot t1 = ResolveAssetSlot(
+			wolfDef, &fabWolf,
+			[&](const std::string& p) { return p == fabWolf.asset_path || p == wolfDef.cc0_baseline_path; });
+		Expect(t1.tier == EAssetSlotTier::LocalFab, "Tier 1 LocalFab takes precedence over CC0");
+		Expect(t1.resolved_path == fabWolf.asset_path, "Tier 1 resolves Fab path");
+		Expect(std::abs(t1.scale_multiplier - 0.92) < 1e-6, "Tier 1 preserves metric scale multiplier");
+		Expect(std::abs(t1.forward_yaw_offset_deg - 0.0) < 1e-6, "Tier 1 uses Fab +X yaw offset (0 deg)");
+
+		// Tier 2 wins when Fab asset is absent on disk (fresh clone)
+		const FResolvedAssetSlot t2 = ResolveAssetSlot(
+			wolfDef, &fabWolf,
+			[&](const std::string& p) { return p == wolfDef.cc0_baseline_path; });
+		Expect(t2.tier == EAssetSlotTier::Cc0Baseline, "Missing Fab falls back cleanly to Tier 2 CC0");
+		Expect(t2.resolved_path == wolfDef.cc0_baseline_path, "Tier 2 resolves CC0 baseline path");
+		Expect(std::abs(t2.forward_yaw_offset_deg - (-90.0)) < 1e-6, "Tier 2 preserves default -90 deg yaw");
+
+		// Tier 3 wins in zero-asset headless CI
+		const FResolvedAssetSlot t3 = ResolveAssetSlot(
+			wolfDef, nullptr,
+			[](const std::string&) { return false; });
+		Expect(t3.tier == EAssetSlotTier::EngineFallback, "Zero-asset CI falls back to Tier 3 EngineFallback");
+		Expect(t3.resolved_path == wolfDef.engine_fallback_path, "Tier 3 resolves Engine BasicShape");
+
+		// JSON round-trip parser matches bind_fab_assets.py output
+		const std::string sampleJson = R"JSON({
+			"schema_version": 1,
+			"bindings": [
+				{
+					"slot_id": "z1_oak_tree",
+					"asset_path": "/Game/Fab/Megaplants/SM_European_Oak.SM_European_Oak",
+					"scale_multiplier": 1.15,
+					"forward_yaw_offset_deg": 0.0,
+					"measured_height_cm": 826.0,
+					"nanite_enabled": true,
+					"ism_material_flags_ok": true,
+					"wpo_disable_distance_cm": 4500
+				}
+			]
+		})JSON";
+		std::vector<FLocalFabBinding> parsed;
+		Expect(ParseLocalFabBindingsJson(sampleJson, parsed), "ParseLocalFabBindingsJson parses valid JSON");
+		Expect(parsed.size() == 1 && parsed[0].slot_id == "z1_oak_tree", "Parsed 1 binding with expected slot_id");
+		Expect(parsed[0].wpo_disable_distance_cm == 4500 && parsed[0].nanite_enabled, "Parsed WPO clamp and Nanite flag");
 	}
 
 	if (g_failures > 0) {

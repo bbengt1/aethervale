@@ -1,0 +1,569 @@
+{
+  "schema_version": 1,
+  "adr": "ADR-0017",
+  "forbidden_committed_prefixes": [
+    "client-ue/Content/Fab/",
+    "client-ue/Content/Megascans/",
+    "client-ue/Content/MetaHumans/",
+    "client-ue/Content/Paragon",
+    "client-ue/Content/Frostscape/",
+    "client-ue/Content/FabOverrides/",
+    "client-ue/Config/LocalFabBindings.json",
+    "client-ue/Content/ElectricDreams",
+    "client-ue/Content/ForestAnimals",
+    "client-ue/Content/RipVertices"
+  ],
+  "default_bindings_output": "client-ue/Saved/Config/AethervaleFabBindings.json",
+  "slots": [
+    {
+      "slot_id": "z1_oak_tree",
+      "pillar": "foliage",
+      "asset_kind": "static_mesh",
+      "description": "Zone 1 Emerald Vale deciduous canopy tree (Quixel Megaplants Oak/Beech/Rowan)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "oak",
+        "beech",
+        "rowan",
+        "deciduous",
+        "maple",
+        "birch"
+      ],
+      "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Pine_Scots.SM_Z2_Pine_Scots",
+      "engine_fallback_path": "/Engine/BasicShapes/Cylinder.Cylinder",
+      "target_height_cm": 950.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 4500
+    },
+    {
+      "slot_id": "z1_pine_tree",
+      "pillar": "foliage",
+      "asset_kind": "static_mesh",
+      "description": "Zone 1 conifer tree (Quixel Megaplants Pine/Spruce or Frostscape Hemlock)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/Frostscape/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "hemlock",
+        "scots_pine",
+        "pine",
+        "spruce",
+        "fir",
+        "cedar"
+      ],
+      "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Pine_Scots.SM_Z2_Pine_Scots",
+      "engine_fallback_path": "/Engine/BasicShapes/Cone.Cone",
+      "target_height_cm": 1100.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 4500
+    },
+    {
+      "slot_id": "z1_shrub",
+      "pillar": "foliage",
+      "asset_kind": "static_mesh",
+      "description": "Zone 1 woodland fern / understory shrub (Megaplants Bracken / Frostscape Fern)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/Frostscape/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "fern",
+        "bracken",
+        "shrub",
+        "bush",
+        "understory"
+      ],
+      "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Fern_Sword.SM_Z2_Fern_Sword",
+      "engine_fallback_path": "/Engine/BasicShapes/Sphere.Sphere",
+      "target_height_cm": 95.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 3500
+    },
+    {
+      "slot_id": "z1_grass_clump",
+      "pillar": "foliage",
+      "asset_kind": "static_mesh",
+      "description": "Zone 1 forest grass clump (Megascans Grass / Poly Haven CC0 fallback)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/Frostscape/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "grass",
+        "sedge",
+        "clover",
+        "meadow"
+      ],
+      "cc0_baseline_path": "/Game/Props/SM_GrassClump.SM_GrassClump",
+      "engine_fallback_path": "/Engine/BasicShapes/Cone.Cone",
+      "target_height_cm": 45.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 3500
+    },
+    {
+      "slot_id": "z2_pine_scots",
+      "pillar": "foliage",
+      "asset_kind": "static_mesh",
+      "description": "Zone 2 Ashenwood Hollow primary highland conifer (Frostscape Hemlock / Megaplants Pine)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Frostscape/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "hemlock",
+        "pine",
+        "fir",
+        "spruce",
+        "conifer"
+      ],
+      "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Pine_Scots.SM_Z2_Pine_Scots",
+      "engine_fallback_path": "/Engine/BasicShapes/Cone.Cone",
+      "target_height_cm": 1250.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 4500
+    },
+    {
+      "slot_id": "z2_pine_subalpine",
+      "pillar": "foliage",
+      "asset_kind": "static_mesh",
+      "description": "Zone 2 secondary alpine fir / cedar",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Frostscape/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "subalpine",
+        "cedar",
+        "alpine",
+        "fir",
+        "spruce"
+      ],
+      "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Pine_Subalpine.SM_Z2_Pine_Subalpine",
+      "engine_fallback_path": "/Engine/BasicShapes/Cone.Cone",
+      "target_height_cm": 1050.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 4500
+    },
+    {
+      "slot_id": "z2_fern_sword",
+      "pillar": "foliage",
+      "asset_kind": "static_mesh",
+      "description": "Zone 2 sword fern understory",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Frostscape/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "fern",
+        "bracken",
+        "understory"
+      ],
+      "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Fern_Sword.SM_Z2_Fern_Sword",
+      "engine_fallback_path": "/Engine/BasicShapes/Sphere.Sphere",
+      "target_height_cm": 105.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 3500
+    },
+    {
+      "slot_id": "terrain_material_z1",
+      "pillar": "terrain",
+      "asset_kind": "material",
+      "description": "Zone 1 forest-floor 4-layer PBR terrain material (Megascans Forest Floor / Poly Haven CC0)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "m_zone1_terrain_fab",
+        "forest_floor",
+        "moss_ground",
+        "terrain_z1"
+      ],
+      "cc0_baseline_path": "/Game/Materials/M_Zone1_Terrain.M_Zone1_Terrain",
+      "engine_fallback_path": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "terrain_material_z2",
+      "pillar": "terrain",
+      "asset_kind": "material",
+      "description": "Zone 2 Ashenwood highland PBR terrain material (Megascans Pine Needles & Moss / Frostscape)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Frostscape/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "m_zone2_terrain_fab",
+        "pine_needle",
+        "highland_ground",
+        "terrain_z2"
+      ],
+      "cc0_baseline_path": "/Game/Materials/M_Zone1_Terrain.M_Zone1_Terrain",
+      "engine_fallback_path": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "boulder",
+      "pillar": "terrain",
+      "asset_kind": "static_mesh",
+      "description": "Zone 1 mossy forest boulder (Quixel Megascans Rock / Poly Haven CC0)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/Frostscape/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "boulder",
+        "mossy_rock",
+        "rock_",
+        "cliff_rock"
+      ],
+      "cc0_baseline_path": "/Game/Props/SM_Boulder.SM_Boulder",
+      "engine_fallback_path": "/Engine/BasicShapes/Sphere.Sphere",
+      "target_height_cm": 190.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "z2_basalt_columnar",
+      "pillar": "terrain",
+      "asset_kind": "static_mesh",
+      "description": "Zone 2 highland cliff / basalt outcrop (Frostscape Cliff / Megascans Basalt)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Frostscape/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "basalt",
+        "cliff",
+        "outcrop",
+        "boulder"
+      ],
+      "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Basalt_Columnar.SM_Z2_Basalt_Columnar",
+      "engine_fallback_path": "/Engine/BasicShapes/Sphere.Sphere",
+      "target_height_cm": 240.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "z2_basalt_river",
+      "pillar": "terrain",
+      "asset_kind": "static_mesh",
+      "description": "Zone 2 river rock / mossy stone",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Frostscape/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "river_rock",
+        "stone",
+        "pebble",
+        "rock"
+      ],
+      "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Basalt_River.SM_Z2_Basalt_River",
+      "engine_fallback_path": "/Engine/BasicShapes/Sphere.Sphere",
+      "target_height_cm": 130.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "wood_crate",
+      "pillar": "terrain",
+      "asset_kind": "static_mesh",
+      "description": "Camp supply crate (Megascans Medieval Crate / Poly Haven CC0)",
+      "fab_search_roots": [
+        "/Game/ElectricDreams/",
+        "/Game/ElectricDreamsEnv/",
+        "/Game/Fab/",
+        "/Game/Megascans/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "crate",
+        "barrel",
+        "chest",
+        "box"
+      ],
+      "cc0_baseline_path": "/Game/Props/SM_WoodCrate.SM_WoodCrate",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 85.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "hero_warrior",
+      "pillar": "characters",
+      "asset_kind": "skeletal_mesh",
+      "description": "Playable Warrior class rig (Epic Paragon: Greystone)",
+      "fab_search_roots": [
+        "/Game/ParagonGreystone/",
+        "/Game/Fab/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "greystone",
+        "warrior",
+        "knight"
+      ],
+      "cc0_baseline_path": "/Game/QuaterniusTrial/UniversalBase/SK_Base_Male.SK_Base_Male",
+      "engine_fallback_path": "/Engine/BasicShapes/Cylinder.Cylinder",
+      "target_height_cm": 182.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "hero_mage",
+      "pillar": "characters",
+      "asset_kind": "skeletal_mesh",
+      "description": "Playable Mage class rig (Epic Paragon: Gideon)",
+      "fab_search_roots": [
+        "/Game/ParagonGideon/",
+        "/Game/Fab/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "gideon",
+        "mage",
+        "wizard"
+      ],
+      "cc0_baseline_path": "/Game/QuaterniusTrial/UniversalBase/SK_Base_Male.SK_Base_Male",
+      "engine_fallback_path": "/Engine/BasicShapes/Cylinder.Cylinder",
+      "target_height_cm": 180.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "hero_cleric",
+      "pillar": "characters",
+      "asset_kind": "skeletal_mesh",
+      "description": "Playable Cleric / Ranger class rig (Epic Paragon: Sparrow / Muriel / Serath)",
+      "fab_search_roots": [
+        "/Game/ParagonSparrow/",
+        "/Game/ParagonMuriel/",
+        "/Game/ParagonSerath/",
+        "/Game/Fab/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "sparrow",
+        "muriel",
+        "serath",
+        "cleric",
+        "ranger"
+      ],
+      "cc0_baseline_path": "/Game/QuaterniusTrial/UniversalBase/SK_Base_Female.SK_Base_Female",
+      "engine_fallback_path": "/Engine/BasicShapes/Cylinder.Cylinder",
+      "target_height_cm": 176.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "npc_ranger_lyra",
+      "pillar": "characters",
+      "asset_kind": "skeletal_mesh",
+      "description": "Friendly NPC Ranger Lyra (UE 5.9 MetaHuman or Paragon Sparrow)",
+      "fab_search_roots": [
+        "/Game/MetaHumans/",
+        "/Game/ParagonSparrow/",
+        "/Game/Fab/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "lyra",
+        "metahuman",
+        "sparrow",
+        "ranger"
+      ],
+      "cc0_baseline_path": "/Game/QuaterniusTrial/UniversalBase/SK_Base_Female.SK_Base_Female",
+      "engine_fallback_path": "/Engine/BasicShapes/Cylinder.Cylinder",
+      "target_height_cm": 174.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "npc_quartermaster_bram",
+      "pillar": "characters",
+      "asset_kind": "skeletal_mesh",
+      "description": "Friendly NPC Quartermaster Bram (UE 5.9 MetaHuman)",
+      "fab_search_roots": [
+        "/Game/MetaHumans/",
+        "/Game/Fab/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "bram",
+        "quartermaster",
+        "metahuman"
+      ],
+      "cc0_baseline_path": "/Game/QuaterniusTrial/UniversalBase/SK_Base_Male.SK_Base_Male",
+      "engine_fallback_path": "/Engine/BasicShapes/Cylinder.Cylinder",
+      "target_height_cm": 182.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "creature_timber_wolf",
+      "pillar": "wildlife",
+      "asset_kind": "skeletal_mesh",
+      "description": "Hostile Timber Wolf (Fab Forest Animals Pack / Realistic Wildlife)",
+      "fab_search_roots": [
+        "/Game/RipVertices/",
+        "/Game/ForestAnimals/",
+        "/Game/ForestAnimalsPack/",
+        "/Game/Fab/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "wolf",
+        "gray_wolf",
+        "timber_wolf"
+      ],
+      "cc0_baseline_path": "/Game/Characters/Creatures/SK_TimberWolf.SK_TimberWolf",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 100.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": -90.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "creature_wild_boar",
+      "pillar": "wildlife",
+      "asset_kind": "skeletal_mesh",
+      "description": "Hostile Wild Boar (Fab Forest Animals Pack / Realistic Wildlife)",
+      "fab_search_roots": [
+        "/Game/RipVertices/",
+        "/Game/ForestAnimals/",
+        "/Game/ForestAnimalsPack/",
+        "/Game/Fab/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "boar",
+        "wild_boar"
+      ],
+      "cc0_baseline_path": "/Game/Characters/Creatures/SK_WildBoar.SK_WildBoar",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 92.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": -90.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "creature_ashen_stalker",
+      "pillar": "wildlife",
+      "asset_kind": "skeletal_mesh",
+      "description": "Hostile Zone 2 Ashen Stalker (Fab Wolf / Bear / Lynx variant)",
+      "fab_search_roots": [
+        "/Game/RipVertices/",
+        "/Game/ForestAnimals/",
+        "/Game/ForestAnimalsPack/",
+        "/Game/Fab/",
+        "/Game/FabOverrides/"
+      ],
+      "fab_name_patterns": [
+        "stalker",
+        "lynx",
+        "bear",
+        "wolf"
+      ],
+      "cc0_baseline_path": "/Game/Characters/Creatures/SK_TimberWolf.SK_TimberWolf",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 110.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": -90.0,
+      "require_nanite": false,
+      "wpo_disable_distance_cm": 0
+    }
+  ]
+}

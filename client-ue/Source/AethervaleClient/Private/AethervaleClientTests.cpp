@@ -29,6 +29,7 @@
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleAtmosphereActor.h"
+#include "AethervaleFabAssetRegistry.h"
 #include "AethervaleAudioSubsystem.h"
 #include "Sound/SoundWaveProcedural.h"
 #include "AudioModel.h"
@@ -3507,5 +3508,76 @@ bool FAethervalePhase15CVolumetricAtmosphereAndCanopyLightingTest::RunTest(const
 	TestTrue(TEXT("Steeper slope sinks deeper than gentle slope"),
 		AAethervaleZonePropsActor::ComputeSlopeSinkCm(35.0, 65.0) > Sink25Deg);
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase16AHybridFabSlotPipelineTest,
+	"Aethervale.Phase16A.HybridFabSlotPipeline",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase16AHybridFabSlotPipelineTest::RunTest(const FString& Parameters)
+{
+	FAethervaleFabAssetRegistry& Reg = FAethervaleFabAssetRegistry::Get();
+
+	// Load a synthetic binding pointing at a built-in Engine mesh (guaranteed present in headless CI)
+	// and a second binding pointing at a nonexistent /Game/Fab/ path to test missing-Fab fallback safety.
+	const FString MockJson = TEXT(R"JSON({
+		"schema_version": 1,
+		"bindings": [
+			{
+				"slot_id": "test_present_fab",
+				"asset_path": "/Engine/BasicShapes/Cube.Cube",
+				"scale_multiplier": 1.25,
+				"forward_yaw_offset_deg": 0.0,
+				"measured_height_cm": 100.0,
+				"nanite_enabled": true,
+				"ism_material_flags_ok": true,
+				"wpo_disable_distance_cm": 4500
+			},
+			{
+				"slot_id": "test_missing_fab",
+				"asset_path": "/Game/Fab/DoesNotExist/SM_Ghost.SM_Ghost",
+				"scale_multiplier": 0.90,
+				"forward_yaw_offset_deg": -90.0,
+				"measured_height_cm": 200.0,
+				"nanite_enabled": true,
+				"ism_material_flags_ok": true,
+				"wpo_disable_distance_cm": 3500
+			}
+		]
+	})JSON");
+
+	TestTrue(TEXT("Registry parses bind_fab_assets.py JSON format"), Reg.LoadFromJsonText(MockJson));
+	TestEqual(TEXT("Registry loaded 2 mock bindings"), Reg.GetBindingCount(), 2);
+
+	// Tier 1 resolves when bound package exists on disk
+	const aethervale::FResolvedAssetSlot PresentRes = Reg.ResolveSlot(
+		TEXT("test_present_fab"),
+		TEXT("/Game/Props/DoesNotExist.DoesNotExist"),
+		TEXT("/Engine/BasicShapes/Sphere.Sphere"),
+		0.0,
+		4500,
+		true);
+	TestEqual(TEXT("Present Fab binding resolves as Tier 1 LocalFab"),
+		static_cast<uint8>(PresentRes.tier), static_cast<uint8>(aethervale::EAssetSlotTier::LocalFab));
+	TestNearlyEqual(TEXT("Tier 1 preserves metric scale multiplier"), PresentRes.scale_multiplier, 1.25, 1e-4);
+	TestEqual(TEXT("Tier 1 preserves WPO disable distance"), PresentRes.wpo_disable_distance_cm, 4500);
+
+	// Missing Fab binding safely falls through to Tier 3 EngineFallback with zero crash/null
+	const aethervale::FResolvedAssetSlot MissingRes = Reg.ResolveSlot(
+		TEXT("test_missing_fab"),
+		TEXT("/Game/Props/AlsoMissing.AlsoMissing"),
+		TEXT("/Engine/BasicShapes/Cone.Cone"),
+		-90.0,
+		3500,
+		true);
+	TestEqual(TEXT("Missing Fab binding falls back cleanly to Tier 3 EngineFallback"),
+		static_cast<uint8>(MissingRes.tier), static_cast<uint8>(aethervale::EAssetSlotTier::EngineFallback));
+	TestNull(TEXT("TryLoadLocalFabStaticMesh returns nullptr cleanly for missing Fab path"),
+		Reg.TryLoadLocalFabStaticMesh(TEXT("test_missing_fab")));
+
+	// Restore clean disk state so subsequent tests see real environment
+	Reg.ReloadFromDisk();
 	return true;
 }
