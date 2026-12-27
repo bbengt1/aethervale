@@ -3338,3 +3338,53 @@ bool FAethervalePhase15ANaniteIsmAndVsmConfigTest::RunTest(const FString& Parame
 	}
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase15BBiomeScatterLayeredForestTest,
+	"Aethervale.Phase15B.BiomeScatterLayeredForest",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase15BBiomeScatterLayeredForestTest::RunTest(const FString& Parameters)
+{
+	for (const int32 ZoneId : {1, 2})
+	{
+		AAethervaleZonePropsActor* Props = NewObject<AAethervaleZonePropsActor>(GetTransientPackage());
+		if (!TestNotNull(TEXT("ZonePropsActor created"), Props))
+		{
+			return false;
+		}
+		TestTrue(FString::Printf(TEXT("Zone %d BiomeScatter builds cleanly"), ZoneId), Props->SetZoneId(ZoneId));
+
+		const int32 Pines = Props->GetPropCountByKind(EAethervalePropKind::PineTree);
+		const int32 Oaks = Props->GetPropCountByKind(EAethervalePropKind::OakTree);
+		const int32 Boulders = Props->GetPropCountByKind(EAethervalePropKind::Boulder);
+		const int32 Shrubs = Props->GetPropCountByKind(EAethervalePropKind::Shrub);
+		const int32 Grass = Props->GetPropCountByKind(EAethervalePropKind::GrassClump);
+
+		TestTrue(FString::Printf(TEXT("Zone %d dense canopy >= 100 trees"), ZoneId), Pines + Oaks >= 100);
+		TestTrue(FString::Printf(TEXT("Zone %d boulders >= 50"), ZoneId), Boulders >= 50);
+		TestTrue(FString::Printf(TEXT("Zone %d understory shrubs/ferns >= 100"), ZoneId), Shrubs >= 100);
+		TestTrue(FString::Printf(TEXT("Zone %d groundcover grass >= 500"), ZoneId), Grass >= 500);
+
+		// Verify sanctuary (>= 12 m) and Runestone Portal (>= 9 m) clearings are unobstructed by scattered props.
+		const double PortalX = (ZoneId == 2) ? -14.0 : 58.0;
+		const double PortalZ = (ZoneId == 2) ?  12.0 : -52.0;
+		for (const FAethervalePlacedPropRecord& Rec : Props->GetPlacedProps())
+		{
+			if (Rec.Kind == EAethervalePropKind::CampLandmark)
+			{
+				continue;
+			}
+			const double DistSanctuary = FMath::Sqrt(Rec.WireX * Rec.WireX + Rec.WireZ * Rec.WireZ);
+			TestTrue(FString::Printf(TEXT("Zone %d scattered prop outside 12 m sanctuary clearing"), ZoneId),
+				DistSanctuary >= 12.0 - 1e-4);
+
+			const double DistPortal = FMath::Sqrt(
+				(Rec.WireX - PortalX) * (Rec.WireX - PortalX) +
+				(Rec.WireZ - PortalZ) * (Rec.WireZ - PortalZ));
+			TestTrue(FString::Printf(TEXT("Zone %d scattered prop outside 9 m Runestone Portal clearing"), ZoneId),
+				DistPortal >= 9.0 - 1e-4);
+		}
+	}
+	return true;
+}

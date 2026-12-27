@@ -14,61 +14,11 @@
 #include "UObject/SoftObjectPtr.h"
 
 #include "AethervaleCoords.h"
+#include "BiomeScatter.h"
 #include "HeightmapSampler.h"
 
 namespace
 {
-	struct FClearanceZone
-	{
-		double WireX;
-		double WireZ;
-		double RadiusMeters;
-	};
-
-	/// Canonical spawn & NPC anchor points in Zone 1 that scattered props must never block.
-	const TArray<FClearanceZone>& GetZone1ClearanceZones()
-	{
-		static const TArray<FClearanceZone> Zones = {
-			{  0.0,   0.0, 9.0 },  // Starter camp spawn clearing
-			{ -4.5,  -3.5, 3.2 },  // Captain Aldric (Quest Giver)
-			{  4.5,  -3.5, 3.2 },  // Merchant Mara (Vendor)
-			{  8.0,  -8.0, 5.5 },  // Training Dummy
-			{ 20.0, -20.0, 5.5 },  // Timber Wolf 1
-			{-22.0, -18.0, 5.5 },  // Timber Wolf 2
-			{ 15.0,  24.0, 5.5 },  // Timber Wolf 3
-			{-28.0,  22.0, 5.5 },  // Wild Boar 1
-			{ 32.0, -30.0, 5.5 },  // Wild Boar 2
-		};
-		return Zones;
-	}
-
-	bool IsBlockedByClearanceOrPath(
-		double WireX,
-		double WireZ,
-		double ExtraPathMarginMeters,
-		const TArray<FAethervaleTerrainPath>& Paths)
-	{
-		for (const FClearanceZone& Z : GetZone1ClearanceZones())
-		{
-			const double Dx = WireX - Z.WireX;
-			const double Dz = WireZ - Z.WireZ;
-			if (Dx * Dx + Dz * Dz < Z.RadiusMeters * Z.RadiusMeters)
-			{
-				return true;
-			}
-		}
-
-		double PathHalfWidth = 1.5;
-		const double DistToPath = AAethervaleTerrainActor::ComputeMinDistanceToPathsMeters(
-			WireX, WireZ, Paths, &PathHalfWidth);
-		if (DistToPath < PathHalfWidth + ExtraPathMarginMeters)
-		{
-			return true;
-		}
-
-		return false;
-	}
-
 	/// Null-safe soft-object loader that checks package existence before synchronous load so
 	/// headless CI without external asset packs produces zero missing-asset warnings or errors.
 	UStaticMesh* LoadOptionalMeshOrFallback(
@@ -851,309 +801,192 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		BuildRunestonePortal(Sampler, 58.0, -52.0, FLinearColor(0.22f, 0.90f, 0.76f, 1.0f));
 	}
 
-	// 2. Deterministic seeded scatter across Zone 1 [-88, 88] m
-	FRandomStream Rng(13370901);
-	TArray<FVector2D> PlacedTreePositions;
-
-	auto HasNearbyTree = [&PlacedTreePositions](double X, double Z, double MinDistSq) -> bool
+	// 2. ADR-0016 Phase 15B: deterministic 4-layer forest biome scatter via AethervaleCore::BiomeScatter.
+	aethervale::BiomeScatterConfig ScatterCfg = aethervale::DefaultBiomeScatterConfig(static_cast<uint32_t>(ActiveZoneId));
+	ScatterCfg.water_level_m = WaterLevelMeters;
+	for (const FAethervaleTerrainPath& Path : Paths)
 	{
-		for (const FVector2D& P : PlacedTreePositions)
+		const double PathHalfWidth = FMath::Max(Path.WidthMeters * 0.5 + 2.2, ScatterCfg.min_trail_corridor_m);
+		for (int32 i = 0; i + 1 < Path.PointsWireXZ.Num(); ++i)
 		{
-			const double Dx = X - P.X;
-			const double Dz = Z - P.Y;
-			if (Dx * Dx + Dz * Dz < MinDistSq)
-			{
-				return true;
-			}
+			const FVector2D& A = Path.PointsWireXZ[i];
+			const FVector2D& B = Path.PointsWireXZ[i + 1];
+			ScatterCfg.trails.push_back({A.X, A.Y, B.X, B.Y, PathHalfWidth});
 		}
-		return false;
-	};
-
-	// Pine trees (conifers across mid-slopes and valley rim)
-	int32 PinePlaced = 0;
-	for (int32 Attempt = 0; Attempt < 600 && PinePlaced < 65; ++Attempt)
-	{
-		const double Wx = Rng.FRandRange(-88.0f, 88.0f);
-		const double Wz = Rng.FRandRange(-88.0f, 88.0f);
-		if (IsBlockedByClearanceOrPath(Wx, Wz, 2.2, Paths))
-		{
-			continue;
-		}
-		if (HasNearbyTree(Wx, Wz, 20.25)) // >= 4.5 m spacing
-		{
-			continue;
-		}
-
-		const double Wy = Sampler.HeightAtWireMeters(Wx, Wz);
-		if (Wy < WaterLevelMeters + 0.50 || Wy > 18.0)
-		{
-			continue;
-		}
-
-		const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos({Wx, Wy, Wz});
-		const FVector BaseLoc(UePos.x, UePos.y, UePos.z);
-		const double Scale = Rng.FRandRange(0.85f, 1.45f);
-		const double Yaw = Rng.FRandRange(0.0f, 360.0f);
-
-		const bool bZ2FullScotsPine = (ActiveZoneId == 2 && bPineCanopyOverride);
-		if (PineTrunkHism && !bZ2FullScotsPine)
-		{
-			if (bPineTrunkOverride)
-			{
-				// SM_TreeTrunk is a bottom-pivoted 260 cm vertical root-flared trunk; embed 12 cm on slopes.
-				PineTrunkHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, -12.0 * Scale),
-					FVector(1.00 * Scale, 1.00 * Scale, 1.05 * Scale)));
-			}
-			else
-			{
-				PineTrunkHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, 145.0 * Scale),
-					FVector(0.36 * Scale, 0.36 * Scale, 3.10 * Scale)));
-			}
-		}
-		if (PineCanopyLowerHism)
-		{
-			if (bZ2FullScotsPine)
-			{
-				// SM_Z2_Pine_Scots is a complete bottom-pivoted ProcThreeTree conifer (trunk + boughs).
-				PineCanopyLowerHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, -12.0 * Scale),
-					FVector(Scale, Scale, Scale)));
-			}
-			else if (bPineCanopyOverride)
-			{
-				// SM_PineCanopy is a 3-tiered, bottom-pivoted 235 cm conifer crown; leave 135 cm of trunk visible below.
-				PineCanopyLowerHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, 135.0 * Scale),
-					FVector(1.18 * Scale, 1.18 * Scale, 1.28 * Scale)));
-			}
-			else
-			{
-				PineCanopyLowerHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, 315.0 * Scale),
-					FVector(2.35 * Scale, 2.35 * Scale, 2.90 * Scale)));
-			}
-		}
-		if (PineCanopyUpperHism && !bPineCanopyOverride)
-		{
-			PineCanopyUpperHism->AddInstance(FTransform(
-				FRotator(0.0, Yaw + 28.0, 0.0),
-				BaseLoc + FVector(0.0, 0.0, 485.0 * Scale),
-				FVector(1.65 * Scale, 1.65 * Scale, 2.50 * Scale)));
-		}
-
-		PlacedTreePositions.Add(FVector2D(Wx, Wz));
-		PlacedProps.Add({EAethervalePropKind::PineTree, Wx, Wz, Wy, BaseLoc});
-		++PinePlaced;
 	}
 
-	// Oak / Broadleaf trees (valley meadows & gentle hills)
-	int32 OakPlaced = 0;
-	for (int32 Attempt = 0; Attempt < 450 && OakPlaced < 35; ++Attempt)
+	const aethervale::BiomeScatterResult Scatter = aethervale::GenerateBiomeScatter(Sampler, ScatterCfg);
+	const UStaticMesh* BoulderStaticMesh = BoulderHism ? BoulderHism->GetStaticMesh() : nullptr;
+	const UStaticMesh* ShrubStaticMesh = ShrubHism ? ShrubHism->GetStaticMesh() : nullptr;
+	const UStaticMesh* GrassStaticMesh = GrassClumpHism ? GrassClumpHism->GetStaticMesh() : nullptr;
+
+	for (const aethervale::BiomeScatterInstance& Inst : Scatter.instances)
 	{
-		const double Wx = Rng.FRandRange(-78.0f, 78.0f);
-		const double Wz = Rng.FRandRange(-78.0f, 78.0f);
-		if (IsBlockedByClearanceOrPath(Wx, Wz, 2.4, Paths))
-		{
-			continue;
-		}
-		if (HasNearbyTree(Wx, Wz, 25.0)) // >= 5.0 m spacing
-		{
-			continue;
-		}
-
-		const double Wy = Sampler.HeightAtWireMeters(Wx, Wz);
-		if (Wy < WaterLevelMeters + 0.45 || Wy > 9.5)
-		{
-			continue;
-		}
-
-		const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos({Wx, Wy, Wz});
+		const aethervale::UnrealVec3 UePos =
+			aethervale::FAethervaleCoords::WireToUnrealPos({Inst.wire_x, Inst.wire_y, Inst.wire_z});
 		const FVector BaseLoc(UePos.x, UePos.y, UePos.z);
-		const double Scale = Rng.FRandRange(0.90f, 1.35f);
-		const double Yaw = Rng.FRandRange(0.0f, 360.0f);
+		const double Scale = Inst.scale_x;
+		const double Yaw = Inst.yaw_deg;
 
-		const bool bZ2FullSubalpine = (ActiveZoneId == 2 && bZ2SubalpineOverride);
-		if (OakTrunkHism && !bZ2FullSubalpine)
+		switch (Inst.kind)
 		{
-			if (bPineTrunkOverride)
+		case aethervale::EBiomePropKind::PineTree:
+		{
+			const bool bZ2FullScotsPine = (ActiveZoneId == 2 && bPineCanopyOverride);
+			if (PineTrunkHism && !bZ2FullScotsPine)
 			{
-				OakTrunkHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, -12.0 * Scale),
-					FVector(1.18 * Scale, 1.18 * Scale, 0.95 * Scale)));
+				if (bPineTrunkOverride)
+				{
+					// Bottom-pivoted 260 cm trunk; embed 14 cm for slope grounding, keeping >= 2.8 m canopy clearance.
+					PineTrunkHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale),
+						FVector(1.00 * Scale, 1.00 * Scale, 1.15 * Scale)));
+				}
+				else
+				{
+					PineTrunkHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, 150.0 * Scale),
+						FVector(0.36 * Scale, 0.36 * Scale, 3.20 * Scale)));
+				}
 			}
-			else
+			if (PineCanopyLowerHism)
 			{
-				OakTrunkHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, 130.0 * Scale),
-					FVector(0.46 * Scale, 0.46 * Scale, 2.70 * Scale)));
+				if (bZ2FullScotsPine)
+				{
+					PineCanopyLowerHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale),
+						FVector(Scale, Scale, Scale)));
+				}
+				else if (bPineCanopyOverride)
+				{
+					PineCanopyLowerHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, 155.0 * Scale),
+						FVector(1.18 * Scale, 1.18 * Scale, 1.28 * Scale)));
+				}
+				else
+				{
+					PineCanopyLowerHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, 325.0 * Scale),
+						FVector(2.35 * Scale, 2.35 * Scale, 2.90 * Scale)));
+				}
 			}
-		}
-		if (OakCanopyHism)
-		{
-			if (bZ2FullSubalpine)
+			if (PineCanopyUpperHism && !bPineCanopyOverride)
 			{
-				// SM_Z2_Pine_Subalpine is a complete bottom-pivoted ProcThreeTree conifer.
-				OakCanopyHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, -12.0 * Scale),
-					FVector(Scale, Scale, Scale)));
+				PineCanopyUpperHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw + 28.0, 0.0),
+					BaseLoc + FVector(0.0, 0.0, 495.0 * Scale),
+					FVector(1.65 * Scale, 1.65 * Scale, 2.50 * Scale)));
 			}
-			else if (bOakCanopyUsingOverride)
+			PlacedProps.Add({EAethervalePropKind::PineTree, Inst.wire_x, Inst.wire_z, Inst.wire_y, BaseLoc});
+			break;
+		}
+		case aethervale::EBiomePropKind::OakTree:
+		{
+			const bool bZ2FullSubalpine = (ActiveZoneId == 2 && bZ2SubalpineOverride);
+			if (OakTrunkHism && !bZ2FullSubalpine)
 			{
-				OakCanopyHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, 195.0 * Scale),
-					FVector(1.22 * Scale, 1.22 * Scale, 1.08 * Scale)));
+				if (bPineTrunkOverride)
+				{
+					OakTrunkHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale),
+						FVector(1.18 * Scale, 1.18 * Scale, 1.10 * Scale)));
+				}
+				else
+				{
+					OakTrunkHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, 145.0 * Scale),
+						FVector(0.46 * Scale, 0.46 * Scale, 2.90 * Scale)));
+				}
 			}
-			else
+			if (OakCanopyHism)
 			{
-				OakCanopyHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, 325.0 * Scale),
-					FVector(2.80 * Scale, 2.65 * Scale, 2.15 * Scale)));
-				OakCanopyHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw + 70.0, 0.0),
-					BaseLoc + FVector(75.0 * Scale, -45.0 * Scale, 290.0 * Scale),
-					FVector(1.85 * Scale, 1.85 * Scale, 1.55 * Scale)));
+				if (bZ2FullSubalpine)
+				{
+					OakCanopyHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, -14.0 * Scale),
+						FVector(Scale, Scale, Scale)));
+				}
+				else if (bOakCanopyUsingOverride)
+				{
+					OakCanopyHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, 225.0 * Scale),
+						FVector(1.22 * Scale, 1.22 * Scale, 1.08 * Scale)));
+				}
+				else
+				{
+					OakCanopyHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw, 0.0),
+						BaseLoc + FVector(0.0, 0.0, 340.0 * Scale),
+						FVector(2.80 * Scale, 2.65 * Scale, 2.15 * Scale)));
+					OakCanopyHism->AddInstance(FTransform(
+						FRotator(0.0, Yaw + 70.0, 0.0),
+						BaseLoc + FVector(75.0 * Scale, -45.0 * Scale, 305.0 * Scale),
+						FVector(1.85 * Scale, 1.85 * Scale, 1.55 * Scale)));
+				}
 			}
+			PlacedProps.Add({EAethervalePropKind::OakTree, Inst.wire_x, Inst.wire_z, Inst.wire_y, BaseLoc});
+			break;
 		}
-
-		PlacedTreePositions.Add(FVector2D(Wx, Wz));
-		PlacedProps.Add({EAethervalePropKind::OakTree, Wx, Wz, Wy, BaseLoc});
-		++OakPlaced;
-	}
-
-	// Boulders / Highland rocks (slopes, shoreline banks, and rim outcrops)
-	int32 BouldersPlaced = 0;
-	for (int32 Attempt = 0; Attempt < 500 && BouldersPlaced < 55; ++Attempt)
-	{
-		const double Wx = Rng.FRandRange(-88.0f, 88.0f);
-		const double Wz = Rng.FRandRange(-88.0f, 88.0f);
-		if (IsBlockedByClearanceOrPath(Wx, Wz, 1.8, Paths))
+		case aethervale::EBiomePropKind::Boulder:
 		{
-			continue;
-		}
-
-		const double Wy = Sampler.HeightAtWireMeters(Wx, Wz);
-		if (Wy < WaterLevelMeters + 0.05)
-		{
-			continue;
-		}
-
-		const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos({Wx, Wy, Wz});
-		const FVector BaseLoc(UePos.x, UePos.y, UePos.z);
-		const double Sx = Rng.FRandRange(0.70f, 2.10f);
-		const double Sy = Rng.FRandRange(0.65f, 1.95f);
-		const double Sz = Rng.FRandRange(0.45f, 1.25f);
-		const double Yaw = Rng.FRandRange(0.0f, 360.0f);
-
-		if (BoulderHism)
-		{
-			// Sit slightly embedded so boulders never appear floating on slopes
-			const double BoulderZOffset = bBoulderOverride ? (-10.0 * Sz) : (Sz * 28.0);
-			BoulderHism->AddInstance(FTransform(
-				FRotator(Rng.FRandRange(-8.0f, 8.0f), Yaw, Rng.FRandRange(-8.0f, 8.0f)),
-				BaseLoc + FVector(0.0, 0.0, BoulderZOffset),
-				FVector(Sx, Sy, Sz)));
-		}
-
-		PlacedProps.Add({EAethervalePropKind::Boulder, Wx, Wz, Wy, BaseLoc});
-		++BouldersPlaced;
-	}
-
-	// Shrubs / Meadow bushes
-	int32 ShrubsPlaced = 0;
-	for (int32 Attempt = 0; Attempt < 500 && ShrubsPlaced < 70; ++Attempt)
-	{
-		const double Wx = Rng.FRandRange(-82.0f, 82.0f);
-		const double Wz = Rng.FRandRange(-82.0f, 82.0f);
-		if (IsBlockedByClearanceOrPath(Wx, Wz, 1.6, Paths))
-		{
-			continue;
-		}
-
-		const double Wy = Sampler.HeightAtWireMeters(Wx, Wz);
-		if (Wy < WaterLevelMeters + 0.35 || Wy > 11.0)
-		{
-			continue;
-		}
-
-		const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos({Wx, Wy, Wz});
-		const FVector BaseLoc(UePos.x, UePos.y, UePos.z);
-		const double S = Rng.FRandRange(0.55f, 1.15f);
-
-		if (ShrubHism)
-		{
-			const double ShrubZOffset = bFoliageOverride ? (-4.0 * S) : (24.0 * S);
-			const FVector ShrubScale = bFoliageOverride
-				? FVector(1.10 * S, 1.05 * S, 0.95 * S)
-				: FVector(1.05 * S, 0.95 * S, 0.65 * S);
-			ShrubHism->AddInstance(FTransform(
-				FRotator(0.0, Rng.FRandRange(0.0f, 360.0f), 0.0),
-				BaseLoc + FVector(0.0, 0.0, ShrubZOffset),
-				ShrubScale));
-		}
-
-		PlacedProps.Add({EAethervalePropKind::Shrub, Wx, Wz, Wy, BaseLoc});
-		++ShrubsPlaced;
-	}
-
-	// 3. Phase 11B dense near-field grass clump scatter (separate seed preserves M9 tree/boulder/shrub determinism).
-	// Place 450 tufts in the inner valley ([-34 m, +34 m]) plus 1,150 across the wider meadow ([-76 m, +76 m])
-	// so lush 3D grass reads clearly around the starter clearing without blocking NPCs, campfire, or dirt roads.
-	FRandomStream GrassRng(13371102);
-	int32 GrassPlaced = 0;
-	for (int32 Attempt = 0; Attempt < 6500 && GrassPlaced < 1600; ++Attempt)
-	{
-		const bool bInnerValley = (GrassPlaced < 450);
-		const float Range = bInnerValley ? 34.0f : 76.0f;
-		const double Wx = GrassRng.FRandRange(-Range, Range);
-		const double Wz = GrassRng.FRandRange(-Range, Range);
-		if (IsBlockedByClearanceOrPath(Wx, Wz, 1.2, Paths))
-		{
-			continue;
-		}
-
-		const double Wy = Sampler.HeightAtWireMeters(Wx, Wz);
-		if (Wy < WaterLevelMeters + 0.45 || Wy > 10.5)
-		{
-			continue;
-		}
-
-		const aethervale::UnrealVec3 UePos = aethervale::FAethervaleCoords::WireToUnrealPos({Wx, Wy, Wz});
-		const FVector BaseLoc(UePos.x, UePos.y, UePos.z);
-		const double S = GrassRng.FRandRange(1.45f, 2.35f);
-		const double Yaw = GrassRng.FRandRange(0.0f, 360.0f);
-
-		if (GrassClumpHism)
-		{
-			if (bGrassOverride)
+			if (BoulderHism)
 			{
+				const double EmbedCm = 14.0 * Inst.scale_z;
+				const double BoulderZOffset = ComputeGroundZOffset(
+					BoulderStaticMesh, Inst.scale_z, EmbedCm, bBoulderOverride ? (-12.0 * Inst.scale_z) : (Inst.scale_z * 28.0));
+				BoulderHism->AddInstance(FTransform(
+					FRotator(Inst.pitch_deg, Yaw, Inst.roll_deg),
+					BaseLoc + FVector(0.0, 0.0, BoulderZOffset),
+					FVector(Inst.scale_x, Inst.scale_y, Inst.scale_z)));
+			}
+			PlacedProps.Add({EAethervalePropKind::Boulder, Inst.wire_x, Inst.wire_z, Inst.wire_y, BaseLoc});
+			break;
+		}
+		case aethervale::EBiomePropKind::Shrub:
+		{
+			if (ShrubHism)
+			{
+				const FVector ShrubScale = bFoliageOverride
+					? FVector(1.10 * Inst.scale_x, 1.05 * Inst.scale_y, 0.95 * Inst.scale_z)
+					: FVector(1.05 * Inst.scale_x, 0.95 * Inst.scale_y, 0.65 * Inst.scale_z);
+				const double ShrubZOffset = ComputeGroundZOffset(
+					ShrubStaticMesh, ShrubScale.Z, 6.0 * Inst.scale_z, bFoliageOverride ? (-6.0 * Inst.scale_z) : (24.0 * Inst.scale_z));
+				ShrubHism->AddInstance(FTransform(
+					FRotator(0.0, Yaw, 0.0),
+					BaseLoc + FVector(0.0, 0.0, ShrubZOffset),
+					ShrubScale));
+			}
+			PlacedProps.Add({EAethervalePropKind::Shrub, Inst.wire_x, Inst.wire_z, Inst.wire_y, BaseLoc});
+			break;
+		}
+		case aethervale::EBiomePropKind::GrassClump:
+		{
+			if (GrassClumpHism)
+			{
+				const double GrassS = Inst.scale_x * 1.55;
+				const FVector GrassScale = bGrassOverride
+					? FVector(GrassS, GrassS, GrassS)
+					: FVector(0.22 * GrassS, 0.22 * GrassS, 0.34 * GrassS);
+				const double GrassZOffset = ComputeGroundZOffset(
+					GrassStaticMesh, GrassScale.Z, 3.0, bGrassOverride ? -3.0 : (14.0 * GrassS));
 				GrassClumpHism->AddInstance(FTransform(
 					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, -2.0),
-					FVector(S, S, S)));
+					BaseLoc + FVector(0.0, 0.0, GrassZOffset),
+					GrassScale));
 			}
-			else
-			{
-				GrassClumpHism->AddInstance(FTransform(
-					FRotator(0.0, Yaw, 0.0),
-					BaseLoc + FVector(0.0, 0.0, 14.0 * S),
-					FVector(0.22 * S, 0.22 * S, 0.34 * S)));
-			}
+			PlacedProps.Add({EAethervalePropKind::GrassClump, Inst.wire_x, Inst.wire_z, Inst.wire_y, BaseLoc});
+			break;
 		}
-
-		PlacedProps.Add({EAethervalePropKind::GrassClump, Wx, Wz, Wy, BaseLoc});
-		++GrassPlaced;
+		}
 	}
 
 	// ADR-0016 Phase 15A: ISM needs no CPU HISM cluster tree rebuild (Nanite handles GPU culling).
