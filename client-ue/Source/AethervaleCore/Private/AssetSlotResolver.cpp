@@ -283,6 +283,11 @@ bool ParseLocalFabBindingsJson(
 			if (ExtractJsonBoolField(objView, "ism_material_flags_ok", tmpBool)) {
 				entry.ism_material_flags_ok = tmpBool;
 			}
+			ExtractJsonStringField(objView, "anim_idle", entry.anim_idle);
+			ExtractJsonStringField(objView, "anim_walk", entry.anim_walk);
+			ExtractJsonStringField(objView, "anim_run", entry.anim_run);
+			ExtractJsonStringField(objView, "anim_attack", entry.anim_attack);
+			ExtractJsonStringField(objView, "anim_death", entry.anim_death);
 			OutBindings.push_back(std::move(entry));
 		}
 	}

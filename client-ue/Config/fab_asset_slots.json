@@ -11,7 +11,11 @@
     "client-ue/Config/LocalFabBindings.json",
     "client-ue/Content/ElectricDreams",
     "client-ue/Content/ForestAnimals",
-    "client-ue/Content/RipVertices"
+    "client-ue/Content/RipVertices",
+    "client-ue/Content/MSPresets/",
+    "client-ue/Content/Megaplant_Library/",
+    "client-ue/Content/EuropeanHornbeam/",
+    "client-ue/Content/NorwayMaple/"
   ],
   "default_bindings_output": "client-ue/Saved/Config/AethervaleFabBindings.json",
   "slots": [
@@ -25,7 +29,10 @@
         "/Game/ElectricDreamsEnv/",
         "/Game/Fab/",
         "/Game/Megascans/",
-        "/Game/FabOverrides/"
+        "/Game/FabOverrides/",
+        "/Game/EuropeanHornbeam/",
+        "/Game/NorwayMaple/",
+        "/Game/Megaplant_Library/"
       ],
       "fab_name_patterns": [
         "oak",
@@ -33,7 +40,10 @@
         "rowan",
         "deciduous",
         "maple",
-        "birch"
+        "birch",
+        "hornbeam",
+        "norwaymaple",
+        "megaplant"
       ],
       "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Pine_Scots.SM_Z2_Pine_Scots",
       "engine_fallback_path": "/Engine/BasicShapes/Cylinder.Cylinder",

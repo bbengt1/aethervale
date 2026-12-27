@@ -31,6 +31,10 @@ MAX_COMMITTED_CONTENT_BYTES = 50 * 1024 * 1024  # 50 MiB hard ceiling (ADR-0012 
 FORBIDDEN_PREFIXES = (
     "client-ue/Content/Fab/",
     "client-ue/Content/Megascans/",
+    "client-ue/Content/NorwayMaple/",
+    "client-ue/Content/EuropeanHornbeam/",
+    "client-ue/Content/Megaplant_Library/",
+    "client-ue/Content/MSPresets/",
     "client-ue/Content/MetaHumans/",
     "client-ue/Content/Paragon",
     "client-ue/Content/Frostscape/",

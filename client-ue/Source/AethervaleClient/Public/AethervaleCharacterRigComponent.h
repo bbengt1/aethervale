@@ -140,6 +140,12 @@ public:
 	/** Optional cooked SkeletalMesh soft-object path if an external asset pack is imported. */
 	static FString GetOptionalSkeletalMeshAssetPath(EAethervaleVisualArchetype InArchetype);
 
+	/** Canonical ADR-0017 Fab slot id for a visual archetype (empty if none). */
+	static FString GetFabSlotIdForArchetype(EAethervaleVisualArchetype InArchetype);
+
+	/** True when the active skeletal mesh came from a Tier 1 local Fab binding. */
+	bool IsUsingLocalFabRig() const { return bUsingLocalFabRig; }
+
 	/** Optional Animation Blueprint class path paired with the skeletal mesh (ADR-0013 Phase 12A). */
 	static FString GetOptionalAnimBlueprintAssetPath(EAethervaleVisualArchetype InArchetype);
 
@@ -256,6 +262,7 @@ public:
 	static float ComputeCreatureMeshScale(EAethervaleVisualArchetype InArchetype, float ImportedBoundsHeightCm);
 
 	/** Attempt to activate the skeletal rig atomically; returns false and leaves procedural fallback intact on partial/missing assets. */
+	bool TryActivateLocalFabSkeletalRig(EAethervaleVisualArchetype InArchetype);
 	bool TryActivateSkeletalRig(USkeletalMesh* LoadedMesh, UClass* LoadedAnimBpClass);
 
 	EAethervaleVisualArchetype GetVisualArchetype() const { return VisualArchetype; }
@@ -490,4 +497,6 @@ private:
 	bool bFacingTarget = false;
 	FVector FaceTargetWorld = FVector::ZeroVector;
 	float FacingYawOffsetDeg = 0.0f;
+	bool bUsingLocalFabRig = false;
+	FString ActiveFabSlotId;
 };

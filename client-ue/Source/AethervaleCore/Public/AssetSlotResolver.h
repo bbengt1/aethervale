@@ -37,6 +37,11 @@ struct AETHERVALECORE_API FLocalFabBinding {
 	int32_t wpo_disable_distance_cm = 0;
 	bool nanite_enabled = true;
 	bool ism_material_flags_ok = true;
+	std::string anim_idle;
+	std::string anim_walk;
+	std::string anim_run;
+	std::string anim_attack;
+	std::string anim_death;
 };
 
 struct AETHERVALECORE_API FResolvedAssetSlot {
