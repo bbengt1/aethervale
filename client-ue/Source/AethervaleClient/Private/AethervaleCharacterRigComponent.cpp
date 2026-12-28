@@ -16,7 +16,6 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
-#include "Misc/PackageName.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "GameFramework/Actor.h"
 #include "MaterialShared.h"
@@ -2380,16 +2379,8 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			bOutLoop = true;
 			return FString(Base) + TEXT("UAL1_StandardDance_Loop.UAL1_StandardDance_Loop");
 		case EAethervaleEmote::Sit:
-		{
 			bOutLoop = true;
-			const FString SitClip = FString(Base) + TEXT("UAL1_StandardSitting_Idle_Loop.UAL1_StandardSitting_Idle_Loop");
-			if (FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(SitClip)))
-			{
-				return SitClip;
-			}
-			// Fall back to base idle + direct Universal Base bone seated pose (hips lowered, thighs +85, calves -85).
-			break;
-		}
+			return FString(Base) + TEXT("UAL1_StandardSitting_Idle_Loop.UAL1_StandardSitting_Idle_Loop");
 		default:
 			// /wave, /cheer, and /bow stay on the base idle clip and apply direct Universal Base
 			// bone transforms on the leader USkeletalMeshComponent so modular outfit followers
@@ -2862,6 +2853,19 @@ void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
 	}
 
 	UAnimSequence* Sequence = LoadObject<UAnimSequence>(nullptr, *ClipPath, nullptr, LOAD_Quiet | LOAD_NoWarn);
+	if (!Sequence && ActiveEmote == EAethervaleEmote::Sit && UsesUniversalCharacter(VisualArchetype))
+	{
+		const FString IdleFallback = TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop");
+		if (IdleFallback != PlayingSkeletalClip)
+		{
+			Sequence = LoadObject<UAnimSequence>(nullptr, *IdleFallback, nullptr, LOAD_Quiet | LOAD_NoWarn);
+			if (Sequence)
+			{
+				ClipPath = IdleFallback;
+				bLoop = true;
+			}
+		}
+	}
 	if (!Sequence)
 	{
 		return;
@@ -2878,9 +2882,14 @@ bool UAethervaleCharacterRigComponent::ShouldApplyUniversalBoneOverlay() const
 	{
 		return false;
 	}
-	if (CurrentSpeedCmPerSec >= WalkSpeedThresholdCm)
+	const bool bAuthoritativeSit = bIsAuthoritativeSeated && ActiveEmote == EAethervaleEmote::Sit;
+	if (!bAuthoritativeSit && CurrentSpeedCmPerSec >= WalkSpeedThresholdCm)
 	{
 		return false;
+	}
+	if (ActiveEmote == EAethervaleEmote::Sit && !PlayingSkeletalClip.Contains(TEXT("Sitting")))
+	{
+		return true;
 	}
 	return ActiveEmote == EAethervaleEmote::Wave
 		|| ActiveEmote == EAethervaleEmote::Cheer
