@@ -4,18 +4,21 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Active / Proposed
 
-### Milestone 17 — Living World & Social
+### Milestone 18 — Guilds, Whispers & Crafting Foundations
 
-**Status:** Proposed (Draft spec ready for Brent's approval — [ADR-0018](ADR-0018-living-world-and-social.md), [MILESTONE-17.md](MILESTONE-17.md); `protocol_version = 8`, SQLite `user_version = 4` unchanged).
+**Status:** Proposed (Draft spec ready for Brent's approval — [ADR-0019](ADR-0019-guilds-whispers-and-crafting.md), [MILESTONE-18.md](MILESTONE-18.md); `protocol_version = 9`, SQLite `user_version = 5`).
 
 **Scope:**
-- **Interactive World Objects:** Sit-able sanctuary chairs, benches, and camp stools (unlocking `/sit` with server-authoritative occupancy and seat alignment), interactive sanctuary gates, and harvestable herb/ore world nodes with respawn timers.
-- **Server-Side NPC Patrols & Living Behavior:** Authoritative 20 Hz patrol routes for friendly zone guards and idle roaming loops for wildlife, while keeping quest/vendor NPCs anchored and reliable.
-- **Player Parties & Social:** Ephemeral 5-player parties (`PartyInvite` / accept / decline / leave / kick), classic WoW-style Party Unit Frames, cross-zone `/p` party chat, and 40 m shared quest-kill credit, XP bonus split, gold split, and round-robin loot.
+- **Persistent Social:** Cross-zone private whispers (`/w`, `/r`), persistent Friend Lists with live online/zone status, and persistent Player Guilds (create for 10 g, invite/promote/kick/leave, MOTD, `/g` cross-zone guild chat, `<Guild Name>` nameplate tags) backed by SQLite `user_version = 5`.
+- **Crafting Foundations:** Interactive Alchemy Tables and Blacksmith Forges in Zone 1 & Zone 2 hubs (4 stations, 8 starter recipes) turning Milestone 17's harvested herbs, mushrooms, and iron ore into usable potions, elixirs, and forged gear via a WoW-style Crafting Window.
 
 ---
 
 ## Recently Completed
+
+### Milestone 17 — Living World & Social
+
+**Status:** Complete (signed off by Brent on December 28, 2026 on `main` @ `3d9f036`; PRs #129–#136; spec in [ADR-0018](ADR-0018-living-world-and-social.md), [MILESTONE-17.md](MILESTONE-17.md), and [QA-MILESTONE-17-CHECKLIST.md](QA-MILESTONE-17-CHECKLIST.md)).
 
 ### Milestone 16 — AAA Visual Overhaul (Hybrid Fab + CC0 Pipeline)
 
@@ -41,10 +44,10 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Planned Future Milestones
 
-### Milestone 18 (Candidate) — Guilds, Whispers & Crafting Foundations
+### Milestone 19 (Candidate) — Player Economy: Direct Trade, Mail & Auction House
 
 **Status:** Candidate (backlog).
 
 **Scope:**
-- **Persistent Social:** Friend lists, private whispers (`/w`), and player guilds with guild chat.
-- **Trading & Crafting:** Player-to-player direct item trade and first crafting stations using Milestone 17's harvestable herbs and ore.
+- **Player-to-Player Direct Trade:** Secure two-party trade window with item/gold slots and mutual lock-in confirmation.
+- **In-Game Mail & Auction House:** Asynchronous item/gold mail and cross-zone Auction House listings with buyouts.
