@@ -16,6 +16,8 @@ class SVerticalBox;
 class SAethervaleCastBar;
 class SAethervaleDraggableFrame;
 class SAethervaleUnitFrame;
+class SAethervalePartyFrame;
+class SAethervalePartyInviteModal;
 class SAethervaleMinimap;
 class SAethervaleWorldMap;
 class SAethervaleQuestTracker;
@@ -33,6 +35,8 @@ DECLARE_DELEGATE_TwoParams(FAethervaleQuestNpcAction, int64 /*NpcEntityId*/, con
 DECLARE_DELEGATE_ThreeParams(FAethervaleVendorBuyAction, int64 /*NpcEntityId*/, const FString& /*ItemId*/, int32 /*Quantity*/);
 DECLARE_DELEGATE_ThreeParams(FAethervaleVendorSellAction, int64 /*NpcEntityId*/, int32 /*BagSlot*/, int32 /*Quantity*/);
 DECLARE_DELEGATE_OneParam(FAethervaleFloatAction, float /*Value*/);
+DECLARE_DELEGATE_OneParam(FAethervaleInt64Action, int64 /*Id*/);
+DECLARE_DELEGATE_TwoParams(FAethervaleInviteResponseAction, int64 /*InviteId*/, bool /*bAccept*/);
 DECLARE_DELEGATE(FAethervaleSimpleAction);
 
 class AETHERVALECLIENT_API SAethervaleLoginWidget : public SCompoundWidget
@@ -120,6 +124,11 @@ public:
 		SLATE_EVENT(FAethervaleVendorSellAction, OnVendorSellClicked)
 		SLATE_EVENT(FAethervaleSimpleAction, OnMuteToggleClicked)
 		SLATE_EVENT(FAethervaleFloatAction, OnMouseSensitivityChanged)
+		SLATE_EVENT(FAethervaleInt64Action, OnPartyMemberClicked)
+		SLATE_EVENT(FAethervaleInt64Action, OnPartyKickClicked)
+		SLATE_EVENT(FAethervaleSimpleAction, OnPartyLeaveClicked)
+		SLATE_EVENT(FAethervaleInviteResponseAction, OnPartyInviteResponded)
+		SLATE_EVENT(FAethervaleStringAction, OnInviteTargetClicked)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -151,6 +160,10 @@ public:
 	void SetMouseSensitivityScale(float InScale);
 	void ToggleSettingsPanel();
 	void SetSettingsPanelOpen(bool bOpen);
+	void UpdatePartyState(const FAethervalePartySyncData& InParty, int64 InLocalEntityId, int32 InLocalZoneId);
+	void ShowPartyInvite(const FAethervalePartyInviteData& Invite, float TimeoutSeconds = 30.0f);
+	void DismissPartyInvite();
+	void TickPartyInvite(float DeltaSeconds);
 	bool IsSettingsPanelOpen() const { return bSettingsPanelOpen; }
 	void SetWorldClockText(const FString& InClockText);
 	void ToggleWorldMap();
@@ -225,6 +238,15 @@ private:
 	TSharedPtr<SAethervaleChatPanel> ChatPanelWidget;
 	TSharedPtr<SAethervaleUnitFrame> PlayerUnitFrame;
 	TSharedPtr<SAethervaleUnitFrame> TargetUnitFrame;
+	TSharedPtr<SAethervalePartyFrame> PartyFrameWidget;
+	TSharedPtr<SAethervalePartyInviteModal> PartyInviteModal;
+	TSharedPtr<SBorder> InviteTargetContainer;
+	FString CurrentTargetDisplayName;
+	FAethervaleInt64Action OnPartyMemberClicked;
+	FAethervaleInt64Action OnPartyKickClicked;
+	FAethervaleSimpleAction OnPartyLeaveClicked;
+	FAethervaleInviteResponseAction OnPartyInviteResponded;
+	FAethervaleStringAction OnInviteTargetClicked;
 	TSharedPtr<SAethervaleCastBar> SpellCastBar;
 	TSharedPtr<SAethervaleActionBar> ActionBarWidget;
 	TMap<FString, FVector2D> SavedLayoutOffsets;

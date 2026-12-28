@@ -111,6 +111,13 @@ private:
 	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
 	void OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data);
 	void OnNetWorldObjectUpdate(const FAethervaleWorldObjectEntry& Entry);
+	void OnNetPartyInviteReceived(const FAethervalePartyInviteData& Invite);
+	void OnNetPartySync(const FAethervalePartySyncData& Party);
+	void HandlePartyMemberClicked(int64 EntityId);
+	void HandlePartyKickClicked(int64 CharacterId);
+	void HandlePartyLeaveClicked();
+	void HandlePartyInviteResponded(int64 InviteId, bool bAccept);
+	void HandleInviteTargetClicked(const FString& TargetName);
 
 	void UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds);
 
@@ -137,6 +144,7 @@ private:
 	bool bLmbTrackingClick = false;
 	FAethervaleEntityState LocalSelfState;
 	TArray<FAethervaleQuestEntry> CachedQuests;
+	FAethervalePartySyncData CachedPartyState;
 
 	/** Last submitted connection details, restored into the login widget when it is rebuilt (never the password). */
 	FString LastLoginHost = TEXT("127.0.0.1");
