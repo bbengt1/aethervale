@@ -1126,6 +1126,10 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 		DeathBlendAlpha = 0.0f;
 		auto ResolveLocomotionState = [this]() -> EAethervaleAnimState
 		{
+			if (bIsAuthoritativeSeated && !bIsDead)
+			{
+				return EAethervaleAnimState::Idle;
+			}
 			if (CurrentSpeedCmPerSec < WalkSpeedThresholdCm)
 			{
 				return EAethervaleAnimState::Idle;
@@ -2023,15 +2027,26 @@ void UAethervaleCharacterRigComponent::UpdateBehavior(float DeltaSeconds)
 		return;
 	}
 
+	// Authoritative seated posture (Protocol v0.8) stays active until the server
+	// clears it via SetSeated(false) — never cancel on the 1-frame snap velocity onto a bench.
+	if (bIsAuthoritativeSeated && !bIsDead && ActiveEmote != EAethervaleEmote::Sit)
+	{
+		ActiveEmote = EAethervaleEmote::Sit;
+		EmoteTimeSec = 0.0f;
+		PlayingSkeletalClip.Empty();
+	}
+
 	// Persistent emotes cancel on movement; any emote yields to combat actions.
 	if (ActiveEmote != EAethervaleEmote::None)
 	{
 		EmoteTimeSec += Dt;
 		const bool bMovingNow = CurrentSpeedCmPerSec >= WalkSpeedThresholdCm;
 		const float OneShot = OneShotDurationSec(ActiveEmote);
-		if (ActionTimerSec > 0.0f
-			|| (IsPersistentEmote(ActiveEmote) && bMovingNow)
-			|| (OneShot > 0.0f && EmoteTimeSec >= OneShot))
+		const bool bAuthoritativeSitLocked = bIsAuthoritativeSeated && ActiveEmote == EAethervaleEmote::Sit;
+		if (!bAuthoritativeSitLocked
+			&& (ActionTimerSec > 0.0f
+				|| (IsPersistentEmote(ActiveEmote) && bMovingNow)
+				|| (OneShot > 0.0f && EmoteTimeSec >= OneShot)))
 		{
 			CancelEmote();
 		}

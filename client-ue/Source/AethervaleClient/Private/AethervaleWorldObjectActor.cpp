@@ -40,8 +40,9 @@ void AAethervaleWorldObjectActor::InitWorldObject(const FAethervaleWorldObjectEn
 		{Entry.WirePosition.X, Entry.WirePosition.Y, Entry.WirePosition.Z}
 	);
 	const double UeYawDeg = aethervale::FAethervaleCoords::WireYawToUnrealDeg(Entry.WireYawRad);
+	// Embed world objects slightly (-6 cm) so bench legs, stools, and gate posts stay grounded on slopes.
 	SetActorLocationAndRotation(
-		FVector(UePos.x, UePos.y, UePos.z),
+		FVector(UePos.x, UePos.y, UePos.z - 6.0),
 		FRotator(0.0, UeYawDeg, 0.0)
 	);
 
