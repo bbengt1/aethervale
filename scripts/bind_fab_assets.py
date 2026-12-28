@@ -109,7 +109,15 @@ def score_candidate_for_slot(candidate: DiscoveredAsset, slot: dict[str, Any]) -
         if bad in haystack:
             penalty += 25
 
-    return root_rank * 100 + pattern_score - penalty
+    # For full-sized tree slots (>= 4 m), prefer mature Forest/Field trees over seedlings/saplings
+    bonus = 0
+    if float(slot.get("target_height_cm", 0.0)) >= 400.0 and candidate.asset_kind == "static_mesh":
+        if any(good in haystack for good in ("_forest_", "_field_", "_adult_", "_large_", "_big_")):
+            bonus += 15
+        if any(small in haystack for small in ("seedling", "sapling", "_small_", "_twig", "_stump")):
+            penalty += 20
+
+    return root_rank * 100 + pattern_score + bonus - penalty
 
 
 def infer_asset_kind_from_name(stem: str, rel_path: str = "") -> str:

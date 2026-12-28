@@ -209,17 +209,18 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 	// Night moonlight fill: lift the night floor so silhouettes and shadowed terrain stay readable,
 	// blended by the night factor so Day is untouched and the ramp through Dusk/Dawn stays continuous.
 	const float NightFill = EvaluateNightLightFactor(Hour);
-	Preset.SunIntensity = FMath::Lerp(1.2f, 9.5f, DayFactor) + 1.1f * NightFill;
+	Preset.SunIntensity = FMath::Lerp(2.1f, 9.5f, DayFactor) + 1.1f * NightFill;
 
 	Preset.SkyLightColor = FMath::Lerp(
 		FLinearColor(0.45f, 0.55f, 0.78f, 1.0f),
 		FLinearColor(0.88f, 0.93f, 1.0f, 1.0f),
 		DayFactor);
-	// Phase 15C: lifted skylight fill + forest-floor bounce prevents dense pine canopies from crushing to black.
-	Preset.SkyLightIntensity = FMath::Lerp(0.55f, 1.45f, DayFactor) + 0.48f * NightFill;
+	// Phase 15C / M16: lifted twilight & night skylight fill + forest-floor bounce prevents dense
+	// Nanite conifer canopies and boulders from crushing to black after sunset (while keeping Night < Day).
+	Preset.SkyLightIntensity = FMath::Lerp(1.10f, 1.60f, DayFactor) + 0.30f * NightFill;
 	Preset.CanopyBounceColor = FMath::Lerp(
-		FLinearColor(0.06f, 0.09f, 0.12f, 1.0f),
-		FLinearColor(0.15f, 0.20f, 0.13f, 1.0f),
+		FLinearColor(0.11f, 0.15f, 0.20f, 1.0f),
+		FLinearColor(0.16f, 0.21f, 0.14f, 1.0f),
 		DayFactor);
 
 	Preset.FogDensity = FMath::Lerp(0.011f, 0.0045f, DayFactor) + 0.002f * TwilightFactor;
@@ -261,7 +262,7 @@ FAethervaleTimeOfDayPreset AAethervaleAtmosphereActor::EvaluateTimeOfDayPreset(f
 	Preset.CloudCoverage = FMath::Lerp(0.36f, 0.56f, TwilightFactor);
 	Preset.CloudViewSampleCountScale = 0.75f;
 	Preset.CloudShadowSampleCountScale = 0.60f;
-	Preset.ExposureBias = FMath::Lerp(0.35f, 0.05f, DayFactor) + 0.45f * NightFill;
+	Preset.ExposureBias = FMath::Lerp(0.65f, 0.05f, DayFactor) + 0.45f * NightFill;
 
 	// Zone 2 (Ashenwood Hollow): cooler, mist-shrouded basalt highlands biome tint (ADR-0015 §2.3 & ADR-0016 §2.3).
 	if (ZoneId == 2)

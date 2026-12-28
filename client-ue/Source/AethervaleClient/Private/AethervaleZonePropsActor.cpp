@@ -889,7 +889,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	}
 	UStaticMesh* OakCanopyMesh = (ActiveZoneId == 2)
 		? ResolvePropSlot(TEXT("SM_Z2_Pine_Subalpine"), SlotPathZ2PineSubalpine, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bZ2SubalpineOverride)
-		: ResolvePropSlot(TEXT("SM_FoliageCluster"), SlotPathFoliageCluster, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride);
+		: ResolvePropSlot(TEXT("SM_FoliageCluster"), SlotPathZ2PineSubalpine, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bFoliageOverride);
 	UStaticMesh* ShrubMesh = nullptr;
 	if (ActiveZoneId == 2)
 	{
@@ -898,7 +898,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	}
 	else if (bShrubHasFab)
 	{
-		ShrubMesh = ResolvePropSlot(TEXT("SM_Shrub"), SlotPathFoliageCluster, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bShrubUsingOverride);
+		ShrubMesh = ResolvePropSlot(TEXT("SM_Shrub"), SlotPathZ2FernSword, TEXT("/Engine/BasicShapes/Sphere.Sphere"), bShrubUsingOverride);
 	}
 	else if (UStaticMesh* Z1NaniteFern = LoadObject<UStaticMesh>(nullptr, SlotPathZ2FernSword))
 	{
@@ -1066,7 +1066,7 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		}
 		case aethervale::EBiomePropKind::OakTree:
 		{
-			const bool bZ2FullSubalpine = (ActiveZoneId == 2 && bZ2SubalpineOverride) || (ActiveZoneId == 1 && bOakHasFab && bFoliageOverride);
+			const bool bZ2FullSubalpine = (ActiveZoneId == 2 && bZ2SubalpineOverride) || (ActiveZoneId == 1 && bFoliageOverride);
 			const double OakSlopeSink = ComputeSlopeSinkCm(SlopeDeg, 42.0 * Scale);
 			if (OakTrunkHism && !bZ2FullSubalpine)
 			{
