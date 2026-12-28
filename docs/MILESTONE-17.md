@@ -1,6 +1,6 @@
 # Milestone 17: Living World & Social
 
-- **Status:** Proposed (Draft for Brent's approval — 2026-12-28)
+- **Status:** Complete (signed off by Brent on 2026-12-28 on `main` @ `3d9f036`; PRs #129–#136)
 - **Prerequisite:** Milestone 16 complete (`main` @ `c1138a7`)
 - **Architecture:** [ADR-0018](ADR-0018-living-world-and-social.md)
 - **Protocol / DB:** `protocol_version = 8` (bumped from `7`); SQLite `user_version = 4` (**unchanged**)
