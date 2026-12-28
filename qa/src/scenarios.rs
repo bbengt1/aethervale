@@ -4435,13 +4435,12 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
                 {
                     saw_depleted = true;
                 }
-                ServerMessage::InventorySync { bag, .. } => {
+                ServerMessage::InventorySync { bag, .. }
                     if bag
                         .iter()
-                        .any(|s| s.item_id == herb.template_id && s.quantity >= 1)
-                    {
-                        saw_item = true;
-                    }
+                        .any(|s| s.item_id == herb.template_id && s.quantity >= 1) =>
+                {
+                    saw_item = true;
                 }
                 _ => {}
             }
@@ -4860,17 +4859,15 @@ pub async fn m17_party_lifecycle_cross_zone_chat_and_shared_credit(
             .await?;
         let wait_until = Instant::now() + Duration::from_millis(2_150);
         while Instant::now() < wait_until {
-            if let Some(msg) = leader.recv(Duration::from_millis(150)).await? {
-                if let ServerMessage::CombatEvent {
-                    target_id,
-                    target_hp,
-                    ..
-                } = msg
-                {
-                    if target_id == wolf.entity_id && target_hp == 0 {
-                        wolf_dead = true;
-                        break;
-                    }
+            if let Some(ServerMessage::CombatEvent {
+                target_id,
+                target_hp,
+                ..
+            }) = leader.recv(Duration::from_millis(150)).await?
+            {
+                if target_id == wolf.entity_id && target_hp == 0 {
+                    wolf_dead = true;
+                    break;
                 }
             }
         }
