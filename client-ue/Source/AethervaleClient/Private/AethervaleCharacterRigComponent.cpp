@@ -853,9 +853,11 @@ bool UAethervaleCharacterRigComponent::TryActivateLocalFabSkeletalRig(EAetherval
 	SkelComp->SetRelativeScale3D(FVector(ClampedScale));
 
 	// Seat mesh feet/paws flush on the ground using its imported bounds.
+	// Note: this RigComponent is already positioned at GroundOffsetZ (-CapsuleHalfHeightCm) by ConfigureVisual(),
+	// so SkelComp only needs the local bounds-bottom correction (do not apply GroundOffsetZ twice).
 	const FBoxSphereBounds MeshBounds = LoadedMesh->GetBounds();
 	const float MinZ = static_cast<float>(MeshBounds.Origin.Z - MeshBounds.BoxExtent.Z) * ClampedScale;
-	const float FabMeshZOffset = GroundOffsetZ + ((MinZ < -2.0f || MinZ > 2.0f) ? -MinZ : 0.0f);
+	const float FabMeshZOffset = (MinZ < -2.0f || MinZ > 2.0f) ? -MinZ : 0.0f;
 	SkelComp->SetRelativeLocation(FVector(0.0f, 0.0f, FabMeshZOffset));
 
 	if (GetWorld())
@@ -866,6 +868,7 @@ bool UAethervaleCharacterRigComponent::TryActivateLocalFabSkeletalRig(EAetherval
 	OptionalSkeletalMesh = SkelComp;
 	RenderMode = EAethervaleRigRenderMode::Skeletal;
 	bUsingLocalFabRig = true;
+	bBuiltOnce = true;
 	ActiveFabSlotId = SlotId;
 	PlayingSkeletalClip.Empty();
 	BuiltParts.Add(OptionalSkeletalMesh);
