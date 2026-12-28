@@ -4908,6 +4908,1453 @@ pub async fn m17_party_lifecycle_cross_zone_chat_and_shared_credit(
     Ok(())
 }
 
+/// Collect the enter-world burst for `window`, returning `(npcs, inventory)`.
+async fn m18_collect_join_state(
+    client: &mut HeadlessClient,
+    window: Duration,
+) -> Result<(Vec<NpcSpawn>, Option<crate::client::InventoryState>), String> {
+    let mut npcs = Vec::new();
+    let mut inventory = None;
+    let deadline = Instant::now() + window;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match client.recv(remaining).await {
+            Ok(Some(ServerMessage::Spawn {
+                entity_id,
+                kind,
+                archetype,
+                name,
+                position,
+                hp,
+                max_hp,
+                level,
+                state,
+                ..
+            })) if kind == "npc" => {
+                npcs.push(NpcSpawn {
+                    entity_id,
+                    archetype,
+                    name,
+                    position,
+                    hp,
+                    max_hp,
+                    level,
+                    state,
+                });
+            }
+            Ok(Some(ServerMessage::InventorySync {
+                gold,
+                bag_capacity,
+                bag,
+                equipment,
+                stats,
+            })) if inventory.is_none() => {
+                inventory = Some(crate::client::InventoryState {
+                    gold,
+                    bag_capacity,
+                    bag,
+                    equipment,
+                    stats,
+                });
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("connection closed while collecting join state".into()),
+            Err(e) if e.starts_with("timed out") => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((npcs, inventory))
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 18: Guilds, Whispers, Friends & Crafting (Protocol v9, ADR-0019)
+// ---------------------------------------------------------------------------
+
+const M18_ALCHEMY_Z1: u64 = 3_000_008;
+const M18_FORGE_Z1: u64 = 3_000_009;
+const M18_ALCHEMY_Z2: u64 = 3_000_108;
+const M18_FORGE_Z2: u64 = 3_000_109;
+const M18_CRAFT_RANGE: f32 = 4.0;
+const M18_GUILD_COST: u64 = 10;
+
+const M18_STARTER_RECIPES: [&str; 8] = [
+    "craft_minor_healing_potion",
+    "craft_greater_healing_potion",
+    "craft_ashen_mana_elixir",
+    "craft_silverleaf_salve",
+    "craft_forged_iron_blade",
+    "craft_forged_iron_helm",
+    "craft_forged_iron_chestplate",
+    "craft_ashen_iron_greatsword",
+];
+
+/// Send keep-alive pings to every client in `clients` so none hit the 5 s idle timeout.
+async fn m18_keepalive(clients: &mut [&mut HeadlessClient], nonce: &mut u64) -> Result<(), String> {
+    for c in clients.iter_mut() {
+        *nonce += 1;
+        c.ping(*nonce, 1_734_530_000_000 + *nonce)
+            .await
+            .map_err(|e| format!("keep-alive ping failed: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Sleep for `dur` while pinging `clients` about once per second.
+async fn m18_sleep_keepalive(
+    dur: Duration,
+    clients: &mut [&mut HeadlessClient],
+    nonce: &mut u64,
+) -> Result<(), String> {
+    let deadline = Instant::now() + dur;
+    while Instant::now() < deadline {
+        m18_keepalive(clients, nonce).await?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        tokio::time::sleep(remaining.min(Duration::from_millis(1_000))).await;
+    }
+    Ok(())
+}
+
+/// Walk `walker` toward `target` until within `stop_dist`, pinging `others` along the way.
+async fn m18_walk_keeping_alive(
+    walker: &mut HeadlessClient,
+    self_id: u64,
+    target: Vec3,
+    stop_dist: f32,
+    max_steps: usize,
+    others: &mut [&mut HeadlessClient],
+    nonce: &mut u64,
+) -> Result<Vec3, String> {
+    let mut current = walker
+        .next_snapshot(Duration::from_secs(2))
+        .await?
+        .into_iter()
+        .find(|e| e.entity_id == self_id)
+        .map(|e| e.position)
+        .ok_or_else(|| "self missing from WorldSnapshot".to_string())?;
+
+    for step in 0..max_steps {
+        if current.planar_distance(&target) <= stop_dist {
+            return Ok(current);
+        }
+        let yaw = current.yaw_toward(&target);
+        let seq = walker.send_move(1, 0, 0, yaw, true).await?;
+        if step % 10 == 0 {
+            m18_keepalive(others, nonce).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let entities = walker
+            .recv_until(Duration::from_secs(2), |msg| match msg {
+                ServerMessage::WorldSnapshot {
+                    last_processed_seq,
+                    entities,
+                    ..
+                } if last_processed_seq >= seq => Some(entities),
+                _ => None,
+            })
+            .await?;
+        if let Some(me) = entities.into_iter().find(|e| e.entity_id == self_id) {
+            current = me.position;
+        }
+    }
+    if current.planar_distance(&target) <= stop_dist {
+        Ok(current)
+    } else {
+        Err(format!(
+            "failed to reach within {stop_dist:.1}m of {target:?} (ended at {current:?}, dist {:.2}m)",
+            current.planar_distance(&target)
+        ))
+    }
+}
+
+/// Walk to the zone portal and transfer to `to_zone` (2 from Zone 1, 1 from Zone 2).
+async fn m18_transfer_zone(
+    client: &mut HeadlessClient,
+    self_id: u64,
+    to_zone: u32,
+    others: &mut [&mut HeadlessClient],
+    nonce: &mut u64,
+) -> Result<(), String> {
+    let (portal_pos, portal_id) = if to_zone == ZONE_2_ID {
+        (ZONE_1_PORTAL_POS, PORTAL_Z1_TO_Z2)
+    } else {
+        (ZONE_2_PORTAL_POS, PORTAL_Z2_TO_Z1)
+    };
+    m18_walk_keeping_alive(client, self_id, portal_pos, 3.5, 360, others, nonce)
+        .await
+        .map_err(|e| format!("failed walking to portal for zone {to_zone}: {e}"))?;
+    // A previous transfer starts a 2 s portal cooldown; wait it out before using the portal.
+    let cooldown_deadline = Instant::now() + Duration::from_millis(2_300);
+    while Instant::now() < cooldown_deadline {
+        m18_keepalive(others, nonce).await?;
+        *nonce += 1;
+        client.ping(*nonce, 1_734_530_000_000 + *nonce).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    client.use_portal(portal_id).await?;
+    let mut last_error: Option<String> = None;
+    let res = client
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::ZoneTransfer { to_zone_id, .. } if to_zone_id == to_zone => {
+                Some(Ok::<(), String>(()))
+            }
+            ServerMessage::Error { code, message } => {
+                last_error = Some(format!("{code}: {message}"));
+                None
+            }
+            _ => None,
+        })
+        .await;
+    match res {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!(
+            "ZoneTransfer to zone {to_zone} failed: {e} (last error: {last_error:?})"
+        )),
+    }
+}
+
+/// Drain `client` for `window`, failing if any message satisfies `is_leak`.
+async fn m18_assert_no_leak<F>(
+    client: &mut HeadlessClient,
+    window: Duration,
+    mut is_leak: F,
+    label: &str,
+) -> Result<(), String>
+where
+    F: FnMut(&ServerMessage) -> bool,
+{
+    let deadline = Instant::now() + window;
+    while Instant::now() < deadline {
+        match client.recv(Duration::from_millis(100)).await {
+            Ok(Some(msg)) => {
+                if is_leak(&msg) {
+                    return Err(format!("{label} leaked to a non-recipient: {msg:?}"));
+                }
+            }
+            Ok(None) => return Err(format!("{label}: observer disconnected unexpectedly")),
+            Err(e) if e.starts_with("timed out") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Latest `guild_name` for `self_id` observed across snapshots within `wait`,
+/// returning once it equals `expected` (or the last value seen on timeout).
+async fn m18_expect_snapshot_guild_name(
+    client: &mut HeadlessClient,
+    self_id: u64,
+    expected: Option<&str>,
+    wait: Duration,
+) -> Result<(), String> {
+    let expected_owned = expected.map(str::to_string);
+    let deadline = Instant::now() + wait;
+    let mut last: Option<Option<String>> = None;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match client.recv(remaining).await {
+            Ok(Some(ServerMessage::WorldSnapshot { entities, .. })) => {
+                if let Some(me) = find_entity(&entities, self_id) {
+                    if me.guild_name == expected_owned {
+                        return Ok(());
+                    }
+                    last = Some(me.guild_name.clone());
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("connection closed while waiting for guild_name".into()),
+            Err(e) if e.starts_with("timed out") => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(format!(
+        "EntitySnapshot.guild_name for entity {self_id} never became {expected_owned:?} (last seen {last:?})"
+    ))
+}
+
+fn m18_bag_count(bag: &[crate::protocol::BagSlot], item_id: &str) -> u32 {
+    bag.iter()
+        .filter(|s| s.item_id == item_id)
+        .map(|s| s.quantity)
+        .sum()
+}
+
+/// Milestone 18 Scenario 1: cross-zone whispers and persistent friends with live presence.
+pub async fn m18_cross_zone_whispers_and_persistent_friends(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let alice_name = format!("QaWAlice{tag}");
+    let bob_name = format!("QaWBob{tag}");
+    let carol_name = format!("QaWCarol{tag}");
+    let mut nonce = 18_000u64;
+
+    let (mut alice, _alice_info) = HeadlessClient::connect_and_login(addr, &alice_name).await?;
+    let (mut bob, bob_info) = HeadlessClient::connect_and_login(addr, &bob_name).await?;
+    let (mut carol, _carol_info) = HeadlessClient::connect_and_login(addr, &carol_name).await?;
+
+    // Enter-world pushes the (empty) friend list.
+    let initial = alice
+        .expect_friend_list_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("Alice missing FriendListSync on enter-world: {e}"))?;
+    if !initial.is_empty() {
+        return Err(format!(
+            "fresh character should start with an empty friend list, got {initial:?}"
+        ));
+    }
+
+    // 1. Bob transfers Zone 1 -> Zone 2, then Alice whispers Bob cross-zone.
+    m18_transfer_zone(
+        &mut bob,
+        bob_info.entity_id,
+        ZONE_2_ID,
+        &mut [&mut alice, &mut carol],
+        &mut nonce,
+    )
+    .await?;
+
+    let whisper_text = format!("hello-from-zone-1-{tag}");
+    alice.whisper_send(&bob_name, &whisper_text).await?;
+    let (from, to, msg, outgoing) = bob
+        .expect_whisper_received(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Bob in Zone 2 missing cross-zone WhisperReceived: {e}"))?;
+    if from != alice_name || to != bob_name || msg != whisper_text || outgoing {
+        return Err(format!(
+            "Bob expected whisper from {alice_name} to {bob_name} '{whisper_text}' outgoing=false, got from={from} to={to} msg={msg} outgoing={outgoing}"
+        ));
+    }
+    let (from, to, msg, outgoing) = alice
+        .expect_whisper_received(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Alice missing outgoing WhisperReceived echo: {e}"))?;
+    if from != alice_name || to != bob_name || msg != whisper_text || !outgoing {
+        return Err(format!(
+            "Alice expected outgoing whisper echo to {bob_name}, got from={from} to={to} msg={msg} outgoing={outgoing}"
+        ));
+    }
+
+    // Bob replies from Zone 2 -> Alice in Zone 1.
+    let reply_text = format!("reply-from-zone-2-{tag}");
+    bob.whisper_send(&alice_name, &reply_text).await?;
+    let (from, _to, msg, outgoing) = alice
+        .expect_whisper_received(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Alice missing reply whisper from Zone 2: {e}"))?;
+    if from != bob_name || msg != reply_text || outgoing {
+        return Err(format!(
+            "Alice expected incoming whisper from {bob_name}, got from={from} msg={msg} outgoing={outgoing}"
+        ));
+    }
+    let (_from, _to, msg, outgoing) = bob
+        .expect_whisper_received(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Bob missing outgoing reply echo: {e}"))?;
+    if msg != reply_text || !outgoing {
+        return Err(format!(
+            "Bob expected outgoing echo of reply, got msg={msg} outgoing={outgoing}"
+        ));
+    }
+
+    m18_assert_no_leak(
+        &mut carol,
+        Duration::from_millis(400),
+        |m| matches!(m, ServerMessage::WhisperReceived { .. }),
+        "private whisper",
+    )
+    .await?;
+
+    // 2. Unknown / offline target and self-whisper return clean errors without disconnecting.
+    let ghost = format!("QaNobody{tag}");
+    alice.whisper_send(&ghost, "anyone there?").await?;
+    let (code, _) = alice
+        .expect_error(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("expected player_not_found whispering unknown name: {e}"))?;
+    if code != "player_not_found" {
+        return Err(format!(
+            "expected 'player_not_found' whispering unknown name, got '{code}'"
+        ));
+    }
+    alice.whisper_send(&alice_name, "talking to myself").await?;
+    let (code, _) = alice
+        .expect_error(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("expected cannot_target_self whispering self: {e}"))?;
+    if code != "cannot_target_self" {
+        return Err(format!(
+            "expected 'cannot_target_self' whispering self, got '{code}'"
+        ));
+    }
+
+    // 3. Alice adds Bob: FriendListSync shows Bob online in Zone 2.
+    alice.friend_add(&bob_name).await?;
+    let friends = alice
+        .expect_friend_list_sync(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Alice missing FriendListSync after FriendAdd: {e}"))?;
+    let bob_entry = friends
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case(&bob_name))
+        .ok_or_else(|| format!("FriendListSync missing {bob_name}: {friends:?}"))?;
+    if !bob_entry.online || bob_entry.zone_id != ZONE_2_ID {
+        return Err(format!(
+            "expected {bob_name} online in zone {ZONE_2_ID}, got online={} zone_id={}",
+            bob_entry.online, bob_entry.zone_id
+        ));
+    }
+
+    // Guard checks: duplicate add, self add, unknown add.
+    alice.friend_add(&bob_name).await?;
+    let (code, _) = alice.expect_error(Duration::from_secs(2)).await?;
+    if code != "already_friends" {
+        return Err(format!(
+            "expected 'already_friends' on duplicate add, got '{code}'"
+        ));
+    }
+    alice.friend_add(&alice_name).await?;
+    let (code, _) = alice.expect_error(Duration::from_secs(2)).await?;
+    if code != "cannot_target_self" {
+        return Err(format!(
+            "expected 'cannot_target_self' adding self, got '{code}'"
+        ));
+    }
+    alice.friend_add(&ghost).await?;
+    let (code, _) = alice.expect_error(Duration::from_secs(2)).await?;
+    if code != "player_not_found" {
+        return Err(format!(
+            "expected 'player_not_found' adding unknown, got '{code}'"
+        ));
+    }
+
+    // 4. Bob returns to Zone 1 -> Alice gets a live FriendListSync with zone_id 1.
+    m18_transfer_zone(
+        &mut bob,
+        bob_info.entity_id,
+        STARTER_ZONE_ID,
+        &mut [&mut alice, &mut carol],
+        &mut nonce,
+    )
+    .await?;
+    let bob_lower = bob_name.to_ascii_lowercase();
+    alice
+        .expect_friend_list_sync_where(Duration::from_secs(3), |friends| {
+            friends.iter().any(|f| {
+                f.name.to_ascii_lowercase() == bob_lower && f.online && f.zone_id == STARTER_ZONE_ID
+            })
+        })
+        .await
+        .map_err(|e| {
+            format!("Alice missing live FriendListSync after Bob returned to Zone 1: {e}")
+        })?;
+
+    // 5. Bob logs out -> Alice sees online=false; whispering offline Bob -> player_not_found.
+    drop(bob);
+    alice
+        .expect_friend_list_sync_where(Duration::from_secs(4), |friends| {
+            friends
+                .iter()
+                .any(|f| f.name.to_ascii_lowercase() == bob_lower && !f.online)
+        })
+        .await
+        .map_err(|e| {
+            format!("Alice missing live FriendListSync (online=false) after Bob logout: {e}")
+        })?;
+
+    alice.whisper_send(&bob_name, "you there?").await?;
+    let (code, _) = alice
+        .expect_error(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("expected player_not_found whispering offline player: {e}"))?;
+    if code != "player_not_found" {
+        return Err(format!(
+            "expected 'player_not_found' whispering offline player, got '{code}'"
+        ));
+    }
+
+    // 6. Bob reconnects -> Alice sees online=true again.
+    let (mut bob, _bob_info2) = HeadlessClient::connect_and_login(addr, &bob_name).await?;
+    alice
+        .expect_friend_list_sync_where(Duration::from_secs(4), |friends| {
+            friends
+                .iter()
+                .any(|f| f.name.to_ascii_lowercase() == bob_lower && f.online)
+        })
+        .await
+        .map_err(|e| {
+            format!("Alice missing live FriendListSync (online=true) after Bob reconnect: {e}")
+        })?;
+
+    // 7. Alice reconnects -> friend list persisted in SQLite.
+    drop(alice);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (mut alice, _alice_info2) = HeadlessClient::connect_and_login(addr, &alice_name).await?;
+    let persisted = alice
+        .expect_friend_list_sync_where(Duration::from_secs(3), |friends| !friends.is_empty())
+        .await
+        .map_err(|e| format!("Alice missing persisted FriendListSync after reconnect: {e}"))?;
+    if persisted.len() != 1
+        || !persisted[0].name.eq_ignore_ascii_case(&bob_name)
+        || !persisted[0].online
+    {
+        return Err(format!(
+            "expected persisted friend list [{bob_name} online], got {persisted:?}"
+        ));
+    }
+    alice.friend_list_request().await?;
+    let requested = alice
+        .expect_friend_list_sync(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Alice missing FriendListSync for FriendListRequest: {e}"))?;
+    if requested.len() != 1 || !requested[0].name.eq_ignore_ascii_case(&bob_name) {
+        return Err(format!(
+            "FriendListRequest expected [{bob_name}], got {requested:?}"
+        ));
+    }
+
+    // 8. Alice removes Bob -> empty list; removing again -> not_friends; removal persists.
+    alice.friend_remove(&bob_name).await?;
+    let after_remove = alice
+        .expect_friend_list_sync(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Alice missing FriendListSync after FriendRemove: {e}"))?;
+    if !after_remove.is_empty() {
+        return Err(format!(
+            "expected empty friend list after removal, got {after_remove:?}"
+        ));
+    }
+    alice.friend_remove(&bob_name).await?;
+    let (code, _) = alice.expect_error(Duration::from_secs(2)).await?;
+    if code != "not_friends" {
+        return Err(format!(
+            "expected 'not_friends' removing non-friend, got '{code}'"
+        ));
+    }
+
+    drop(alice);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (mut alice, _) = HeadlessClient::connect_and_login(addr, &alice_name).await?;
+    let reloaded = alice
+        .expect_friend_list_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("Alice missing FriendListSync after second reconnect: {e}"))?;
+    if !reloaded.is_empty() {
+        return Err(format!(
+            "friend removal did not persist across reconnect, got {reloaded:?}"
+        ));
+    }
+
+    let _ = alice.ping(19_001, 1_734_530_019_001).await?;
+    let _ = bob.ping(19_002, 1_734_530_019_002).await?;
+    drop(bob);
+    drop(carol);
+    Ok(())
+}
+
+/// Complete `training_grounds` (3 Training Dummy hits as a mage) and turn it in for 10 gold.
+async fn m18_earn_guild_gold_via_training_grounds(
+    client: &mut HeadlessClient,
+    self_id: u64,
+    npcs: &[NpcSpawn],
+    others: &mut [&mut HeadlessClient],
+    nonce: &mut u64,
+) -> Result<u64, String> {
+    let aldric = npcs
+        .iter()
+        .find(|n| n.archetype == "quest_giver")
+        .ok_or_else(|| "Captain Aldric missing".to_string())?;
+    let dummy = npcs
+        .iter()
+        .find(|n| n.archetype == "training_dummy")
+        .ok_or_else(|| "Training Dummy missing".to_string())?;
+
+    m18_walk_keeping_alive(client, self_id, aldric.position, 3.0, 200, others, nonce).await?;
+    client
+        .quest_accept(aldric.entity_id, "training_grounds")
+        .await?;
+    client
+        .expect_quest_sync(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("missing QuestSync after accepting training_grounds: {e}"))?;
+
+    for _ in 0..3 {
+        m18_sleep_keepalive(Duration::from_millis(2_150), others, nonce).await?;
+        client
+            .use_ability("fireball", Some(dummy.entity_id))
+            .await?;
+        client
+            .expect_quest_sync(Duration::from_secs(2))
+            .await
+            .map_err(|e| format!("missing QuestSync after dummy hit: {e}"))?;
+    }
+
+    m18_walk_keeping_alive(client, self_id, aldric.position, 3.0, 200, others, nonce).await?;
+    client
+        .quest_turn_in(aldric.entity_id, "training_grounds")
+        .await?;
+    let inv = client
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing InventorySync after training_grounds turn-in: {e}"))?;
+    Ok(inv.gold)
+}
+
+/// Milestone 18 Scenario 2: persistent guilds, ranks, MOTD, and cross-zone `/g` chat.
+pub async fn m18_persistent_guilds_ranks_motd_and_cross_zone_chat(
+    addr: &str,
+) -> Result<(), String> {
+    let tag = unique_suffix();
+    let leader_name = format!("QaGLead{tag}");
+    let member_name = format!("QaGMemb{tag}");
+    let outsider_name = format!("QaGOut{tag}");
+    let guild_name = format!("QA Guild {tag}");
+    let motd = format!("Raid at 8pm CT {tag}");
+    let mut nonce = 28_000u64;
+
+    let (mut leader, lead_info) =
+        HeadlessClient::connect_and_login_as(addr, &leader_name, "mage").await?;
+    let (npcs, start_inv) =
+        m18_collect_join_state(&mut leader, Duration::from_millis(1_500)).await?;
+    if npcs.len() < STARTER_NPC_COUNT {
+        return Err(format!(
+            "expected {STARTER_NPC_COUNT} NPC spawns on enter-world, got {}",
+            npcs.len()
+        ));
+    }
+    let start_inv = start_inv
+        .ok_or_else(|| "Leader missing initial InventorySync on enter-world".to_string())?;
+    let (mut member, member_info) = HeadlessClient::connect_and_login(addr, &member_name).await?;
+    let (mut outsider, _out_info) = HeadlessClient::connect_and_login(addr, &outsider_name).await?;
+
+    // Invalid guild name rejected.
+    leader.guild_create("x!").await?;
+    let (code, _) = leader.expect_error(Duration::from_secs(2)).await?;
+    if code != "invalid_guild_name" {
+        return Err(format!(
+            "expected 'invalid_guild_name' for 'x!', got '{code}'"
+        ));
+    }
+
+    // 1. Fresh characters start with 0 gold -> GuildCreate rejected with insufficient_gold.
+    leader.guild_create(&guild_name).await?;
+    if start_inv.gold < M18_GUILD_COST {
+        let (code, _) = leader
+            .expect_error(Duration::from_secs(2))
+            .await
+            .map_err(|e| {
+                format!(
+                    "expected insufficient_gold creating guild with {} gold: {e}",
+                    start_inv.gold
+                )
+            })?;
+        if code != "insufficient_gold" {
+            return Err(format!(
+                "expected 'insufficient_gold' with {} gold, got '{code}'",
+                start_inv.gold
+            ));
+        }
+    } else {
+        return Err(format!(
+            "expected fresh character gold < {M18_GUILD_COST}, got {}",
+            start_inv.gold
+        ));
+    }
+
+    // Earn 10 gold legitimately via the training_grounds quest reward.
+    let gold_after = m18_earn_guild_gold_via_training_grounds(
+        &mut leader,
+        lead_info.entity_id,
+        &npcs,
+        &mut [&mut member, &mut outsider],
+        &mut nonce,
+    )
+    .await?;
+    if gold_after < M18_GUILD_COST {
+        return Err(format!(
+            "training_grounds turn-in should grant >= {M18_GUILD_COST} gold, got {gold_after}"
+        ));
+    }
+
+    // 2. Create guild -> 10 gold deducted, Leader rank, guild_name on EntitySnapshot.
+    leader.guild_create(&guild_name).await?;
+    // GuildSync and the post-deduction InventorySync arrive back to back in either order,
+    // so collect both from the same window.
+    let mut created_opt = None;
+    let mut gold_after_create: Option<u64> = None;
+    let create_deadline = Instant::now() + Duration::from_secs(3);
+    while (created_opt.is_none() || gold_after_create.is_none()) && Instant::now() < create_deadline
+    {
+        let remaining = create_deadline.saturating_duration_since(Instant::now());
+        match leader.recv(remaining).await {
+            Ok(Some(ServerMessage::GuildSync { guild: Some(g) })) => created_opt = Some(g),
+            Ok(Some(ServerMessage::InventorySync { gold, .. })) => gold_after_create = Some(gold),
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("leader disconnected after GuildCreate".into()),
+            Err(e) if e.starts_with("timed out") => break,
+            Err(e) => return Err(e),
+        }
+    }
+    let created =
+        created_opt.ok_or_else(|| "Leader missing GuildSync after GuildCreate".to_string())?;
+    let guild_id = created.id;
+    if created.name != guild_name || created.members.len() != 1 {
+        return Err(format!(
+            "expected guild '{guild_name}' with 1 member, got {created:?}"
+        ));
+    }
+    if created.members[0].rank != "leader"
+        || !created.members[0].name.eq_ignore_ascii_case(&leader_name)
+    {
+        return Err(format!(
+            "expected founder {leader_name} with rank 'leader', got {:?}",
+            created.members[0]
+        ));
+    }
+    let inv_gold = gold_after_create
+        .ok_or_else(|| "Leader missing InventorySync after GuildCreate".to_string())?;
+    if inv_gold != gold_after - M18_GUILD_COST {
+        return Err(format!(
+            "expected {} gold after guild charter, got {}",
+            gold_after - M18_GUILD_COST,
+            inv_gold
+        ));
+    }
+    m18_expect_snapshot_guild_name(
+        &mut leader,
+        lead_info.entity_id,
+        Some(&guild_name),
+        Duration::from_secs(3),
+    )
+    .await?;
+
+    // Duplicate creation while already in a guild.
+    leader.guild_create(&format!("QA Other {tag}")).await?;
+    let (code, _) = leader.expect_error(Duration::from_secs(2)).await?;
+    if code != "already_in_guild" {
+        return Err(format!(
+            "expected 'already_in_guild' on second create, got '{code}'"
+        ));
+    }
+
+    // 3. Invite member -> decline -> still not in guild.
+    leader.guild_invite(&member_name).await?;
+    let (inv_gid, inv_gname, inviter, timeout_secs) = member
+        .expect_guild_invite_received(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Member missing first GuildInviteReceived: {e}"))?;
+    if inv_gid != guild_id || inv_gname != guild_name || inviter != leader_name {
+        return Err(format!(
+            "unexpected GuildInviteReceived: guild_id={inv_gid} guild_name={inv_gname} inviter={inviter}"
+        ));
+    }
+    if timeout_secs != 30 {
+        return Err(format!(
+            "expected guild invite timeout 30s, got {timeout_secs}"
+        ));
+    }
+    member.guild_invite_response(inv_gid, false).await?;
+    let _ = member.ping(29_001, 1_734_530_029_001).await?;
+    member.chat_guild("declined, am I in?").await?;
+    let (code, _) = member
+        .expect_error(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("expected not_in_guild after declining invite: {e}"))?;
+    if code != "not_in_guild" {
+        return Err(format!(
+            "expected 'not_in_guild' after decline, got '{code}'"
+        ));
+    }
+
+    // Re-invite and accept -> both see 2 members.
+    leader.guild_invite(&member_name).await?;
+    let (inv_gid2, _, _, _) = member
+        .expect_guild_invite_received(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Member missing second GuildInviteReceived: {e}"))?;
+    member.guild_invite_response(inv_gid2, true).await?;
+    let two = member
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| g.members.len() == 2)
+        })
+        .await
+        .map_err(|e| format!("Member missing 2-member GuildSync after accept: {e}"))?
+        .ok_or_else(|| "Member GuildSync None after accept".to_string())?;
+    let member_rank = two
+        .members
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(&member_name))
+        .map(|m| m.rank.clone())
+        .ok_or_else(|| format!("Member missing from roster: {two:?}"))?;
+    if member_rank != "member" {
+        return Err(format!(
+            "expected new guild member rank 'member', got '{member_rank}'"
+        ));
+    }
+    leader
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| g.members.len() == 2)
+        })
+        .await
+        .map_err(|e| format!("Leader missing 2-member GuildSync after accept: {e}"))?;
+    m18_expect_snapshot_guild_name(
+        &mut member,
+        member_info.entity_id,
+        Some(&guild_name),
+        Duration::from_secs(3),
+    )
+    .await?;
+
+    // 4. Rank permissions: Member cannot set MOTD, kick, invite, or promote.
+    member.guild_set_motd("member motd").await?;
+    let (code, _) = member.expect_error(Duration::from_secs(2)).await?;
+    if code != "insufficient_guild_rank" {
+        return Err(format!(
+            "expected 'insufficient_guild_rank' for member MOTD, got '{code}'"
+        ));
+    }
+    member.guild_kick(&leader_name).await?;
+    let (code, _) = member.expect_error(Duration::from_secs(2)).await?;
+    if code != "insufficient_guild_rank" {
+        return Err(format!(
+            "expected 'insufficient_guild_rank' for member kick, got '{code}'"
+        ));
+    }
+    member.guild_invite(&outsider_name).await?;
+    let (code, _) = member.expect_error(Duration::from_secs(2)).await?;
+    if code != "insufficient_guild_rank" {
+        return Err(format!(
+            "expected 'insufficient_guild_rank' for member invite, got '{code}'"
+        ));
+    }
+    member.guild_promote(&leader_name, "member").await?;
+    let (code, _) = member.expect_error(Duration::from_secs(2)).await?;
+    if code != "insufficient_guild_rank" {
+        return Err(format!(
+            "expected 'insufficient_guild_rank' for member promote, got '{code}'"
+        ));
+    }
+
+    // Leader promotes Member -> Officer.
+    leader.guild_promote(&member_name, "officer").await?;
+    let member_lower = member_name.to_ascii_lowercase();
+    let promoted = leader
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| {
+                g.members
+                    .iter()
+                    .any(|m| m.name.to_ascii_lowercase() == member_lower && m.rank == "officer")
+            })
+        })
+        .await
+        .map_err(|e| format!("Leader missing GuildSync with Officer promotion: {e}"))?;
+    if promoted.is_none() {
+        return Err("GuildSync None after promotion".to_string());
+    }
+    member
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| {
+                g.members
+                    .iter()
+                    .any(|m| m.name.to_ascii_lowercase() == member_lower && m.rank == "officer")
+            })
+        })
+        .await
+        .map_err(|e| format!("Member missing GuildSync showing own Officer rank: {e}"))?;
+
+    // Leader sets MOTD -> GuildSync updates for both.
+    leader.guild_set_motd(&motd).await?;
+    let motd_clone = motd.clone();
+    leader
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| g.motd == motd_clone)
+        })
+        .await
+        .map_err(|e| format!("Leader missing GuildSync with updated MOTD: {e}"))?;
+    let motd_clone = motd.clone();
+    member
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| g.motd == motd_clone)
+        })
+        .await
+        .map_err(|e| format!("Member missing GuildSync with updated MOTD: {e}"))?;
+
+    // 5. Member transfers to Zone 2; cross-zone /g chat reaches both members, never the outsider.
+    m18_transfer_zone(
+        &mut member,
+        member_info.entity_id,
+        ZONE_2_ID,
+        &mut [&mut leader, &mut outsider],
+        &mut nonce,
+    )
+    .await?;
+
+    let g_text = format!("guild-from-zone-1-{tag}");
+    leader.chat_guild(&g_text).await?;
+    for (who, c) in [("Leader", &mut leader), ("Member in Zone 2", &mut member)] {
+        c.recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::ChatBroadcast {
+                channel,
+                from_name,
+                text,
+                ..
+            } if channel == "guild" && from_name == leader_name && text == g_text => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("{who} missing guild ChatBroadcast: {e}"))?;
+    }
+    let g_text2 = format!("guild-from-zone-2-{tag}");
+    member.chat_guild(&g_text2).await?;
+    for (who, c) in [("Leader in Zone 1", &mut leader), ("Member", &mut member)] {
+        c.recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::ChatBroadcast {
+                channel,
+                from_name,
+                text,
+                ..
+            } if channel == "guild" && from_name == member_name && text == g_text2 => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("{who} missing cross-zone guild ChatBroadcast: {e}"))?;
+    }
+    m18_assert_no_leak(
+        &mut outsider,
+        Duration::from_millis(400),
+        |m| matches!(m, ServerMessage::ChatBroadcast { channel, .. } if channel == "guild"),
+        "guild chat",
+    )
+    .await?;
+    outsider.chat_guild("let me in").await?;
+    let (code, _) = outsider.expect_error(Duration::from_secs(2)).await?;
+    if code != "not_in_guild" {
+        return Err(format!(
+            "expected 'not_in_guild' for outsider /g, got '{code}'"
+        ));
+    }
+
+    // 6. Reconnect persistence: member disconnects and reconnects -> guild, rank, MOTD intact.
+    drop(member);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (mut member, member_info2) = HeadlessClient::connect_and_login(addr, &member_name).await?;
+    if member_info2.zone_id != ZONE_2_ID {
+        return Err(format!(
+            "expected member to reconnect into Zone 2, got zone {}",
+            member_info2.zone_id
+        ));
+    }
+    let motd_clone = motd.clone();
+    let reloaded = member
+        .expect_guild_sync_where(Duration::from_secs(3), |g| g.is_some())
+        .await
+        .map_err(|e| format!("Member missing persisted GuildSync on reconnect: {e}"))?
+        .ok_or_else(|| "Member GuildSync None on reconnect".to_string())?;
+    let own_rank = reloaded
+        .members
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(&member_name))
+        .map(|m| m.rank.clone());
+    if reloaded.id != guild_id
+        || reloaded.name != guild_name
+        || reloaded.motd != motd_clone
+        || reloaded.members.len() != 2
+        || own_rank.as_deref() != Some("officer")
+    {
+        return Err(format!(
+            "guild state not persisted across reconnect: {reloaded:?}"
+        ));
+    }
+    m18_expect_snapshot_guild_name(
+        &mut member,
+        member_info2.entity_id,
+        Some(&guild_name),
+        Duration::from_secs(3),
+    )
+    .await?;
+
+    // 7a. GuildKick: leader kicks the officer -> officer gets GuildSync None, leader roster drops to 1.
+    leader.guild_kick(&member_name).await?;
+    member
+        .expect_guild_sync_where(Duration::from_secs(3), Option::is_none)
+        .await
+        .map_err(|e| format!("kicked member missing GuildSync None: {e}"))?;
+    leader
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| g.members.len() == 1)
+        })
+        .await
+        .map_err(|e| format!("Leader missing 1-member GuildSync after kick: {e}"))?;
+    m18_expect_snapshot_guild_name(
+        &mut member,
+        member_info2.entity_id,
+        None,
+        Duration::from_secs(3),
+    )
+    .await?;
+
+    // 7b. Re-invite, accept, then GuildLeave by the member.
+    leader.guild_invite(&member_name).await?;
+    let (inv_gid3, _, _, _) = member
+        .expect_guild_invite_received(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Member missing GuildInviteReceived after kick: {e}"))?;
+    member.guild_invite_response(inv_gid3, true).await?;
+    member
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| g.members.len() == 2)
+        })
+        .await
+        .map_err(|e| format!("Member missing 2-member GuildSync after re-accept: {e}"))?;
+    member.guild_leave().await?;
+    member
+        .expect_guild_sync_where(Duration::from_secs(3), Option::is_none)
+        .await
+        .map_err(|e| format!("Member missing GuildSync None after GuildLeave: {e}"))?;
+    leader
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| g.members.len() == 1)
+        })
+        .await
+        .map_err(|e| format!("Leader missing 1-member GuildSync after member left: {e}"))?;
+
+    // Non-leader cannot disband.
+    leader.guild_invite(&member_name).await?;
+    let (inv_gid4, _, _, _) = member
+        .expect_guild_invite_received(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("Member missing GuildInviteReceived before disband test: {e}"))?;
+    member.guild_invite_response(inv_gid4, true).await?;
+    member
+        .expect_guild_sync_where(Duration::from_secs(3), |g| {
+            g.as_ref().is_some_and(|g| g.members.len() == 2)
+        })
+        .await
+        .map_err(|e| format!("Member missing 2-member GuildSync before disband: {e}"))?;
+    member.guild_disband().await?;
+    let (code, _) = member.expect_error(Duration::from_secs(2)).await?;
+    if code != "insufficient_guild_rank" {
+        return Err(format!(
+            "expected 'insufficient_guild_rank' for non-leader disband, got '{code}'"
+        ));
+    }
+
+    // 7c. GuildDisband by leader -> both get GuildSync None and guild_name cleared.
+    leader.guild_disband().await?;
+    leader
+        .expect_guild_sync_where(Duration::from_secs(3), Option::is_none)
+        .await
+        .map_err(|e| format!("Leader missing GuildSync None after GuildDisband: {e}"))?;
+    member
+        .expect_guild_sync_where(Duration::from_secs(3), Option::is_none)
+        .await
+        .map_err(|e| format!("Member missing GuildSync None after GuildDisband: {e}"))?;
+    m18_expect_snapshot_guild_name(
+        &mut leader,
+        lead_info.entity_id,
+        None,
+        Duration::from_secs(3),
+    )
+    .await?;
+    m18_expect_snapshot_guild_name(
+        &mut member,
+        member_info2.entity_id,
+        None,
+        Duration::from_secs(3),
+    )
+    .await?;
+
+    // Disband persists: leader reconnects guildless.
+    drop(leader);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (mut leader, _) = HeadlessClient::connect_and_login(addr, &leader_name).await?;
+    let after = leader
+        .expect_guild_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("Leader missing GuildSync after reconnect post-disband: {e}"))?;
+    if after.is_some() {
+        return Err(format!(
+            "disbanded guild reappeared after reconnect: {after:?}"
+        ));
+    }
+    let _ = member.ping(29_500, 1_734_530_029_500).await?;
+    drop(member);
+    drop(outsider);
+    Ok(())
+}
+
+/// Milestone 18 Scenario 3: crafting stations, 8 recipes, negative guards, and a successful craft.
+pub async fn m18_crafting_stations_recipes_and_negative_guards(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let crafter_name = format!("QaCraft{tag}");
+    let mut nonce = 38_000u64;
+
+    let (mut crafter, info) = HeadlessClient::connect_and_login(addr, &crafter_name).await?;
+    let mut recipes_opt = None;
+    let mut objects_opt = None;
+    let mut start_inv_opt = None;
+    let join_deadline = Instant::now() + Duration::from_millis(1_500);
+    while Instant::now() < join_deadline {
+        let remaining = join_deadline.saturating_duration_since(Instant::now());
+        match crafter.recv(remaining).await {
+            Ok(Some(ServerMessage::CraftRecipesSync { recipes })) if recipes_opt.is_none() => {
+                recipes_opt = Some(recipes);
+            }
+            Ok(Some(ServerMessage::WorldObjectSync { zone_id, objects }))
+                if objects_opt.is_none() =>
+            {
+                objects_opt = Some((zone_id, objects));
+            }
+            Ok(Some(ServerMessage::InventorySync { bag, .. })) if start_inv_opt.is_none() => {
+                start_inv_opt = Some(bag);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("crafter disconnected during enter-world burst".into()),
+            Err(e) if e.starts_with("timed out") => break,
+            Err(e) => return Err(e),
+        }
+    }
+    let recipes =
+        recipes_opt.ok_or_else(|| "missing CraftRecipesSync on enter-world".to_string())?;
+    for rid in M18_STARTER_RECIPES {
+        let Some(r) = recipes.iter().find(|r| r.recipe_id == rid) else {
+            return Err(format!(
+                "CraftRecipesSync missing recipe '{rid}': {recipes:?}"
+            ));
+        };
+        let expected_kind =
+            if rid.starts_with("craft_forged") || rid == "craft_ashen_iron_greatsword" {
+                "blacksmithing"
+            } else {
+                "alchemy"
+            };
+        if r.station_kind != expected_kind || r.ingredients.is_empty() || r.output_quantity == 0 {
+            return Err(format!("recipe '{rid}' has unexpected definition: {r:?}"));
+        }
+    }
+    if recipes.len() != M18_STARTER_RECIPES.len() {
+        return Err(format!(
+            "expected {} starter recipes, got {}",
+            M18_STARTER_RECIPES.len(),
+            recipes.len()
+        ));
+    }
+    let minor = recipes
+        .iter()
+        .find(|r| r.recipe_id == "craft_minor_healing_potion")
+        .cloned()
+        .ok_or_else(|| "craft_minor_healing_potion missing".to_string())?;
+    if minor.output_item_id != "minor_healing_potion"
+        || minor.output_quantity != 2
+        || minor.ingredients.len() != 1
+        || minor.ingredients[0].item_id != "silverleaf_herb"
+        || minor.ingredients[0].quantity != 2
+    {
+        return Err(format!(
+            "unexpected craft_minor_healing_potion definition: {minor:?}"
+        ));
+    }
+
+    let (zone_id, objects) =
+        objects_opt.ok_or_else(|| "missing Zone 1 WorldObjectSync on enter-world".to_string())?;
+    if zone_id != STARTER_ZONE_ID {
+        return Err(format!(
+            "expected Zone 1 WorldObjectSync, got zone {zone_id}"
+        ));
+    }
+    let alchemy = objects
+        .iter()
+        .find(|o| o.object_id == M18_ALCHEMY_Z1)
+        .cloned()
+        .ok_or_else(|| {
+            format!("Zone 1 WorldObjectSync missing alchemy station {M18_ALCHEMY_Z1}")
+        })?;
+    let forge = objects
+        .iter()
+        .find(|o| o.object_id == M18_FORGE_Z1)
+        .cloned()
+        .ok_or_else(|| format!("Zone 1 WorldObjectSync missing forge {M18_FORGE_Z1}"))?;
+    if alchemy.kind != "crafting_station"
+        || alchemy.station_kind.as_deref() != Some("alchemy")
+        || forge.kind != "crafting_station"
+        || forge.station_kind.as_deref() != Some("blacksmithing")
+    {
+        return Err(format!(
+            "unexpected station entries: alchemy={alchemy:?} forge={forge:?}"
+        ));
+    }
+
+    let start_bag =
+        start_inv_opt.ok_or_else(|| "missing initial InventorySync on enter-world".to_string())?;
+    let start_herbs = m18_bag_count(&start_bag, "silverleaf_herb");
+
+    // Negative guard 1: out of range (> 4.0 m from the alchemy table) at spawn.
+    if info.position.planar_distance(&alchemy.position) <= M18_CRAFT_RANGE {
+        return Err(format!(
+            "spawn {:?} unexpectedly within craft range of alchemy table",
+            info.position
+        ));
+    }
+    crafter
+        .craft_request(M18_ALCHEMY_Z1, "craft_minor_healing_potion")
+        .await?;
+    let (ok, rid, _, _, err) = crafter
+        .expect_craft_result(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("missing CraftResult for out-of-range craft: {e}"))?;
+    if ok || rid != "craft_minor_healing_potion" || err.is_none() {
+        return Err(format!(
+            "expected failed out-of-range CraftResult with error, got success={ok} recipe={rid} error={err:?}"
+        ));
+    }
+    let (code, _) = crafter.expect_error(Duration::from_secs(2)).await?;
+    if code != "out_of_range" {
+        return Err(format!(
+            "expected 'out_of_range' error for far craft, got '{code}'"
+        ));
+    }
+
+    // Negative guard 2: unknown recipe.
+    crafter
+        .craft_request(M18_ALCHEMY_Z1, "craft_bogus_recipe")
+        .await?;
+    let (ok, _, _, _, err) = crafter
+        .expect_craft_result(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("missing CraftResult for unknown recipe: {e}"))?;
+    if ok || err.is_none() {
+        return Err(format!(
+            "expected failed CraftResult for unknown recipe, got success={ok}"
+        ));
+    }
+
+    // Negative guard 3: insufficient reagents at the alchemy table (before harvesting).
+    m18_walk_keeping_alive(
+        &mut crafter,
+        info.entity_id,
+        alchemy.position,
+        2.5,
+        200,
+        &mut [],
+        &mut nonce,
+    )
+    .await
+    .map_err(|e| format!("failed walking to alchemy table: {e}"))?;
+    if start_herbs < 2 {
+        crafter
+            .craft_request(M18_ALCHEMY_Z1, "craft_minor_healing_potion")
+            .await?;
+        let (ok, _, _, _, err) = crafter
+            .expect_craft_result(Duration::from_secs(2))
+            .await
+            .map_err(|e| format!("missing CraftResult for missing reagents: {e}"))?;
+        if ok || err.is_none() {
+            return Err(format!(
+                "expected failed CraftResult for missing reagents, got success={ok}"
+            ));
+        }
+        let (code, _) = crafter.expect_error(Duration::from_secs(2)).await?;
+        if code != "missing_reagents" {
+            return Err(format!("expected 'missing_reagents', got '{code}'"));
+        }
+    }
+
+    // Interacting with the station re-sends the recipe catalog.
+    crafter.world_object_interact(M18_ALCHEMY_Z1).await?;
+    let interact_recipes = crafter
+        .expect_craft_recipes_sync(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("missing CraftRecipesSync on station interact: {e}"))?;
+    if interact_recipes.len() != M18_STARTER_RECIPES.len() {
+        return Err(format!(
+            "station interact CraftRecipesSync had {} recipes",
+            interact_recipes.len()
+        ));
+    }
+
+    // Harvest Zone 1 Silverleaf Herb nodes until we hold >= 2. Nodes yield 1-2 each and
+    // respawn after ~45 s, so if earlier scenarios depleted them, wait for the respawn.
+    let mut herbs = start_herbs;
+    let nodes: Vec<crate::protocol::WorldObjectEntry> = objects
+        .iter()
+        .filter(|o| o.kind == "harvest_node" && o.template_id == "silverleaf_herb")
+        .cloned()
+        .collect();
+    if nodes.is_empty() {
+        return Err("Zone 1 WorldObjectSync has no silverleaf_herb harvest nodes".to_string());
+    }
+    let harvest_deadline = Instant::now() + Duration::from_secs(120);
+    while herbs < 2 && Instant::now() < harvest_deadline {
+        let mut harvested_any = false;
+        for node in &nodes {
+            if herbs >= 2 {
+                break;
+            }
+            m18_walk_keeping_alive(
+                &mut crafter,
+                info.entity_id,
+                node.position,
+                1.8,
+                260,
+                &mut [],
+                &mut nonce,
+            )
+            .await
+            .map_err(|e| format!("failed walking to herb node {}: {e}", node.object_id))?;
+            crafter.world_object_interact(node.object_id).await?;
+            let deadline = Instant::now() + Duration::from_millis(1_500);
+            while Instant::now() < deadline {
+                match crafter.recv(Duration::from_millis(300)).await {
+                    Ok(Some(ServerMessage::InventorySync { bag, .. })) => {
+                        let now = m18_bag_count(&bag, "silverleaf_herb");
+                        if now > herbs {
+                            harvested_any = true;
+                        }
+                        herbs = now;
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => return Err("crafter disconnected while harvesting".into()),
+                    Err(e) if e.starts_with("timed out") => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if herbs < 2 && !harvested_any {
+            // All nodes depleted: wait for respawn while staying connected.
+            m18_sleep_keepalive(Duration::from_secs(5), &mut [&mut crafter], &mut nonce).await?;
+        }
+    }
+    if herbs < 2 {
+        return Err(format!(
+            "could not gather 2 silverleaf_herb for crafting (have {herbs})"
+        ));
+    }
+
+    // Negative guard 4: alchemy recipe at the forge (wrong station kind).
+    m18_walk_keeping_alive(
+        &mut crafter,
+        info.entity_id,
+        forge.position,
+        2.5,
+        260,
+        &mut [],
+        &mut nonce,
+    )
+    .await
+    .map_err(|e| format!("failed walking to forge: {e}"))?;
+    crafter
+        .craft_request(M18_FORGE_Z1, "craft_minor_healing_potion")
+        .await?;
+    let (ok, _, _, _, err) = crafter
+        .expect_craft_result(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("missing CraftResult for wrong station: {e}"))?;
+    if ok || err.is_none() {
+        return Err(format!(
+            "expected failed CraftResult at wrong station, got success={ok}"
+        ));
+    }
+    let (code, _) = crafter.expect_error(Duration::from_secs(2)).await?;
+    if code != "wrong_station" {
+        return Err(format!(
+            "expected 'wrong_station' crafting alchemy at forge, got '{code}'"
+        ));
+    }
+
+    // Successful craft at the Sanctuary Alchemy Table.
+    m18_walk_keeping_alive(
+        &mut crafter,
+        info.entity_id,
+        alchemy.position,
+        2.5,
+        260,
+        &mut [],
+        &mut nonce,
+    )
+    .await
+    .map_err(|e| format!("failed walking back to alchemy table: {e}"))?;
+    crafter
+        .craft_request(M18_ALCHEMY_Z1, "craft_minor_healing_potion")
+        .await?;
+    let (ok, rid, out_item, out_qty, err) = crafter
+        .expect_craft_result(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("missing CraftResult for valid craft: {e}"))?;
+    if !ok
+        || rid != "craft_minor_healing_potion"
+        || out_item != "minor_healing_potion"
+        || out_qty != 2
+    {
+        return Err(format!(
+            "expected successful craft of 2 minor_healing_potion, got success={ok} recipe={rid} item={out_item} qty={out_qty} error={err:?}"
+        ));
+    }
+    let inv = crafter
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing InventorySync after craft: {e}"))?;
+    let herbs_after = m18_bag_count(&inv.bag, "silverleaf_herb");
+    let potions = m18_bag_count(&inv.bag, "minor_healing_potion");
+    if herbs_after != herbs - 2 || potions != 2 {
+        return Err(format!(
+            "expected silverleaf_herb {} -> {} and 2 minor_healing_potion, got herbs={herbs_after} potions={potions}",
+            herbs,
+            herbs - 2
+        ));
+    }
+
+    // Persistence across reconnect.
+    drop(crafter);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (mut crafter, info2) = HeadlessClient::connect_and_login(addr, &crafter_name).await?;
+    let reloaded = crafter
+        .expect_inventory_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing InventorySync after reconnect: {e}"))?;
+    if m18_bag_count(&reloaded.bag, "minor_healing_potion") != 2
+        || m18_bag_count(&reloaded.bag, "silverleaf_herb") != herbs_after
+    {
+        return Err(format!(
+            "crafted inventory did not persist across reconnect: {:?}",
+            reloaded.bag
+        ));
+    }
+
+    // Zone 2 stations exist too.
+    m18_transfer_zone(
+        &mut crafter,
+        info2.entity_id,
+        ZONE_2_ID,
+        &mut [],
+        &mut nonce,
+    )
+    .await?;
+    let (z2, z2_objects) = crafter
+        .expect_world_object_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing Zone 2 WorldObjectSync: {e}"))?;
+    let z2_alchemy = z2_objects.iter().find(|o| o.object_id == M18_ALCHEMY_Z2);
+    let z2_forge = z2_objects.iter().find(|o| o.object_id == M18_FORGE_Z2);
+    if z2 != ZONE_2_ID
+        || z2_alchemy.and_then(|o| o.station_kind.as_deref()) != Some("alchemy")
+        || z2_forge.and_then(|o| o.station_kind.as_deref()) != Some("blacksmithing")
+    {
+        return Err(format!(
+            "Zone 2 missing crafting stations {M18_ALCHEMY_Z2}/{M18_FORGE_Z2} (zone {z2})"
+        ));
+    }
+    // Wrong-zone station id is rejected.
+    crafter
+        .craft_request(M18_ALCHEMY_Z1, "craft_minor_healing_potion")
+        .await?;
+    let (ok, _, _, _, err) = crafter
+        .expect_craft_result(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("missing CraftResult for wrong-zone station: {e}"))?;
+    if ok || err.is_none() {
+        return Err("expected failed CraftResult using a Zone 1 station from Zone 2".to_string());
+    }
+
+    Ok(())
+}
+
 pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<ScenarioResult> {
     let mut results = Vec::new();
     let run_all = suite == "all";
@@ -5135,6 +6582,32 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = m17_party_lifecycle_cross_zone_chat_and_shared_credit(addr).await;
         results.push(ScenarioResult {
             name: "m17_party_lifecycle_cross_zone_chat_and_shared_credit",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "m18_social_crafting" {
+        let t = Instant::now();
+        let outcome = m18_cross_zone_whispers_and_persistent_friends(addr).await;
+        results.push(ScenarioResult {
+            name: "m18_cross_zone_whispers_and_persistent_friends",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+
+        let t = Instant::now();
+        let outcome = m18_persistent_guilds_ranks_motd_and_cross_zone_chat(addr).await;
+        results.push(ScenarioResult {
+            name: "m18_persistent_guilds_ranks_motd_and_cross_zone_chat",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+
+        let t = Instant::now();
+        let outcome = m18_crafting_stations_recipes_and_negative_guards(addr).await;
+        results.push(ScenarioResult {
+            name: "m18_crafting_stations_recipes_and_negative_guards",
             outcome,
             elapsed: t.elapsed(),
         });

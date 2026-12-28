@@ -2,8 +2,9 @@
 
 use crate::protocol::{
     encode_client_message, encode_frame, BagSlot, CharacterAppearance, CharacterSummary,
-    ClientMessage, DerivedStats, EntitySnapshot, EquipmentSlots, QuestEntry, ServerMessage, Vec3,
-    VendorCatalogItem, MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION, SERVER_TICK_RATE,
+    ClientMessage, CraftRecipeDef, DerivedStats, EntitySnapshot, EquipmentSlots, FriendEntry,
+    GuildInfo, QuestEntry, ServerMessage, Vec3, VendorCatalogItem, MAX_FRAME_LEN, MIN_FRAME_LEN,
+    PROTOCOL_VERSION, SERVER_TICK_RATE,
 };
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -867,6 +868,249 @@ impl HeadlessClient {
 
         let info = client.enter_world(character_id).await?;
         Ok((client, info))
+    }
+
+    // ---- Protocol v9 (Milestone 18): whispers, friends, guilds, crafting (ADR-0019) ----
+
+    /// Send a private `WhisperSend` to `target_name` (cross-zone).
+    pub async fn whisper_send(&mut self, target_name: &str, message: &str) -> Result<(), String> {
+        self.send(&ClientMessage::WhisperSend {
+            target_name: target_name.to_string(),
+            message: message.to_string(),
+        })
+        .await
+    }
+
+    /// Add `target_name` to the persistent friend list.
+    pub async fn friend_add(&mut self, target_name: &str) -> Result<(), String> {
+        self.send(&ClientMessage::FriendAdd {
+            target_name: target_name.to_string(),
+        })
+        .await
+    }
+
+    /// Remove `target_name` from the persistent friend list.
+    pub async fn friend_remove(&mut self, target_name: &str) -> Result<(), String> {
+        self.send(&ClientMessage::FriendRemove {
+            target_name: target_name.to_string(),
+        })
+        .await
+    }
+
+    /// Request a fresh `FriendListSync`.
+    pub async fn friend_list_request(&mut self) -> Result<(), String> {
+        self.send(&ClientMessage::FriendListRequest).await
+    }
+
+    /// Found a new guild (costs 10 gold).
+    pub async fn guild_create(&mut self, name: &str) -> Result<(), String> {
+        self.send(&ClientMessage::GuildCreate {
+            name: name.to_string(),
+        })
+        .await
+    }
+
+    /// Invite an online player into the guild (leader/officer only).
+    pub async fn guild_invite(&mut self, target_name: &str) -> Result<(), String> {
+        self.send(&ClientMessage::GuildInvite {
+            target_name: target_name.to_string(),
+        })
+        .await
+    }
+
+    /// Accept or decline a pending guild invite.
+    pub async fn guild_invite_response(
+        &mut self,
+        guild_id: i64,
+        accept: bool,
+    ) -> Result<(), String> {
+        self.send(&ClientMessage::GuildInviteResponse { guild_id, accept })
+            .await
+    }
+
+    /// Leave the current guild.
+    pub async fn guild_leave(&mut self) -> Result<(), String> {
+        self.send(&ClientMessage::GuildLeave).await
+    }
+
+    /// Kick `target_name` from the guild (leader/officer only).
+    pub async fn guild_kick(&mut self, target_name: &str) -> Result<(), String> {
+        self.send(&ClientMessage::GuildKick {
+            target_name: target_name.to_string(),
+        })
+        .await
+    }
+
+    /// Change `target_name`'s guild rank (`"leader"`, `"officer"`, `"member"`; leader only).
+    pub async fn guild_promote(&mut self, target_name: &str, rank: &str) -> Result<(), String> {
+        self.send(&ClientMessage::GuildPromote {
+            target_name: target_name.to_string(),
+            rank: rank.to_string(),
+        })
+        .await
+    }
+
+    /// Set the guild MOTD (leader/officer only).
+    pub async fn guild_set_motd(&mut self, motd: &str) -> Result<(), String> {
+        self.send(&ClientMessage::GuildSetMotd {
+            motd: motd.to_string(),
+        })
+        .await
+    }
+
+    /// Disband the guild (leader only).
+    pub async fn guild_disband(&mut self) -> Result<(), String> {
+        self.send(&ClientMessage::GuildDisband).await
+    }
+
+    /// Send guild chat (`ChatSend { channel: "guild" }`, `/g`).
+    pub async fn chat_guild(&mut self, text: &str) -> Result<(), String> {
+        self.send(&ClientMessage::ChatSend {
+            channel: "guild".to_string(),
+            text: text.to_string(),
+        })
+        .await
+    }
+
+    /// Request crafting `recipe_id` at `station_object_id`.
+    pub async fn craft_request(
+        &mut self,
+        station_object_id: u64,
+        recipe_id: &str,
+    ) -> Result<(), String> {
+        self.send(&ClientMessage::CraftRequest {
+            station_object_id,
+            recipe_id: recipe_id.to_string(),
+        })
+        .await
+    }
+
+    /// Wait for the next `WhisperReceived`, returning `(from_name, to_name, message, outgoing)`.
+    pub async fn expect_whisper_received(
+        &mut self,
+        wait: Duration,
+    ) -> Result<(String, String, String, bool), String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::WhisperReceived {
+                from_name,
+                to_name,
+                message,
+                outgoing,
+            } => Some((from_name, to_name, message, outgoing)),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for the next `FriendListSync`.
+    pub async fn expect_friend_list_sync(
+        &mut self,
+        wait: Duration,
+    ) -> Result<Vec<FriendEntry>, String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::FriendListSync { friends } => Some(friends),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for the next `FriendListSync` satisfying `pred` (skips stale presence updates).
+    pub async fn expect_friend_list_sync_where<F>(
+        &mut self,
+        wait: Duration,
+        mut pred: F,
+    ) -> Result<Vec<FriendEntry>, String>
+    where
+        F: FnMut(&[FriendEntry]) -> bool,
+    {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::FriendListSync { friends } if pred(&friends) => Some(friends),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for the next `GuildSync` (`None` means the player is not in a guild).
+    pub async fn expect_guild_sync(&mut self, wait: Duration) -> Result<Option<GuildInfo>, String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::GuildSync { guild } => Some(guild),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for the next `GuildSync` satisfying `pred` (skips stale roster/presence updates).
+    pub async fn expect_guild_sync_where<F>(
+        &mut self,
+        wait: Duration,
+        mut pred: F,
+    ) -> Result<Option<GuildInfo>, String>
+    where
+        F: FnMut(&Option<GuildInfo>) -> bool,
+    {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::GuildSync { guild } if pred(&guild) => Some(guild),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for the next `GuildInviteReceived`, returning
+    /// `(guild_id, guild_name, inviter_name, timeout_secs)`.
+    pub async fn expect_guild_invite_received(
+        &mut self,
+        wait: Duration,
+    ) -> Result<(i64, String, String, u32), String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::GuildInviteReceived {
+                guild_id,
+                guild_name,
+                inviter_name,
+                timeout_secs,
+            } => Some((guild_id, guild_name, inviter_name, timeout_secs)),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for the next `CraftRecipesSync`.
+    pub async fn expect_craft_recipes_sync(
+        &mut self,
+        wait: Duration,
+    ) -> Result<Vec<CraftRecipeDef>, String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::CraftRecipesSync { recipes } => Some(recipes),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for the next `CraftResult`, returning
+    /// `(success, recipe_id, output_item_id, output_quantity, error)`.
+    pub async fn expect_craft_result(
+        &mut self,
+        wait: Duration,
+    ) -> Result<(bool, String, String, u32, Option<String>), String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::CraftResult {
+                success,
+                recipe_id,
+                output_item_id,
+                output_quantity,
+                error,
+            } => Some((success, recipe_id, output_item_id, output_quantity, error)),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for the next `Error` frame, returning `(code, message)`.
+    pub async fn expect_error(&mut self, wait: Duration) -> Result<(String, String), String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::Error { code, message } => Some((code, message)),
+            _ => None,
+        })
+        .await
     }
 
     /// Send a `Ping` and verify the matching `Pong` arrives.
