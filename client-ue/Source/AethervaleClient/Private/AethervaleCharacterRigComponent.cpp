@@ -16,6 +16,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Misc/PackageName.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "GameFramework/Actor.h"
 #include "MaterialShared.h"
@@ -2379,8 +2380,16 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			bOutLoop = true;
 			return FString(Base) + TEXT("UAL1_StandardDance_Loop.UAL1_StandardDance_Loop");
 		case EAethervaleEmote::Sit:
+		{
 			bOutLoop = true;
-			return FString(Base) + TEXT("UAL1_StandardSitting_Idle_Loop.UAL1_StandardSitting_Idle_Loop");
+			const FString SitClip = FString(Base) + TEXT("UAL1_StandardSitting_Idle_Loop.UAL1_StandardSitting_Idle_Loop");
+			if (FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(SitClip)))
+			{
+				return SitClip;
+			}
+			// Fall back to base idle + direct Universal Base bone seated pose (hips lowered, thighs +85, calves -85).
+			break;
+		}
 		default:
 			// /wave, /cheer, and /bow stay on the base idle clip and apply direct Universal Base
 			// bone transforms on the leader USkeletalMeshComponent so modular outfit followers
@@ -2945,6 +2954,33 @@ void UAethervaleCharacterRigComponent::ApplyUniversalBoneOverlay()
 		}
 	}
 
+	auto AddBoneTranslation = [&](const TCHAR* BoneName, const FVector& DeltaCharSpace)
+	{
+		const int32 BoneIdx = RefSkel.FindBoneIndex(FName(BoneName));
+		if (BoneIdx == INDEX_NONE || BoneIdx >= NumBones || DeltaCharSpace.IsNearlyZero())
+		{
+			return;
+		}
+		const FVector DeltaCS = CharacterForward * DeltaCharSpace.X + CharacterRight * DeltaCharSpace.Y + CharacterUp * DeltaCharSpace.Z;
+		const int32 ParentIdx = RefSkel.GetParentIndex(BoneIdx);
+		const FTransform ParentCS = (ParentIdx != INDEX_NONE && ParentIdx < BoneIdx)
+			? EditCS[ParentIdx]
+			: FTransform::Identity;
+		const FVector LocalDelta = ParentCS.InverseTransformVectorNoScale(DeltaCS);
+		LocalTransforms[BoneIdx].AddToTranslation(LocalDelta);
+		EditCS[BoneIdx] = (ParentIdx != INDEX_NONE && ParentIdx < BoneIdx)
+			? (LocalTransforms[BoneIdx] * EditCS[ParentIdx])
+			: LocalTransforms[BoneIdx];
+		for (int32 ChildIdx = BoneIdx + 1; ChildIdx < NumBones; ++ChildIdx)
+		{
+			const int32 ChildParent = RefSkel.GetParentIndex(ChildIdx);
+			if (ChildParent >= BoneIdx)
+			{
+				EditCS[ChildIdx] = LocalTransforms[ChildIdx] * EditCS[ChildParent];
+			}
+		}
+	};
+
 	auto AddBoneRotation = [&](const TCHAR* BoneName, float PitchDeg, float YawDeg, float RollDeg)
 	{
 		const int32 BoneIdx = RefSkel.FindBoneIndex(FName(BoneName));
@@ -3020,6 +3056,24 @@ void UAethervaleCharacterRigComponent::ApplyUniversalBoneOverlay()
 		AddBoneRotation(TEXT("spine_02"), -18.0f * Env, 0.0f, 0.0f);
 		AddBoneRotation(TEXT("spine_03"), -14.0f * Env, 0.0f, 0.0f);
 		AddBoneRotation(TEXT("Head"), -15.0f * Env, 0.0f, 0.0f);
+		break;
+	}
+	case EAethervaleEmote::Sit:
+	{
+		// Skip direct bone sit overlay if an authored sitting AnimSequence is playing.
+		if (PlayingSkeletalClip.Contains(TEXT("Sitting")))
+		{
+			return;
+		}
+		const float Blend = FMath::Clamp(T / 0.35f, 0.0f, 1.0f);
+		AddBoneTranslation(TEXT("pelvis"), FVector(-8.0f * Blend, 0.0f, -38.0f * Blend));
+		AddBoneRotation(TEXT("thigh_l"), 85.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("thigh_r"), 85.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("calf_l"), -85.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("calf_r"), -85.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("spine_01"), 6.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("upperarm_l"), 16.0f * Blend, 0.0f, -6.0f * Blend);
+		AddBoneRotation(TEXT("upperarm_r"), 16.0f * Blend, 0.0f, 6.0f * Blend);
 		break;
 	}
 	default:

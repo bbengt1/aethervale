@@ -290,8 +290,7 @@
       "fab_name_patterns": [
         "boulder",
         "mossy_rock",
-        "rock_",
-        "cliff_rock"
+        "rock_"
       ],
       "cc0_baseline_path": "/Game/Props/SM_Boulder.SM_Boulder",
       "engine_fallback_path": "/Engine/BasicShapes/Sphere.Sphere",
@@ -299,13 +298,19 @@
       "expected_forward_axis": "+X",
       "default_yaw_offset_deg": 0.0,
       "require_nanite": true,
-      "wpo_disable_distance_cm": 0
+      "wpo_disable_distance_cm": 0,
+      "fab_exclude_patterns": [
+        "cliff",
+        "wall",
+        "slab",
+        "arch"
+      ]
     },
     {
       "slot_id": "z2_basalt_columnar",
       "pillar": "terrain",
       "asset_kind": "static_mesh",
-      "description": "Zone 2 highland cliff / basalt outcrop (Frostscape Cliff / Megascans Basalt)",
+      "description": "Zone 2 closed 360-degree basalt/boulder rock (Megascans Boulder / Frostscape Rock; excludes single-sided SM_Cliff walls)",
       "fab_search_roots": [
         "/Game/ElectricDreams/",
         "/Game/ElectricDreamsEnv/",
@@ -316,9 +321,9 @@
       ],
       "fab_name_patterns": [
         "basalt",
-        "cliff",
+        "boulder",
         "outcrop",
-        "boulder"
+        "rock_"
       ],
       "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Basalt_Columnar.SM_Z2_Basalt_Columnar",
       "engine_fallback_path": "/Engine/BasicShapes/Sphere.Sphere",
@@ -326,7 +331,13 @@
       "expected_forward_axis": "+X",
       "default_yaw_offset_deg": 0.0,
       "require_nanite": true,
-      "wpo_disable_distance_cm": 0
+      "wpo_disable_distance_cm": 0,
+      "fab_exclude_patterns": [
+        "cliff",
+        "wall",
+        "slab",
+        "arch"
+      ]
     },
     {
       "slot_id": "z2_basalt_river",
@@ -353,7 +364,13 @@
       "expected_forward_axis": "+X",
       "default_yaw_offset_deg": 0.0,
       "require_nanite": true,
-      "wpo_disable_distance_cm": 0
+      "wpo_disable_distance_cm": 0,
+      "fab_exclude_patterns": [
+        "cliff",
+        "wall",
+        "slab",
+        "arch"
+      ]
     },
     {
       "slot_id": "wood_crate",
