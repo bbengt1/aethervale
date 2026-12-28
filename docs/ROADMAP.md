@@ -4,7 +4,14 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Active / Proposed
 
-*(None currently active — Milestone 16 signed off on December 27, 2026; awaiting Brent's go-ahead to kick off Milestone 17.)*
+### Milestone 17 — Living World & Social
+
+**Status:** Proposed (Draft spec ready for Brent's approval — [ADR-0018](ADR-0018-living-world-and-social.md), [MILESTONE-17.md](MILESTONE-17.md); `protocol_version = 8`, SQLite `user_version = 4` unchanged).
+
+**Scope:**
+- **Interactive World Objects:** Sit-able sanctuary chairs, benches, and camp stools (unlocking `/sit` with server-authoritative occupancy and seat alignment), interactive sanctuary gates, and harvestable herb/ore world nodes with respawn timers.
+- **Server-Side NPC Patrols & Living Behavior:** Authoritative 20 Hz patrol routes for friendly zone guards and idle roaming loops for wildlife, while keeping quest/vendor NPCs anchored and reliable.
+- **Player Parties & Social:** Ephemeral 5-player parties (`PartyInvite` / accept / decline / leave / kick), classic WoW-style Party Unit Frames, cross-zone `/p` party chat, and 40 m shared quest-kill credit, XP bonus split, gold split, and round-robin loot.
 
 ---
 
@@ -34,11 +41,10 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Planned Future Milestones
 
-### Milestone 17 (Candidate) — Living World & Social
+### Milestone 18 (Candidate) — Guilds, Whispers & Crafting Foundations
 
-**Status:** Planned (documented per Brent's request on December 25, 2026; shifted to Milestone 17 after prioritizing the AAA Visual Overhaul for Milestone 16).
+**Status:** Candidate (backlog).
 
 **Scope:**
-- **Interactive World Objects:** Sit-able chairs, benches, and camp stools (unlocking the deferred `/sit` emote with proper seat alignment), interactive doors/gates, and harvestable world nodes.
-- **Server-Side NPC Patrols & Living Behavior:** Authoritative patrol routes and schedules for friendly guards/villagers and roaming wildlife without breaking quest/vendor interaction.
-- **Player Parties & Social:** Party invite/accept/leave, shared party unit frames, party chat channel, and shared quest-kill credit / loot rules.
+- **Persistent Social:** Friend lists, private whispers (`/w`), and player guilds with guild chat.
+- **Trading & Crafting:** Player-to-player direct item trade and first crafting stations using Milestone 17's harvestable herbs and ore.
