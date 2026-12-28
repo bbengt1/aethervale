@@ -1158,7 +1158,10 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 				// Procedural side-collapse fallback when a Fab wildlife pack has no species-specific death clip.
 				const float RollDeg = 88.0f * DeathBlendAlpha;
 				const float CollapseLiftZ = 18.0f * DeathBlendAlpha;
-				OptionalSkeletalMesh->SetRelativeRotation(FRotator(0.0f, FabBaseYawDeg, RollDeg));
+				// Compose actor-space roll * local base yaw so +Y-forward meshes (-90 deg yaw) tip onto their side, not onto their tail.
+				const FQuat BaseYaw = FRotator(0.0f, FabBaseYawDeg, 0.0f).Quaternion();
+				const FQuat SideRoll = FRotator(0.0f, 0.0f, RollDeg).Quaternion();
+				OptionalSkeletalMesh->SetRelativeRotation(SideRoll * BaseYaw);
 				OptionalSkeletalMesh->SetRelativeLocation(FVector(0.0f, 0.0f, FabBaseZOffsetCm + CollapseLiftZ));
 				OptionalSkeletalMesh->SetPlayRate(DeathBlendAlpha >= 0.9f ? 0.0f : 1.0f);
 			}
