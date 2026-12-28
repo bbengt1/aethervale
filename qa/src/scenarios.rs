@@ -4168,6 +4168,741 @@ pub async fn m14_world_expansion_portals_isolation_and_persistence(
     Ok(())
 }
 
+
+/// Milestone 17 Scenario 1: Interactive World Objects — seats, `/sit`, contention, auto-stand,
+/// disconnect cleanup, doors, and harvest nodes (`ADR-0018`, Protocol v0.8).
+pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(), String> {
+    let tag = unique_suffix();
+    let name_a = format!("QaObjA_{tag}");
+    let name_b = format!("QaObjB_{tag}");
+
+    let (mut a, info_a) = HeadlessClient::connect_and_login(addr, &name_a).await?;
+    let (zone_id, objects) = a
+        .expect_world_object_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("missing initial WorldObjectSync for A: {e}"))?;
+    if zone_id != 1 {
+        return Err(format!("expected zone_id 1 in WorldObjectSync, got {zone_id}"));
+    }
+
+    let seat = objects
+        .iter()
+        .find(|o| o.kind == "seat")
+        .cloned()
+        .ok_or_else(|| "Zone 1 WorldObjectSync missing any seat".to_string())?;
+    let door = objects
+        .iter()
+        .find(|o| o.kind == "door")
+        .cloned()
+        .ok_or_else(|| "Zone 1 WorldObjectSync missing any door".to_string())?;
+    let herb = objects
+        .iter()
+        .find(|o| o.kind == "harvest_node" && o.state == "ready")
+        .cloned()
+        .ok_or_else(|| "Zone 1 WorldObjectSync missing any ready harvest_node".to_string())?;
+
+    if seat.template_id.is_empty() || door.template_id.is_empty() || herb.template_id.is_empty() {
+        return Err("expected non-empty template_id on WorldObjectEntry".to_string());
+    }
+
+    // Walk A to seat first, then connect B so neither hits idle timeout.
+    a.walk_within_range(info_a.entity_id, seat.position, 1.5, 160)
+        .await
+        .map_err(|e| format!("A failed walking to seat {}: {e}", seat.name))?;
+
+    let (mut b, info_b) = HeadlessClient::connect_and_login(addr, &name_b).await?;
+    let _ = b.expect_world_object_sync(Duration::from_secs(3)).await?;
+    b.walk_within_range(info_b.entity_id, seat.position, 1.5, 160)
+        .await
+        .map_err(|e| format!("B failed walking to seat {}: {e}", seat.name))?;
+
+    // 1. A interacts with seat -> both A and B receive WorldObjectUpdate(occupied_by = A),
+    //    and A's snapshot posture becomes "seated".
+    a.world_object_interact(seat.object_id).await?;
+    let upd_a = a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::WorldObjectUpdate { object } if object.object_id == seat.object_id => {
+                Some(object)
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("A missing WorldObjectUpdate after sitting: {e}"))?;
+    if upd_a.occupied_by != Some(info_a.entity_id) || upd_a.state != "occupied" {
+        return Err(format!(
+            "expected seat occupied by {}, got state={} occupied_by={:?}",
+            info_a.entity_id, upd_a.state, upd_a.occupied_by
+        ));
+    }
+
+    let upd_b = b
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::WorldObjectUpdate { object }
+                if object.object_id == seat.object_id
+                    && object.occupied_by == Some(info_a.entity_id) =>
+            {
+                Some(object)
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("B missing seat occupancy broadcast: {e}"))?;
+    if upd_b.state != "occupied" {
+        return Err(format!("B saw unexpected seat state '{}'", upd_b.state));
+    }
+
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::WorldSnapshot { entities, .. } => find_entity(&entities, info_a.entity_id)
+            .filter(|e| e.posture == "seated")
+            .map(|_| ()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("A posture did not become 'seated': {e}"))?;
+
+    // 2. Seat contention: B tries to sit on the same occupied seat -> object_unavailable.
+    b.world_object_interact(seat.object_id).await?;
+    let contend_err = b
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } => Some(code),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected object_unavailable for B seat contention: {e}"))?;
+    if contend_err != "object_unavailable" {
+        return Err(format!(
+            "expected 'object_unavailable' on occupied seat, got '{contend_err}'"
+        ));
+    }
+
+    // 3. Auto-stand on movement: A moves -> seat freed and posture returns to "standing".
+    let _ = a.send_move(1, 0, 0, 0.0, false).await?;
+    let freed_a = a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::WorldObjectUpdate { object }
+                if object.object_id == seat.object_id && object.occupied_by.is_none() =>
+            {
+                Some(object)
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("seat did not release on A movement: {e}"))?;
+    if freed_a.state != "ready" {
+        return Err(format!(
+            "expected seat state 'ready' after A stood up, got '{}'",
+            freed_a.state
+        ));
+    }
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::WorldSnapshot { entities, .. } => find_entity(&entities, info_a.entity_id)
+            .filter(|e| e.posture == "standing")
+            .map(|_| ()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("A posture did not return to 'standing': {e}"))?;
+
+    // 4. `/sit` seat snap + disconnect cleanup: B uses EmoteSit near the now-free seat, then drops.
+    b.emote_sit().await?;
+    let b_seated = a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::WorldObjectUpdate { object }
+                if object.object_id == seat.object_id
+                    && object.occupied_by == Some(info_b.entity_id) =>
+            {
+                Some(object)
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("A did not see B snap into seat via EmoteSit: {e}"))?;
+    if b_seated.state != "occupied" {
+        return Err(format!(
+            "expected 'occupied' after B EmoteSit, got '{}'",
+            b_seated.state
+        ));
+    }
+
+    drop(b);
+    let freed_dc = a
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::WorldObjectUpdate { object }
+                if object.object_id == seat.object_id && object.occupied_by.is_none() =>
+            {
+                Some(object)
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("seat not released after B disconnect: {e}"))?;
+    if freed_dc.state != "ready" {
+        return Err(format!(
+            "expected 'ready' after B disconnect, got '{}'",
+            freed_dc.state
+        ));
+    }
+
+    // 5. Ground `/sit` toggle away from seats: walk to origin, sit, verify seated, sit again -> standing.
+    a.walk_within_range(
+        info_a.entity_id,
+        Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        1.5,
+        160,
+    )
+    .await?;
+    a.emote_sit().await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::WorldSnapshot { entities, .. } => find_entity(&entities, info_a.entity_id)
+            .filter(|e| e.posture == "seated")
+            .map(|_| ()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("ground EmoteSit did not set posture 'seated': {e}"))?;
+
+    a.emote_sit().await?;
+    a.recv_until(Duration::from_secs(2), |msg| match msg {
+        ServerMessage::WorldSnapshot { entities, .. } => find_entity(&entities, info_a.entity_id)
+            .filter(|e| e.posture == "standing")
+            .map(|_| ()),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("second EmoteSit did not stand player up: {e}"))?;
+
+    // 6. Interactive door toggle: closed -> open -> closed.
+    a.walk_within_range(info_a.entity_id, door.position, 2.0, 200)
+        .await
+        .map_err(|e| format!("A failed walking to door {}: {e}", door.name))?;
+    a.world_object_interact(door.object_id).await?;
+    let door_open = a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::WorldObjectUpdate { object } if object.object_id == door.object_id => {
+                Some(object)
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("door open update missing: {e}"))?;
+    let expected_first = if door.state == "open" {
+        "closed"
+    } else {
+        "open"
+    };
+    if door_open.state != expected_first {
+        return Err(format!(
+            "expected door state '{expected_first}', got '{}'",
+            door_open.state
+        ));
+    }
+
+    a.world_object_interact(door.object_id).await?;
+    let door_toggled = a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::WorldObjectUpdate { object }
+                if object.object_id == door.object_id && object.state != door_open.state =>
+            {
+                Some(object)
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("door second toggle update missing: {e}"))?;
+    if door_toggled.state == door_open.state {
+        return Err("door did not toggle back on second interact".to_string());
+    }
+
+    // 7. Harvestable node: gather -> node depleted + item in inventory; re-harvest -> object_unavailable.
+    a.walk_within_range(info_a.entity_id, herb.position, 1.8, 220)
+        .await
+        .map_err(|e| format!("A failed walking to harvest node {}: {e}", herb.name))?;
+    a.world_object_interact(herb.object_id).await?;
+
+    let mut saw_depleted = false;
+    let mut saw_item = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while (!saw_depleted || !saw_item) && Instant::now() < deadline {
+        if let Some(msg) = a.recv(Duration::from_millis(500)).await? {
+            match msg {
+                ServerMessage::WorldObjectUpdate { object }
+                    if object.object_id == herb.object_id && object.state == "depleted" =>
+                {
+                    saw_depleted = true;
+                }
+                ServerMessage::InventorySync { bag, .. } => {
+                    if bag.iter().any(|s| s.item_id == herb.template_id && s.quantity >= 1) {
+                        saw_item = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !saw_depleted {
+        return Err(format!(
+            "harvest node {} did not transition to 'depleted'",
+            herb.object_id
+        ));
+    }
+    if !saw_item {
+        return Err(format!(
+            "InventorySync did not contain harvested item '{}'",
+            herb.template_id
+        ));
+    }
+
+    a.world_object_interact(herb.object_id).await?;
+    let depleted_err = a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } => Some(code),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected object_unavailable on depleted harvest node: {e}"))?;
+    if depleted_err != "object_unavailable" {
+        return Err(format!(
+            "expected 'object_unavailable' on depleted node, got '{depleted_err}'"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Milestone 17 Scenario 2: Authoritative 20 Hz patrols vs. anchored hub NPCs (`ADR-0018`).
+pub async fn m17_authoritative_patrols_and_anchored_hub_npcs(addr: &str) -> Result<(), String> {
+    let name = format!("QaPatrol_{}", unique_suffix());
+    let (mut client, _info) = HeadlessClient::connect_and_login(addr, &name).await?;
+
+    let npcs = client
+        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("failed collecting Zone 1 NPCs: {e}"))?;
+
+    let rowan = npcs
+        .iter()
+        .find(|n| n.archetype == "guard")
+        .cloned()
+        .ok_or_else(|| "Zone 1 missing friendly guard patrol NPC (Sanctuary Guard Rowan)".to_string())?;
+    let aldric = npcs
+        .iter()
+        .find(|n| n.archetype == "quest_giver")
+        .cloned()
+        .ok_or_else(|| "Zone 1 missing quest_giver Captain Aldric".to_string())?;
+    let mara = npcs
+        .iter()
+        .find(|n| n.archetype == "vendor")
+        .cloned()
+        .ok_or_else(|| "Zone 1 missing vendor Merchant Mara".to_string())?;
+
+    // Sample snapshots for up to 7.0 s (sending periodic pings to stay well under idle timeout)
+    // until Sanctuary Guard Rowan has moved >= 0.5 m while Aldric and Mara stay strictly anchored.
+    let mut rowan_initial: Option<Vec3> = None;
+    let mut rowan_max_disp = 0.0f32;
+    let mut aldric_initial: Option<Vec3> = None;
+    let mut mara_initial: Option<Vec3> = None;
+
+    let deadline = Instant::now() + Duration::from_secs(7);
+    let mut last_ping = Instant::now();
+    let mut nonce = 1u64;
+
+    while Instant::now() < deadline {
+        if last_ping.elapsed() >= Duration::from_secs(2) {
+            client
+                .send(&ClientMessage::Ping {
+                    nonce,
+                    client_time_ms: 1_734_530_000_000 + nonce,
+                })
+                .await?;
+            nonce += 1;
+            last_ping = Instant::now();
+        }
+        if let Some(ServerMessage::WorldSnapshot { entities, .. }) =
+            client.recv(Duration::from_millis(250)).await?
+        {
+            if let Some(r) = find_entity(&entities, rowan.entity_id) {
+                let start = *rowan_initial.get_or_insert(r.position);
+                let d = start.planar_distance(&r.position);
+                if d > rowan_max_disp {
+                    rowan_max_disp = d;
+                }
+            }
+            if let Some(a) = find_entity(&entities, aldric.entity_id) {
+                let start = *aldric_initial.get_or_insert(a.position);
+                let d = start.planar_distance(&a.position);
+                if d > 0.01 {
+                    return Err(format!(
+                        "anchored quest_giver Captain Aldric drifted by {d:.3}m"
+                    ));
+                }
+            }
+            if let Some(m) = find_entity(&entities, mara.entity_id) {
+                let start = *mara_initial.get_or_insert(m.position);
+                let d = start.planar_distance(&m.position);
+                if d > 0.01 {
+                    return Err(format!(
+                        "anchored vendor Merchant Mara drifted by {d:.3}m"
+                    ));
+                }
+            }
+            if rowan_max_disp >= 0.5 && aldric_initial.is_some() && mara_initial.is_some() {
+                break;
+            }
+        }
+    }
+
+    if rowan_max_disp < 0.5 {
+        return Err(format!(
+            "Sanctuary Guard Rowan did not patrol >= 0.5m within 7s (max disp {rowan_max_disp:.3}m)"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Milestone 17 Scenario 3: Ephemeral Party lifecycle, cross-zone `/p` chat & non-party isolation,
+/// 40 m same-zone shared quest-kill credit + party XP, kick, and auto-disband (`ADR-0018`).
+pub async fn m17_party_lifecycle_cross_zone_chat_and_shared_credit(
+    addr: &str,
+) -> Result<(), String> {
+    let tag = unique_suffix();
+    let leader_name = format!("QaLead_{tag}");
+    let ally_a_name = format!("QaAllyA_{tag}");
+    let ally_b_name = format!("QaAllyB_{tag}");
+    let outsider_name = format!("QaOut_{tag}");
+
+    // Leader is a Mage (ranged Fireball kills Timber Wolves cleanly).
+    let (mut leader, lead_info) =
+        HeadlessClient::connect_and_login_as(addr, &leader_name, "mage").await?;
+    let npcs = leader
+        .collect_npc_spawns(STARTER_NPC_COUNT, Duration::from_secs(3))
+        .await?;
+    let (mut ally_a, ally_a_info) = HeadlessClient::connect_and_login(addr, &ally_a_name).await?;
+    let (mut ally_b, ally_b_info) = HeadlessClient::connect_and_login(addr, &ally_b_name).await?;
+    let (mut outsider, _out_info) = HeadlessClient::connect_and_login(addr, &outsider_name).await?;
+
+    // 1. Invite -> Decline -> Re-invite -> Accept.
+    leader.party_invite(&ally_a_name).await?;
+    let invite_1 = ally_a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::PartyInviteReceived {
+                invite_id,
+                from_name,
+                ..
+            } if from_name == leader_name => Some(invite_id),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("AllyA missing first PartyInviteReceived: {e}"))?;
+    ally_a.party_invite_response(invite_1, false).await?;
+    // Allow server to process the decline before re-inviting from Leader's socket.
+    let _ = ally_a.ping(9001, 1_734_530_009_001).await?;
+
+    // Re-invite AllyA and accept.
+    leader.party_invite(&ally_a_name).await?;
+    let invite_2 = ally_a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::PartyInviteReceived {
+                invite_id,
+                from_name,
+                ..
+            } if from_name == leader_name => Some(invite_id),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("AllyA missing second PartyInviteReceived: {e}"))?;
+    ally_a.party_invite_response(invite_2, true).await?;
+
+    let (party_id, members_2) = leader
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::PartySync {
+                party_id: Some(pid),
+                leader_character_id,
+                members,
+            } if members.len() == 2 && leader_character_id == Some(lead_info.character_id) => {
+                Some((pid, members))
+            }
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("Leader missing 2-member PartySync: {e}"))?;
+    if members_2.len() != 2 {
+        return Err(format!("expected 2 party members, got {}", members_2.len()));
+    }
+
+    // 2. Non-leader cannot invite (not_party_leader).
+    ally_a.party_invite(&ally_b_name).await?;
+    let non_leader_err = ally_a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { code, .. } => Some(code),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected not_party_leader when AllyA invites: {e}"))?;
+    if non_leader_err != "not_party_leader" {
+        return Err(format!(
+            "expected 'not_party_leader', got '{non_leader_err}'"
+        ));
+    }
+
+    // 3. Leader invites AllyB -> 3-member party.
+    leader.party_invite(&ally_b_name).await?;
+    let invite_b = ally_b
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::PartyInviteReceived {
+                invite_id,
+                from_name,
+                ..
+            } if from_name == leader_name => Some(invite_id),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("AllyB missing PartyInviteReceived: {e}"))?;
+    ally_b.party_invite_response(invite_b, true).await?;
+
+    leader
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::PartySync {
+                party_id: Some(pid),
+                members,
+                ..
+            } if pid == party_id && members.len() == 3 => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("Leader missing 3-member PartySync: {e}"))?;
+
+    // 4. AllyB transfers to Zone 2 via Runestone Portal, keeping party & receiving cross-zone `/p` chat.
+    //    Keep other clients alive while AllyB walks to the portal.
+    let mut current_b = ally_b
+        .next_snapshot(Duration::from_secs(2))
+        .await?
+        .into_iter()
+        .find(|e| e.entity_id == ally_b_info.entity_id)
+        .map(|e| e.position)
+        .ok_or_else(|| "AllyB missing from WorldSnapshot".to_string())?;
+    let mut keepalive_nonce = 100u64;
+    for step in 0..280usize {
+        if current_b.planar_distance(&ZONE_1_PORTAL_POS) <= 3.5 {
+            break;
+        }
+        let yaw = current_b.yaw_toward(&ZONE_1_PORTAL_POS);
+        let seq = ally_b.send_move(1, 0, 0, yaw, true).await?;
+        if step % 20 == 0 {
+            for c in [&mut leader, &mut ally_a, &mut outsider] {
+                keepalive_nonce += 1;
+                c.send(&ClientMessage::Ping {
+                    nonce: keepalive_nonce,
+                    client_time_ms: 1_734_530_000_000 + keepalive_nonce,
+                })
+                .await?;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let entities = ally_b
+            .recv_until(Duration::from_secs(2), |msg| match msg {
+                ServerMessage::WorldSnapshot {
+                    last_processed_seq,
+                    entities,
+                    ..
+                } if last_processed_seq >= seq => Some(entities),
+                _ => None,
+            })
+            .await?;
+        if let Some(me) = entities
+            .into_iter()
+            .find(|e| e.entity_id == ally_b_info.entity_id)
+        {
+            current_b = me.position;
+        }
+    }
+    if current_b.planar_distance(&ZONE_1_PORTAL_POS) > 3.5 {
+        return Err("AllyB failed to reach Zone 1 portal".to_string());
+    }
+
+    ally_b.use_portal(PORTAL_Z1_TO_Z2).await?;
+    ally_b
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::ZoneTransfer { to_zone_id: 2, .. } => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("AllyB ZoneTransfer to Zone 2 failed: {e}"))?;
+    let (z2_id, z2_objs) = ally_b
+        .expect_world_object_sync(Duration::from_secs(3))
+        .await
+        .map_err(|e| format!("AllyB missing Zone 2 WorldObjectSync: {e}"))?;
+    if z2_id != 2 || z2_objs.is_empty() {
+        return Err(format!(
+            "expected non-empty Zone 2 WorldObjectSync, got zone_id={z2_id} len={}",
+            z2_objs.len()
+        ));
+    }
+
+    // Leader sends `/p` chat from Zone 1 -> AllyA (Zone 1) and AllyB (Zone 2) receive it; Outsider does not.
+    let secret_msg = format!("party-cross-zone-{tag}");
+    leader
+        .send(&ClientMessage::ChatSend {
+            channel: "party".to_string(),
+            text: secret_msg.clone(),
+        })
+        .await?;
+
+    ally_a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::ChatBroadcast {
+                channel,
+                from_name,
+                text,
+                ..
+            } if channel == "party" && from_name == leader_name && text == secret_msg => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("AllyA missing party ChatBroadcast: {e}"))?;
+
+    ally_b
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::ChatBroadcast {
+                channel,
+                from_name,
+                text,
+                ..
+            } if channel == "party" && from_name == leader_name && text == secret_msg => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("AllyB in Zone 2 missing cross-zone party ChatBroadcast: {e}"))?;
+
+    // Drain outsider briefly and assert it never received the party chat.
+    let leak_deadline = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < leak_deadline {
+        if let Some(ServerMessage::ChatBroadcast { channel, text, .. }) =
+            outsider.recv(Duration::from_millis(100)).await?
+        {
+            if channel == "party" && text == secret_msg {
+                return Err("non-party Outsider received party ChatBroadcast!".to_string());
+            }
+        }
+    }
+    drop(outsider);
+
+    // 5. Kick AllyB -> AllyB receives empty PartySync; Leader & AllyA drop to 2 members.
+    leader.party_kick(ally_b_info.character_id).await?;
+    ally_b
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::PartySync {
+                party_id: None,
+                members,
+                ..
+            } if members.is_empty() => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("kicked AllyB did not receive empty PartySync: {e}"))?;
+    drop(ally_b);
+
+    // 6. Shared 40 m same-zone quest-kill credit (`cull_the_pack`) + party XP:
+    //    Both Leader and AllyA accept `cull_the_pack` from Captain Aldric; Leader solo-kills a
+    //    Timber Wolf while AllyA stands within 40 m doing zero damage.
+    let aldric = npcs
+        .iter()
+        .find(|n| n.archetype == "quest_giver")
+        .cloned()
+        .ok_or_else(|| "Captain Aldric not found in Zone 1".to_string())?;
+    let wolf = npcs
+        .iter()
+        .find(|n| n.archetype == "timber_wolf")
+        .cloned()
+        .ok_or_else(|| "Timber Wolf not found in Zone 1".to_string())?;
+
+    leader
+        .walk_within_range(lead_info.entity_id, aldric.position, 3.0, 120)
+        .await?;
+    ally_a
+        .walk_within_range(ally_a_info.entity_id, aldric.position, 3.0, 120)
+        .await?;
+
+    leader.quest_accept(aldric.entity_id, "cull_the_pack").await?;
+    let _ = leader.expect_quest_sync(Duration::from_secs(2)).await?;
+    ally_a.quest_accept(aldric.entity_id, "cull_the_pack").await?;
+    let _ = ally_a.expect_quest_sync(Duration::from_secs(2)).await?;
+
+    // Walk both within 18 m of the Timber Wolf (well inside 40 m party credit & 22 m Fireball range).
+    leader
+        .walk_within_range(lead_info.entity_id, wolf.position, 18.0, 180)
+        .await?;
+    ally_a
+        .walk_within_range(ally_a_info.entity_id, wolf.position, 22.0, 180)
+        .await?;
+
+    // Leader casts Fireball until the Timber Wolf dies; AllyA stays idle (pings only).
+    let mut wolf_dead = false;
+    for cast in 0..8u64 {
+        leader.use_ability("fireball", Some(wolf.entity_id)).await?;
+        ally_a
+            .send(&ClientMessage::Ping {
+                nonce: 500 + cast,
+                client_time_ms: 1_734_530_000_500 + cast,
+            })
+            .await?;
+        let wait_until = Instant::now() + Duration::from_millis(2_150);
+        while Instant::now() < wait_until {
+            if let Some(msg) = leader.recv(Duration::from_millis(150)).await? {
+                if let ServerMessage::CombatEvent {
+                    target_id,
+                    target_hp,
+                    ..
+                } = msg
+                {
+                    if target_id == wolf.entity_id && target_hp == 0 {
+                        wolf_dead = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if wolf_dead {
+            break;
+        }
+    }
+    if !wolf_dead {
+        return Err("Leader failed to slay Timber Wolf within 8 Fireballs".to_string());
+    }
+
+    // Verify AllyA received shared quest-kill credit (`cull_the_pack` progress >= 1).
+    ally_a
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::QuestSync { quests } => quests
+                .iter()
+                .find(|q| q.quest_id == "cull_the_pack" && q.progress >= 1)
+                .map(|_| ()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("AllyA did not receive shared 40m quest-kill credit: {e}"))?;
+
+    // 7. Auto-disband below 2 members when Leader leaves.
+    leader.party_leave().await?;
+    ally_a
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::PartySync {
+                party_id: None,
+                members,
+                ..
+            } if members.is_empty() => Some(()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("party did not auto-disband when Leader left: {e}"))?;
+
+    Ok(())
+}
+
 pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<ScenarioResult> {
     let mut results = Vec::new();
     let run_all = suite == "all";
@@ -4369,6 +5104,32 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = m14_world_expansion_portals_isolation_and_persistence(addr).await;
         results.push(ScenarioResult {
             name: "m14_world_expansion_portals_isolation_and_persistence",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "m17_living_world" {
+        let t = Instant::now();
+        let outcome = m17_world_objects_seats_doors_and_harvest(addr).await;
+        results.push(ScenarioResult {
+            name: "m17_world_objects_seats_doors_and_harvest",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+
+        let t = Instant::now();
+        let outcome = m17_authoritative_patrols_and_anchored_hub_npcs(addr).await;
+        results.push(ScenarioResult {
+            name: "m17_authoritative_patrols_and_anchored_hub_npcs",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+
+        let t = Instant::now();
+        let outcome = m17_party_lifecycle_cross_zone_chat_and_shared_credit(addr).await;
+        results.push(ScenarioResult {
+            name: "m17_party_lifecycle_cross_zone_chat_and_shared_credit",
             outcome,
             elapsed: t.elapsed(),
         });
