@@ -127,6 +127,7 @@ void AAethervaleRemoteCharacter::BeginPlay()
 void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& InitialState)
 {
 	EntityId = InitialState.EntityId;
+	GuildName = InitialState.GuildName;
 	DisplayName = InitialState.Name.IsEmpty()
 		? FString::Printf(TEXT("Entity_%lld"), EntityId)
 		: InitialState.Name;
@@ -219,6 +220,37 @@ void AAethervaleRemoteCharacter::UpdateVitals(int32 NewHp, int32 NewMaxHp, const
 	RefreshNameplate();
 }
 
+void AAethervaleRemoteCharacter::UpdateGuildName(const FString& InGuildName)
+{
+	if (GuildName != InGuildName)
+	{
+		GuildName = InGuildName;
+		RefreshNameplate();
+	}
+}
+
+FString AAethervaleRemoteCharacter::FormatNameplateLabel(
+	const FString& InDisplayName,
+	const FString& InGuildName,
+	int32 InLevel,
+	int32 InHp,
+	int32 InMaxHp,
+	bool bInTargeted,
+	bool bInAlive)
+{
+	const FString HeaderLine = bInTargeted
+		? FString::Printf(TEXT("> %s <"), *InDisplayName)
+		: InDisplayName;
+	const FString DetailLine = bInAlive
+		? FString::Printf(TEXT("[Lv %d] %d / %d"), InLevel, InHp, InMaxHp)
+		: FString::Printf(TEXT("[Lv %d] DEAD"), InLevel);
+	if (!InGuildName.IsEmpty())
+	{
+		return FString::Printf(TEXT("%s\n<%s>\n%s"), *HeaderLine, *InGuildName, *DetailLine);
+	}
+	return FString::Printf(TEXT("%s\n%s"), *HeaderLine, *DetailLine);
+}
+
 void AAethervaleRemoteCharacter::UpdateSeatedState(bool bSeated)
 {
 	if (CharacterRig)
@@ -260,13 +292,7 @@ void AAethervaleRemoteCharacter::RefreshNameplate()
 		return;
 	}
 
-	const FString HeaderLine = bIsTargeted
-		? FString::Printf(TEXT("> %s <"), *DisplayName)
-		: DisplayName;
-	const FString DetailLine = IsAlive()
-		? FString::Printf(TEXT("[Lv %d] %d / %d"), Level, Hp, MaxHp)
-		: FString::Printf(TEXT("[Lv %d] DEAD"), Level);
-	const FString Label = FString::Printf(TEXT("%s\n%s"), *HeaderLine, *DetailLine);
+	const FString Label = FormatNameplateLabel(DisplayName, GuildName, Level, Hp, MaxHp, bIsTargeted, IsAlive());
 	NameplateText->SetText(FText::FromString(Label));
 	if (NameplateShadowText)
 	{

@@ -31,10 +31,12 @@ public:
 	void SetActiveTab(EAethervaleChatTab NewTab);
 	EAethervaleChatTab GetActiveTab() const { return ActiveTab; }
 	void FocusChatInput();
+	void SetChatInputText(const FString& Prefill);
 	bool IsChatInputFocused() const;
 
 	static EAethervaleChatTab ClassifyChatLine(const FString& Line);
 	static bool LineMatchesTab(const FString& Line, EAethervaleChatTab Tab);
+	static FLinearColor ResolveLineColor(const FString& Line);
 	int32 GetVisibleLineCount() const;
 	int32 GetTotalLineCount() const { return History.Num(); }
 

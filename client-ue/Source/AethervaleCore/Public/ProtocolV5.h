@@ -86,6 +86,21 @@ public:
 	static std::string MakePartyInviteResponse(uint64_t invite_id, bool accept);
 	static std::string MakePartyLeave();
 	static std::string MakePartyKick(int64_t target_character_id);
+
+	// --- Canonical C -> S v0.9 Guilds, Whispers, Friends & Crafting JSON builders (ADR-0019) ---
+	static std::string MakeWhisperSend(std::string_view target_name, std::string_view message);
+	static std::string MakeFriendAdd(std::string_view target_name);
+	static std::string MakeFriendRemove(std::string_view target_name);
+	static std::string MakeFriendListRequest();
+	static std::string MakeGuildCreate(std::string_view name);
+	static std::string MakeGuildInvite(std::string_view target_name);
+	static std::string MakeGuildInviteResponse(int64_t guild_id, bool accept);
+	static std::string MakeGuildLeave();
+	static std::string MakeGuildKick(std::string_view target_name);
+	static std::string MakeGuildPromote(std::string_view target_name, std::string_view rank);
+	static std::string MakeGuildSetMotd(std::string_view motd);
+	static std::string MakeGuildDisband();
+	static std::string MakeCraftRequest(uint64_t station_object_id, std::string_view recipe_id);
 };
 
 } // namespace aethervale

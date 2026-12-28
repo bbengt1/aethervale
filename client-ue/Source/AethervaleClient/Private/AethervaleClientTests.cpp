@@ -20,6 +20,8 @@
 #include "AethervaleNetSubsystem.h"
 #include "AethervaleWorldObjectActor.h"
 #include "UI/AethervalePartyFrame.h"
+#include "UI/AethervaleSocialWidget.h"
+#include "UI/AethervaleCraftingWidget.h"
 #include "AethervaleAnimInstance.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -82,7 +84,7 @@ bool FAethervaleCoreBridgeTest::RunTest(const FString& Parameters)
 	TestNearlyEqual(TEXT("Wire Y roundtrip"), RoundTrip.y, WirePos.y, 1e-6);
 	TestNearlyEqual(TEXT("Wire Z roundtrip"), RoundTrip.z, WirePos.z, 1e-6);
 	TestEqual(TEXT("Protocol v0.9 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(9));
-	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 27);
+	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 33);
 
 	return true;
 }
@@ -3914,6 +3916,230 @@ bool FAethervalePhase17CPartyUiAndPatrolTest::RunTest(const FString& Parameters)
 		Rig->SetSeated(false);
 		TestEqual(TEXT("Standing clears Sit emote"),
 			static_cast<uint8>(Rig->GetActiveEmote()), static_cast<uint8>(EAethervaleEmote::None));
+		TestWorld->DestroyWorld(false);
+	}
+
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase18SocialAndCraftingTest,
+	"Aethervale.Phase18.SocialAndCrafting",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
+{
+	// 1. Protocol v9 S->C JSON decoding via UAethervaleNetSubsystem::ProcessServerPayload
+	UGameInstance* FakeGI = NewObject<UGameInstance>(GetTransientPackage());
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(FakeGI);
+	if (!TestNotNull(TEXT("NetSubsystem constructed headlessly"), Net))
+	{
+		return false;
+	}
+
+	FAethervaleWhisperMessage GotWhisper;
+	bool bGotWhisper = false;
+	Net->OnWhisperReceived.AddLambda([&](const FAethervaleWhisperMessage& W) { GotWhisper = W; bGotWhisper = true; });
+	TestTrue(TEXT("Decode WhisperReceived"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"WhisperReceived\",\"from_name\":\"WhisperA\",\"to_name\":\"WhisperB\",\"message\":\"Meet at Ashenwood?\",\"outgoing\":false}")));
+	TestTrue(TEXT("WhisperReceived broadcast fired"), bGotWhisper);
+	TestEqual(TEXT("Whisper from_name"), GotWhisper.FromName, FString(TEXT("WhisperA")));
+	TestEqual(TEXT("Whisper to_name"), GotWhisper.ToName, FString(TEXT("WhisperB")));
+	TestEqual(TEXT("Whisper message"), GotWhisper.Message, FString(TEXT("Meet at Ashenwood?")));
+	TestFalse(TEXT("Whisper outgoing=false"), GotWhisper.bOutgoing);
+
+	TArray<FAethervaleFriendEntry> GotFriends;
+	Net->OnFriendListSync.AddLambda([&](const TArray<FAethervaleFriendEntry>& List) { GotFriends = List; });
+	TestTrue(TEXT("Decode FriendListSync"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"FriendListSync\",\"friends\":[{\"name\":\"BuddyB\",\"class_id\":\"mage\",\"level\":4,\"online\":true,\"zone_id\":2}]}")));
+	TestEqual(TEXT("FriendListSync 1 friend"), GotFriends.Num(), 1);
+	if (GotFriends.Num() == 1)
+	{
+		TestEqual(TEXT("Friend name"), GotFriends[0].Name, FString(TEXT("BuddyB")));
+		TestEqual(TEXT("Friend zone_id"), GotFriends[0].ZoneId, 2);
+		TestTrue(TEXT("Friend online"), GotFriends[0].bOnline);
+	}
+
+	FAethervaleGuildInvite GotGuildInvite;
+	Net->OnGuildInviteReceived.AddLambda([&](const FAethervaleGuildInvite& Inv) { GotGuildInvite = Inv; });
+	TestTrue(TEXT("Decode GuildInviteReceived"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"GuildInviteReceived\",\"guild_id\":77,\"guild_name\":\"Silver Order\",\"inviter_name\":\"LeaderA\",\"timeout_secs\":30}")));
+	TestEqual(TEXT("GuildInvite guild_id"), GotGuildInvite.GuildId, static_cast<int64>(77));
+	TestEqual(TEXT("GuildInvite guild_name"), GotGuildInvite.GuildName, FString(TEXT("Silver Order")));
+
+	FAethervaleGuildInfo GotGuild;
+	Net->OnGuildSync.AddLambda([&](const FAethervaleGuildInfo& G) { GotGuild = G; });
+	TestTrue(TEXT("Decode GuildSync active"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"GuildSync\",\"guild\":{\"id\":77,\"name\":\"Silver Order\",\"motd\":\"Raid at 8!\",\"members\":[{\"character_id\":1,\"name\":\"LeaderA\",\"class_id\":\"warrior\",\"level\":5,\"rank\":\"leader\",\"online\":true,\"zone_id\":1},{\"character_id\":2,\"name\":\"BuddyB\",\"class_id\":\"mage\",\"level\":4,\"rank\":\"member\",\"online\":false,\"zone_id\":2}]}}")));
+	TestTrue(TEXT("GuildSync bInGuild true"), GotGuild.bInGuild);
+	TestEqual(TEXT("GuildSync name"), GotGuild.Name, FString(TEXT("Silver Order")));
+	TestEqual(TEXT("GuildSync motd"), GotGuild.Motd, FString(TEXT("Raid at 8!")));
+	TestEqual(TEXT("GuildSync member count"), GotGuild.Members.Num(), 2);
+
+	TestTrue(TEXT("Decode GuildSync null"), Net->ProcessServerPayload(TEXT("{\"type\":\"GuildSync\",\"guild\":null}")));
+	TestFalse(TEXT("GuildSync null clears bInGuild"), GotGuild.bInGuild);
+
+	TArray<FAethervaleCraftRecipe> GotRecipes;
+	Net->OnCraftRecipesSync.AddLambda([&](const TArray<FAethervaleCraftRecipe>& R) { GotRecipes = R; });
+	TestTrue(TEXT("Decode CraftRecipesSync"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"CraftRecipesSync\",\"recipes\":[{\"recipe_id\":\"craft_minor_healing_potion\",\"name\":\"Minor Healing Potion\",\"station_kind\":\"alchemy\",\"ingredients\":[{\"item_id\":\"silverleaf_herb\",\"quantity\":2}],\"output_item_id\":\"minor_healing_potion\",\"output_quantity\":2},{\"recipe_id\":\"craft_forged_iron_blade\",\"name\":\"Forged Iron Blade\",\"station_kind\":\"blacksmithing\",\"ingredients\":[{\"item_id\":\"iron_ore\",\"quantity\":3}],\"output_item_id\":\"forged_iron_blade\",\"output_quantity\":1}]}")));
+	TestEqual(TEXT("CraftRecipesSync 2 recipes"), GotRecipes.Num(), 2);
+	TestEqual(TEXT("NetSubsystem caches recipes"), Net->GetCachedCraftRecipes().Num(), 2);
+
+	FAethervaleCraftResult GotCraftRes;
+	Net->OnCraftResult.AddLambda([&](const FAethervaleCraftResult& R) { GotCraftRes = R; });
+	TestTrue(TEXT("Decode CraftResult"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"CraftResult\",\"success\":true,\"recipe_id\":\"craft_minor_healing_potion\",\"output_item_id\":\"minor_healing_potion\",\"output_quantity\":2}")));
+	TestTrue(TEXT("CraftResult success"), GotCraftRes.bSuccess);
+	TestEqual(TEXT("CraftResult qty"), GotCraftRes.OutputQuantity, 2);
+
+	FAethervaleWorldSnapshotData GotSnap;
+	Net->OnWorldSnapshot.AddLambda([&](const FAethervaleWorldSnapshotData& S) { GotSnap = S; });
+	TestTrue(TEXT("Decode WorldSnapshot with guild_name"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"WorldSnapshot\",\"server_tick\":42,\"ack_seq\":1,\"entities\":[{\"entity_id\":10,\"name\":\"LeaderA\",\"kind\":\"player\",\"class_id\":\"warrior\",\"guild_name\":\"Silver Order\",\"position\":{\"x\":0,\"y\":0,\"z\":0},\"yaw\":0,\"hp\":100,\"max_hp\":100,\"level\":5,\"state\":\"alive\"}]}")));
+	TestEqual(TEXT("Snapshot entity count"), GotSnap.Entities.Num(), 1);
+	if (GotSnap.Entities.Num() == 1)
+	{
+		TestEqual(TEXT("EntitySnapshot guild_name parsed"), GotSnap.Entities[0].GuildName, FString(TEXT("Silver Order")));
+	}
+
+	FAethervaleWorldObjectSyncData GotWoSync;
+	Net->OnWorldObjectSync.AddLambda([&](const FAethervaleWorldObjectSyncData& W) { GotWoSync = W; });
+	TestTrue(TEXT("Decode WorldObjectSync with station_kind"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"WorldObjectSync\",\"zone_id\":1,\"objects\":[{\"object_id\":3000008,\"kind\":\"crafting_station\",\"template_id\":\"alchemy_table\",\"name\":\"Sanctuary Alchemy Table\",\"station_kind\":\"alchemy\",\"position\":{\"x\":2,\"y\":0,\"z\":3},\"yaw\":0,\"state\":\"ready\"}]}")));
+	TestEqual(TEXT("WorldObjectSync 1 object"), GotWoSync.Objects.Num(), 1);
+	if (GotWoSync.Objects.Num() == 1)
+	{
+		TestEqual(TEXT("WorldObjectEntry station_kind parsed"), GotWoSync.Objects[0].StationKind, FString(TEXT("alchemy")));
+	}
+
+	FAethervaleChatEntry GotGuildChat;
+	Net->OnChatMessage.AddLambda([&](const FAethervaleChatEntry& C) { GotGuildChat = C; });
+	TestTrue(TEXT("Decode ChatBroadcast guild channel"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"guild\",\"from_name\":\"LeaderA\",\"text\":\"Hello guild!\"}")));
+	TestEqual(TEXT("ChatBroadcast channel guild"), GotGuildChat.Channel, FString(TEXT("guild")));
+
+	// 2. Classic WoW chat colors for Whisper (#FF7EFF) and Guild (#40FF40)
+	const FLinearColor WhisperCol = SAethervaleChatPanel::ResolveLineColor(TEXT("[From WhisperA]: Meet at Ashenwood?"));
+	const FLinearColor GuildCol = SAethervaleChatPanel::ResolveLineColor(TEXT("[Guild] LeaderA: Hello guild!"));
+	TestTrue(TEXT("Whisper color is classic pink #FF7EFF"), WhisperCol.R > 0.95f && WhisperCol.B > 0.95f && WhisperCol.G < 0.6f);
+	TestTrue(TEXT("Guild color is classic green #40FF40"), GuildCol.G > 0.95f && GuildCol.R < 0.35f && GuildCol.B < 0.35f);
+
+	// 3. Slash command parsing (/w, /whisper, /r, /g, /guild)
+	FString Kind, Target, Msg;
+	TestTrue(TEXT("Parse /w"), AAethervalePlayerController::ParseSocialChatCommand(TEXT("/w WhisperB Meet at Ashenwood?"), TEXT(""), Kind, Target, Msg));
+	TestEqual(TEXT("/w kind"), Kind, FString(TEXT("whisper")));
+	TestEqual(TEXT("/w target"), Target, FString(TEXT("WhisperB")));
+	TestEqual(TEXT("/w msg"), Msg, FString(TEXT("Meet at Ashenwood?")));
+
+	TestTrue(TEXT("Parse /r with last sender"), AAethervalePlayerController::ParseSocialChatCommand(TEXT("/r On my way!"), TEXT("WhisperA"), Kind, Target, Msg));
+	TestEqual(TEXT("/r target uses LastWhisperSender"), Target, FString(TEXT("WhisperA")));
+	TestEqual(TEXT("/r msg"), Msg, FString(TEXT("On my way!")));
+
+	TestTrue(TEXT("Parse /g"), AAethervalePlayerController::ParseSocialChatCommand(TEXT("/g For the guild!"), TEXT(""), Kind, Target, Msg));
+	TestEqual(TEXT("/g kind"), Kind, FString(TEXT("guild")));
+	TestEqual(TEXT("/g msg"), Msg, FString(TEXT("For the guild!")));
+
+	// 4. <Guild Name> nameplate formatting
+	const FString WithGuild = AAethervaleRemoteCharacter::FormatNameplateLabel(TEXT("LeaderA"), TEXT("Silver Order"), 5, 100, 100, false, true);
+	const FString WithoutGuild = AAethervaleRemoteCharacter::FormatNameplateLabel(TEXT("SoloB"), TEXT(""), 3, 80, 100, false, true);
+	TestTrue(TEXT("Nameplate includes <Silver Order>"), WithGuild.Contains(TEXT("<Silver Order>")));
+	TestFalse(TEXT("Unguilded nameplate omits angle brackets"), WithoutGuild.Contains(TEXT("<")));
+
+	// 5. SAethervaleSocialWidget & SAethervaleGuildInviteModal Slate construction + state updates
+	TSharedRef<SAethervaleSocialWidget> Social = SNew(SAethervaleSocialWidget);
+	TestFalse(TEXT("Social window starts closed"), Social->IsOpen());
+	Social->ToggleOpen();
+	TestTrue(TEXT("Social window opens on toggle"), Social->IsOpen());
+	Social->SetLocalCharacterName(TEXT("LeaderA"));
+	Social->UpdateFriends(GotFriends);
+	TestEqual(TEXT("Social widget tracks 1 friend"), Social->GetFriendCount(), 1);
+	Social->SetActiveTab(EAethervaleSocialTab::Guild);
+	TestEqual(TEXT("Social widget switched to Guild tab"),
+		static_cast<uint8>(Social->GetActiveTab()), static_cast<uint8>(EAethervaleSocialTab::Guild));
+
+	FAethervaleGuildInfo ActiveGuild;
+	ActiveGuild.bInGuild = true;
+	ActiveGuild.GuildId = 77;
+	ActiveGuild.Name = TEXT("Silver Order");
+	ActiveGuild.Motd = TEXT("Raid at 8!");
+	FAethervaleGuildMember LeaderMem;
+	LeaderMem.CharacterId = 1;
+	LeaderMem.Name = TEXT("LeaderA");
+	LeaderMem.ClassId = TEXT("warrior");
+	LeaderMem.Level = 5;
+	LeaderMem.Rank = TEXT("leader");
+	LeaderMem.bOnline = true;
+	LeaderMem.ZoneId = 1;
+	ActiveGuild.Members.Add(LeaderMem);
+	Social->UpdateGuild(ActiveGuild);
+	TestTrue(TEXT("Social widget reflects active guild"), Social->IsInGuild());
+	TestEqual(TEXT("Social widget guild member count"), Social->GetGuildMemberCount(), 1);
+
+	TSharedRef<SAethervaleGuildInviteModal> GuildModal = SNew(SAethervaleGuildInviteModal);
+	TestFalse(TEXT("Guild invite modal starts inactive"), GuildModal->IsInviteActive());
+	GuildModal->ShowInvite(GotGuildInvite);
+	TestTrue(TEXT("Guild invite modal active after ShowInvite"), GuildModal->IsInviteActive());
+	TestEqual(TEXT("Guild invite modal guild_id"), GuildModal->GetActiveGuildId(), static_cast<int64>(77));
+	GuildModal->TickCountdown(35.0f);
+	TestFalse(TEXT("Guild invite modal auto-dismisses at 0s"), GuildModal->IsInviteActive());
+
+	// 6. SAethervaleCraftingWidget reagent availability & station filtering
+	FAethervaleInventoryData Inv;
+	FAethervaleBagSlot HerbSlot;
+	HerbSlot.Slot = 0;
+	HerbSlot.ItemId = TEXT("silverleaf_herb");
+	HerbSlot.Quantity = 2;
+	Inv.Bag.Add(HerbSlot);
+	FAethervaleBagSlot OreSlot;
+	OreSlot.Slot = 1;
+	OreSlot.ItemId = TEXT("iron_ore");
+	OreSlot.Quantity = 1;
+	Inv.Bag.Add(OreSlot);
+
+	TestEqual(TEXT("CountInventoryItem silverleaf_herb"), SAethervaleCraftingWidget::CountInventoryItem(Inv, TEXT("silverleaf_herb")), 2);
+	TestTrue(TEXT("CanCraft alchemy recipe with 2 herbs"), SAethervaleCraftingWidget::CanCraftRecipe(GotRecipes[0], Inv));
+	TestFalse(TEXT("Cannot craft blacksmith recipe with only 1 iron_ore"), SAethervaleCraftingWidget::CanCraftRecipe(GotRecipes[1], Inv));
+	TestEqual(TEXT("ItemCatalog resolves crafted item name"),
+		SAethervaleCraftingWidget::ResolveItemDisplayName(TEXT("ashen_iron_greatsword")), FString(TEXT("Ashen Iron Greatsword")));
+	TestTrue(TEXT("ItemCatalog stats preview includes Power"),
+		SAethervaleCraftingWidget::FormatItemStatsPreview(TEXT("ashen_iron_greatsword")).Contains(TEXT("+14 Power")));
+
+	TSharedRef<SAethervaleCraftingWidget> Crafting = SNew(SAethervaleCraftingWidget);
+	Crafting->OpenStation(3000008, TEXT("Sanctuary Alchemy Table"), TEXT("alchemy"), GotRecipes, Inv);
+	TestTrue(TEXT("Crafting widget opens"), Crafting->IsOpen());
+	TestEqual(TEXT("Alchemy station filters to 1 alchemy recipe"), Crafting->GetFilteredRecipeCount(), 1);
+	TestEqual(TEXT("Selected recipe defaults to alchemy recipe"), Crafting->GetSelectedRecipeId(), FString(TEXT("craft_minor_healing_potion")));
+	Crafting->ShowCraftResult(GotCraftRes);
+	Crafting->CloseStation();
+	TestFalse(TEXT("Crafting widget closes cleanly"), Crafting->IsOpen());
+
+	// 7. AAethervaleWorldObjectActor crafting station prompt & 4.0 m interact range
+	if (UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, false))
+	{
+		AAethervaleWorldObjectActor* AlchemyActor = TestWorld->SpawnActor<AAethervaleWorldObjectActor>();
+		FAethervaleWorldObjectEntry AlchEntry;
+		AlchEntry.ObjectId = 3000008;
+		AlchEntry.Kind = TEXT("crafting_station");
+		AlchEntry.TemplateId = TEXT("alchemy_table");
+		AlchEntry.Name = TEXT("Sanctuary Alchemy Table");
+		AlchEntry.StationKind = TEXT("alchemy");
+		AlchEntry.State = TEXT("ready");
+		AlchemyActor->InitWorldObject(AlchEntry);
+		TestNearlyEqual(TEXT("Crafting station interact range is 4.0m"), AlchemyActor->GetInteractRangeMeters(), 4.0, 0.001);
+		TestTrue(TEXT("Crafting station is interactable"), AlchemyActor->IsInteractable(1));
+		TestEqual(TEXT("Alchemy prompt text"), AlchemyActor->GetInteractPromptText(1), FString(TEXT("[F] Craft (Alchemy)")));
+
+		AAethervaleWorldObjectActor* ForgeActor = TestWorld->SpawnActor<AAethervaleWorldObjectActor>();
+		FAethervaleWorldObjectEntry ForgeEntry = AlchEntry;
+		ForgeEntry.ObjectId = 3000009;
+		ForgeEntry.TemplateId = TEXT("blacksmith_forge");
+		ForgeEntry.Name = TEXT("Sanctuary Forge");
+		ForgeEntry.StationKind = TEXT("blacksmithing");
+		ForgeActor->InitWorldObject(ForgeEntry);
+		TestEqual(TEXT("Blacksmithing prompt text"), ForgeActor->GetInteractPromptText(1), FString(TEXT("[F] Craft (Blacksmithing)")));
+
 		TestWorld->DestroyWorld(false);
 	}
 

@@ -6,7 +6,7 @@ namespace aethervale {
 
 namespace {
 
-constexpr std::array<FItemDef, 27> kItemCatalog = {{
+constexpr std::array<FItemDef, 33> kItemCatalog = {{
 	{"minor_healing_potion", "Minor Healing Potion", EItemKind::Consumable, EItemRarity::Common, 20, 3, std::nullopt, std::nullopt, false, 0, 0, 0, 40, 0},
 	{"minor_mana_draught", "Minor Mana Draught", EItemKind::Consumable, EItemRarity::Common, 20, 3, std::nullopt, std::nullopt, true, 0, 0, 0, 0, 35},
 	{"wolf_pelt", "Timber Wolf Pelt", EItemKind::Junk, EItemRarity::Common, 20, 4, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
@@ -36,6 +36,13 @@ constexpr std::array<FItemDef, 27> kItemCatalog = {{
 	{"silverleaf_herb", "Silverleaf Herb", EItemKind::Junk, EItemRarity::Common, 20, 5, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
 	{"ashen_cap_mushroom", "Ashen Cap Mushroom", EItemKind::Junk, EItemRarity::Common, 20, 8, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
 	{"iron_ore", "Iron Ore", EItemKind::Junk, EItemRarity::Common, 20, 10, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
+	// --- Crafted items (ADR-0019, v0.9) ---
+	{"ashen_mana_elixir", "Ashen Mana Elixir", EItemKind::Consumable, EItemRarity::Uncommon, 20, 10, std::nullopt, std::nullopt, true, 0, 0, 0, 0, 75},
+	{"silverleaf_salve", "Silverleaf Salve", EItemKind::Consumable, EItemRarity::Uncommon, 20, 12, std::nullopt, std::nullopt, false, 0, 0, 0, 130, 0},
+	{"forged_iron_blade", "Forged Iron Blade", EItemKind::Equipment, EItemRarity::Uncommon, 1, 25, EEquipSlot::Weapon, std::nullopt, false, 15, 7, 1, 0, 0},
+	{"forged_iron_helm", "Forged Iron Helm", EItemKind::Equipment, EItemRarity::Uncommon, 1, 24, EEquipSlot::Head, std::nullopt, false, 22, 0, 4, 0, 0},
+	{"forged_iron_chestplate", "Forged Iron Chestplate", EItemKind::Equipment, EItemRarity::Uncommon, 1, 32, EEquipSlot::Chest, std::nullopt, false, 34, 0, 5, 0, 0},
+	{"ashen_iron_greatsword", "Ashen Iron Greatsword", EItemKind::Equipment, EItemRarity::Rare, 1, 52, EEquipSlot::Weapon, std::nullopt, false, 26, 14, 2, 0, 0},
 }};
 
 } // namespace

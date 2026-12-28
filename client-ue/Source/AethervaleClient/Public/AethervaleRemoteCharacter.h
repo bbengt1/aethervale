@@ -31,6 +31,7 @@ public:
 	void PushServerSnapshot(double NowSeconds, const FVector& WirePos, double WireYawRad);
 	void UpdateVitals(int32 NewHp, int32 NewMaxHp, const FString& NewState, const TArray<FAethervaleStatusEffect>& NewEffects);
 	void UpdateSeatedState(bool bSeated);
+	void UpdateGuildName(const FString& InGuildName);
 	void SetTargeted(bool bInTargeted);
 	void TriggerCombatAnimation(bool bIsSpellCast);
 	void TriggerHitReact();
@@ -47,6 +48,8 @@ public:
 
 	/** Resolves high-contrast foreground nameplate color for dusk/night and daylight legibility. */
 	static FColor ResolveNameplateColor(bool bInTargeted, bool bInAlive, bool bInFriendlyNpc, bool bInHostileNpc, int32 InPrimaryColor);
+	/** Formats the multi-line overhead nameplate (with optional <Guild Name> line, ADR-0019). */
+	static FString FormatNameplateLabel(const FString& InDisplayName, const FString& InGuildName, int32 InLevel, int32 InHp, int32 InMaxHp, bool bInTargeted, bool bInAlive);
 
 	UStaticMeshComponent* GetNameplateBackplate() const { return NameplateBackplate; }
 	UWidgetComponent* GetNameplateWidget() const { return NameplateWidget; }
@@ -59,6 +62,7 @@ public:
 
 	int64 GetEntityId() const { return EntityId; }
 	const FString& GetDisplayName() const { return DisplayName; }
+	const FString& GetGuildName() const { return GuildName; }
 	const FString& GetEntityKind() const { return EntityKind; }
 	const FString& GetArchetype() const { return Archetype; }
 	FVector GetLatestWirePosition() const { return LatestWirePosition; }
@@ -102,6 +106,7 @@ private:
 
 	int64 EntityId = 0;
 	FString DisplayName;
+	FString GuildName;
 	FString EntityKind = TEXT("player");
 	FString Archetype;
 	FString ClassId;

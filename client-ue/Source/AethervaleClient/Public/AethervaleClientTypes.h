@@ -135,6 +135,10 @@ struct AETHERVALECLIENT_API FAethervaleEntityState
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	FString Posture = TEXT("standing");
 
+	/** v0.9 additive: guild name for <Guild Name> nameplate display (ADR-0019). */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString GuildName;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int64 TargetId = 0;
 
@@ -519,6 +523,10 @@ struct AETHERVALECLIENT_API FAethervaleWorldObjectEntry
 	/** EntityId currently occupying a seat (0 when unoccupied). */
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int64 OccupiedBy = 0;
+
+	/** v0.9 additive: crafting station kind ("alchemy" | "blacksmithing", ADR-0019). */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString StationKind;
 };
 
 /** v0.8 S -> C WorldObjectSync payload (ADR-0018). */
@@ -604,6 +612,178 @@ struct AETHERVALECLIENT_API FAethervalePartySyncData
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	TArray<FAethervalePartyMemberData> Members;
+};
+
+/** v0.9 S -> C WhisperReceived payload (ADR-0019). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleWhisperMessage
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString FromName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ToName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Message;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bOutgoing = false;
+};
+
+/** v0.9 S -> C single friend entry inside FriendListSync (ADR-0019). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleFriendEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Name;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ClassId = TEXT("warrior");
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Level = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bOnline = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 ZoneId = 1;
+};
+
+/** v0.9 S -> C single guild member inside GuildSync (ADR-0019). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleGuildMember
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 CharacterId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Name;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ClassId = TEXT("warrior");
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Level = 1;
+
+	/** "leader", "officer", or "member". */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Rank = TEXT("member");
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bOnline = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 ZoneId = 1;
+};
+
+/** v0.9 S -> C GuildSync payload (ADR-0019). bInGuild == false when unguilded / guild == null. */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleGuildInfo
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bInGuild = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 GuildId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Name;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Motd;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleGuildMember> Members;
+};
+
+/** v0.9 S -> C GuildInviteReceived payload (ADR-0019). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleGuildInvite
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 GuildId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString GuildName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString InviterName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 TimeoutSecs = 30;
+};
+
+/** v0.9 S -> C single reagent requirement inside CraftRecipesSync (ADR-0019). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleCraftReagent
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ItemId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Quantity = 1;
+};
+
+/** v0.9 S -> C single crafting recipe inside CraftRecipesSync (ADR-0019). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleCraftRecipe
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString RecipeId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Name;
+
+	/** "alchemy" or "blacksmithing". */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString StationKind;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString OutputItemId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 OutputQuantity = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleCraftReagent> Reagents;
+};
+
+/** v0.9 S -> C CraftResult payload (ADR-0019). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleCraftResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bSuccess = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString RecipeId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString OutputItemId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 OutputQuantity = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Error;
 };
 
 namespace AethervalePalettes

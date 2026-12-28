@@ -427,6 +427,111 @@ bool UAethervaleNetSubsystem::SendPartyKick(int64 TargetCharacterId)
 	return SendJsonPayload(aethervale::FProtocolV5::MakePartyKick(static_cast<int64_t>(TargetCharacterId)));
 }
 
+bool UAethervaleNetSubsystem::SendWhisper(const FString& TargetName, const FString& Message)
+{
+	const FTCHARToUTF8 TargetUtf8(*TargetName);
+	const FTCHARToUTF8 MsgUtf8(*Message);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeWhisperSend(
+		std::string_view(TargetUtf8.Get(), TargetUtf8.Length()),
+		std::string_view(MsgUtf8.Get(), MsgUtf8.Length())
+	));
+}
+
+bool UAethervaleNetSubsystem::SendFriendAdd(const FString& TargetName)
+{
+	const FTCHARToUTF8 TargetUtf8(*TargetName);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeFriendAdd(
+		std::string_view(TargetUtf8.Get(), TargetUtf8.Length())
+	));
+}
+
+bool UAethervaleNetSubsystem::SendFriendRemove(const FString& TargetName)
+{
+	const FTCHARToUTF8 TargetUtf8(*TargetName);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeFriendRemove(
+		std::string_view(TargetUtf8.Get(), TargetUtf8.Length())
+	));
+}
+
+bool UAethervaleNetSubsystem::SendFriendListRequest()
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeFriendListRequest());
+}
+
+bool UAethervaleNetSubsystem::SendGuildCreate(const FString& Name)
+{
+	const FTCHARToUTF8 NameUtf8(*Name);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeGuildCreate(
+		std::string_view(NameUtf8.Get(), NameUtf8.Length())
+	));
+}
+
+bool UAethervaleNetSubsystem::SendGuildInvite(const FString& TargetName)
+{
+	const FTCHARToUTF8 TargetUtf8(*TargetName);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeGuildInvite(
+		std::string_view(TargetUtf8.Get(), TargetUtf8.Length())
+	));
+}
+
+bool UAethervaleNetSubsystem::SendGuildInviteResponse(int64 GuildId, bool bAccept)
+{
+	if (GuildId <= 0)
+	{
+		return false;
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakeGuildInviteResponse(static_cast<int64_t>(GuildId), bAccept));
+}
+
+bool UAethervaleNetSubsystem::SendGuildLeave()
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeGuildLeave());
+}
+
+bool UAethervaleNetSubsystem::SendGuildKick(const FString& TargetName)
+{
+	const FTCHARToUTF8 TargetUtf8(*TargetName);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeGuildKick(
+		std::string_view(TargetUtf8.Get(), TargetUtf8.Length())
+	));
+}
+
+bool UAethervaleNetSubsystem::SendGuildPromote(const FString& TargetName, const FString& Rank)
+{
+	const FTCHARToUTF8 TargetUtf8(*TargetName);
+	const FTCHARToUTF8 RankUtf8(*Rank);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeGuildPromote(
+		std::string_view(TargetUtf8.Get(), TargetUtf8.Length()),
+		std::string_view(RankUtf8.Get(), RankUtf8.Length())
+	));
+}
+
+bool UAethervaleNetSubsystem::SendGuildSetMotd(const FString& Motd)
+{
+	const FTCHARToUTF8 MotdUtf8(*Motd);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeGuildSetMotd(
+		std::string_view(MotdUtf8.Get(), MotdUtf8.Length())
+	));
+}
+
+bool UAethervaleNetSubsystem::SendGuildDisband()
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeGuildDisband());
+}
+
+bool UAethervaleNetSubsystem::SendCraftRequest(int64 StationObjectId, const FString& RecipeId)
+{
+	if (StationObjectId <= 0 || RecipeId.IsEmpty())
+	{
+		return false;
+	}
+	const FTCHARToUTF8 RecipeUtf8(*RecipeId);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeCraftRequest(
+		static_cast<uint64_t>(StationObjectId),
+		std::string_view(RecipeUtf8.Get(), RecipeUtf8.Length())
+	));
+}
+
 bool UAethervaleNetSubsystem::SendChatSend(const FString& Text, const FString& Channel)
 {
 	const FTCHARToUTF8 TextUtf8(*Text);
@@ -528,6 +633,7 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 	{
 		State.Posture = TEXT("standing");
 	}
+	Obj->TryGetStringField(TEXT("guild_name"), State.GuildName);
 
 	// v0.6.1 additive: optional equipment on player Spawn. Missing/null => unknown (class default).
 	const TSharedPtr<FJsonObject>* SpawnEquipObj = nullptr;
@@ -591,6 +697,7 @@ FAethervaleWorldObjectEntry UAethervaleNetSubsystem::ParseWorldObjectJson(const 
 	if (Obj->TryGetNumberField(TEXT("yaw"), Num)) { Entry.WireYawRad = Num; }
 	Obj->TryGetStringField(TEXT("state"), Entry.State);
 	if (Obj->TryGetNumberField(TEXT("occupied_by"), Num)) { Entry.OccupiedBy = static_cast<int64>(Num); }
+	Obj->TryGetStringField(TEXT("station_kind"), Entry.StationKind);
 	return Entry;
 }
 
@@ -1108,6 +1215,140 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 			}
 		}
 		OnPartySync.Broadcast(Sync);
+		return true;
+	}
+
+	if (MsgType == TEXT("WhisperReceived"))
+	{
+		FAethervaleWhisperMessage Whisper;
+		Root->TryGetStringField(TEXT("from_name"), Whisper.FromName);
+		Root->TryGetStringField(TEXT("to_name"), Whisper.ToName);
+		Root->TryGetStringField(TEXT("message"), Whisper.Message);
+		Root->TryGetBoolField(TEXT("outgoing"), Whisper.bOutgoing);
+		OnWhisperReceived.Broadcast(Whisper);
+		return true;
+	}
+
+	if (MsgType == TEXT("FriendListSync"))
+	{
+		TArray<FAethervaleFriendEntry> Friends;
+		double Num = 0.0;
+		const TArray<TSharedPtr<FJsonValue>>* FriendArr = nullptr;
+		if (Root->TryGetArrayField(TEXT("friends"), FriendArr) && FriendArr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *FriendArr)
+			{
+				const TSharedPtr<FJsonObject> FObj = Val.IsValid() ? Val->AsObject() : nullptr;
+				if (!FObj.IsValid()) { continue; }
+				FAethervaleFriendEntry F;
+				FObj->TryGetStringField(TEXT("name"), F.Name);
+				FObj->TryGetStringField(TEXT("class_id"), F.ClassId);
+				if (FObj->TryGetNumberField(TEXT("level"), Num)) { F.Level = static_cast<int32>(Num); }
+				FObj->TryGetBoolField(TEXT("online"), F.bOnline);
+				if (FObj->TryGetNumberField(TEXT("zone_id"), Num)) { F.ZoneId = static_cast<int32>(Num); }
+				Friends.Add(F);
+			}
+		}
+		OnFriendListSync.Broadcast(Friends);
+		return true;
+	}
+
+	if (MsgType == TEXT("GuildInviteReceived"))
+	{
+		FAethervaleGuildInvite Inv;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("guild_id"), Num)) { Inv.GuildId = static_cast<int64>(Num); }
+		Root->TryGetStringField(TEXT("guild_name"), Inv.GuildName);
+		Root->TryGetStringField(TEXT("inviter_name"), Inv.InviterName);
+		if (Root->TryGetNumberField(TEXT("timeout_secs"), Num)) { Inv.TimeoutSecs = static_cast<int32>(Num); }
+		OnGuildInviteReceived.Broadcast(Inv);
+		return true;
+	}
+
+	if (MsgType == TEXT("GuildSync"))
+	{
+		FAethervaleGuildInfo Info;
+		double Num = 0.0;
+		const TSharedPtr<FJsonObject>* GuildObj = nullptr;
+		if (Root->TryGetObjectField(TEXT("guild"), GuildObj) && GuildObj && GuildObj->IsValid())
+		{
+			Info.bInGuild = true;
+			if ((*GuildObj)->TryGetNumberField(TEXT("id"), Num)) { Info.GuildId = static_cast<int64>(Num); }
+			(*GuildObj)->TryGetStringField(TEXT("name"), Info.Name);
+			(*GuildObj)->TryGetStringField(TEXT("motd"), Info.Motd);
+
+			const TArray<TSharedPtr<FJsonValue>>* MemArr = nullptr;
+			if ((*GuildObj)->TryGetArrayField(TEXT("members"), MemArr) && MemArr)
+			{
+				for (const TSharedPtr<FJsonValue>& Val : *MemArr)
+				{
+					const TSharedPtr<FJsonObject> MObj = Val.IsValid() ? Val->AsObject() : nullptr;
+					if (!MObj.IsValid()) { continue; }
+					FAethervaleGuildMember M;
+					if (MObj->TryGetNumberField(TEXT("character_id"), Num)) { M.CharacterId = static_cast<int64>(Num); }
+					MObj->TryGetStringField(TEXT("name"), M.Name);
+					MObj->TryGetStringField(TEXT("class_id"), M.ClassId);
+					if (MObj->TryGetNumberField(TEXT("level"), Num)) { M.Level = static_cast<int32>(Num); }
+					MObj->TryGetStringField(TEXT("rank"), M.Rank);
+					MObj->TryGetBoolField(TEXT("online"), M.bOnline);
+					if (MObj->TryGetNumberField(TEXT("zone_id"), Num)) { M.ZoneId = static_cast<int32>(Num); }
+					Info.Members.Add(M);
+				}
+			}
+		}
+		OnGuildSync.Broadcast(Info);
+		return true;
+	}
+
+	if (MsgType == TEXT("CraftRecipesSync"))
+	{
+		TArray<FAethervaleCraftRecipe> Recipes;
+		double Num = 0.0;
+		const TArray<TSharedPtr<FJsonValue>>* RecArr = nullptr;
+		if (Root->TryGetArrayField(TEXT("recipes"), RecArr) && RecArr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *RecArr)
+			{
+				const TSharedPtr<FJsonObject> RObj = Val.IsValid() ? Val->AsObject() : nullptr;
+				if (!RObj.IsValid()) { continue; }
+				FAethervaleCraftRecipe R;
+				RObj->TryGetStringField(TEXT("recipe_id"), R.RecipeId);
+				RObj->TryGetStringField(TEXT("name"), R.Name);
+				RObj->TryGetStringField(TEXT("station_kind"), R.StationKind);
+				RObj->TryGetStringField(TEXT("output_item_id"), R.OutputItemId);
+				if (RObj->TryGetNumberField(TEXT("output_quantity"), Num)) { R.OutputQuantity = static_cast<int32>(Num); }
+
+				const TArray<TSharedPtr<FJsonValue>>* IngArr = nullptr;
+				if (RObj->TryGetArrayField(TEXT("ingredients"), IngArr) && IngArr)
+				{
+					for (const TSharedPtr<FJsonValue>& IngVal : *IngArr)
+					{
+						const TSharedPtr<FJsonObject> IObj = IngVal.IsValid() ? IngVal->AsObject() : nullptr;
+						if (!IObj.IsValid()) { continue; }
+						FAethervaleCraftReagent Ing;
+						IObj->TryGetStringField(TEXT("item_id"), Ing.ItemId);
+						if (IObj->TryGetNumberField(TEXT("quantity"), Num)) { Ing.Quantity = static_cast<int32>(Num); }
+						R.Reagents.Add(Ing);
+					}
+				}
+				Recipes.Add(R);
+			}
+		}
+		CachedCraftRecipes = Recipes;
+		OnCraftRecipesSync.Broadcast(Recipes);
+		return true;
+	}
+
+	if (MsgType == TEXT("CraftResult"))
+	{
+		FAethervaleCraftResult Res;
+		double Num = 0.0;
+		Root->TryGetBoolField(TEXT("success"), Res.bSuccess);
+		Root->TryGetStringField(TEXT("recipe_id"), Res.RecipeId);
+		Root->TryGetStringField(TEXT("output_item_id"), Res.OutputItemId);
+		if (Root->TryGetNumberField(TEXT("output_quantity"), Num)) { Res.OutputQuantity = static_cast<int32>(Num); }
+		Root->TryGetStringField(TEXT("error"), Res.Error);
+		OnCraftResult.Broadcast(Res);
 		return true;
 	}
 

@@ -330,4 +330,81 @@ std::string FProtocolV5::MakePartyKick(int64_t target_character_id) {
 	return oss.str();
 }
 
+
+std::string FProtocolV5::MakeWhisperSend(std::string_view target_name, std::string_view message) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"WhisperSend\",\"target_name\":\"" << EscapeJsonString(target_name)
+		<< "\",\"message\":\"" << EscapeJsonString(message) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeFriendAdd(std::string_view target_name) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"FriendAdd\",\"target_name\":\"" << EscapeJsonString(target_name) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeFriendRemove(std::string_view target_name) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"FriendRemove\",\"target_name\":\"" << EscapeJsonString(target_name) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeFriendListRequest() {
+	return "{\"type\":\"FriendListRequest\"}";
+}
+
+std::string FProtocolV5::MakeGuildCreate(std::string_view name) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"GuildCreate\",\"name\":\"" << EscapeJsonString(name) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeGuildInvite(std::string_view target_name) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"GuildInvite\",\"target_name\":\"" << EscapeJsonString(target_name) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeGuildInviteResponse(int64_t guild_id, bool accept) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"GuildInviteResponse\",\"guild_id\":" << guild_id
+		<< ",\"accept\":" << (accept ? "true" : "false") << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeGuildLeave() {
+	return "{\"type\":\"GuildLeave\"}";
+}
+
+std::string FProtocolV5::MakeGuildKick(std::string_view target_name) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"GuildKick\",\"target_name\":\"" << EscapeJsonString(target_name) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeGuildPromote(std::string_view target_name, std::string_view rank) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"GuildPromote\",\"target_name\":\"" << EscapeJsonString(target_name)
+		<< "\",\"rank\":\"" << EscapeJsonString(rank) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeGuildSetMotd(std::string_view motd) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"GuildSetMotd\",\"motd\":\"" << EscapeJsonString(motd) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeGuildDisband() {
+	return "{\"type\":\"GuildDisband\"}";
+}
+
+std::string FProtocolV5::MakeCraftRequest(uint64_t station_object_id, std::string_view recipe_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"CraftRequest\",\"station_object_id\":" << station_object_id
+		<< ",\"recipe_id\":\"" << EscapeJsonString(recipe_id) << "\"}";
+	return oss.str();
+}
+
 } // namespace aethervale

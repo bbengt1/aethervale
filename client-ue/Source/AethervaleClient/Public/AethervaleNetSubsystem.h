@@ -36,6 +36,12 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWorldObjectSyncEvent, const FAeth
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWorldObjectUpdateEvent, const FAethervaleWorldObjectEntry&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervalePartyInviteReceivedEvent, const FAethervalePartyInviteData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervalePartySyncEvent, const FAethervalePartySyncData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWhisperReceivedEvent, const FAethervaleWhisperMessage&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleFriendListSyncEvent, const TArray<FAethervaleFriendEntry>&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleGuildInviteReceivedEvent, const FAethervaleGuildInvite&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleGuildSyncEvent, const FAethervaleGuildInfo&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleCraftRecipesSyncEvent, const TArray<FAethervaleCraftRecipe>&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleCraftResultEvent, const FAethervaleCraftResult&);
 
 /**
  * Non-blocking TCP framed transport wired to AethervaleCore::FProtocolV5.
@@ -87,6 +93,20 @@ public:
 	bool SendPartyInviteResponse(int64 InviteId, bool bAccept);
 	bool SendPartyLeave();
 	bool SendPartyKick(int64 TargetCharacterId);
+	// --- Canonical C -> S v0.9 Guilds, Whispers, Friends & Crafting senders (ADR-0019) ---
+	bool SendWhisper(const FString& TargetName, const FString& Message);
+	bool SendFriendAdd(const FString& TargetName);
+	bool SendFriendRemove(const FString& TargetName);
+	bool SendFriendListRequest();
+	bool SendGuildCreate(const FString& Name);
+	bool SendGuildInvite(const FString& TargetName);
+	bool SendGuildInviteResponse(int64 GuildId, bool bAccept);
+	bool SendGuildLeave();
+	bool SendGuildKick(const FString& TargetName);
+	bool SendGuildPromote(const FString& TargetName, const FString& Rank);
+	bool SendGuildSetMotd(const FString& Motd);
+	bool SendGuildDisband();
+	bool SendCraftRequest(int64 StationObjectId, const FString& RecipeId);
 	bool SendChatSend(const FString& Text, const FString& Channel = TEXT("zone"));
 	bool SendPing();
 
@@ -122,8 +142,15 @@ public:
 	FAethervaleWorldObjectUpdateEvent OnWorldObjectUpdate;
 	FAethervalePartyInviteReceivedEvent OnPartyInviteReceived;
 	FAethervalePartySyncEvent OnPartySync;
+	FAethervaleWhisperReceivedEvent OnWhisperReceived;
+	FAethervaleFriendListSyncEvent OnFriendListSync;
+	FAethervaleGuildInviteReceivedEvent OnGuildInviteReceived;
+	FAethervaleGuildSyncEvent OnGuildSync;
+	FAethervaleCraftRecipesSyncEvent OnCraftRecipesSync;
+	FAethervaleCraftResultEvent OnCraftResult;
 
 	double GetLastRttMs() const { return LastRttMs; }
+	const TArray<FAethervaleCraftRecipe>& GetCachedCraftRecipes() const { return CachedCraftRecipes; }
 
 private:
 	bool SendJsonPayload(const std::string& JsonPayload);
@@ -138,4 +165,5 @@ private:
 	float PingAccumulatorSec = 0.0f;
 	uint64 PingNonce = 0;
 	double LastRttMs = 0.0;
+	TArray<FAethervaleCraftRecipe> CachedCraftRecipes;
 };

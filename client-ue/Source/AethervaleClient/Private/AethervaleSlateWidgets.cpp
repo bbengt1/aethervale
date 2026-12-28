@@ -4,6 +4,8 @@
 #include "UI/AethervaleUITheme.h"
 #include "UI/AethervaleUnitFrame.h"
 #include "UI/AethervalePartyFrame.h"
+#include "UI/AethervaleSocialWidget.h"
+#include "UI/AethervaleCraftingWidget.h"
 #include "UI/AethervaleMinimap.h"
 #include "UI/AethervaleWorldMap.h"
 #include "UI/AethervaleQuestTracker.h"
@@ -463,6 +465,17 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 	OnPartyLeaveClicked = InArgs._OnPartyLeaveClicked;
 	OnPartyInviteResponded = InArgs._OnPartyInviteResponded;
 	OnInviteTargetClicked = InArgs._OnInviteTargetClicked;
+	OnFriendAddClicked = InArgs._OnFriendAddClicked;
+	OnFriendRemoveClicked = InArgs._OnFriendRemoveClicked;
+	OnGuildCreateClicked = InArgs._OnGuildCreateClicked;
+	OnGuildInviteClicked = InArgs._OnGuildInviteClicked;
+	OnGuildInviteResponded = InArgs._OnGuildInviteResponded;
+	OnGuildKickClicked = InArgs._OnGuildKickClicked;
+	OnGuildPromoteClicked = InArgs._OnGuildPromoteClicked;
+	OnGuildSetMotdClicked = InArgs._OnGuildSetMotdClicked;
+	OnGuildLeaveClicked = InArgs._OnGuildLeaveClicked;
+	OnGuildDisbandClicked = InArgs._OnGuildDisbandClicked;
+	OnCraftClicked = InArgs._OnCraftClicked;
 
 	FAethervaleHudLayoutStore::LoadFromFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
 	auto GetSavedOffset = [this](const TCHAR* Id) -> FVector2D
@@ -636,6 +649,46 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 			.OnInviteResponse_Lambda([this](int64 InviteId, bool bAccept)
 			{
 				OnPartyInviteResponded.ExecuteIfBound(InviteId, bAccept);
+			})
+		]
+		// Top-center Guild Invite Modal (ADR-0019 Phase 18B)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Top)
+		.Padding(FMargin(0.0f, 240.0f, 0.0f, 0.0f))
+		[
+			SAssignNew(GuildInviteModal, SAethervaleGuildInviteModal)
+			.OnInviteResponse_Lambda([this](int64 GuildId, bool bAccept)
+			{
+				OnGuildInviteResponded.ExecuteIfBound(GuildId, bAccept);
+			})
+		]
+		// Centered Tabbed Social Window (O key, ADR-0019 Phase 18B)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		[
+			SAssignNew(SocialWidget, SAethervaleSocialWidget)
+			.OnFriendAdd_Lambda([this](const FString& Name) { OnFriendAddClicked.ExecuteIfBound(Name); })
+			.OnFriendRemove_Lambda([this](const FString& Name) { OnFriendRemoveClicked.ExecuteIfBound(Name); })
+			.OnWhisperFriend_Lambda([this](const FString& Name) { PrefillWhisper(Name); })
+			.OnGuildCreate_Lambda([this](const FString& Name) { OnGuildCreateClicked.ExecuteIfBound(Name); })
+			.OnGuildInvite_Lambda([this](const FString& Name) { OnGuildInviteClicked.ExecuteIfBound(Name); })
+			.OnGuildKick_Lambda([this](const FString& Name) { OnGuildKickClicked.ExecuteIfBound(Name); })
+			.OnGuildPromote_Lambda([this](const FString& Name, const FString& Rank) { OnGuildPromoteClicked.ExecuteIfBound(Name, Rank); })
+			.OnGuildSetMotd_Lambda([this](const FString& Motd) { OnGuildSetMotdClicked.ExecuteIfBound(Motd); })
+			.OnGuildLeave_Lambda([this]() { OnGuildLeaveClicked.ExecuteIfBound(); })
+			.OnGuildDisband_Lambda([this]() { OnGuildDisbandClicked.ExecuteIfBound(); })
+		]
+		// Centered Crafting Window (ADR-0019 Phase 18C)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		[
+			SAssignNew(CraftingWidget, SAethervaleCraftingWidget)
+			.OnCraftClicked_Lambda([this](int64 StationId, const FString& RecipeId)
+			{
+				OnCraftClicked.ExecuteIfBound(StationId, RecipeId);
 			})
 		]
 		// Top-right Ornate Minimap + Collapsible Quest Tracker (ADR-0014 Phase 13B)
@@ -1302,6 +1355,10 @@ void SAethervaleZoneChatWidget::SetInventory(const FAethervaleInventoryData& Inv
 	{
 		CharacterSheetWidget->UpdateInventory(Inventory);
 	}
+	if (CraftingWidget.IsValid())
+	{
+		CraftingWidget->UpdateInventory(Inventory);
+	}
 	if (BagGridWidget.IsValid())
 	{
 		BagGridWidget->UpdateInventory(Inventory);
@@ -1356,7 +1413,9 @@ bool SAethervaleZoneChatWidget::IsCharacterSheetOpen() const
 
 bool SAethervaleZoneChatWidget::IsChatInputFocused() const
 {
-	return ChatPanelWidget.IsValid() && ChatPanelWidget->IsChatInputFocused();
+	const bool bChatFocused = ChatPanelWidget.IsValid() && ChatPanelWidget->IsChatInputFocused();
+	const bool bSocialFocused = SocialWidget.IsValid() && SocialWidget->IsAnyTextInputFocused();
+	return bChatFocused || bSocialFocused;
 }
 
 void SAethervaleZoneChatWidget::RebuildInventoryRows()
@@ -1901,5 +1960,128 @@ void SAethervaleZoneChatWidget::TickPartyInvite(float DeltaSeconds)
 	if (PartyInviteModal.IsValid())
 	{
 		PartyInviteModal->TickCountdown(DeltaSeconds);
+	}
+}
+
+void SAethervaleZoneChatWidget::ToggleSocialPanel()
+{
+	if (SocialWidget.IsValid())
+	{
+		SocialWidget->ToggleOpen();
+	}
+}
+
+void SAethervaleZoneChatWidget::SetSocialPanelOpen(bool bOpen)
+{
+	if (SocialWidget.IsValid())
+	{
+		SocialWidget->SetOpen(bOpen);
+	}
+}
+
+bool SAethervaleZoneChatWidget::IsSocialPanelOpen() const
+{
+	return SocialWidget.IsValid() && SocialWidget->IsOpen();
+}
+
+void SAethervaleZoneChatWidget::SetLocalCharacterName(const FString& InName)
+{
+	if (SocialWidget.IsValid())
+	{
+		SocialWidget->SetLocalCharacterName(InName);
+	}
+}
+
+void SAethervaleZoneChatWidget::UpdateFriends(const TArray<FAethervaleFriendEntry>& InFriends)
+{
+	if (SocialWidget.IsValid())
+	{
+		SocialWidget->UpdateFriends(InFriends);
+	}
+}
+
+void SAethervaleZoneChatWidget::UpdateGuild(const FAethervaleGuildInfo& InGuild)
+{
+	if (SocialWidget.IsValid())
+	{
+		SocialWidget->UpdateGuild(InGuild);
+	}
+}
+
+void SAethervaleZoneChatWidget::ShowGuildInvite(const FAethervaleGuildInvite& Invite)
+{
+	if (GuildInviteModal.IsValid())
+	{
+		GuildInviteModal->ShowInvite(Invite);
+	}
+}
+
+void SAethervaleZoneChatWidget::DismissGuildInvite()
+{
+	if (GuildInviteModal.IsValid())
+	{
+		GuildInviteModal->DismissInvite();
+	}
+}
+
+void SAethervaleZoneChatWidget::TickGuildInvite(float DeltaSeconds)
+{
+	if (GuildInviteModal.IsValid())
+	{
+		GuildInviteModal->TickCountdown(DeltaSeconds);
+	}
+}
+
+void SAethervaleZoneChatWidget::PrefillWhisper(const FString& TargetName)
+{
+	if (ChatPanelWidget.IsValid() && !TargetName.IsEmpty())
+	{
+		ChatPanelWidget->SetChatInputText(FString::Printf(TEXT("/w %s "), *TargetName));
+	}
+}
+
+void SAethervaleZoneChatWidget::OpenCraftingStation(
+	int64 StationObjectId,
+	const FString& StationName,
+	const FString& StationKind,
+	const TArray<FAethervaleCraftRecipe>& AllRecipes)
+{
+	if (CraftingWidget.IsValid())
+	{
+		CraftingWidget->OpenStation(StationObjectId, StationName, StationKind, AllRecipes, CachedInventory);
+	}
+}
+
+void SAethervaleZoneChatWidget::CloseCraftingStation()
+{
+	if (CraftingWidget.IsValid())
+	{
+		CraftingWidget->CloseStation();
+	}
+}
+
+bool SAethervaleZoneChatWidget::IsCraftingOpen() const
+{
+	return CraftingWidget.IsValid() && CraftingWidget->IsOpen();
+}
+
+int64 SAethervaleZoneChatWidget::GetActiveCraftingStationId() const
+{
+	return CraftingWidget.IsValid() ? CraftingWidget->GetActiveStationObjectId() : 0;
+}
+
+void SAethervaleZoneChatWidget::UpdateCraftRecipes(const TArray<FAethervaleCraftRecipe>& AllRecipes)
+{
+	if (CraftingWidget.IsValid())
+	{
+		CraftingWidget->UpdateRecipes(AllRecipes);
+	}
+}
+
+void SAethervaleZoneChatWidget::ShowCraftResult(const FAethervaleCraftResult& Result)
+{
+	if (CraftingWidget.IsValid())
+	{
+		CraftingWidget->ShowCraftResult(Result);
 	}
 }

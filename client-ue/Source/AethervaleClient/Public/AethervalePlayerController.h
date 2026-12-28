@@ -39,6 +39,13 @@ public:
 	/** True while the zone chat input box has keyboard focus. */
 	bool IsChatInputFocused() const;
 	static FString FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos);
+	/** Parses /w, /whisper, /r, /g, /guild social chat commands (ADR-0019 Phase 18B). */
+	static bool ParseSocialChatCommand(
+		const FString& Input,
+		const FString& InLastWhisperSender,
+		FString& OutKind,
+		FString& OutTarget,
+		FString& OutMessage);
 
 private:
 	void BindNetEvents(UAethervaleNetSubsystem* Net);
@@ -113,11 +120,28 @@ private:
 	void OnNetWorldObjectUpdate(const FAethervaleWorldObjectEntry& Entry);
 	void OnNetPartyInviteReceived(const FAethervalePartyInviteData& Invite);
 	void OnNetPartySync(const FAethervalePartySyncData& Party);
+	void OnNetWhisperReceived(const FAethervaleWhisperMessage& Whisper);
+	void OnNetFriendListSync(const TArray<FAethervaleFriendEntry>& Friends);
+	void OnNetGuildInviteReceived(const FAethervaleGuildInvite& Invite);
+	void OnNetGuildSync(const FAethervaleGuildInfo& Guild);
+	void OnNetCraftRecipesSync(const TArray<FAethervaleCraftRecipe>& Recipes);
+	void OnNetCraftResult(const FAethervaleCraftResult& Result);
 	void HandlePartyMemberClicked(int64 EntityId);
 	void HandlePartyKickClicked(int64 CharacterId);
 	void HandlePartyLeaveClicked();
 	void HandlePartyInviteResponded(int64 InviteId, bool bAccept);
 	void HandleInviteTargetClicked(const FString& TargetName);
+	void HandleFriendAdd(const FString& TargetName);
+	void HandleFriendRemove(const FString& TargetName);
+	void HandleGuildCreate(const FString& GuildName);
+	void HandleGuildInvite(const FString& TargetName);
+	void HandleGuildInviteResponded(int64 GuildId, bool bAccept);
+	void HandleGuildKick(const FString& TargetName);
+	void HandleGuildPromote(const FString& TargetName, const FString& Rank);
+	void HandleGuildSetMotd(const FString& Motd);
+	void HandleGuildLeave();
+	void HandleGuildDisband();
+	void HandleCraftRequested(int64 StationObjectId, const FString& RecipeId);
 
 	void UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds);
 
@@ -145,6 +169,10 @@ private:
 	FAethervaleEntityState LocalSelfState;
 	TArray<FAethervaleQuestEntry> CachedQuests;
 	FAethervalePartySyncData CachedPartyState;
+	TArray<FAethervaleFriendEntry> CachedFriends;
+	FAethervaleGuildInfo CachedGuild;
+	TArray<FAethervaleCraftRecipe> CachedCraftRecipes;
+	FString LastWhisperSender;
 
 	/** Last submitted connection details, restored into the login widget when it is rebuilt (never the password). */
 	FString LastLoginHost = TEXT("127.0.0.1");
