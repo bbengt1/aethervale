@@ -52,8 +52,12 @@ EAethervaleVisualArchetype UAethervaleCharacterRigComponent::ResolveVisualArchet
 
 	const bool bIsNpc = (KindLower == TEXT("npc") || KindLower == TEXT("mob"));
 	if (bIsNpc || ArchLower == TEXT("training_dummy") || ArchLower == TEXT("timber_wolf") || ArchLower == TEXT("wild_boar")
-		|| ArchLower == TEXT("quest_giver") || ArchLower == TEXT("vendor"))
+		|| ArchLower == TEXT("quest_giver") || ArchLower == TEXT("vendor") || ArchLower == TEXT("guard"))
 	{
+		if (ArchLower == TEXT("guard"))
+		{
+			return EAethervaleVisualArchetype::PlayerWarrior;
+		}
 		if (ArchLower == TEXT("quest_giver") || NameLower.Contains(TEXT("aldric")) || NameLower.Contains(TEXT("captain")))
 		{
 			return EAethervaleVisualArchetype::NpcQuestGiver;
@@ -776,6 +780,32 @@ void UAethervaleCharacterRigComponent::SetDead(bool bInDead)
 		CurrentAnimState = EAethervaleAnimState::Idle;
 	}
 	RefreshDeathTint();
+}
+
+void UAethervaleCharacterRigComponent::SetSeated(bool bInSeated)
+{
+	if (bIsAuthoritativeSeated == bInSeated)
+	{
+		return;
+	}
+	bIsAuthoritativeSeated = bInSeated;
+	if (bIsAuthoritativeSeated)
+	{
+		if (!bIsDead)
+		{
+			ActiveEmote = EAethervaleEmote::Sit;
+			EmoteTimeSec = 0.0f;
+			PlayingSkeletalClip.Empty();
+			ActiveIdleVariation = EAethervaleIdleVariation::None;
+			IdleVariationTimerSec = 0.0f;
+		}
+	}
+	else if (ActiveEmote == EAethervaleEmote::Sit)
+	{
+		ActiveEmote = EAethervaleEmote::None;
+		EmoteTimeSec = 0.0f;
+		PlayingSkeletalClip.Empty();
+	}
 }
 
 float UAethervaleCharacterRigComponent::GetSkeletalMeshForwardYawOffsetDeg(EAethervaleVisualArchetype InArchetype)

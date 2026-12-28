@@ -155,6 +155,7 @@ void AAethervaleRemoteCharacter::InitEntity(const FAethervaleEntityState& Initia
 		CharacterRig->ConfigureVisual(VisualArch, PrimaryColor, AccentColor, CapsuleHalfH);
 		CharacterRig->SetBehaviorSeed(EntityId);
 		CharacterRig->SetDead(!IsAlive());
+		CharacterRig->SetSeated(InitialState.Posture == TEXT("seated"));
 		// v0.6.1: player Spawn may carry equipment; missing data keeps class-default gear.
 		if (InitialState.bHasEquipment && EntityKind == TEXT("player"))
 		{
@@ -216,6 +217,14 @@ void AAethervaleRemoteCharacter::UpdateVitals(int32 NewHp, int32 NewMaxHp, const
 		CharacterRig->SetDead(!IsAlive());
 	}
 	RefreshNameplate();
+}
+
+void AAethervaleRemoteCharacter::UpdateSeatedState(bool bSeated)
+{
+	if (CharacterRig)
+	{
+		CharacterRig->SetSeated(bSeated);
+	}
 }
 
 void AAethervaleRemoteCharacter::SetTargeted(bool bInTargeted)

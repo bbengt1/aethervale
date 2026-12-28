@@ -6,7 +6,7 @@ namespace aethervale {
 
 namespace {
 
-constexpr std::array<FItemDef, 24> kItemCatalog = {{
+constexpr std::array<FItemDef, 27> kItemCatalog = {{
 	{"minor_healing_potion", "Minor Healing Potion", EItemKind::Consumable, EItemRarity::Common, 20, 3, std::nullopt, std::nullopt, false, 0, 0, 0, 40, 0},
 	{"minor_mana_draught", "Minor Mana Draught", EItemKind::Consumable, EItemRarity::Common, 20, 3, std::nullopt, std::nullopt, true, 0, 0, 0, 0, 35},
 	{"wolf_pelt", "Timber Wolf Pelt", EItemKind::Junk, EItemRarity::Common, 20, 4, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
@@ -32,6 +32,10 @@ constexpr std::array<FItemDef, 24> kItemCatalog = {{
 	{"ashen_scale_cuirass", "Ashen Scale Cuirass", EItemKind::Equipment, EItemRarity::Uncommon, 1, 32, EEquipSlot::Chest, std::nullopt, false, 34, 0, 5, 0, 0},
 	{"basalt_warden_helm", "Basalt Warden Helm", EItemKind::Equipment, EItemRarity::Rare, 1, 40, EEquipSlot::Head, std::nullopt, false, 30, 4, 6, 0, 0},
 	{"basalt_signet", "Basalt Signet", EItemKind::Equipment, EItemRarity::Rare, 1, 45, EEquipSlot::Trinket, std::nullopt, false, 28, 9, 4, 0, 0},
+	// --- Harvestable world-object items (ADR-0018, v0.8) ---
+	{"silverleaf_herb", "Silverleaf Herb", EItemKind::Junk, EItemRarity::Common, 20, 5, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
+	{"ashen_cap_mushroom", "Ashen Cap Mushroom", EItemKind::Junk, EItemRarity::Common, 20, 8, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
+	{"iron_ore", "Iron Ore", EItemKind::Junk, EItemRarity::Common, 20, 10, std::nullopt, std::nullopt, false, 0, 0, 0, 0, 0},
 }};
 
 } // namespace

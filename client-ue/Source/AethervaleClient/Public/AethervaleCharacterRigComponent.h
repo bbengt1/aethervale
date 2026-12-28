@@ -187,6 +187,10 @@ public:
 	/** Transition into or out of Death pose. */
 	void SetDead(bool bInDead);
 
+	/** v0.8 authoritative posture sync (EntitySnapshot.posture == "seated", ADR-0018). */
+	void SetSeated(bool bInSeated);
+	bool IsSeated() const { return bIsAuthoritativeSeated; }
+
 	/** Advance animation state & joint transforms deterministically (also used by headless tests). */
 	void UpdateAnimation(float DeltaSeconds, float HorizontalSpeedCmPerSec);
 
@@ -366,6 +370,7 @@ private:
 	float HitReactTimerSec = 0.0f;
 	float DeathBlendAlpha = 0.0f;
 	bool bIsDead = false;
+	bool bIsAuthoritativeSeated = false;
 	bool bBuiltOnce = false;
 	bool bForceProceduralRig = false;
 

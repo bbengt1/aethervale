@@ -42,6 +42,7 @@ public:
 	void SetInputActive(bool bActive);
 	void ApplyCharacterAppearance(const FString& ClassId, int32 PrimaryColor, int32 AccentColor);
 	void UpdateAliveState(bool bAlive);
+	void UpdateSeatedState(bool bSeated);
 	void TriggerCombatAnimation(bool bIsSpellCast);
 	void TriggerHitReact();
 	/** Apply server-confirmed equipment from InventorySync (ADR-0013 §2.3). */

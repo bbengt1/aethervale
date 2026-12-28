@@ -131,6 +131,10 @@ struct AETHERVALECLIENT_API FAethervaleEntityState
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	FString State = TEXT("alive");
 
+	/** v0.8 additive: authoritative posture ("standing" | "seated", ADR-0018). */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Posture = TEXT("standing");
+
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int64 TargetId = 0;
 
@@ -481,6 +485,125 @@ struct AETHERVALECLIENT_API FAethervaleWorldTimeSyncData
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int64 ServerTick = 0;
+};
+
+/** v0.8 S -> C interactive world object entry (WorldObjectSync / WorldObjectUpdate, ADR-0018). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleWorldObjectEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 ObjectId = 0;
+
+	/** "seat", "door", or "harvest_node". */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Kind;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString TemplateId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Name;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FVector WirePosition = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	double WireYawRad = 0.0;
+
+	/** "ready" / "depleted" for harvest_node, "closed" / "open" for door, "ready" for seat. */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString State = TEXT("ready");
+
+	/** EntityId currently occupying a seat (0 when unoccupied). */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 OccupiedBy = 0;
+};
+
+/** v0.8 S -> C WorldObjectSync payload (ADR-0018). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleWorldObjectSyncData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 ZoneId = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleWorldObjectEntry> Objects;
+};
+
+/** v0.8 S -> C PartyInviteReceived payload (ADR-0018). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervalePartyInviteData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 InviteId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString FromName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 PartyId = 0;
+};
+
+/** v0.8 S -> C single party member inside PartySync (ADR-0018). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervalePartyMemberData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 CharacterId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 EntityId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Name;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ClassId = TEXT("warrior");
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Level = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 ZoneId = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Hp = 100;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 MaxHp = 100;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Resource = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 MaxResource = 100;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bOnline = true;
+};
+
+/** v0.8 S -> C PartySync payload (ADR-0018). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervalePartySyncData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 PartyId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 LeaderCharacterId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervalePartyMemberData> Members;
 };
 
 namespace AethervalePalettes

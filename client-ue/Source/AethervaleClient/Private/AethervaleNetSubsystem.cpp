@@ -383,6 +383,50 @@ bool UAethervaleNetSubsystem::SendPortalUse(const FString& PortalId)
 		std::string_view(PortalUtf8.Get(), PortalUtf8.Length())));
 }
 
+bool UAethervaleNetSubsystem::SendWorldObjectInteract(int64 ObjectId)
+{
+	if (ObjectId <= 0)
+	{
+		return false;
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakeWorldObjectInteract(static_cast<uint64_t>(ObjectId)));
+}
+
+bool UAethervaleNetSubsystem::SendEmoteSit()
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeEmoteSit());
+}
+
+bool UAethervaleNetSubsystem::SendPartyInvite(const FString& TargetName)
+{
+	const FTCHARToUTF8 NameUtf8(*TargetName);
+	return SendJsonPayload(aethervale::FProtocolV5::MakePartyInvite(
+		std::string_view(NameUtf8.Get(), NameUtf8.Length())));
+}
+
+bool UAethervaleNetSubsystem::SendPartyInviteResponse(int64 InviteId, bool bAccept)
+{
+	if (InviteId <= 0)
+	{
+		return false;
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakePartyInviteResponse(static_cast<uint64_t>(InviteId), bAccept));
+}
+
+bool UAethervaleNetSubsystem::SendPartyLeave()
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakePartyLeave());
+}
+
+bool UAethervaleNetSubsystem::SendPartyKick(int64 TargetCharacterId)
+{
+	if (TargetCharacterId <= 0)
+	{
+		return false;
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakePartyKick(static_cast<int64_t>(TargetCharacterId)));
+}
+
 bool UAethervaleNetSubsystem::SendChatSend(const FString& Text, const FString& Channel)
 {
 	const FTCHARToUTF8 TextUtf8(*Text);
@@ -479,6 +523,11 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 		State.XpToNext = static_cast<int32>(NumVal);
 	}
 	Obj->TryGetStringField(TEXT("state"), State.State);
+	Obj->TryGetStringField(TEXT("posture"), State.Posture);
+	if (State.Posture.IsEmpty())
+	{
+		State.Posture = TEXT("standing");
+	}
 
 	// v0.6.1 additive: optional equipment on player Spawn. Missing/null => unknown (class default).
 	const TSharedPtr<FJsonObject>* SpawnEquipObj = nullptr;
@@ -516,6 +565,33 @@ FAethervaleEntityState UAethervaleNetSubsystem::ParseEntityJson(const TSharedPtr
 	}
 
 	return State;
+}
+
+FAethervaleWorldObjectEntry UAethervaleNetSubsystem::ParseWorldObjectJson(const TSharedPtr<FJsonObject>& Obj)
+{
+	FAethervaleWorldObjectEntry Entry;
+	if (!Obj.IsValid())
+	{
+		return Entry;
+	}
+	double Num = 0.0;
+	if (Obj->TryGetNumberField(TEXT("object_id"), Num)) { Entry.ObjectId = static_cast<int64>(Num); }
+	Obj->TryGetStringField(TEXT("kind"), Entry.Kind);
+	Obj->TryGetStringField(TEXT("template_id"), Entry.TemplateId);
+	Obj->TryGetStringField(TEXT("name"), Entry.Name);
+	const TSharedPtr<FJsonObject>* PosObj = nullptr;
+	if (Obj->TryGetObjectField(TEXT("position"), PosObj) && PosObj && PosObj->IsValid())
+	{
+		double X = 0.0, Y = 0.0, Z = 0.0;
+		(*PosObj)->TryGetNumberField(TEXT("x"), X);
+		(*PosObj)->TryGetNumberField(TEXT("y"), Y);
+		(*PosObj)->TryGetNumberField(TEXT("z"), Z);
+		Entry.WirePosition = FVector(X, Y, Z);
+	}
+	if (Obj->TryGetNumberField(TEXT("yaw"), Num)) { Entry.WireYawRad = Num; }
+	Obj->TryGetStringField(TEXT("state"), Entry.State);
+	if (Obj->TryGetNumberField(TEXT("occupied_by"), Num)) { Entry.OccupiedBy = static_cast<int64>(Num); }
+	return Entry;
 }
 
 TArray<FAethervaleCharacterSummary> UAethervaleNetSubsystem::ParseCharacterListJson(const TSharedPtr<FJsonObject>& Obj)
@@ -960,6 +1036,78 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		if (Root->TryGetNumberField(TEXT("day_length_seconds"), Num)) { Sync.DayLengthSeconds = static_cast<float>(Num); }
 		if (Root->TryGetNumberField(TEXT("server_tick"), Num)) { Sync.ServerTick = static_cast<int64>(Num); }
 		OnWorldTimeSync.Broadcast(Sync);
+		return true;
+	}
+
+	if (MsgType == TEXT("WorldObjectSync"))
+	{
+		FAethervaleWorldObjectSyncData Sync;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("zone_id"), Num)) { Sync.ZoneId = static_cast<int32>(Num); }
+		const TArray<TSharedPtr<FJsonValue>>* ObjArr = nullptr;
+		if (Root->TryGetArrayField(TEXT("objects"), ObjArr) && ObjArr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *ObjArr)
+			{
+				const TSharedPtr<FJsonObject> ItemObj = Val.IsValid() ? Val->AsObject() : nullptr;
+				if (!ItemObj.IsValid()) { continue; }
+				Sync.Objects.Add(ParseWorldObjectJson(ItemObj));
+			}
+		}
+		OnWorldObjectSync.Broadcast(Sync);
+		return true;
+	}
+
+	if (MsgType == TEXT("WorldObjectUpdate"))
+	{
+		const TSharedPtr<FJsonObject>* ItemObj = nullptr;
+		if (Root->TryGetObjectField(TEXT("object"), ItemObj) && ItemObj && ItemObj->IsValid())
+		{
+			OnWorldObjectUpdate.Broadcast(ParseWorldObjectJson(*ItemObj));
+		}
+		return true;
+	}
+
+	if (MsgType == TEXT("PartyInviteReceived"))
+	{
+		FAethervalePartyInviteData Invite;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("invite_id"), Num)) { Invite.InviteId = static_cast<int64>(Num); }
+		Root->TryGetStringField(TEXT("from_name"), Invite.FromName);
+		if (Root->TryGetNumberField(TEXT("party_id"), Num)) { Invite.PartyId = static_cast<int64>(Num); }
+		OnPartyInviteReceived.Broadcast(Invite);
+		return true;
+	}
+
+	if (MsgType == TEXT("PartySync"))
+	{
+		FAethervalePartySyncData Sync;
+		double Num = 0.0;
+		if (Root->TryGetNumberField(TEXT("party_id"), Num)) { Sync.PartyId = static_cast<int64>(Num); }
+		if (Root->TryGetNumberField(TEXT("leader_character_id"), Num)) { Sync.LeaderCharacterId = static_cast<int64>(Num); }
+		const TArray<TSharedPtr<FJsonValue>>* MemArr = nullptr;
+		if (Root->TryGetArrayField(TEXT("members"), MemArr) && MemArr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *MemArr)
+			{
+				const TSharedPtr<FJsonObject> MObj = Val.IsValid() ? Val->AsObject() : nullptr;
+				if (!MObj.IsValid()) { continue; }
+				FAethervalePartyMemberData M;
+				if (MObj->TryGetNumberField(TEXT("character_id"), Num)) { M.CharacterId = static_cast<int64>(Num); }
+				if (MObj->TryGetNumberField(TEXT("entity_id"), Num)) { M.EntityId = static_cast<int64>(Num); }
+				MObj->TryGetStringField(TEXT("name"), M.Name);
+				MObj->TryGetStringField(TEXT("class_id"), M.ClassId);
+				if (MObj->TryGetNumberField(TEXT("level"), Num)) { M.Level = static_cast<int32>(Num); }
+				if (MObj->TryGetNumberField(TEXT("zone_id"), Num)) { M.ZoneId = static_cast<int32>(Num); }
+				if (MObj->TryGetNumberField(TEXT("hp"), Num)) { M.Hp = static_cast<int32>(Num); }
+				if (MObj->TryGetNumberField(TEXT("max_hp"), Num)) { M.MaxHp = static_cast<int32>(Num); }
+				if (MObj->TryGetNumberField(TEXT("resource"), Num)) { M.Resource = static_cast<int32>(Num); }
+				if (MObj->TryGetNumberField(TEXT("max_resource"), Num)) { M.MaxResource = static_cast<int32>(Num); }
+				MObj->TryGetBoolField(TEXT("online"), M.bOnline);
+				Sync.Members.Add(M);
+			}
+		}
+		OnPartySync.Broadcast(Sync);
 		return true;
 	}
 
