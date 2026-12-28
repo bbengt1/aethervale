@@ -81,7 +81,7 @@ bool FAethervaleCoreBridgeTest::RunTest(const FString& Parameters)
 	TestNearlyEqual(TEXT("Wire Y roundtrip"), RoundTrip.y, WirePos.y, 1e-6);
 	TestNearlyEqual(TEXT("Wire Z roundtrip"), RoundTrip.z, WirePos.z, 1e-6);
 	TestEqual(TEXT("Protocol v0.8 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(8));
-	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 24);
+	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 27);
 
 	return true;
 }
@@ -3624,7 +3624,8 @@ bool FAethervalePhase17BProtocolV8AndWorldObjectsTest::RunTest(const FString& Pa
 		static_cast<uint8>(EAethervaleVisualArchetype::PlayerWarrior));
 
 	// 2. Protocol v0.8 S->C JSON decoding via UAethervaleNetSubsystem
-	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>();
+	UGameInstance* FakeGI = NewObject<UGameInstance>(GetTransientPackage());
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(FakeGI);
 	TestNotNull(TEXT("Net subsystem allocated"), Net);
 	if (!Net)
 	{
