@@ -602,8 +602,8 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 				[
 					SAssignNew(InviteTargetContainer, SBorder)
 					.Visibility(EVisibility::Collapsed)
-					.BorderImage(FAethervaleUITheme::SolidBrush())
-					.BorderBackgroundColor(FAethervaleUITheme::PanelBg())
+					.BorderImage(FAethervaleUITheme::WhiteBrush())
+					.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
 					.Padding(FMargin(2.0f))
 					[
 						SNew(SButton)

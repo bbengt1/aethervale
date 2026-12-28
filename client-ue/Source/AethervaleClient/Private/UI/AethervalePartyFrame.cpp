@@ -46,13 +46,13 @@ void SAethervalePartyFrame::Construct(const FArguments& InArgs)
 		.WidthOverride(228.0f)
 		[
 			SNew(SBorder)
-			.BorderImage(FAethervaleUITheme::SolidBrush())
+			.BorderImage(FAethervaleUITheme::WhiteBrush())
 			.BorderBackgroundColor(FAethervaleUITheme::GoldTrimMuted())
 			.Padding(FMargin(1.0f))
 			[
 				SNew(SBorder)
-				.BorderImage(FAethervaleUITheme::SolidBrush())
-				.BorderBackgroundColor(FAethervaleUITheme::PanelBg())
+				.BorderImage(FAethervaleUITheme::WhiteBrush())
+				.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
 				.Padding(FMargin(6.0f, 5.0f))
 				[
 					SNew(SVerticalBox)
@@ -310,13 +310,13 @@ void SAethervalePartyInviteModal::Construct(const FArguments& InArgs)
 		.WidthOverride(320.0f)
 		[
 			SNew(SBorder)
-			.BorderImage(FAethervaleUITheme::SolidBrush())
+			.BorderImage(FAethervaleUITheme::WhiteBrush())
 			.BorderBackgroundColor(FAethervaleUITheme::GoldTrim())
 			.Padding(FMargin(2.0f))
 			[
 				SNew(SBorder)
-				.BorderImage(FAethervaleUITheme::SolidBrush())
-				.BorderBackgroundColor(FAethervaleUITheme::PanelBg())
+				.BorderImage(FAethervaleUITheme::WhiteBrush())
+				.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
 				.Padding(FMargin(14.0f, 12.0f))
 				[
 					SNew(SVerticalBox)

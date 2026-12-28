@@ -2252,8 +2252,7 @@ void AAethervalePlayerController::HandlePartyMemberClicked(int64 EntityId)
 	{
 		return;
 	}
-	CurrentTargetId = EntityId;
-	RefreshTargetHud();
+	SelectTargetById(EntityId);
 }
 
 void AAethervalePlayerController::HandlePartyKickClicked(int64 CharacterId)
