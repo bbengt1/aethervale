@@ -1,9 +1,9 @@
-# Protocol Messages — v0.6 (Locked)
+# Protocol Messages — v0.8 (Locked)
 
-> **Status:** Locked for Milestone 10 (Quests, Friendly NPCs, Vendors & Gold Economy), with additive
-> **v0.6.1** extension for Milestone 12 (optional `Spawn.equipment` for players + S -> C
-> `EquipmentUpdate`; `protocol_version` remains `6`). Changes require Architect review and must land
-> with matching server/client/test updates.
+> **Status:** Locked for **Milestone 17** (`protocol_version = 8`; Living World & Social —
+> Interactive World Objects, `/sit` Posture, Authoritative Guard & Wildlife Patrols, and
+> Ephemeral 5-Player Parties per `docs/ADR-0018-living-world-and-social.md`). Changes require
+> Architect review and must land with matching server/client/test updates.
 
 All messages are UTF-8 JSON objects framed per [README.md](README.md) (`[u32 BE length][JSON]`).
 Numeric types below indicate wire precision and bounds (`u32`, `u64`, `f32`, `i8`).
@@ -966,3 +966,87 @@ Transfer guarantees:
 - By default (`--world-clock realtime`), the server syncs `time_of_day_hours` to its live local wall clock (`TZ`-aware, `day_length_seconds = 86400.0`).
 - In synthetic mode (`--world-clock synthetic` or when `--day-length-secs` / `--start-time-hours` is provided), the server advances `world_time_hours` in `[0.0, 24.0)` by `TICK_DT * 24.0 / day_length_seconds` each tick.
 - Configurable via `--day-length-secs` / `AETHERVALE_DAY_LENGTH_SECS` (default `1200.0`, min `10.0`) and `--start-time-hours` / `AETHERVALE_START_TIME_HOURS` (default `10.0`).
+
+---
+
+## Protocol v0.8 — Living World & Social (Milestone 17, `ADR-0018`)
+
+- `protocol_version` bumped from `7` to `8`.
+- SQLite `user_version` remains `4` (parties and world object states are ephemeral in-memory).
+- `WORLD_OBJECT_ID_BASE = 3_000_000` (Zone 1: `3_000_001..=3_000_007`, Zone 2: `3_000_101..=3_000_107`).
+- Constants: `SEAT_INTERACT_RANGE = 2.5` m, `DOOR_INTERACT_RANGE = 3.0` m, `HARVEST_INTERACT_RANGE = 2.5` m, `HARVEST_RESPAWN_TICKS = 900` (45 s, scaled by `respawn_scale`), `DOOR_AUTO_CLOSE_TICKS = 1200` (60 s), `NPC_PATROL_SPEED = 1.8` m/s, `ARCHETYPE_GUARD = "guard"`, `MAX_PARTY_SIZE = 5`, `PARTY_INVITE_TIMEOUT_TICKS = 600` (30 s), `PARTY_SHARE_RANGE = 40.0` m, `PARTY_SYNC_INTERVAL_TICKS = 10` (~2 Hz), `PARTY_XP_BONUS_PER_MEMBER_PCT = 10`.
+
+### `EntitySnapshot.posture` (additive field in `WorldSnapshot`)
+
+Each `EntitySnapshot` carries `posture: "standing" | "seated"` (defaults to `"standing"`).
+Standing up is automatic on any non-zero `MoveInput`, `AbilityUse`, incoming combat damage, death, disconnect, or `ZoneTransfer`, as well as toggling `EmoteSit`.
+
+### Interactive World Objects & `/sit`
+
+#### `WorldObjectInteract` (C → S)
+```json
+{ "type": "WorldObjectInteract", "object_id": 3000001 }
+```
+- **Seat (`kind = "seat"`):** within `2.5` m and `occupied_by == null`; snaps player to seat `(position, yaw)`, sets `posture = "seated"`, broadcasts `WorldObjectUpdate`. Rejects with `ObjectUnavailable` if occupied or `OutOfRange` if too far.
+- **Door (`kind = "door"`):** within `3.0` m; toggles `state` between `"closed"` and `"open"`, auto-closes after `60 s` (`1200` ticks), broadcasts `WorldObjectUpdate`.
+- **Harvest Node (`kind = "harvest_node"`):** within `2.5` m and `state == "ready"`; checks bag space first (returns `InventoryFull` while leaving node `"ready"`), grants 1× `item_id` (`silverleaf_herb`, `ashen_cap_mushroom`, or `iron_ore`), sends `InventorySync`, marks `"depleted"`, broadcasts `WorldObjectUpdate`, and respawns back to `"ready"` after `45 s`.
+
+#### `EmoteSit` (C → S)
+```json
+{ "type": "EmoteSit" }
+```
+- If currently `"seated"`, stands up and releases any occupied seat.
+- If `"standing"`, auto-snaps to the nearest unoccupied `seat` within `2.5` m if one exists; otherwise enters ground-sit (`posture = "seated"`, `occupied_by` unchanged).
+
+#### `WorldObjectSync` (S → C) & `WorldObjectUpdate` (S → C)
+```json
+{
+  "type": "WorldObjectSync",
+  "zone_id": 1,
+  "objects": [
+    {
+      "object_id": 3000001,
+      "kind": "seat",
+      "name": "Sanctuary Bench",
+      "position": { "x": 4.0, "y": 0.0, "z": 1.0 },
+      "yaw": 0.0,
+      "state": "ready",
+      "occupied_by": null,
+      "item_id": null
+    }
+  ]
+}
+```
+```json
+{ "type": "WorldObjectUpdate", "object": { "...": "WorldObjectEntry" } }
+```
+`WorldObjectSync` is sent immediately on `LoginOk` and `ZoneTransfer`. `WorldObjectUpdate` is broadcast zone-wide whenever an object's `state` or `occupied_by` changes.
+
+### Authoritative Patrols
+- Zone 1 adds `1_000_008` (*Sanctuary Guard Rowan*, `archetype = "guard"`, friendly) patrolling a 4-point hub loop at `1.8` m/s with 4 s pauses.
+- Zone 2 adds `1_000_108` (*Outpost Scout Kael*, `archetype = "guard"`, friendly) patrolling a 4-point outpost loop at `1.8` m/s with 4 s pauses.
+- Idle Timber Wolves, Wild Boars, and Ashen Stalkers roam within `<= 8` m of `home_position` when idle; combat aggro/leash immediately overrides patrol.
+- Quest Givers and Vendors remain strictly anchored at `home_position`.
+
+### Ephemeral Parties (Max 5) & `/p` Chat
+
+- `ChatSend` now accepts `channel: "zone"` (zone-scoped) or `channel: "party"` (cross-zone to party members; rejects with `NotInParty` if not in a party).
+- Client messages:
+  - `PartyInvite { "target_name": "BuddyB" }`
+  - `PartyInviteResponse { "invite_id": 1, "accept": true }`
+  - `PartyLeave`
+  - `PartyKick { "target_character_id": 2 }`
+- Server messages:
+  - `PartyInviteReceived { "invite_id": 1, "from_name": "LeaderA", "party_id": null }`
+  - `PartySync { "party_id": 1, "leader_character_id": 1, "members": [ PartyMemberSnapshot ] }`
+    - Sent on party join/leave/kick/disband/zone-transfer, and at ~2 Hz (`PARTY_SYNC_INTERVAL_TICKS = 10`) while in a party.
+    - Empty/disbanded payload uses `party_id: null, leader_character_id: null, members: []`.
+- Party lifecycle: max `5` members; invites expire after `30 s` (`600` ticks); leader leaving/disconnecting transfers leadership to the oldest remaining member; dropping below `2` members auto-disbands the party.
+- Shared combat rewards (same zone, within `40.0` m of mob death):
+  - Quest kill credit awarded to all eligible party members.
+  - XP bonus `base_xp * (100 + 10 * (n - 1)) / 100` split evenly across `n` eligible members (min 1 XP each).
+  - Gold split evenly with remainder to the killer.
+  - Item loot drops rotate `owner_entity_id` via Round-Robin across eligible party members.
+
+### New Error Codes (v0.8)
+`object_not_found`, `object_unavailable`, `not_in_party`, `already_in_party`, `party_full`, `not_party_leader`, `invite_not_found`, `player_not_found`.

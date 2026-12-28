@@ -665,6 +665,7 @@ fn verify_starter_npc_roster(npcs: &[NpcSpawn]) -> Result<(), String> {
     let mut boars = 0;
     let mut quest_givers = 0;
     let mut vendors = 0;
+    let mut guards = 0;
     for npc in npcs {
         if npc.entity_id < NPC_ENTITY_ID_START {
             return Err(format!(
@@ -715,12 +716,19 @@ fn verify_starter_npc_roster(npcs: &[NpcSpawn]) -> Result<(), String> {
                 }
                 vendors += 1;
             }
+            "guard" => {
+                if npc.max_hp != 500 || npc.level != 10 {
+                    return Err(format!("unexpected Guard stats: {npc:?}"));
+                }
+                guards += 1;
+            }
             other => return Err(format!("unexpected NPC archetype '{other}'")),
         }
     }
-    if dummies != 1 || wolves != 3 || boars != 2 || quest_givers != 1 || vendors != 1 {
+    if dummies != 1 || wolves != 3 || boars != 2 || quest_givers != 1 || vendors != 1 || guards != 1
+    {
         return Err(format!(
-            "unexpected starter NPC roster counts: dummies={dummies}, wolves={wolves}, boars={boars}, quest_givers={quest_givers}, vendors={vendors}"
+            "unexpected starter NPC roster counts: dummies={dummies}, wolves={wolves}, boars={boars}, quest_givers={quest_givers}, vendors={vendors}, guards={guards}"
         ));
     }
     Ok(())
@@ -1957,6 +1965,48 @@ pub async fn classes_creation_validation_and_resources(addr: &str) -> Result<(),
     Ok(())
 }
 
+/// Walk `self_id` until it is within `stop_dist` meters of a live, alive Timber Wolf, tracking the
+/// wolf's current `WorldSnapshot` position (wolves patrol and may have moved since `Spawn`).
+/// Prefers `preferred_id` when it is alive, otherwise any alive wolf from `wolf_ids`.
+/// Returns the entity id of the wolf that was approached.
+async fn approach_live_wolf(
+    client: &mut HeadlessClient,
+    self_id: u64,
+    preferred_id: u64,
+    wolf_ids: &[u64],
+    stop_dist: f32,
+) -> Result<u64, String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let entities = client.next_snapshot(Duration::from_secs(2)).await?;
+        let alive = |e: &&EntitySnapshot| e.state == "alive" && e.hp > 0;
+        let wolf = find_entity(&entities, preferred_id)
+            .filter(|e| alive(e))
+            .or_else(|| {
+                wolf_ids
+                    .iter()
+                    .filter_map(|id| find_entity(&entities, *id))
+                    .find(alive)
+            });
+        if let (Some(me), Some(wolf)) = (find_entity(&entities, self_id), wolf) {
+            let wolf_id = wolf.entity_id;
+            let wolf_pos = wolf.position;
+            if me.position.planar_distance(&wolf_pos) <= stop_dist {
+                return Ok(wolf_id);
+            }
+            // Walk toward the live position; bounded steps so we re-sample a moving wolf often.
+            let _ = client
+                .walk_within_range(self_id, wolf_pos, stop_dist * 0.6, 12)
+                .await;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "could not get within {stop_dist:.1} m of a live Timber Wolf within 20 s"
+            ));
+        }
+    }
+}
+
 /// Scenario 16 (M5): Status effects, AoE, root, DoT, and co-op ally healing:
 /// - Warrior `shield_wall` buff in `WorldSnapshot.effects`
 /// - Mage `frost_nova` AoE damage + `"frozen"` root on NPC
@@ -2021,8 +2071,22 @@ pub async fn combat_effects_aoe_root_dot_and_coop_heal(addr: &str) -> Result<(),
     // 2. Mage: frost_nova near a Timber Wolf applies "frozen" root
     let (mut mage, mage_info) =
         HeadlessClient::connect_and_login_as(addr, &format!("QaEffM_{tag}"), "mage").await?;
-    mage.walk_within_range(mage_info.entity_id, wolf.position, 4.5, 220)
-        .await?;
+    // Timber Wolves patrol (`ADR-0018`), so chase the wolf's live `WorldSnapshot` position
+    // instead of its `Spawn` position, and re-check right before casting so it is well inside
+    // `frost_nova`'s 6 m AoE radius.
+    let wolf_ids: Vec<u64> = npcs
+        .iter()
+        .filter(|n| n.archetype == "timber_wolf")
+        .map(|n| n.entity_id)
+        .collect();
+    let wolf_id = approach_live_wolf(
+        &mut mage,
+        mage_info.entity_id,
+        wolf.entity_id,
+        &wolf_ids,
+        2.5,
+    )
+    .await?;
     mage.use_ability("frost_nova", None).await?;
     mage.recv_until(Duration::from_secs(2), |msg| match msg {
         ServerMessage::AbilityCooldown {
@@ -2037,7 +2101,7 @@ pub async fn combat_effects_aoe_root_dot_and_coop_heal(addr: &str) -> Result<(),
 
     mage.recv_until(Duration::from_secs(2), |msg| match msg {
         ServerMessage::WorldSnapshot { entities, .. } => {
-            let w = find_entity(&entities, wolf.entity_id)?;
+            let w = find_entity(&entities, wolf_id)?;
             w.effects
                 .iter()
                 .any(|e| e.id == "frozen" && e.remaining_ms > 0)
@@ -2330,10 +2394,11 @@ pub async fn loot_inventory_and_equipment(addr: &str) -> Result<(), String> {
         .await
         .map_err(|e| format!("wolf did not become alive: {e}"))?;
 
-    // Walk Mage within 16 m of wolf (well outside 5 m loot pickup range, inside 22 m Fireball range).
+    // Walk Mage within 10 m of the wolf's live position (well outside 5 m loot pickup range, and
+    // inside 22 m Fireball range even if the patrolling wolf moves across its <= 8 m loop).
     bystander.ping(701, 1000).await?;
     let _ = killer
-        .walk_within_range(killer_info.entity_id, wolf_pos, 16.0, 200)
+        .walk_within_range(killer_info.entity_id, wolf_pos, 10.0, 200)
         .await?;
 
     // 3. Kill the Timber Wolf and capture LootSpawn.

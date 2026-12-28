@@ -7,8 +7,48 @@
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Locked v0.7 protocol version (Milestone 14: World Expansion, Multi-Zone Portals & World Clock).
-pub const PROTOCOL_VERSION: u32 = 7;
+/// Locked v0.8 protocol version (Milestone 17: Living World & Social).
+pub const PROTOCOL_VERSION: u32 = 8;
+
+/// Starting world-object ID reserved for deterministic zone interactive props (`ADR-0018`).
+pub const WORLD_OBJECT_ID_BASE: u64 = 3_000_000;
+
+/// Maximum interaction range for seats and `/sit` auto-snap (meters).
+pub const SEAT_INTERACT_RANGE: f32 = 2.5;
+
+/// Maximum interaction range for doors/gates (meters).
+pub const DOOR_INTERACT_RANGE: f32 = 3.0;
+
+/// Maximum interaction range for harvest nodes (meters).
+pub const HARVEST_INTERACT_RANGE: f32 = 2.5;
+
+/// Default harvest node respawn duration in 20 Hz ticks (45 seconds, scaled by `respawn_scale`).
+pub const HARVEST_RESPAWN_TICKS: u64 = 900;
+
+/// Default auto-close duration for open doors/gates in 20 Hz ticks (60 seconds).
+pub const DOOR_AUTO_CLOSE_TICKS: u64 = 1_200;
+
+/// Authoritative walking speed for patrolling guards and idle roaming wildlife (m/s).
+pub const NPC_PATROL_SPEED: f32 = 1.8;
+
+/// Archetype identifier for friendly patrolling sanctuary/outpost guards (`ADR-0018`).
+pub const ARCHETYPE_GUARD: &str = "guard";
+
+/// Maximum members in an ephemeral party (`ADR-0018`).
+pub const MAX_PARTY_SIZE: usize = 5;
+
+/// Pending party invite timeout in 20 Hz ticks (30 seconds).
+pub const PARTY_INVITE_TIMEOUT_TICKS: u64 = 600;
+
+/// Same-zone proximity radius for shared party quest credit, XP, gold, and loot (meters).
+pub const PARTY_SHARE_RANGE: f32 = 40.0;
+
+/// Periodic `PartySync` throttle interval in 20 Hz ticks (~2 Hz = every 500 ms).
+pub const PARTY_SYNC_INTERVAL_TICKS: u64 = 10;
+
+/// Group XP bonus percentage per additional eligible party member within `PARTY_SHARE_RANGE`
+/// (capped at +40% for 5 eligible members).
+pub const PARTY_XP_BONUS_PER_MEMBER_PCT: u32 = 10;
 
 /// Maximum number of characters allowed per account (ADR-0005).
 pub const MAX_CHARACTERS_PER_ACCOUNT: usize = 5;
@@ -453,6 +493,14 @@ pub enum ErrorCode {
     UnknownItem,
     InvalidPortal,
     Dead,
+    ObjectNotFound,
+    ObjectUnavailable,
+    NotInParty,
+    AlreadyInParty,
+    PartyFull,
+    NotPartyLeader,
+    InviteNotFound,
+    PlayerNotFound,
 }
 
 /// Canonical equipment slot (`ADR-0008`).
@@ -602,6 +650,54 @@ pub struct VendorCatalogItem {
     pub sell_price: u32,
 }
 
+/// Authoritative entity posture inside `EntitySnapshot` (`ADR-0018`, v0.8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityPosture {
+    #[default]
+    Standing,
+    Seated,
+}
+
+/// Interactive world-object category (`ADR-0018`, v0.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldObjectKind {
+    Seat,
+    Door,
+    HarvestNode,
+}
+
+/// Wire snapshot of a single interactive world object (`WorldObjectSync` / `WorldObjectUpdate`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorldObjectEntry {
+    pub object_id: u64,
+    pub kind: WorldObjectKind,
+    pub template_id: String,
+    pub name: String,
+    pub position: Vec3,
+    pub yaw: f32,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupied_by: Option<u64>,
+}
+
+/// Wire snapshot of a single party member inside `PartySync` (`ADR-0018`, v0.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartyMemberSnapshot {
+    pub character_id: i64,
+    pub entity_id: u64,
+    pub name: String,
+    pub class_id: CharacterClass,
+    pub level: u32,
+    pub zone_id: u32,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub resource: u32,
+    pub max_resource: u32,
+    pub online: bool,
+}
+
 /// Entity transform & combat snapshot inside `WorldSnapshot`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntitySnapshot {
@@ -614,6 +710,8 @@ pub struct EntitySnapshot {
     pub resource: u32,
     pub max_resource: u32,
     pub state: EntityState,
+    #[serde(default)]
+    pub posture: EntityPosture,
     pub target_id: Option<u64>,
     pub effects: Vec<StatusEffectSnapshot>,
 }
@@ -715,6 +813,21 @@ pub enum ClientMessage {
     },
     PortalUse {
         portal_id: String,
+    },
+    WorldObjectInteract {
+        object_id: u64,
+    },
+    EmoteSit,
+    PartyInvite {
+        target_name: String,
+    },
+    PartyInviteResponse {
+        invite_id: u64,
+        accept: bool,
+    },
+    PartyLeave,
+    PartyKick {
+        target_character_id: i64,
     },
     ChatSend {
         channel: String,
@@ -895,6 +1008,24 @@ pub enum ServerMessage {
         text: String,
         server_tick: u64,
     },
+    WorldObjectSync {
+        zone_id: u32,
+        objects: Vec<WorldObjectEntry>,
+    },
+    WorldObjectUpdate {
+        object: WorldObjectEntry,
+    },
+    PartyInviteReceived {
+        invite_id: u64,
+        from_name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        party_id: Option<u64>,
+    },
+    PartySync {
+        party_id: Option<u64>,
+        leader_character_id: Option<i64>,
+        members: Vec<PartyMemberSnapshot>,
+    },
     Pong {
         nonce: u64,
         client_time_ms: u64,
@@ -1050,7 +1181,7 @@ impl ChatValidationError {
 
     pub fn message(self) -> &'static str {
         match self {
-            Self::BadChannel => "unsupported chat channel (only 'zone' is allowed)",
+            Self::BadChannel => "unsupported chat channel (only 'zone' or 'party' is allowed)",
             Self::EmptyOrControlChars => "chat text must be non-empty without control characters",
             Self::TooLong => "chat text exceeds 256 characters",
         }
@@ -1059,7 +1190,7 @@ impl ChatValidationError {
 
 /// Validates and trims `ChatSend` per v0.2 spec.
 pub fn validate_chat(channel: &str, text: &str) -> Result<String, ChatValidationError> {
-    if channel != "zone" {
+    if channel != "zone" && channel != "party" {
         return Err(ChatValidationError::BadChannel);
     }
     let trimmed = text.trim();
