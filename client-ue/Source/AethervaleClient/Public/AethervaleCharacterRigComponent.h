@@ -498,5 +498,8 @@ private:
 	FVector FaceTargetWorld = FVector::ZeroVector;
 	float FacingYawOffsetDeg = 0.0f;
 	bool bUsingLocalFabRig = false;
+	bool bFabHasDeathAnim = false;
+	float FabBaseYawDeg = 0.0f;
+	float FabBaseZOffsetCm = 0.0f;
 	FString ActiveFabSlotId;
 };
