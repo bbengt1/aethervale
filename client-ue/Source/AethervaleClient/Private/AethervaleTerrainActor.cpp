@@ -593,9 +593,12 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 				const int32 Idx = Gz * Width + Gx;
 				Vertices[Idx] = FVector(UePos.x, UePos.y, UePos.z);
 				WireHeights[Idx] = Wy;
+				// World-metric UV0 tiling (2.5 m / 250 cm per repeat) so Megascans PBR ground materials
+				// render at physical leaf/soil scale seamlessly across terrain tile boundaries.
+				constexpr double TerrainUvTileMeters = 2.5;
 				UVs[Idx] = FVector2D(
-					static_cast<double>(Gx) / static_cast<double>(Width - 1),
-					static_cast<double>(Gz) / static_cast<double>(Height - 1)
+					Wx / TerrainUvTileMeters,
+					Wz / TerrainUvTileMeters
 				);
 			}
 		}
