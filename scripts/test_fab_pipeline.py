@@ -128,5 +128,33 @@ class TestBindFabAssets(unittest.TestCase):
             self.assertNotIn("Doe", by_id["creature_timber_wolf"].get("anim_death", ""))
 
 
+    def test_forest_animals_infer_y_forward_minus_90_yaw(self):
+        self.assertEqual(
+            bind_fab_assets.infer_forward_axis_from_path(
+                "/Game/ForestAnimals/Animals/Wolf/Meshes/SK_Wolf.SK_Wolf"
+            ),
+            "+Y",
+        )
+        self.assertEqual(
+            bind_fab_assets.compute_forward_yaw_offset_deg("+Y"),
+            -90.0,
+        )
+
+    def test_rejects_quixel_foliagetype_suffix_on_sm_prefix(self):
+        self.assertEqual(
+            bind_fab_assets.infer_asset_kind_from_name(
+                "SM_EuropeanHornbeam_Field_01_PP_FoliageType",
+                "/Game/EuropeanHornbeam/Foliage/PivotPainter/SM_EuropeanHornbeam_Field_01_PP_FoliageType",
+            ),
+            "other",
+        )
+        self.assertEqual(
+            bind_fab_assets.infer_asset_kind_from_name(
+                "SM_EuropeanHornbeam_Field_01_PP",
+                "/Game/EuropeanHornbeam/Geometry/PivotPainter/SM_EuropeanHornbeam_Field_01_PP",
+            ),
+            "static_mesh",
+        )
+
 if __name__ == "__main__":
     unittest.main()
