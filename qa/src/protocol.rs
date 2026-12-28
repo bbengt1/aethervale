@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -238,6 +238,8 @@ pub struct WorldObjectEntry {
     pub occupied_by: Option<u64>,
     #[serde(default)]
     pub item_id: Option<String>,
+    #[serde(default)]
+    pub station_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -253,6 +255,50 @@ pub struct PartyMemberSnapshot {
     pub resource: u32,
     pub max_resource: u32,
     pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FriendEntry {
+    pub name: String,
+    pub class_id: String,
+    pub level: u32,
+    pub online: bool,
+    pub zone_id: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildMemberInfo {
+    pub character_id: i64,
+    pub name: String,
+    pub class_id: String,
+    pub level: u32,
+    pub rank: String,
+    pub online: bool,
+    pub zone_id: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildInfo {
+    pub id: i64,
+    pub name: String,
+    pub motd: String,
+    pub members: Vec<GuildMemberInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftIngredientDef {
+    pub item_id: String,
+    pub quantity: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftRecipeDef {
+    pub recipe_id: String,
+    pub name: String,
+    pub station_kind: String,
+    pub ingredients: Vec<CraftIngredientDef>,
+    pub output_item_id: String,
+    pub output_quantity: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -360,6 +406,43 @@ pub enum ClientMessage {
     PartyKick {
         target_character_id: u64,
     },
+    WhisperSend {
+        target_name: String,
+        message: String,
+    },
+    FriendAdd {
+        target_name: String,
+    },
+    FriendRemove {
+        target_name: String,
+    },
+    FriendListRequest,
+    GuildCreate {
+        name: String,
+    },
+    GuildInvite {
+        target_name: String,
+    },
+    GuildInviteResponse {
+        guild_id: i64,
+        accept: bool,
+    },
+    GuildLeave,
+    GuildKick {
+        target_name: String,
+    },
+    GuildPromote {
+        target_name: String,
+        rank: String,
+    },
+    GuildSetMotd {
+        motd: String,
+    },
+    GuildDisband,
+    CraftRequest {
+        station_object_id: u64,
+        recipe_id: String,
+    },
     Ping {
         nonce: u64,
         client_time_ms: u64,
@@ -384,6 +467,8 @@ pub struct EntitySnapshot {
     pub effects: Vec<ActiveEffect>,
     #[serde(default)]
     pub posture: String,
+    #[serde(default)]
+    pub guild_name: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -576,6 +661,35 @@ pub enum ServerMessage {
         party_id: Option<u64>,
         leader_character_id: Option<u64>,
         members: Vec<PartyMemberSnapshot>,
+    },
+    WhisperReceived {
+        from_name: String,
+        to_name: String,
+        message: String,
+        outgoing: bool,
+    },
+    FriendListSync {
+        friends: Vec<FriendEntry>,
+    },
+    GuildInviteReceived {
+        guild_id: i64,
+        guild_name: String,
+        inviter_name: String,
+        timeout_secs: u32,
+    },
+    GuildSync {
+        guild: Option<GuildInfo>,
+    },
+    CraftRecipesSync {
+        recipes: Vec<CraftRecipeDef>,
+    },
+    CraftResult {
+        success: bool,
+        recipe_id: String,
+        output_item_id: String,
+        output_quantity: u32,
+        #[serde(default)]
+        error: Option<String>,
     },
     Error {
         code: String,

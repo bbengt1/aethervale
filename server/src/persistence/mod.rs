@@ -8,8 +8,8 @@
 use crate::items::{compute_character_stats, lookup_item};
 use crate::protocol::{
     normalize_yaw, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterSummary, EquipSlot,
-    EquipmentLoadout, QuestStatus, BAG_CAPACITY, MAX_CHARACTERS_PER_ACCOUNT, PLAYER_START_LEVEL,
-    STARTER_ZONE_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    EquipmentLoadout, GuildRank, QuestStatus, BAG_CAPACITY, MAX_CHARACTERS_PER_ACCOUNT,
+    PLAYER_START_LEVEL, STARTER_ZONE_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::quests::{lookup_quest, PersistedQuestState};
 use crate::terrain::{HeightmapTerrain, TerrainSampler};
@@ -255,6 +255,46 @@ pub enum CharacterCreateError {
     Persistence(PersistenceError),
 }
 
+/// Errors returned when creating a new persistent guild (`ADR-0019`).
+#[derive(Debug)]
+pub enum GuildCreateError {
+    NameTaken,
+    AlreadyInGuild,
+    Persistence(PersistenceError),
+}
+
+/// Lightweight persisted character profile used for friend lists and guild rosters (`ADR-0019`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharacterSocialProfile {
+    pub id: i64,
+    pub name: String,
+    pub class_id: CharacterClass,
+    pub level: u32,
+    pub zone_id: u32,
+}
+
+/// Persisted guild member row joined with character profile (`ADR-0019`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedGuildMemberRow {
+    pub character_id: i64,
+    pub name: String,
+    pub class_id: CharacterClass,
+    pub level: u32,
+    pub zone_id: u32,
+    pub rank: GuildRank,
+    pub joined_at: i64,
+}
+
+/// Persisted guild record with all members ordered by rank & join time (`ADR-0019`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedGuildRow {
+    pub id: i64,
+    pub name: String,
+    pub motd: String,
+    pub leader_character_id: i64,
+    pub members: Vec<PersistedGuildMemberRow>,
+}
+
 /// Pluggable async account persistence trait (ADR-0005).
 pub trait AccountStore: Send + Sync {
     fn register_account<'a>(
@@ -302,6 +342,100 @@ pub trait CharacterStore: Send + Sync {
 
     /// Persists an existing character's state by `record.id`.
     fn save<'a>(&'a self, record: CharacterRecord) -> BoxFuture<'a, Result<(), PersistenceError>>;
+
+    /// Case-insensitive lookup of a character's social profile by display name (`ADR-0019`).
+    fn find_character_by_name<'a>(
+        &'a self,
+        name: String,
+    ) -> BoxFuture<'a, Result<Option<CharacterSocialProfile>, PersistenceError>>;
+
+    /// Lists all friends of `character_id` ordered by name (`ADR-0019`).
+    fn list_friends<'a>(
+        &'a self,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<CharacterSocialProfile>, PersistenceError>>;
+
+    /// Lists all `character_id`s who have `target_character_id` on their friend list.
+    fn list_reverse_friend_ids<'a>(
+        &'a self,
+        target_character_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<i64>, PersistenceError>>;
+
+    /// Adds `friend_character_id` to `character_id`'s friend list. Returns `Ok(true)` if inserted,
+    /// `Ok(false)` if already present.
+    fn add_friend<'a>(
+        &'a self,
+        character_id: i64,
+        friend_character_id: i64,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>>;
+
+    /// Removes `friend_character_id` from `character_id`'s friend list.
+    fn remove_friend<'a>(
+        &'a self,
+        character_id: i64,
+        friend_character_id: i64,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>>;
+
+    /// Creates a new persistent guild and adds `leader_character_id` as `Leader` atomically.
+    fn create_guild<'a>(
+        &'a self,
+        name: String,
+        leader_character_id: i64,
+    ) -> BoxFuture<'a, Result<PersistedGuildRow, GuildCreateError>>;
+
+    /// Loads the guild `character_id` belongs to, if any.
+    fn load_guild_for_character<'a>(
+        &'a self,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>>;
+
+    /// Loads a guild by its numeric `guild_id`.
+    fn load_guild_by_id<'a>(
+        &'a self,
+        guild_id: i64,
+    ) -> BoxFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>>;
+
+    /// Adds a member to `guild_id` with `rank`. Returns `Ok(true)` if inserted, `Ok(false)` if already in a guild.
+    fn add_guild_member<'a>(
+        &'a self,
+        guild_id: i64,
+        character_id: i64,
+        rank: GuildRank,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>>;
+
+    /// Removes `character_id` from `guild_id`.
+    fn remove_guild_member<'a>(
+        &'a self,
+        guild_id: i64,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>>;
+
+    /// Updates `character_id`'s rank in `guild_id`.
+    fn update_guild_member_rank<'a>(
+        &'a self,
+        guild_id: i64,
+        character_id: i64,
+        rank: GuildRank,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>>;
+
+    /// Transfers guild leadership atomically (updates `guilds.leader_character_id` and member ranks).
+    fn transfer_guild_leader<'a>(
+        &'a self,
+        guild_id: i64,
+        old_leader_id: i64,
+        new_leader_id: i64,
+        remove_old_leader: bool,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>>;
+
+    /// Updates a guild's Message of the Day.
+    fn update_guild_motd<'a>(
+        &'a self,
+        guild_id: i64,
+        motd: String,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>>;
+
+    /// Deletes a guild (and cascades `guild_members`).
+    fn delete_guild<'a>(&'a self, guild_id: i64) -> BoxFuture<'a, Result<bool, PersistenceError>>;
 }
 
 /// Embedded SQLite store implementing both `AccountStore` and `CharacterStore`.
@@ -493,6 +627,41 @@ impl SqliteStore {
                 );
 
                 PRAGMA user_version = 4;",
+            )?;
+            tx.commit()?;
+            user_version = 4;
+        }
+
+        if user_version < 5 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS friends (
+                    character_id        INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    friend_character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    created_at          INTEGER NOT NULL,
+                    PRIMARY KEY (character_id, friend_character_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_friends_reverse
+                    ON friends(friend_character_id);
+
+                CREATE TABLE IF NOT EXISTS guilds (
+                    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name                TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+                    motd                TEXT    NOT NULL DEFAULT '',
+                    leader_character_id INTEGER NOT NULL,
+                    created_at          INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS guild_members (
+                    guild_id     INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+                    character_id INTEGER NOT NULL UNIQUE REFERENCES characters(id) ON DELETE CASCADE,
+                    rank         TEXT    NOT NULL CHECK (rank IN ('leader', 'officer', 'member')),
+                    joined_at    INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, character_id)
+                );
+
+                PRAGMA user_version = 5;",
             )?;
             tx.commit()?;
         }
@@ -923,6 +1092,449 @@ impl CharacterStore for SqliteStore {
             .map_err(|e| PersistenceError::Join(e.to_string()))?
         })
     }
+
+    fn find_character_by_name<'a>(
+        &'a self,
+        name: String,
+    ) -> BoxFuture<'a, Result<Option<CharacterSocialProfile>, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let lower = name.trim().to_ascii_lowercase();
+                let found = guard
+                    .query_row(
+                        "SELECT id, name, class_id, level, zone_id
+                         FROM characters
+                         WHERE name_lower = ?1",
+                        params![lower],
+                        |row| {
+                            let class_raw: String = row.get(2)?;
+                            Ok(CharacterSocialProfile {
+                                id: row.get(0)?,
+                                name: row.get(1)?,
+                                class_id: CharacterClass::parse(&class_raw)
+                                    .unwrap_or(CharacterClass::Warrior),
+                                level: row.get::<_, i64>(3)?.max(1) as u32,
+                                zone_id: row.get::<_, i64>(4)?.max(1) as u32,
+                            })
+                        },
+                    )
+                    .optional()?;
+                Ok(found)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn list_friends<'a>(
+        &'a self,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<CharacterSocialProfile>, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let mut stmt = guard.prepare(
+                    "SELECT c.id, c.name, c.class_id, c.level, c.zone_id
+                     FROM friends f
+                     JOIN characters c ON c.id = f.friend_character_id
+                     WHERE f.character_id = ?1
+                     ORDER BY c.name_lower ASC",
+                )?;
+                let rows = stmt.query_map(params![character_id], |row| {
+                    let class_raw: String = row.get(2)?;
+                    Ok(CharacterSocialProfile {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        class_id: CharacterClass::parse(&class_raw)
+                            .unwrap_or(CharacterClass::Warrior),
+                        level: row.get::<_, i64>(3)?.max(1) as u32,
+                        zone_id: row.get::<_, i64>(4)?.max(1) as u32,
+                    })
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn list_reverse_friend_ids<'a>(
+        &'a self,
+        target_character_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<i64>, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let mut stmt = guard
+                    .prepare("SELECT character_id FROM friends WHERE friend_character_id = ?1")?;
+                let rows =
+                    stmt.query_map(params![target_character_id], |row| row.get::<_, i64>(0))?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        character_id: i64,
+        friend_character_id: i64,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                match guard.execute(
+                    "INSERT INTO friends (character_id, friend_character_id, created_at)
+                     VALUES (?1, ?2, ?3)",
+                    params![character_id, friend_character_id, now],
+                ) {
+                    Ok(_) => Ok(true),
+                    Err(e) if is_unique_violation(&e) => Ok(false),
+                    Err(e) => Err(PersistenceError::Sqlite(e)),
+                }
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn remove_friend<'a>(
+        &'a self,
+        character_id: i64,
+        friend_character_id: i64,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let deleted = guard.execute(
+                    "DELETE FROM friends WHERE character_id = ?1 AND friend_character_id = ?2",
+                    params![character_id, friend_character_id],
+                )?;
+                Ok(deleted > 0)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn create_guild<'a>(
+        &'a self,
+        name: String,
+        leader_character_id: i64,
+    ) -> BoxFuture<'a, Result<PersistedGuildRow, GuildCreateError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let mut guard = conn.lock().expect("sqlite mutex poisoned");
+                let tx = guard
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+
+                let existing_membership: Option<i64> = tx
+                    .query_row(
+                        "SELECT guild_id FROM guild_members WHERE character_id = ?1",
+                        params![leader_character_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+                if existing_membership.is_some() {
+                    return Err(GuildCreateError::AlreadyInGuild);
+                }
+
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+
+                match tx.execute(
+                    "INSERT INTO guilds (name, motd, leader_character_id, created_at)
+                     VALUES (?1, '', ?2, ?3)",
+                    params![name, leader_character_id, now],
+                ) {
+                    Ok(_) => {}
+                    Err(e) if is_unique_violation(&e) => return Err(GuildCreateError::NameTaken),
+                    Err(e) => {
+                        return Err(GuildCreateError::Persistence(PersistenceError::Sqlite(e)))
+                    }
+                }
+                let guild_id = tx.last_insert_rowid();
+
+                tx.execute(
+                    "INSERT INTO guild_members (guild_id, character_id, rank, joined_at)
+                     VALUES (?1, ?2, 'leader', ?3)",
+                    params![guild_id, leader_character_id, now],
+                )
+                .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+
+                let row = load_guild_by_id_tx(&tx, guild_id)
+                    .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?
+                    .expect("newly created guild must exist");
+                tx.commit()
+                    .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+                Ok(row)
+            })
+            .await
+            .map_err(|e| GuildCreateError::Persistence(PersistenceError::Join(e.to_string())))?
+        })
+    }
+
+    fn load_guild_for_character<'a>(
+        &'a self,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let guild_id: Option<i64> = guard
+                    .query_row(
+                        "SELECT guild_id FROM guild_members WHERE character_id = ?1",
+                        params![character_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                match guild_id {
+                    Some(gid) => Ok(load_guild_by_id_tx(&guard, gid)?),
+                    None => Ok(None),
+                }
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn load_guild_by_id<'a>(
+        &'a self,
+        guild_id: i64,
+    ) -> BoxFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                Ok(load_guild_by_id_tx(&guard, guild_id)?)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn add_guild_member<'a>(
+        &'a self,
+        guild_id: i64,
+        character_id: i64,
+        rank: GuildRank,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                match guard.execute(
+                    "INSERT INTO guild_members (guild_id, character_id, rank, joined_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![guild_id, character_id, rank.as_str(), now],
+                ) {
+                    Ok(_) => Ok(true),
+                    Err(e) if is_unique_violation(&e) => Ok(false),
+                    Err(e) => Err(PersistenceError::Sqlite(e)),
+                }
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn remove_guild_member<'a>(
+        &'a self,
+        guild_id: i64,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let deleted = guard.execute(
+                    "DELETE FROM guild_members WHERE guild_id = ?1 AND character_id = ?2",
+                    params![guild_id, character_id],
+                )?;
+                Ok(deleted > 0)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn update_guild_member_rank<'a>(
+        &'a self,
+        guild_id: i64,
+        character_id: i64,
+        rank: GuildRank,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let updated = guard.execute(
+                    "UPDATE guild_members SET rank = ?3 WHERE guild_id = ?1 AND character_id = ?2",
+                    params![guild_id, character_id, rank.as_str()],
+                )?;
+                Ok(updated > 0)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn transfer_guild_leader<'a>(
+        &'a self,
+        guild_id: i64,
+        old_leader_id: i64,
+        new_leader_id: i64,
+        remove_old_leader: bool,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let mut guard = conn.lock().expect("sqlite mutex poisoned");
+                let tx = guard
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                tx.execute(
+                    "UPDATE guilds SET leader_character_id = ?2 WHERE id = ?1",
+                    params![guild_id, new_leader_id],
+                )?;
+                tx.execute(
+                    "UPDATE guild_members SET rank = 'leader' WHERE guild_id = ?1 AND character_id = ?2",
+                    params![guild_id, new_leader_id],
+                )?;
+                if remove_old_leader {
+                    tx.execute(
+                        "DELETE FROM guild_members WHERE guild_id = ?1 AND character_id = ?2",
+                        params![guild_id, old_leader_id],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE guild_members SET rank = 'officer' WHERE guild_id = ?1 AND character_id = ?2",
+                        params![guild_id, old_leader_id],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn update_guild_motd<'a>(
+        &'a self,
+        guild_id: i64,
+        motd: String,
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let updated = guard.execute(
+                    "UPDATE guilds SET motd = ?2 WHERE id = ?1",
+                    params![guild_id, motd],
+                )?;
+                Ok(updated > 0)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn delete_guild<'a>(&'a self, guild_id: i64) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let deleted =
+                    guard.execute("DELETE FROM guilds WHERE id = ?1", params![guild_id])?;
+                Ok(deleted > 0)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+}
+
+fn load_guild_by_id_tx(
+    conn: &Connection,
+    guild_id: i64,
+) -> Result<Option<PersistedGuildRow>, rusqlite::Error> {
+    let header: Option<(i64, String, String, i64)> = conn
+        .query_row(
+            "SELECT id, name, motd, leader_character_id FROM guilds WHERE id = ?1",
+            params![guild_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((id, name, motd, leader_character_id)) = header else {
+        return Ok(None);
+    };
+    let mut stmt = conn.prepare(
+        "SELECT gm.character_id, c.name, c.class_id, c.level, c.zone_id, gm.rank, gm.joined_at
+         FROM guild_members gm
+         JOIN characters c ON c.id = gm.character_id
+         WHERE gm.guild_id = ?1
+         ORDER BY
+             CASE gm.rank
+                 WHEN 'leader' THEN 0
+                 WHEN 'officer' THEN 1
+                 ELSE 2
+             END ASC,
+             gm.joined_at ASC,
+             c.name_lower ASC",
+    )?;
+    let rows = stmt.query_map(params![guild_id], |row| {
+        let class_raw: String = row.get(2)?;
+        let rank_raw: String = row.get(5)?;
+        Ok(PersistedGuildMemberRow {
+            character_id: row.get(0)?,
+            name: row.get(1)?,
+            class_id: CharacterClass::parse(&class_raw).unwrap_or(CharacterClass::Warrior),
+            level: row.get::<_, i64>(3)?.max(1) as u32,
+            zone_id: row.get::<_, i64>(4)?.max(1) as u32,
+            rank: GuildRank::parse(&rank_raw).unwrap_or(GuildRank::Member),
+            joined_at: row.get(6)?,
+        })
+    })?;
+    let mut members = Vec::new();
+    for r in rows {
+        members.push(r?);
+    }
+    Ok(Some(PersistedGuildRow {
+        id,
+        name,
+        motd,
+        leader_character_id,
+        members,
+    }))
 }
 
 #[cfg(test)]
@@ -1110,7 +1722,7 @@ mod tests {
             let ver: i32 = conn
                 .query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 4);
+            assert_eq!(ver, 5);
             let legacy_level: u32 = conn
                 .query_row(
                     "SELECT level FROM legacy_characters WHERE name_lower = 'brent'",
@@ -1224,7 +1836,7 @@ mod tests {
             conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!(ver, 4);
+        assert_eq!(ver, 5);
         assert_eq!(loaded.gold, 0);
         assert!(loaded.bag.is_empty());
         assert_eq!(loaded.equipment, EquipmentLoadout::default());
@@ -1425,7 +2037,7 @@ mod tests {
             conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!(ver, 4);
+        assert_eq!(ver, 5);
 
         let mut loaded = store
             .load_owned_character(1, 1)
@@ -1480,6 +2092,158 @@ mod tests {
                 .unwrap();
             assert_eq!(quest_count, 0);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn m18_v4_to_v5_migration_friends_and_guilds_persistence() {
+        let dir =
+            std::env::temp_dir().join(format!("aethervale_v4_to_v5_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("v4.db");
+
+        // Seed a realistic user_version = 4 database with two characters.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys = ON;
+                CREATE TABLE accounts (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email         TEXT    NOT NULL,
+                    email_lower   TEXT    NOT NULL UNIQUE,
+                    password_hash TEXT    NOT NULL,
+                    created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+                );
+                CREATE TABLE characters (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                    name_lower    TEXT    NOT NULL UNIQUE,
+                    name          TEXT    NOT NULL,
+                    class_id      TEXT    NOT NULL DEFAULT 'warrior',
+                    zone_id       INTEGER NOT NULL DEFAULT 1,
+                    pos_x         REAL    NOT NULL DEFAULT 0.0,
+                    pos_y         REAL    NOT NULL DEFAULT 0.0,
+                    pos_z         REAL    NOT NULL DEFAULT 0.0,
+                    yaw           REAL    NOT NULL DEFAULT 0.0,
+                    hp            INTEGER NOT NULL DEFAULT 100,
+                    max_hp        INTEGER NOT NULL DEFAULT 100,
+                    level         INTEGER NOT NULL DEFAULT 1,
+                    xp            INTEGER NOT NULL DEFAULT 0,
+                    primary_color INTEGER NOT NULL DEFAULT 0,
+                    accent_color  INTEGER NOT NULL DEFAULT 0,
+                    gold          INTEGER NOT NULL DEFAULT 25,
+                    updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+                );
+                CREATE TABLE character_inventory (
+                    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    slot         INTEGER NOT NULL CHECK (slot >= 0 AND slot < 16),
+                    item_id      TEXT    NOT NULL,
+                    quantity     INTEGER NOT NULL CHECK (quantity >= 1),
+                    PRIMARY KEY (character_id, slot)
+                );
+                CREATE TABLE character_equipment (
+                    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    equip_slot   TEXT    NOT NULL CHECK (equip_slot IN ('weapon','head','chest','trinket')),
+                    item_id      TEXT    NOT NULL,
+                    PRIMARY KEY (character_id, equip_slot)
+                );
+                CREATE TABLE character_quests (
+                    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    quest_id     TEXT    NOT NULL,
+                    status       TEXT    NOT NULL,
+                    progress     INTEGER NOT NULL DEFAULT 0,
+                    updated_at   TEXT    NOT NULL,
+                    PRIMARY KEY (character_id, quest_id)
+                );
+                INSERT INTO accounts (id, email, email_lower, password_hash)
+                    VALUES (1, 'a@ex.com', 'a@ex.com', '$argon2id$h1');
+                INSERT INTO characters (id, account_id, name_lower, name, class_id, level, gold)
+                    VALUES (1, 1, 'alden', 'Alden', 'warrior', 3, 25),
+                           (2, 1, 'lyra', 'Lyra', 'mage', 4, 30);
+                PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+
+        // Open with SqliteStore: migrates v4 -> v5 idempotently.
+        let store =
+            SqliteStore::open(db_path.to_str().unwrap()).expect("v4 -> v5 migration succeeds");
+        let _reopened =
+            SqliteStore::open(db_path.to_str().unwrap()).expect("v5 reopen is idempotent");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let ver: i32 = conn
+                .query_row("PRAGMA user_version;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 5);
+        }
+
+        // Existing characters preserved.
+        let alden = store
+            .find_character_by_name("ALDEN".into())
+            .await
+            .unwrap()
+            .expect("Alden preserved");
+        assert_eq!(alden.id, 1);
+        assert_eq!(alden.level, 3);
+
+        // Friends CRUD + reverse lookup.
+        assert!(store.add_friend(1, 2).await.unwrap());
+        assert!(!store.add_friend(1, 2).await.unwrap()); // idempotent duplicate
+        let friends = store.list_friends(1).await.unwrap();
+        assert_eq!(friends.len(), 1);
+        assert_eq!(friends[0].name, "Lyra");
+        assert_eq!(store.list_reverse_friend_ids(2).await.unwrap(), vec![1]);
+
+        // Guild CRUD + case-insensitive unique name + leadership transfer.
+        let guild = store
+            .create_guild("Silver Wardens".into(), 1)
+            .await
+            .expect("guild created");
+        assert_eq!(guild.name, "Silver Wardens");
+        assert_eq!(guild.members.len(), 1);
+        assert_eq!(guild.members[0].rank, GuildRank::Leader);
+
+        assert!(matches!(
+            store.create_guild("silver wardens".into(), 2).await,
+            Err(GuildCreateError::NameTaken)
+        ));
+        assert!(store
+            .add_guild_member(guild.id, 2, GuildRank::Member)
+            .await
+            .unwrap());
+        assert!(store
+            .update_guild_member_rank(guild.id, 2, GuildRank::Officer)
+            .await
+            .unwrap());
+        assert!(store
+            .update_guild_motd(guild.id, "Welcome Wardens!".into())
+            .await
+            .unwrap());
+        let loaded_g = store
+            .load_guild_for_character(2)
+            .await
+            .unwrap()
+            .expect("Lyra in guild");
+        assert_eq!(loaded_g.motd, "Welcome Wardens!");
+        assert_eq!(loaded_g.members.len(), 2);
+        assert_eq!(loaded_g.members[1].rank, GuildRank::Officer);
+
+        // Transfer leadership to Lyra and remove Alden.
+        store
+            .transfer_guild_leader(guild.id, 1, 2, true)
+            .await
+            .unwrap();
+        let after_transfer = store.load_guild_by_id(guild.id).await.unwrap().unwrap();
+        assert_eq!(after_transfer.leader_character_id, 2);
+        assert_eq!(after_transfer.members.len(), 1);
+        assert_eq!(after_transfer.members[0].rank, GuildRank::Leader);
+
+        // Deleting character 2 cascades friends & guild_members.
+        assert!(store.delete_character(1, 2).await.unwrap());
+        assert!(store.list_friends(1).await.unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

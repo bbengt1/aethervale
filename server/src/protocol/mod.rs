@@ -7,8 +7,35 @@
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Locked v0.8 protocol version (Milestone 17: Living World & Social).
-pub const PROTOCOL_VERSION: u32 = 8;
+/// Locked v0.9 protocol version (Milestone 18: Guilds, Whispers, Friends & Crafting).
+pub const PROTOCOL_VERSION: u32 = 9;
+
+/// Maximum interaction range for crafting stations (meters, `ADR-0019`).
+pub const CRAFT_INTERACT_RANGE: f32 = 4.0;
+
+/// Authoritative station profession identifiers (`ADR-0019`, v0.9).
+pub const STATION_ALCHEMY: &str = "alchemy";
+pub const STATION_BLACKSMITHING: &str = "blacksmithing";
+
+/// Gold cost deducted atomically when founding a new guild (`ADR-0019`).
+pub const GUILD_CREATE_COST_GOLD: u32 = 10;
+
+/// Maximum members in a persistent guild (`ADR-0019`).
+pub const MAX_GUILD_MEMBERS: usize = 50;
+
+/// Maximum friends on a character's persistent friend list (`ADR-0019`).
+pub const MAX_FRIENDS: usize = 50;
+
+/// Guild name length bounds (`ADR-0019`).
+pub const MIN_GUILD_NAME_LEN: usize = 3;
+pub const MAX_GUILD_NAME_LEN: usize = 24;
+
+/// Maximum characters in a guild Message of the Day (`ADR-0019`).
+pub const MAX_GUILD_MOTD_LEN: usize = 200;
+
+/// Pending guild invite timeout in seconds and 20 Hz ticks (30 seconds).
+pub const GUILD_INVITE_TIMEOUT_SECS: u32 = 30;
+pub const GUILD_INVITE_TIMEOUT_TICKS: u64 = 600;
 
 /// Starting world-object ID reserved for deterministic zone interactive props (`ADR-0018`).
 pub const WORLD_OBJECT_ID_BASE: u64 = 3_000_000;
@@ -501,6 +528,19 @@ pub enum ErrorCode {
     NotPartyLeader,
     InviteNotFound,
     PlayerNotFound,
+    NotInGuild,
+    AlreadyInGuild,
+    GuildFull,
+    GuildNameTaken,
+    InvalidGuildName,
+    InsufficientGuildRank,
+    FriendListFull,
+    AlreadyFriends,
+    NotFriends,
+    CannotTargetSelf,
+    RecipeNotFound,
+    WrongStation,
+    MissingReagents,
 }
 
 /// Canonical equipment slot (`ADR-0008`).
@@ -666,6 +706,7 @@ pub enum WorldObjectKind {
     Seat,
     Door,
     HarvestNode,
+    CraftingStation,
 }
 
 /// Wire snapshot of a single interactive world object (`WorldObjectSync` / `WorldObjectUpdate`).
@@ -680,6 +721,8 @@ pub struct WorldObjectEntry {
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub occupied_by: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub station_kind: Option<String>,
 }
 
 /// Wire snapshot of a single party member inside `PartySync` (`ADR-0018`, v0.8).
@@ -698,6 +741,83 @@ pub struct PartyMemberSnapshot {
     pub online: bool,
 }
 
+/// Single friend entry inside `FriendListSync` (`ADR-0019`, v0.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FriendEntry {
+    pub name: String,
+    pub class_id: CharacterClass,
+    pub level: u32,
+    pub online: bool,
+    pub zone_id: u32,
+}
+
+/// Persistent guild membership rank (`ADR-0019`, v0.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuildRank {
+    Leader,
+    Officer,
+    Member,
+}
+
+impl GuildRank {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Leader => "leader",
+            Self::Officer => "officer",
+            Self::Member => "member",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "leader" => Some(Self::Leader),
+            "officer" => Some(Self::Officer),
+            "member" => Some(Self::Member),
+            _ => None,
+        }
+    }
+}
+
+/// Single member row inside `GuildInfo` (`ADR-0019`, v0.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildMemberInfo {
+    pub character_id: i64,
+    pub name: String,
+    pub class_id: CharacterClass,
+    pub level: u32,
+    pub rank: GuildRank,
+    pub online: bool,
+    pub zone_id: u32,
+}
+
+/// Full guild snapshot payload inside `GuildSync` (`ADR-0019`, v0.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildInfo {
+    pub id: i64,
+    pub name: String,
+    pub motd: String,
+    pub members: Vec<GuildMemberInfo>,
+}
+
+/// Single reagent requirement inside `CraftRecipeDef` (`ADR-0019`, v0.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftIngredientDef {
+    pub item_id: String,
+    pub quantity: u32,
+}
+
+/// Authoritative crafting recipe definition sent in `CraftRecipesSync` (`ADR-0019`, v0.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftRecipeDef {
+    pub recipe_id: String,
+    pub name: String,
+    pub station_kind: String,
+    pub ingredients: Vec<CraftIngredientDef>,
+    pub output_item_id: String,
+    pub output_quantity: u32,
+}
+
 /// Entity transform & combat snapshot inside `WorldSnapshot`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntitySnapshot {
@@ -714,6 +834,8 @@ pub struct EntitySnapshot {
     pub posture: EntityPosture,
     pub target_id: Option<u64>,
     pub effects: Vec<StatusEffectSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_name: Option<String>,
 }
 
 /// Validated movement intent payload.
@@ -828,6 +950,43 @@ pub enum ClientMessage {
     PartyLeave,
     PartyKick {
         target_character_id: i64,
+    },
+    WhisperSend {
+        target_name: String,
+        message: String,
+    },
+    FriendAdd {
+        target_name: String,
+    },
+    FriendRemove {
+        target_name: String,
+    },
+    FriendListRequest,
+    GuildCreate {
+        name: String,
+    },
+    GuildInvite {
+        target_name: String,
+    },
+    GuildInviteResponse {
+        guild_id: i64,
+        accept: bool,
+    },
+    GuildLeave,
+    GuildKick {
+        target_name: String,
+    },
+    GuildPromote {
+        target_name: String,
+        rank: GuildRank,
+    },
+    GuildSetMotd {
+        motd: String,
+    },
+    GuildDisband,
+    CraftRequest {
+        station_object_id: u64,
+        recipe_id: String,
     },
     ChatSend {
         channel: String,
@@ -1026,6 +1185,35 @@ pub enum ServerMessage {
         leader_character_id: Option<i64>,
         members: Vec<PartyMemberSnapshot>,
     },
+    WhisperReceived {
+        from_name: String,
+        to_name: String,
+        message: String,
+        outgoing: bool,
+    },
+    FriendListSync {
+        friends: Vec<FriendEntry>,
+    },
+    GuildInviteReceived {
+        guild_id: i64,
+        guild_name: String,
+        inviter_name: String,
+        timeout_secs: u32,
+    },
+    GuildSync {
+        guild: Option<GuildInfo>,
+    },
+    CraftRecipesSync {
+        recipes: Vec<CraftRecipeDef>,
+    },
+    CraftResult {
+        success: bool,
+        recipe_id: String,
+        output_item_id: String,
+        output_quantity: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     Pong {
         nonce: u64,
         client_time_ms: u64,
@@ -1181,18 +1369,17 @@ impl ChatValidationError {
 
     pub fn message(self) -> &'static str {
         match self {
-            Self::BadChannel => "unsupported chat channel (only 'zone' or 'party' is allowed)",
+            Self::BadChannel => {
+                "unsupported chat channel (only 'zone', 'party', or 'guild' is allowed)"
+            }
             Self::EmptyOrControlChars => "chat text must be non-empty without control characters",
             Self::TooLong => "chat text exceeds 256 characters",
         }
     }
 }
 
-/// Validates and trims `ChatSend` per v0.2 spec.
-pub fn validate_chat(channel: &str, text: &str) -> Result<String, ChatValidationError> {
-    if channel != "zone" && channel != "party" {
-        return Err(ChatValidationError::BadChannel);
-    }
+/// Validates and trims chat or whisper message text (non-empty, <=256 chars, no control chars).
+pub fn validate_chat_text(text: &str) -> Result<String, ChatValidationError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(ChatValidationError::EmptyOrControlChars);
@@ -1207,6 +1394,48 @@ pub fn validate_chat(channel: &str, text: &str) -> Result<String, ChatValidation
         return Err(ChatValidationError::TooLong);
     }
     Ok(trimmed.to_string())
+}
+
+/// Validates and trims `ChatSend` per v0.9 spec (`zone`, `party`, or `guild`).
+pub fn validate_chat(channel: &str, text: &str) -> Result<String, ChatValidationError> {
+    if channel != "zone" && channel != "party" && channel != "guild" {
+        return Err(ChatValidationError::BadChannel);
+    }
+    validate_chat_text(text)
+}
+
+/// Validates and trims a guild name per ADR-0019 (3–24 ASCII letters, numbers, and single spaces).
+pub fn validate_guild_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let len = trimmed.len();
+    if !(MIN_GUILD_NAME_LEN..=MAX_GUILD_NAME_LEN).contains(&len) {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b' ')
+    {
+        return None;
+    }
+    if trimmed.contains("  ") {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Validates and trims a guild MOTD (<=200 chars, no ASCII control chars).
+pub fn validate_guild_motd(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > MAX_GUILD_MOTD_LEN {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .any(|b| (0x00..=0x1F).contains(&b) || b == 0x7F)
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 /// Validates and normalizes an account email per v0.3 rules.
@@ -1640,5 +1869,52 @@ mod tests {
         let frame = encode_frame(&time_sync).unwrap();
         let decoded = decode_server_payload(&frame[4..]).unwrap();
         assert_eq!(decoded, time_sync);
+    }
+
+    #[test]
+    fn protocol_v9_social_and_crafting_round_trip_and_validators() {
+        assert_eq!(PROTOCOL_VERSION, 9);
+        assert_eq!(
+            validate_chat("guild", "  For the Vale!  ").unwrap(),
+            "For the Vale!"
+        );
+        assert_eq!(
+            validate_guild_name("  Silver Wardens  ").as_deref(),
+            Some("Silver Wardens")
+        );
+        assert!(validate_guild_name("ab").is_none());
+        assert!(validate_guild_name("Bad!Guild").is_none());
+        assert!(validate_guild_name("Two  Spaces").is_none());
+        assert_eq!(
+            validate_guild_motd("  Raid at 8pm CT  ").as_deref(),
+            Some("Raid at 8pm CT")
+        );
+        assert!(validate_guild_motd("bad\nline").is_none());
+
+        let cm = ClientMessage::CraftRequest {
+            station_object_id: WORLD_OBJECT_ID_BASE + 8,
+            recipe_id: "craft_minor_healing_potion".to_string(),
+        };
+        let frame = encode_frame(&cm).unwrap();
+        assert_eq!(decode_client_payload(&frame[4..]).unwrap(), cm);
+
+        let sm = ServerMessage::GuildSync {
+            guild: Some(GuildInfo {
+                id: 7,
+                name: "Silver Wardens".to_string(),
+                motd: "Welcome!".to_string(),
+                members: vec![GuildMemberInfo {
+                    character_id: 1,
+                    name: "Alden".to_string(),
+                    class_id: CharacterClass::Warrior,
+                    level: 3,
+                    rank: GuildRank::Leader,
+                    online: true,
+                    zone_id: STARTER_ZONE_ID,
+                }],
+            }),
+        };
+        let sframe = encode_frame(&sm).unwrap();
+        assert_eq!(decode_server_payload(&sframe[4..]).unwrap(), sm);
     }
 }

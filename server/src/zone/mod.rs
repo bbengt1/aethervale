@@ -10,31 +10,38 @@ pub mod party;
 
 use self::party::{PartyManager, PartyRemovalOutcome};
 use crate::config::{current_local_time_hours, WorldClockConfig};
+use crate::crafting::{all_recipe_defs, lookup_recipe};
 use crate::items::{compute_character_stats, lookup_item, roll_mob_loot, ItemKind};
-use crate::persistence::{CharacterRecord, CharacterStore};
+use crate::persistence::{
+    CharacterRecord, CharacterSocialProfile, CharacterStore, GuildCreateError, PersistedGuildRow,
+};
 use crate::protocol::{
-    normalize_yaw, xp_to_next, zone_name, BagSlotEntry, CharacterAppearance, CharacterClass,
-    CharacterStats, CombatEventKind, DespawnReason, EntityKind, EntityPosture, EntitySnapshot,
-    EntityState, EquipSlot, EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem,
-    MoveInputData, PartyMemberSnapshot, QuestStatus, ResourceType, ServerMessage,
-    StatusEffectSnapshot, Vec3, WorldObjectEntry, WorldObjectKind, ABILITY_ARCANE_BARRAGE,
-    ABILITY_ARCANE_BARRIER, ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL, ABILITY_FLASH_HEAL,
-    ABILITY_FROST_NOVA, ABILITY_HEROIC_STRIKE, ABILITY_HOLY_BURN, ABILITY_NPC_ATTACK,
-    ABILITY_SECOND_WIND, ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND,
+    normalize_yaw, validate_chat_text, validate_guild_motd, validate_guild_name, xp_to_next,
+    zone_name, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterStats, CombatEventKind,
+    DespawnReason, EntityKind, EntityPosture, EntitySnapshot, EntityState, EquipSlot,
+    EquipmentLoadout, ErrorCode, FriendEntry, GuildInfo, GuildMemberInfo, GuildRank,
+    LootDespawnReason, LootItem, MoveInputData, PartyMemberSnapshot, QuestStatus, ResourceType,
+    ServerMessage, StatusEffectSnapshot, Vec3, WorldObjectEntry, WorldObjectKind,
+    ABILITY_ARCANE_BARRAGE, ABILITY_ARCANE_BARRIER, ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL,
+    ABILITY_FLASH_HEAL, ABILITY_FROST_NOVA, ABILITY_HEROIC_STRIKE, ABILITY_HOLY_BURN,
+    ABILITY_NPC_ATTACK, ABILITY_SECOND_WIND, ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND,
     ARCHETYPE_ASHEN_STALKER, ARCHETYPE_GUARD, ARCHETYPE_HOLLOW_RAVAGER, ARCHETYPE_MOSSBACK_GOLEM,
     ARCHETYPE_PLAYER, ARCHETYPE_QUEST_GIVER, ARCHETYPE_TIMBER_WOLF, ARCHETYPE_TRAINING_DUMMY,
     ARCHETYPE_VENDOR, ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED, BAG_CAPACITY,
-    CONSUMABLE_COOLDOWN_TICKS, DOOR_AUTO_CLOSE_TICKS, DOOR_INTERACT_RANGE, EFFECT_ARCANE_BARRIER,
-    EFFECT_BLESSED, EFFECT_BURNING, EFFECT_FROZEN, EFFECT_SHIELD_WALL, GCD_MS, GCD_TICKS,
-    HARVEST_INTERACT_RANGE, HARVEST_RESPAWN_TICKS, INTERACT_RANGE, LOOT_DESPAWN_TICKS,
-    LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_RESOURCE,
-    MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED,
-    NPC_MELEE_RANGE, NPC_PATROL_SPEED, OUT_OF_COMBAT_DELAY_TICKS, PARTY_SHARE_RANGE,
-    PARTY_SYNC_INTERVAL_TICKS, PARTY_XP_BONUS_PER_MEMBER_PCT, PLAYER_RESPAWN_TICKS,
-    PORTAL_COOLDOWN_TICKS, PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z2_TO_Z1,
-    REGEN_INTERVAL_TICKS, RUN_SPEED, SEAT_INTERACT_RANGE, SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID,
-    TICK_DT, TICK_INTERVAL_MS, TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, WORLD_OBJECT_ID_BASE,
-    WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    CONSUMABLE_COOLDOWN_TICKS, CRAFT_INTERACT_RANGE, DOOR_AUTO_CLOSE_TICKS, DOOR_INTERACT_RANGE,
+    EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING, EFFECT_FROZEN, EFFECT_SHIELD_WALL,
+    GCD_MS, GCD_TICKS, GUILD_CREATE_COST_GOLD, GUILD_INVITE_TIMEOUT_SECS,
+    GUILD_INVITE_TIMEOUT_TICKS, HARVEST_INTERACT_RANGE, HARVEST_RESPAWN_TICKS, INTERACT_RANGE,
+    LOOT_DESPAWN_TICKS, LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_FRIENDS,
+    MAX_GUILD_MEMBERS, MAX_RESOURCE, MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE,
+    NPC_LEASH_RADIUS, NPC_LEASH_SPEED, NPC_MELEE_RANGE, NPC_PATROL_SPEED,
+    OUT_OF_COMBAT_DELAY_TICKS, PARTY_SHARE_RANGE, PARTY_SYNC_INTERVAL_TICKS,
+    PARTY_XP_BONUS_PER_MEMBER_PCT, PLAYER_RESPAWN_TICKS, PORTAL_COOLDOWN_TICKS,
+    PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z2_TO_Z1, REGEN_INTERVAL_TICKS, RUN_SPEED,
+    SEAT_INTERACT_RANGE, SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, STATION_ALCHEMY,
+    STATION_BLACKSMITHING, TICK_DT, TICK_INTERVAL_MS, TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED,
+    WORLD_OBJECT_ID_BASE, WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID, ZONE_MAX_X, ZONE_MAX_Z,
+    ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::quests::{
     build_quest_sync_entries, build_vendor_catalog_items_for_zone, lookup_quest,
@@ -149,6 +156,59 @@ pub enum ZoneCommand {
     PartyKick {
         entity_id: u64,
         target_character_id: i64,
+    },
+    WhisperSend {
+        entity_id: u64,
+        target_name: String,
+        message: String,
+    },
+    FriendAdd {
+        entity_id: u64,
+        target_name: String,
+    },
+    FriendRemove {
+        entity_id: u64,
+        target_name: String,
+    },
+    FriendListRequest {
+        entity_id: u64,
+    },
+    GuildCreate {
+        entity_id: u64,
+        name: String,
+    },
+    GuildInvite {
+        entity_id: u64,
+        target_name: String,
+    },
+    GuildInviteResponse {
+        entity_id: u64,
+        guild_id: i64,
+        accept: bool,
+    },
+    GuildLeave {
+        entity_id: u64,
+    },
+    GuildKick {
+        entity_id: u64,
+        target_name: String,
+    },
+    GuildPromote {
+        entity_id: u64,
+        target_name: String,
+        rank: GuildRank,
+    },
+    GuildSetMotd {
+        entity_id: u64,
+        motd: String,
+    },
+    GuildDisband {
+        entity_id: u64,
+    },
+    CraftRequest {
+        entity_id: u64,
+        station_object_id: u64,
+        recipe_id: String,
     },
     Chat {
         entity_id: u64,
@@ -518,6 +578,188 @@ impl ZoneHandle {
         }
     }
 
+    pub async fn send_whisper(&self, entity_id: u64, target_name: String, message: String) {
+        if self
+            .tx
+            .send(ZoneCommand::WhisperSend {
+                entity_id,
+                target_name,
+                message,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward WhisperSend: zone closed");
+        }
+    }
+
+    pub async fn send_friend_add(&self, entity_id: u64, target_name: String) {
+        if self
+            .tx
+            .send(ZoneCommand::FriendAdd {
+                entity_id,
+                target_name,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward FriendAdd: zone closed");
+        }
+    }
+
+    pub async fn send_friend_remove(&self, entity_id: u64, target_name: String) {
+        if self
+            .tx
+            .send(ZoneCommand::FriendRemove {
+                entity_id,
+                target_name,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward FriendRemove: zone closed");
+        }
+    }
+
+    pub async fn send_friend_list_request(&self, entity_id: u64) {
+        if self
+            .tx
+            .send(ZoneCommand::FriendListRequest { entity_id })
+            .await
+            .is_err()
+        {
+            warn!(
+                entity_id,
+                "failed to forward FriendListRequest: zone closed"
+            );
+        }
+    }
+
+    pub async fn send_guild_create(&self, entity_id: u64, name: String) {
+        if self
+            .tx
+            .send(ZoneCommand::GuildCreate { entity_id, name })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward GuildCreate: zone closed");
+        }
+    }
+
+    pub async fn send_guild_invite(&self, entity_id: u64, target_name: String) {
+        if self
+            .tx
+            .send(ZoneCommand::GuildInvite {
+                entity_id,
+                target_name,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward GuildInvite: zone closed");
+        }
+    }
+
+    pub async fn send_guild_invite_response(&self, entity_id: u64, guild_id: i64, accept: bool) {
+        if self
+            .tx
+            .send(ZoneCommand::GuildInviteResponse {
+                entity_id,
+                guild_id,
+                accept,
+            })
+            .await
+            .is_err()
+        {
+            warn!(
+                entity_id,
+                "failed to forward GuildInviteResponse: zone closed"
+            );
+        }
+    }
+
+    pub async fn send_guild_leave(&self, entity_id: u64) {
+        if self
+            .tx
+            .send(ZoneCommand::GuildLeave { entity_id })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward GuildLeave: zone closed");
+        }
+    }
+
+    pub async fn send_guild_kick(&self, entity_id: u64, target_name: String) {
+        if self
+            .tx
+            .send(ZoneCommand::GuildKick {
+                entity_id,
+                target_name,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward GuildKick: zone closed");
+        }
+    }
+
+    pub async fn send_guild_promote(&self, entity_id: u64, target_name: String, rank: GuildRank) {
+        if self
+            .tx
+            .send(ZoneCommand::GuildPromote {
+                entity_id,
+                target_name,
+                rank,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward GuildPromote: zone closed");
+        }
+    }
+
+    pub async fn send_guild_set_motd(&self, entity_id: u64, motd: String) {
+        if self
+            .tx
+            .send(ZoneCommand::GuildSetMotd { entity_id, motd })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward GuildSetMotd: zone closed");
+        }
+    }
+
+    pub async fn send_guild_disband(&self, entity_id: u64) {
+        if self
+            .tx
+            .send(ZoneCommand::GuildDisband { entity_id })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward GuildDisband: zone closed");
+        }
+    }
+
+    pub async fn send_craft_request(
+        &self,
+        entity_id: u64,
+        station_object_id: u64,
+        recipe_id: String,
+    ) {
+        if self
+            .tx
+            .send(ZoneCommand::CraftRequest {
+                entity_id,
+                station_object_id,
+                recipe_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward CraftRequest: zone closed");
+        }
+    }
+
     pub async fn send_chat(&self, entity_id: u64, channel: String, text: String) {
         if self
             .tx
@@ -640,6 +882,7 @@ struct WorldObject {
     state: &'static str,
     occupied_by: Option<u64>,
     harvest_item_id: Option<&'static str>,
+    station_kind: Option<&'static str>,
     reset_at_tick: u64,
 }
 
@@ -654,6 +897,7 @@ impl WorldObject {
             yaw: self.yaw,
             state: self.state.to_string(),
             occupied_by: self.occupied_by,
+            station_kind: self.station_kind.map(str::to_string),
         }
     }
 }
@@ -724,6 +968,8 @@ struct ZonePlayer {
     consumable_ready_at_tick: u64,
     last_combat_tick: u64,
     respawn_at_tick: u64,
+    guild_id: Option<i64>,
+    guild_name: Option<String>,
     dirty: bool,
     outbound: mpsc::Sender<ServerMessage>,
 }
@@ -826,6 +1072,87 @@ impl ZonePlayer {
         true
     }
 
+    /// Atomically verifies reagents and post-consumption bag capacity, consumes inputs,
+    /// and grants `(output_item_id, output_quantity)` (`ADR-0019`).
+    fn try_craft_items(
+        &mut self,
+        inputs: &[(&str, u32)],
+        output_item_id: &str,
+        output_quantity: u32,
+    ) -> Result<(), ErrorCode> {
+        let Some(out_def) = lookup_item(output_item_id) else {
+            return Err(ErrorCode::RecipeNotFound);
+        };
+        let mut simulated = self.bag.clone();
+
+        for &(item_id, mut needed) in inputs {
+            let have: u32 = simulated
+                .iter()
+                .filter_map(|s| s.as_ref())
+                .filter(|s| s.item_id == item_id)
+                .map(|s| s.quantity)
+                .sum();
+            if have < needed {
+                return Err(ErrorCode::MissingReagents);
+            }
+            for slot in &mut simulated {
+                if needed == 0 {
+                    break;
+                }
+                let mut clear = false;
+                if let Some(existing) = slot.as_mut() {
+                    if existing.item_id == item_id {
+                        let take = existing.quantity.min(needed);
+                        existing.quantity -= take;
+                        needed -= take;
+                        if existing.quantity == 0 {
+                            clear = true;
+                        }
+                    }
+                }
+                if clear {
+                    *slot = None;
+                }
+            }
+        }
+
+        let mut remaining = output_quantity;
+        let max_stack = out_def.max_stack.max(1);
+        if max_stack > 1 {
+            for slot in &mut simulated {
+                if remaining == 0 {
+                    break;
+                }
+                if let Some(existing) = slot.as_mut() {
+                    if existing.item_id == out_def.id && existing.quantity < max_stack {
+                        let add = remaining.min(max_stack - existing.quantity);
+                        existing.quantity += add;
+                        remaining -= add;
+                    }
+                }
+            }
+        }
+        for slot in &mut simulated {
+            if remaining == 0 {
+                break;
+            }
+            if slot.is_none() {
+                let add = remaining.min(max_stack);
+                *slot = Some(BagSlot {
+                    item_id: out_def.id.to_string(),
+                    quantity: add,
+                });
+                remaining -= add;
+            }
+        }
+        if remaining > 0 {
+            return Err(ErrorCode::InventoryFull);
+        }
+
+        self.bag = simulated;
+        Ok(())
+    }
+
     /// Adds `quantity` of `item_id` into the player's bag (stacking onto existing
     /// matching stacks first, then placing into the lowest empty slots).
     /// Returns the remaining quantity that could not fit.
@@ -907,6 +1234,7 @@ impl ZonePlayer {
             posture: self.posture,
             target_id: self.target_id,
             effects: self.effects.iter().map(ActiveEffect::to_snapshot).collect(),
+            guild_name: self.guild_name.clone(),
         }
     }
 
@@ -998,6 +1326,7 @@ impl ZoneNpc {
             posture: EntityPosture::Standing,
             target_id: self.target_id,
             effects: self.effects.iter().map(ActiveEffect::to_snapshot).collect(),
+            guild_name: None,
         }
     }
 
@@ -1908,6 +2237,7 @@ fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: None,
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -1920,6 +2250,7 @@ fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: None,
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -1932,6 +2263,7 @@ fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: None,
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -1944,6 +2276,7 @@ fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "closed",
             occupied_by: None,
             harvest_item_id: None,
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -1956,6 +2289,7 @@ fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: Some("silverleaf_herb"),
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -1968,6 +2302,7 @@ fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: Some("silverleaf_herb"),
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -1980,6 +2315,33 @@ fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: Some("silverleaf_herb"),
+            station_kind: None,
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 8,
+            kind: WorldObjectKind::CraftingStation,
+            template_id: "station_alchemy",
+            name: "Sanctuary Alchemy Table",
+            position: at(-7.5, -7.0),
+            yaw: 0.4,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: Some(STATION_ALCHEMY),
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 9,
+            kind: WorldObjectKind::CraftingStation,
+            template_id: "station_forge",
+            name: "Sanctuary Forge",
+            position: at(7.5, -7.0),
+            yaw: -0.4,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: Some(STATION_BLACKSMITHING),
             reset_at_tick: 0,
         },
     ];
@@ -2000,6 +2362,7 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: None,
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -2012,6 +2375,7 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: None,
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -2024,6 +2388,7 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "closed",
             occupied_by: None,
             harvest_item_id: None,
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -2036,6 +2401,7 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: Some("ashen_cap_mushroom"),
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -2048,6 +2414,7 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: Some("ashen_cap_mushroom"),
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -2060,6 +2427,7 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: Some("iron_ore"),
+            station_kind: None,
             reset_at_tick: 0,
         },
         WorldObject {
@@ -2072,6 +2440,33 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             state: "ready",
             occupied_by: None,
             harvest_item_id: Some("iron_ore"),
+            station_kind: None,
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 108,
+            kind: WorldObjectKind::CraftingStation,
+            template_id: "station_alchemy",
+            name: "Outpost Alchemy Table",
+            position: at(-8.0, -7.0),
+            yaw: 0.3,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: Some(STATION_ALCHEMY),
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 109,
+            kind: WorldObjectKind::CraftingStation,
+            template_id: "station_forge",
+            name: "Outpost Forge",
+            position: at(8.0, -7.0),
+            yaw: -0.3,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: Some(STATION_BLACKSMITHING),
             reset_at_tick: 0,
         },
     ];
@@ -2344,6 +2739,8 @@ impl WorldState {
                 consumable_ready_at_tick: 0,
                 last_combat_tick: 0,
                 respawn_at_tick: 0,
+                guild_id: None,
+                guild_name: None,
                 dirty: is_new_character,
                 outbound,
             },
@@ -2645,6 +3042,7 @@ impl WorldState {
             WorldObjectKind::Seat => SEAT_INTERACT_RANGE,
             WorldObjectKind::Door => DOOR_INTERACT_RANGE,
             WorldObjectKind::HarvestNode => HARVEST_INTERACT_RANGE,
+            WorldObjectKind::CraftingStation => CRAFT_INTERACT_RANGE,
         };
         let dist = player_pos.planar_distance(obj_pos);
         if dist > max_range {
@@ -2729,6 +3127,137 @@ impl WorldState {
                     self.broadcast(&update);
                 }
             }
+            WorldObjectKind::CraftingStation => {
+                if let Some(p) = self.players.get(&entity_id) {
+                    let _ = p.outbound.try_send(ServerMessage::CraftRecipesSync {
+                        recipes: all_recipe_defs(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Handles `ClientMessage::CraftRequest` authoritatively (`ADR-0019`, Protocol v9).
+    fn handle_craft_request(&mut self, entity_id: u64, station_object_id: u64, recipe_id: String) {
+        let Some((player_pos, player_alive, outbound)) = self.players.get(&entity_id).map(|p| {
+            (
+                p.position,
+                p.state == EntityState::Alive,
+                p.outbound.clone(),
+            )
+        }) else {
+            return;
+        };
+
+        let send_fail = |code: ErrorCode, msg: String| {
+            let _ = outbound.try_send(ServerMessage::CraftResult {
+                success: false,
+                recipe_id: recipe_id.clone(),
+                output_item_id: String::new(),
+                output_quantity: 0,
+                error: Some(msg.clone()),
+            });
+            let _ = outbound.try_send(ServerMessage::error(code, msg));
+        };
+
+        if !player_alive {
+            send_fail(ErrorCode::Dead, "cannot craft while dead".to_string());
+            return;
+        }
+
+        let Some(recipe) = lookup_recipe(&recipe_id) else {
+            send_fail(
+                ErrorCode::RecipeNotFound,
+                format!("unknown crafting recipe '{recipe_id}'"),
+            );
+            return;
+        };
+
+        let Some(station) = self.world_objects.get(&station_object_id) else {
+            send_fail(
+                ErrorCode::WrongStation,
+                format!("unknown crafting station {station_object_id}"),
+            );
+            return;
+        };
+        if station.kind != WorldObjectKind::CraftingStation {
+            send_fail(
+                ErrorCode::WrongStation,
+                format!("world object {station_object_id} is not a crafting station"),
+            );
+            return;
+        }
+        if station.station_kind != Some(recipe.station_kind) {
+            send_fail(
+                ErrorCode::WrongStation,
+                format!(
+                    "recipe '{}' requires a '{}' station",
+                    recipe.recipe_id, recipe.station_kind
+                ),
+            );
+            return;
+        }
+        let dist = player_pos.planar_distance(station.position);
+        if dist > CRAFT_INTERACT_RANGE {
+            send_fail(
+                ErrorCode::OutOfRange,
+                format!(
+                    "too far from crafting station {station_object_id} ({dist:.2}m > {CRAFT_INTERACT_RANGE:.1}m)"
+                ),
+            );
+            return;
+        }
+
+        let inputs: Vec<(&str, u32)> = recipe
+            .ingredients
+            .iter()
+            .map(|i| (i.item_id, i.quantity))
+            .collect();
+
+        let mut save_record = None;
+        let craft_outcome = if let Some(player) = self.players.get_mut(&entity_id) {
+            match player.try_craft_items(&inputs, recipe.output_item_id, recipe.output_quantity) {
+                Ok(()) => {
+                    player.dirty = true;
+                    save_record = Some(player.to_character_record(self.zone_id));
+                    let _ = player.outbound.try_send(ServerMessage::CraftResult {
+                        success: true,
+                        recipe_id: recipe.recipe_id.to_string(),
+                        output_item_id: recipe.output_item_id.to_string(),
+                        output_quantity: recipe.output_quantity,
+                        error: None,
+                    });
+                    let _ = player.outbound.try_send(ServerMessage::InventorySync {
+                        gold: player.gold,
+                        bag_capacity: BAG_CAPACITY as u8,
+                        bag: player.bag_entries(),
+                        equipment: player.equipment.clone(),
+                        stats: player.stats(),
+                    });
+                    Ok(())
+                }
+                Err(code) => Err(code),
+            }
+        } else {
+            return;
+        };
+
+        if let Err(code) = craft_outcome {
+            let msg = match code {
+                ErrorCode::MissingReagents => {
+                    format!("missing required reagents for '{}'", recipe.name)
+                }
+                ErrorCode::InventoryFull => {
+                    format!("not enough bag space to craft '{}'", recipe.name)
+                }
+                _ => format!("unable to craft '{}'", recipe.name),
+            };
+            send_fail(code, msg);
+            return;
+        }
+
+        if let Some(rec) = save_record {
+            self.spawn_save(rec);
         }
     }
 
@@ -2802,7 +3331,7 @@ impl WorldState {
                         });
                     }
                 }
-                WorldObjectKind::Seat => {}
+                WorldObjectKind::Seat | WorldObjectKind::CraftingStation => {}
             }
         }
         for u in updates {
@@ -5065,6 +5594,32 @@ pub fn spawn_zone(
                                 ));
                             }
                         }
+                        ZoneCommand::WhisperSend { entity_id, .. }
+                        | ZoneCommand::FriendAdd { entity_id, .. }
+                        | ZoneCommand::FriendRemove { entity_id, .. }
+                        | ZoneCommand::FriendListRequest { entity_id }
+                        | ZoneCommand::GuildCreate { entity_id, .. }
+                        | ZoneCommand::GuildInvite { entity_id, .. }
+                        | ZoneCommand::GuildInviteResponse { entity_id, .. }
+                        | ZoneCommand::GuildLeave { entity_id }
+                        | ZoneCommand::GuildKick { entity_id, .. }
+                        | ZoneCommand::GuildPromote { entity_id, .. }
+                        | ZoneCommand::GuildSetMotd { entity_id, .. }
+                        | ZoneCommand::GuildDisband { entity_id } => {
+                            if let Some(player) = world.players.get(&entity_id) {
+                                let _ = player.outbound.try_send(ServerMessage::error(
+                                    ErrorCode::BadMessage,
+                                    "social features require multi-zone manager",
+                                ));
+                            }
+                        }
+                        ZoneCommand::CraftRequest {
+                            entity_id,
+                            station_object_id,
+                            recipe_id,
+                        } => {
+                            world.handle_craft_request(entity_id, station_object_id, recipe_id);
+                        }
                         ZoneCommand::Chat {
                             entity_id, text, ..
                         } => {
@@ -5143,11 +5698,21 @@ fn lookup_portal(from_zone_id: u32, portal_id: &str) -> Option<&'static PortalDe
 /// Starter Valley*, Zone 2: *Ashenwood Hollow*), enforces strict per-zone
 /// broadcast isolation, handles atomic bidirectional portal transfers, and
 /// ticks the shared 24-hour `world_time_hours` clock.
+/// Pending cross-zone guild invite awaiting target response (`ADR-0019`).
+#[derive(Debug, Clone)]
+struct PendingGuildInvite {
+    guild_id: i64,
+    inviter_character_id: i64,
+    expires_at_tick: u64,
+}
+
 struct ZoneManager {
     zones: BTreeMap<u32, WorldState>,
     entity_zones: HashMap<u64, u32>,
     portal_cooldown_until_tick: HashMap<u64, u64>,
     parties: PartyManager,
+    store: Arc<dyn CharacterStore>,
+    pending_guild_invites: HashMap<i64, PendingGuildInvite>,
     tick: u64,
     world_clock: WorldClockConfig,
     world_time_hours: f32,
@@ -5168,19 +5733,26 @@ impl ZoneManager {
             WorldState::new(
                 STARTER_ZONE_ID,
                 respawn_scale,
-                Arc::clone(&store),
+                Arc::clone(&store) as Arc<dyn CharacterStore>,
                 zone_1_terrain,
             ),
         );
         zones.insert(
             ZONE_2_ID,
-            WorldState::new(ZONE_2_ID, respawn_scale, store, zone_2_terrain),
+            WorldState::new(
+                ZONE_2_ID,
+                respawn_scale,
+                Arc::clone(&store) as Arc<dyn CharacterStore>,
+                zone_2_terrain,
+            ),
         );
         Self {
             zones,
             entity_zones: HashMap::new(),
             portal_cooldown_until_tick: HashMap::new(),
             parties: PartyManager::new(),
+            store,
+            pending_guild_invites: HashMap::new(),
             tick: 0,
             world_clock,
             world_time_hours: world_clock.initial_time_hours(),
@@ -5188,7 +5760,7 @@ impl ZoneManager {
         }
     }
 
-    fn handle_join(
+    async fn handle_join(
         &mut self,
         entity_id: u64,
         name: String,
@@ -5196,6 +5768,7 @@ impl ZoneManager {
         is_new_character: bool,
         outbound: mpsc::Sender<ServerMessage>,
     ) {
+        let character_id = record.id;
         let target_zone_id = if self.zones.contains_key(&record.zone_id) {
             record.zone_id
         } else {
@@ -5208,11 +5781,25 @@ impl ZoneManager {
                 day_length_seconds: self.day_length_seconds,
                 server_tick: self.tick,
             });
+            let _ = outbound.try_send(ServerMessage::CraftRecipesSync {
+                recipes: all_recipe_defs(),
+            });
             self.entity_zones.insert(entity_id, target_zone_id);
         }
+
+        if let Ok(guild_opt) = self.store.load_guild_for_character(character_id).await {
+            if let Some(ref g) = guild_opt {
+                self.set_online_player_guild(character_id, Some(g.id), Some(g.name.clone()));
+                self.broadcast_guild_sync_row(g);
+            } else {
+                let _ = outbound.try_send(ServerMessage::GuildSync { guild: None });
+            }
+        }
+        self.send_friend_list_sync(character_id).await;
+        self.notify_reverse_friends(character_id).await;
     }
 
-    fn handle_portal_use(&mut self, entity_id: u64, portal_id: String) {
+    async fn handle_portal_use(&mut self, entity_id: u64, portal_id: String) {
         let Some(&from_zone_id) = self.entity_zones.get(&entity_id) else {
             return;
         };
@@ -5287,13 +5874,17 @@ impl ZoneManager {
             self.entity_zones.insert(entity_id, portal.to_zone_id);
             self.portal_cooldown_until_tick
                 .insert(entity_id, self.tick + PORTAL_COOLDOWN_TICKS);
-            if let Some(cid) = self
+            if let Some((cid, gid)) = self
                 .find_player_by_entity_id(entity_id)
-                .map(|(_, p)| p.character_id)
+                .map(|(_, p)| (p.character_id, p.guild_id))
             {
                 if let Some(pid) = self.parties.party_id_for(cid) {
                     self.broadcast_party_sync(pid);
                 }
+                if let Some(guild_id) = gid {
+                    self.broadcast_guild_sync(guild_id).await;
+                }
+                self.notify_reverse_friends(cid).await;
             }
             debug!(
                 entity_id,
@@ -5512,7 +6103,845 @@ impl ZoneManager {
         }
     }
 
-    fn handle_command(&mut self, cmd: ZoneCommand) {
+    fn set_online_player_guild(
+        &mut self,
+        character_id: i64,
+        guild_id: Option<i64>,
+        guild_name: Option<String>,
+    ) {
+        for zone in self.zones.values_mut() {
+            for player in zone.players.values_mut() {
+                if player.character_id == character_id {
+                    player.guild_id = guild_id;
+                    player.guild_name = guild_name;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn build_friend_entries(&self, profiles: Vec<CharacterSocialProfile>) -> Vec<FriendEntry> {
+        profiles
+            .into_iter()
+            .map(|p| {
+                if let Some((zid, live)) = self.find_player_by_character_id(p.id) {
+                    FriendEntry {
+                        name: live.name.clone(),
+                        class_id: live.class_id,
+                        level: live.level,
+                        online: true,
+                        zone_id: zid,
+                    }
+                } else {
+                    FriendEntry {
+                        name: p.name,
+                        class_id: p.class_id,
+                        level: p.level,
+                        online: false,
+                        zone_id: p.zone_id,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    async fn send_friend_list_sync(&self, character_id: i64) {
+        let Some((_, player)) = self.find_player_by_character_id(character_id) else {
+            return;
+        };
+        let outbound = player.outbound.clone();
+        if let Ok(profiles) = self.store.list_friends(character_id).await {
+            let friends = self.build_friend_entries(profiles);
+            let _ = outbound.try_send(ServerMessage::FriendListSync { friends });
+        }
+    }
+
+    async fn notify_reverse_friends(&self, target_character_id: i64) {
+        if let Ok(watcher_ids) = self
+            .store
+            .list_reverse_friend_ids(target_character_id)
+            .await
+        {
+            for watcher_cid in watcher_ids {
+                if self.find_player_by_character_id(watcher_cid).is_some() {
+                    self.send_friend_list_sync(watcher_cid).await;
+                }
+            }
+        }
+    }
+
+    fn build_guild_info(&self, row: &PersistedGuildRow) -> GuildInfo {
+        let members = row
+            .members
+            .iter()
+            .map(|m| {
+                if let Some((zid, live)) = self.find_player_by_character_id(m.character_id) {
+                    GuildMemberInfo {
+                        character_id: m.character_id,
+                        name: live.name.clone(),
+                        class_id: live.class_id,
+                        level: live.level,
+                        rank: m.rank,
+                        online: true,
+                        zone_id: zid,
+                    }
+                } else {
+                    GuildMemberInfo {
+                        character_id: m.character_id,
+                        name: m.name.clone(),
+                        class_id: m.class_id,
+                        level: m.level,
+                        rank: m.rank,
+                        online: false,
+                        zone_id: m.zone_id,
+                    }
+                }
+            })
+            .collect();
+        GuildInfo {
+            id: row.id,
+            name: row.name.clone(),
+            motd: row.motd.clone(),
+            members,
+        }
+    }
+
+    fn broadcast_guild_sync_row(&self, row: &PersistedGuildRow) {
+        let info = self.build_guild_info(row);
+        let msg = ServerMessage::GuildSync { guild: Some(info) };
+        for m in &row.members {
+            if let Some((_, p)) = self.find_player_by_character_id(m.character_id) {
+                let _ = p.outbound.try_send(msg.clone());
+            }
+        }
+    }
+
+    async fn broadcast_guild_sync(&self, guild_id: i64) {
+        if let Ok(Some(row)) = self.store.load_guild_by_id(guild_id).await {
+            self.broadcast_guild_sync_row(&row);
+        }
+    }
+
+    fn handle_whisper_send(&self, entity_id: u64, target_name: String, message: String) {
+        let Some((_, sender)) = self.find_player_by_entity_id(entity_id) else {
+            return;
+        };
+        let sender_name = sender.name.clone();
+        let sender_cid = sender.character_id;
+        let sender_out = sender.outbound.clone();
+
+        let cleaned = match validate_chat_text(&message) {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = sender_out.try_send(ServerMessage::error(err.error_code(), err.message()));
+                return;
+            }
+        };
+
+        let Some((_, target)) = self.find_player_by_name(&target_name) else {
+            let _ = sender_out.try_send(ServerMessage::error(
+                ErrorCode::PlayerNotFound,
+                format!("player '{}' is not online", target_name.trim()),
+            ));
+            return;
+        };
+        if target.character_id == sender_cid {
+            let _ = sender_out.try_send(ServerMessage::error(
+                ErrorCode::CannotTargetSelf,
+                "cannot whisper yourself",
+            ));
+            return;
+        }
+        let target_name_canon = target.name.clone();
+        let _ = target.outbound.try_send(ServerMessage::WhisperReceived {
+            from_name: sender_name.clone(),
+            to_name: target_name_canon.clone(),
+            message: cleaned.clone(),
+            outgoing: false,
+        });
+        let _ = sender_out.try_send(ServerMessage::WhisperReceived {
+            from_name: sender_name,
+            to_name: target_name_canon,
+            message: cleaned,
+            outgoing: true,
+        });
+    }
+
+    async fn handle_friend_add(&self, entity_id: u64, target_name: String) {
+        let Some((_, sender)) = self.find_player_by_entity_id(entity_id) else {
+            return;
+        };
+        let caller_cid = sender.character_id;
+        let outbound = sender.outbound.clone();
+
+        let trimmed = target_name.trim().to_string();
+        if trimmed.is_empty() {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::PlayerNotFound,
+                "friend name cannot be empty",
+            ));
+            return;
+        }
+
+        let target = match self.store.find_character_by_name(trimmed.clone()).await {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::PlayerNotFound,
+                    format!("character '{trimmed}' does not exist"),
+                ));
+                return;
+            }
+            Err(_) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    "failed to look up character",
+                ));
+                return;
+            }
+        };
+
+        if target.id == caller_cid {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::CannotTargetSelf,
+                "cannot add yourself as a friend",
+            ));
+            return;
+        }
+
+        if let Ok(existing) = self.store.list_friends(caller_cid).await {
+            if existing.iter().any(|f| f.id == target.id) {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::AlreadyFriends,
+                    format!("'{}' is already on your friend list", target.name),
+                ));
+                return;
+            }
+            if existing.len() >= MAX_FRIENDS {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::FriendListFull,
+                    format!("friend list is full (max {MAX_FRIENDS})"),
+                ));
+                return;
+            }
+        }
+
+        match self.store.add_friend(caller_cid, target.id).await {
+            Ok(true) => {
+                self.send_friend_list_sync(caller_cid).await;
+            }
+            Ok(false) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::AlreadyFriends,
+                    format!("'{}' is already on your friend list", target.name),
+                ));
+            }
+            Err(_) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    "failed to add friend",
+                ));
+            }
+        }
+    }
+
+    async fn handle_friend_remove(&self, entity_id: u64, target_name: String) {
+        let Some((_, sender)) = self.find_player_by_entity_id(entity_id) else {
+            return;
+        };
+        let caller_cid = sender.character_id;
+        let outbound = sender.outbound.clone();
+
+        let trimmed = target_name.trim().to_string();
+        let target = match self.store.find_character_by_name(trimmed.clone()).await {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::PlayerNotFound,
+                    format!("character '{trimmed}' does not exist"),
+                ));
+                return;
+            }
+            Err(_) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    "failed to look up character",
+                ));
+                return;
+            }
+        };
+
+        match self.store.remove_friend(caller_cid, target.id).await {
+            Ok(true) => {
+                self.send_friend_list_sync(caller_cid).await;
+            }
+            Ok(false) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::NotFriends,
+                    format!("'{}' is not on your friend list", target.name),
+                ));
+            }
+            Err(_) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    "failed to remove friend",
+                ));
+            }
+        }
+    }
+
+    async fn handle_guild_create(&mut self, entity_id: u64, name: String) {
+        let Some((zid, caller_cid, current_gold, existing_guild, outbound)) = self
+            .find_player_by_entity_id(entity_id)
+            .map(|(z, p)| (z, p.character_id, p.gold, p.guild_id, p.outbound.clone()))
+        else {
+            return;
+        };
+
+        let Some(clean_name) = validate_guild_name(&name) else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::InvalidGuildName,
+                "guild name must be 3-24 ASCII letters, numbers, and single spaces",
+            ));
+            return;
+        };
+
+        if existing_guild.is_some() {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::AlreadyInGuild,
+                "you are already in a guild",
+            ));
+            return;
+        }
+        if current_gold < GUILD_CREATE_COST_GOLD {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::InsufficientGold,
+                format!("creating a guild costs {GUILD_CREATE_COST_GOLD} gold"),
+            ));
+            return;
+        }
+
+        let guild_row = match self.store.create_guild(clean_name, caller_cid).await {
+            Ok(g) => g,
+            Err(GuildCreateError::NameTaken) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::GuildNameTaken,
+                    "a guild with that name already exists",
+                ));
+                return;
+            }
+            Err(GuildCreateError::AlreadyInGuild) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::AlreadyInGuild,
+                    "you are already in a guild",
+                ));
+                return;
+            }
+            Err(GuildCreateError::Persistence(_)) => {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    "failed to create guild",
+                ));
+                return;
+            }
+        };
+
+        let mut save_rec = None;
+        if let Some(zone) = self.zones.get_mut(&zid) {
+            if let Some(player) = zone.players.get_mut(&entity_id) {
+                player.gold = player.gold.saturating_sub(GUILD_CREATE_COST_GOLD);
+                player.guild_id = Some(guild_row.id);
+                player.guild_name = Some(guild_row.name.clone());
+                player.dirty = true;
+                save_rec = Some(player.to_character_record(zid));
+                let _ = player.outbound.try_send(ServerMessage::InventorySync {
+                    gold: player.gold,
+                    bag_capacity: BAG_CAPACITY as u8,
+                    bag: player.bag_entries(),
+                    equipment: player.equipment.clone(),
+                    stats: player.stats(),
+                });
+            }
+            if let Some(rec) = save_rec {
+                zone.spawn_save(rec);
+            }
+        }
+
+        self.broadcast_guild_sync_row(&guild_row);
+    }
+
+    async fn handle_guild_invite(&mut self, entity_id: u64, target_name: String) {
+        let Some((inviter_cid, inviter_name, inviter_guild_id, inviter_out)) =
+            self.find_player_by_entity_id(entity_id).map(|(_, p)| {
+                (
+                    p.character_id,
+                    p.name.clone(),
+                    p.guild_id,
+                    p.outbound.clone(),
+                )
+            })
+        else {
+            return;
+        };
+
+        let Some(guild_id) = inviter_guild_id else {
+            let _ = inviter_out.try_send(ServerMessage::error(
+                ErrorCode::NotInGuild,
+                "you are not in a guild",
+            ));
+            return;
+        };
+
+        let Ok(Some(guild_row)) = self.store.load_guild_by_id(guild_id).await else {
+            let _ = inviter_out.try_send(ServerMessage::error(
+                ErrorCode::NotInGuild,
+                "guild no longer exists",
+            ));
+            return;
+        };
+
+        let inviter_rank = guild_row
+            .members
+            .iter()
+            .find(|m| m.character_id == inviter_cid)
+            .map(|m| m.rank);
+        if !matches!(inviter_rank, Some(GuildRank::Leader | GuildRank::Officer)) {
+            let _ = inviter_out.try_send(ServerMessage::error(
+                ErrorCode::InsufficientGuildRank,
+                "only guild leaders and officers can invite players",
+            ));
+            return;
+        }
+        if guild_row.members.len() >= MAX_GUILD_MEMBERS {
+            let _ = inviter_out.try_send(ServerMessage::error(
+                ErrorCode::GuildFull,
+                format!("guild is full (max {MAX_GUILD_MEMBERS} members)"),
+            ));
+            return;
+        }
+
+        let Some((target_cid, target_guild, target_out, target_canon)) =
+            self.find_player_by_name(&target_name).map(|(_, p)| {
+                (
+                    p.character_id,
+                    p.guild_id,
+                    p.outbound.clone(),
+                    p.name.clone(),
+                )
+            })
+        else {
+            let _ = inviter_out.try_send(ServerMessage::error(
+                ErrorCode::PlayerNotFound,
+                format!("player '{}' is not online", target_name.trim()),
+            ));
+            return;
+        };
+
+        if target_cid == inviter_cid {
+            let _ = inviter_out.try_send(ServerMessage::error(
+                ErrorCode::CannotTargetSelf,
+                "cannot invite yourself to a guild",
+            ));
+            return;
+        }
+        if target_guild.is_some() {
+            let _ = inviter_out.try_send(ServerMessage::error(
+                ErrorCode::AlreadyInGuild,
+                format!("'{target_canon}' is already in a guild"),
+            ));
+            return;
+        }
+
+        self.pending_guild_invites.insert(
+            target_cid,
+            PendingGuildInvite {
+                guild_id: guild_row.id,
+                inviter_character_id: inviter_cid,
+                expires_at_tick: self.tick + GUILD_INVITE_TIMEOUT_TICKS,
+            },
+        );
+        let _ = target_out.try_send(ServerMessage::GuildInviteReceived {
+            guild_id: guild_row.id,
+            guild_name: guild_row.name,
+            inviter_name,
+            timeout_secs: GUILD_INVITE_TIMEOUT_SECS,
+        });
+    }
+
+    async fn handle_guild_invite_response(&mut self, entity_id: u64, guild_id: i64, accept: bool) {
+        let Some((target_cid, target_name, existing_guild, target_out)) =
+            self.find_player_by_entity_id(entity_id).map(|(_, p)| {
+                (
+                    p.character_id,
+                    p.name.clone(),
+                    p.guild_id,
+                    p.outbound.clone(),
+                )
+            })
+        else {
+            return;
+        };
+
+        let Some(invite) = self.pending_guild_invites.remove(&target_cid) else {
+            let _ = target_out.try_send(ServerMessage::error(
+                ErrorCode::InviteNotFound,
+                "no pending guild invite",
+            ));
+            return;
+        };
+        if invite.guild_id != guild_id || self.tick > invite.expires_at_tick {
+            let _ = target_out.try_send(ServerMessage::error(
+                ErrorCode::InviteNotFound,
+                "guild invite expired or invalid",
+            ));
+            return;
+        }
+
+        if !accept {
+            let _ = target_name;
+            return;
+        }
+
+        if existing_guild.is_some() {
+            let _ = target_out.try_send(ServerMessage::error(
+                ErrorCode::AlreadyInGuild,
+                "you are already in a guild",
+            ));
+            return;
+        }
+
+        let Ok(Some(guild_row)) = self.store.load_guild_by_id(guild_id).await else {
+            let _ = target_out.try_send(ServerMessage::error(
+                ErrorCode::NotInGuild,
+                "guild no longer exists",
+            ));
+            return;
+        };
+        if guild_row.members.len() >= MAX_GUILD_MEMBERS {
+            let _ =
+                target_out.try_send(ServerMessage::error(ErrorCode::GuildFull, "guild is full"));
+            return;
+        }
+
+        match self
+            .store
+            .add_guild_member(guild_id, target_cid, GuildRank::Member)
+            .await
+        {
+            Ok(true) => {
+                self.set_online_player_guild(
+                    target_cid,
+                    Some(guild_row.id),
+                    Some(guild_row.name.clone()),
+                );
+                self.broadcast_guild_sync(guild_id).await;
+            }
+            Ok(false) => {
+                let _ = target_out.try_send(ServerMessage::error(
+                    ErrorCode::AlreadyInGuild,
+                    "you are already in a guild",
+                ));
+            }
+            Err(_) => {
+                let _ = target_out.try_send(ServerMessage::error(
+                    ErrorCode::BadMessage,
+                    "failed to join guild",
+                ));
+            }
+        }
+    }
+
+    async fn handle_guild_leave(&mut self, entity_id: u64) {
+        let Some((caller_cid, guild_id_opt, outbound)) = self
+            .find_player_by_entity_id(entity_id)
+            .map(|(_, p)| (p.character_id, p.guild_id, p.outbound.clone()))
+        else {
+            return;
+        };
+        let Some(guild_id) = guild_id_opt else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::NotInGuild,
+                "you are not in a guild",
+            ));
+            return;
+        };
+
+        let Ok(Some(guild_row)) = self.store.load_guild_by_id(guild_id).await else {
+            self.set_online_player_guild(caller_cid, None, None);
+            let _ = outbound.try_send(ServerMessage::GuildSync { guild: None });
+            return;
+        };
+
+        let is_leader = guild_row.leader_character_id == caller_cid;
+        if is_leader {
+            if let Some(successor) = guild_row
+                .members
+                .iter()
+                .find(|m| m.character_id != caller_cid)
+            {
+                let _ = self
+                    .store
+                    .transfer_guild_leader(guild_id, caller_cid, successor.character_id, true)
+                    .await;
+                self.set_online_player_guild(caller_cid, None, None);
+                let _ = outbound.try_send(ServerMessage::GuildSync { guild: None });
+                self.broadcast_guild_sync(guild_id).await;
+            } else {
+                let _ = self.store.delete_guild(guild_id).await;
+                self.set_online_player_guild(caller_cid, None, None);
+                let _ = outbound.try_send(ServerMessage::GuildSync { guild: None });
+            }
+        } else {
+            let _ = self.store.remove_guild_member(guild_id, caller_cid).await;
+            self.set_online_player_guild(caller_cid, None, None);
+            let _ = outbound.try_send(ServerMessage::GuildSync { guild: None });
+            self.broadcast_guild_sync(guild_id).await;
+        }
+    }
+
+    async fn handle_guild_kick(&mut self, entity_id: u64, target_name: String) {
+        let Some((caller_cid, guild_id_opt, outbound)) = self
+            .find_player_by_entity_id(entity_id)
+            .map(|(_, p)| (p.character_id, p.guild_id, p.outbound.clone()))
+        else {
+            return;
+        };
+        let Some(guild_id) = guild_id_opt else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::NotInGuild,
+                "you are not in a guild",
+            ));
+            return;
+        };
+
+        let Ok(Some(guild_row)) = self.store.load_guild_by_id(guild_id).await else {
+            return;
+        };
+        let caller_rank = guild_row
+            .members
+            .iter()
+            .find(|m| m.character_id == caller_cid)
+            .map(|m| m.rank);
+        if !matches!(caller_rank, Some(GuildRank::Leader | GuildRank::Officer)) {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::InsufficientGuildRank,
+                "only guild leaders and officers can kick members",
+            ));
+            return;
+        }
+
+        let target_lower = target_name.trim().to_ascii_lowercase();
+        let Some(target) = guild_row
+            .members
+            .iter()
+            .find(|m| m.name.to_ascii_lowercase() == target_lower)
+        else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::PlayerNotFound,
+                format!("'{}' is not in your guild", target_name.trim()),
+            ));
+            return;
+        };
+
+        if target.character_id == caller_cid {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::CannotTargetSelf,
+                "use GuildLeave to leave your own guild",
+            ));
+            return;
+        }
+        if target.rank == GuildRank::Leader
+            || (caller_rank == Some(GuildRank::Officer) && target.rank != GuildRank::Member)
+        {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::InsufficientGuildRank,
+                "insufficient guild rank to kick that member",
+            ));
+            return;
+        }
+
+        let target_cid = target.character_id;
+        let _ = self.store.remove_guild_member(guild_id, target_cid).await;
+        self.set_online_player_guild(target_cid, None, None);
+        if let Some((_, kicked)) = self.find_player_by_character_id(target_cid) {
+            let _ = kicked
+                .outbound
+                .try_send(ServerMessage::GuildSync { guild: None });
+        }
+        self.broadcast_guild_sync(guild_id).await;
+    }
+
+    async fn handle_guild_promote(&mut self, entity_id: u64, target_name: String, rank: GuildRank) {
+        let Some((caller_cid, guild_id_opt, outbound)) = self
+            .find_player_by_entity_id(entity_id)
+            .map(|(_, p)| (p.character_id, p.guild_id, p.outbound.clone()))
+        else {
+            return;
+        };
+        let Some(guild_id) = guild_id_opt else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::NotInGuild,
+                "you are not in a guild",
+            ));
+            return;
+        };
+
+        let Ok(Some(guild_row)) = self.store.load_guild_by_id(guild_id).await else {
+            return;
+        };
+        if guild_row.leader_character_id != caller_cid {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::InsufficientGuildRank,
+                "only the guild leader can change member ranks",
+            ));
+            return;
+        }
+
+        let target_lower = target_name.trim().to_ascii_lowercase();
+        let Some(target) = guild_row
+            .members
+            .iter()
+            .find(|m| m.name.to_ascii_lowercase() == target_lower)
+        else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::PlayerNotFound,
+                format!("'{}' is not in your guild", target_name.trim()),
+            ));
+            return;
+        };
+
+        if target.character_id == caller_cid {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::CannotTargetSelf,
+                "cannot change your own guild rank",
+            ));
+            return;
+        }
+
+        if rank == GuildRank::Leader {
+            let _ = self
+                .store
+                .transfer_guild_leader(guild_id, caller_cid, target.character_id, false)
+                .await;
+        } else {
+            let _ = self
+                .store
+                .update_guild_member_rank(guild_id, target.character_id, rank)
+                .await;
+        }
+        self.broadcast_guild_sync(guild_id).await;
+    }
+
+    async fn handle_guild_set_motd(&self, entity_id: u64, motd: String) {
+        let Some((caller_cid, guild_id_opt, outbound)) = self
+            .find_player_by_entity_id(entity_id)
+            .map(|(_, p)| (p.character_id, p.guild_id, p.outbound.clone()))
+        else {
+            return;
+        };
+        let Some(guild_id) = guild_id_opt else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::NotInGuild,
+                "you are not in a guild",
+            ));
+            return;
+        };
+
+        let Some(clean_motd) = validate_guild_motd(&motd) else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::BadMessage,
+                "guild MOTD must be <=200 characters without control characters",
+            ));
+            return;
+        };
+
+        let Ok(Some(guild_row)) = self.store.load_guild_by_id(guild_id).await else {
+            return;
+        };
+        let caller_rank = guild_row
+            .members
+            .iter()
+            .find(|m| m.character_id == caller_cid)
+            .map(|m| m.rank);
+        if !matches!(caller_rank, Some(GuildRank::Leader | GuildRank::Officer)) {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::InsufficientGuildRank,
+                "only guild leaders and officers can update the MOTD",
+            ));
+            return;
+        }
+
+        let _ = self.store.update_guild_motd(guild_id, clean_motd).await;
+        self.broadcast_guild_sync(guild_id).await;
+    }
+
+    async fn handle_guild_disband(&mut self, entity_id: u64) {
+        let Some((caller_cid, guild_id_opt, outbound)) = self
+            .find_player_by_entity_id(entity_id)
+            .map(|(_, p)| (p.character_id, p.guild_id, p.outbound.clone()))
+        else {
+            return;
+        };
+        let Some(guild_id) = guild_id_opt else {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::NotInGuild,
+                "you are not in a guild",
+            ));
+            return;
+        };
+
+        let Ok(Some(guild_row)) = self.store.load_guild_by_id(guild_id).await else {
+            return;
+        };
+        if guild_row.leader_character_id != caller_cid {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::InsufficientGuildRank,
+                "only the guild leader can disband the guild",
+            ));
+            return;
+        }
+
+        let _ = self.store.delete_guild(guild_id).await;
+        self.pending_guild_invites
+            .retain(|_, inv| inv.guild_id != guild_id);
+        for m in &guild_row.members {
+            self.set_online_player_guild(m.character_id, None, None);
+            if let Some((_, p)) = self.find_player_by_character_id(m.character_id) {
+                let _ = p
+                    .outbound
+                    .try_send(ServerMessage::GuildSync { guild: None });
+            }
+        }
+    }
+
+    fn handle_guild_chat(&self, entity_id: u64, text: String) {
+        let Some((_, sender)) = self.find_player_by_entity_id(entity_id) else {
+            return;
+        };
+        let Some(guild_id) = sender.guild_id else {
+            let _ = sender.outbound.try_send(ServerMessage::error(
+                ErrorCode::NotInGuild,
+                "you are not in a guild",
+            ));
+            return;
+        };
+        let broadcast = ServerMessage::ChatBroadcast {
+            channel: "guild".to_string(),
+            from_entity_id: entity_id,
+            from_name: sender.name.clone(),
+            text,
+            server_tick: self.tick,
+        };
+        for zone in self.zones.values() {
+            for p in zone.players.values() {
+                if p.guild_id == Some(guild_id) {
+                    let _ = p.outbound.try_send(broadcast.clone());
+                }
+            }
+        }
+    }
+
+    async fn handle_command(&mut self, cmd: ZoneCommand) {
         match cmd {
             ZoneCommand::Join {
                 entity_id,
@@ -5528,14 +6957,15 @@ impl ZoneManager {
                     %name,
                     "player joined zone manager"
                 );
-                self.handle_join(entity_id, name, *record, is_new_character, outbound);
+                self.handle_join(entity_id, name, *record, is_new_character, outbound)
+                    .await;
                 let _ = reply.send(());
             }
             ZoneCommand::PortalUse {
                 entity_id,
                 portal_id,
             } => {
-                self.handle_portal_use(entity_id, portal_id);
+                self.handle_portal_use(entity_id, portal_id).await;
             }
             ZoneCommand::MoveInput { entity_id, input } => {
                 if let Some(&zid) = self.entity_zones.get(&entity_id) {
@@ -5608,6 +7038,82 @@ impl ZoneManager {
                 target_character_id,
             } => {
                 self.handle_party_kick(entity_id, target_character_id);
+            }
+            ZoneCommand::WhisperSend {
+                entity_id,
+                target_name,
+                message,
+            } => {
+                self.handle_whisper_send(entity_id, target_name, message);
+            }
+            ZoneCommand::FriendAdd {
+                entity_id,
+                target_name,
+            } => {
+                self.handle_friend_add(entity_id, target_name).await;
+            }
+            ZoneCommand::FriendRemove {
+                entity_id,
+                target_name,
+            } => {
+                self.handle_friend_remove(entity_id, target_name).await;
+            }
+            ZoneCommand::FriendListRequest { entity_id } => {
+                if let Some((_, p)) = self.find_player_by_entity_id(entity_id) {
+                    let cid = p.character_id;
+                    self.send_friend_list_sync(cid).await;
+                }
+            }
+            ZoneCommand::GuildCreate { entity_id, name } => {
+                self.handle_guild_create(entity_id, name).await;
+            }
+            ZoneCommand::GuildInvite {
+                entity_id,
+                target_name,
+            } => {
+                self.handle_guild_invite(entity_id, target_name).await;
+            }
+            ZoneCommand::GuildInviteResponse {
+                entity_id,
+                guild_id,
+                accept,
+            } => {
+                self.handle_guild_invite_response(entity_id, guild_id, accept)
+                    .await;
+            }
+            ZoneCommand::GuildLeave { entity_id } => {
+                self.handle_guild_leave(entity_id).await;
+            }
+            ZoneCommand::GuildKick {
+                entity_id,
+                target_name,
+            } => {
+                self.handle_guild_kick(entity_id, target_name).await;
+            }
+            ZoneCommand::GuildPromote {
+                entity_id,
+                target_name,
+                rank,
+            } => {
+                self.handle_guild_promote(entity_id, target_name, rank)
+                    .await;
+            }
+            ZoneCommand::GuildSetMotd { entity_id, motd } => {
+                self.handle_guild_set_motd(entity_id, motd).await;
+            }
+            ZoneCommand::GuildDisband { entity_id } => {
+                self.handle_guild_disband(entity_id).await;
+            }
+            ZoneCommand::CraftRequest {
+                entity_id,
+                station_object_id,
+                recipe_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_craft_request(entity_id, station_object_id, recipe_id);
+                    }
+                }
             }
             ZoneCommand::LootPickup { entity_id, loot_id } => {
                 if let Some(&zid) = self.entity_zones.get(&entity_id) {
@@ -5729,6 +7235,8 @@ impl ZoneManager {
             } => {
                 if channel == "party" {
                     self.handle_party_chat(entity_id, text);
+                } else if channel == "guild" {
+                    self.handle_guild_chat(entity_id, text);
                 } else if let Some(&zid) = self.entity_zones.get(&entity_id) {
                     if let Some(z) = self.zones.get(&zid) {
                         z.handle_chat(entity_id, text);
@@ -5741,9 +7249,9 @@ impl ZoneManager {
                 reply,
             } => {
                 self.portal_cooldown_until_tick.remove(&entity_id);
-                let departing_cid = self
+                let departing_info = self
                     .find_player_by_entity_id(entity_id)
-                    .map(|(_, p)| p.character_id);
+                    .map(|(_, p)| (p.character_id, p.guild_id));
                 let rec = if let Some(zid) = self.entity_zones.remove(&entity_id) {
                     debug!(zone_id = zid, entity_id, ?reason, "player left zone");
                     let spawn_save = reply.is_none();
@@ -5753,9 +7261,16 @@ impl ZoneManager {
                 } else {
                     None
                 };
-                if let Some(cid) = departing_cid {
+                if let Some((cid, gid)) = departing_info {
+                    self.pending_guild_invites.remove(&cid);
+                    self.pending_guild_invites
+                        .retain(|_, inv| inv.inviter_character_id != cid);
                     let outcome = self.parties.handle_disconnect(cid);
                     self.apply_party_removal_outcome(outcome);
+                    if let Some(guild_id) = gid {
+                        self.broadcast_guild_sync(guild_id).await;
+                    }
+                    self.notify_reverse_friends(cid).await;
                 }
                 if let Some(tx) = reply {
                     let _ = tx.send(rec);
@@ -5785,6 +7300,9 @@ impl ZoneManager {
         }
 
         self.parties.expire_invites(self.tick);
+        let now_tick = self.tick;
+        self.pending_guild_invites
+            .retain(|_, inv| now_tick <= inv.expires_at_tick);
 
         for zone in self.zones.values_mut() {
             zone.step_tick_with_party(Some(&mut self.parties));
@@ -5862,7 +7380,7 @@ pub fn spawn_zone_manager(
                     }
                 }
                 Some(cmd) = rx.recv() => {
-                    manager.handle_command(cmd);
+                    manager.handle_command(cmd).await;
                 }
                 _ = interval.tick() => {
                     manager.step_tick();
@@ -7355,8 +8873,8 @@ mod tests {
         r2.pos_x = 0.0;
         r2.pos_z = 0.0;
 
-        mgr.handle_join(1, "Traveler".into(), r1, false, tx1);
-        mgr.handle_join(2, "Watcher".into(), r2, false, tx2);
+        mgr.handle_join(1, "Traveler".into(), r1, false, tx1).await;
+        mgr.handle_join(2, "Watcher".into(), r2, false, tx2).await;
 
         // Traveler received WorldTimeSync on join.
         let mut saw_time = false;
@@ -7376,7 +8894,7 @@ mod tests {
         while rx2.try_recv().is_ok() {}
 
         // Wrong portal id -> InvalidPortal.
-        mgr.handle_portal_use(1, PORTAL_Z2_TO_Z1.to_string());
+        mgr.handle_portal_use(1, PORTAL_Z2_TO_Z1.to_string()).await;
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
@@ -7386,7 +8904,7 @@ mod tests {
         ));
 
         // Out of range from Watcher -> OutOfRange.
-        mgr.handle_portal_use(2, PORTAL_Z1_TO_Z2.to_string());
+        mgr.handle_portal_use(2, PORTAL_Z1_TO_Z2.to_string()).await;
         assert!(matches!(
             rx2.try_recv().unwrap(),
             ServerMessage::Error {
@@ -7396,7 +8914,7 @@ mod tests {
         ));
 
         // Valid transfer Zone 1 -> Zone 2.
-        mgr.handle_portal_use(1, PORTAL_Z1_TO_Z2.to_string());
+        mgr.handle_portal_use(1, PORTAL_Z1_TO_Z2.to_string()).await;
         assert_eq!(mgr.entity_zones[&1], ZONE_2_ID);
         assert_eq!(mgr.entity_zones[&2], STARTER_ZONE_ID);
 
@@ -7450,7 +8968,8 @@ mod tests {
             entity_id: 1,
             channel: "zone".into(),
             text: "hello ashenwood".into(),
-        });
+        })
+        .await;
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::ChatBroadcast { .. }
@@ -7472,7 +8991,7 @@ mod tests {
             p.position.x = -14.0;
             p.position.z = 12.0;
         }
-        mgr.handle_portal_use(1, PORTAL_Z2_TO_Z1.to_string());
+        mgr.handle_portal_use(1, PORTAL_Z2_TO_Z1.to_string()).await;
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
@@ -7488,7 +9007,7 @@ mod tests {
         while rx1.try_recv().is_ok() {}
         while rx2.try_recv().is_ok() {}
 
-        mgr.handle_portal_use(1, PORTAL_Z2_TO_Z1.to_string());
+        mgr.handle_portal_use(1, PORTAL_Z2_TO_Z1.to_string()).await;
         assert_eq!(mgr.entity_zones[&1], STARTER_ZONE_ID);
         let mut saw_back = false;
         while let Ok(msg) = rx1.try_recv() {
@@ -7507,8 +9026,8 @@ mod tests {
         assert!(saw_back, "expected Zone 2 -> Zone 1 transfer");
     }
 
-    #[test]
-    fn m14_world_time_clock_advances_and_emits_periodic_sync() {
+    #[tokio::test]
+    async fn m14_world_time_clock_advances_and_emits_periodic_sync() {
         let mut mgr = ZoneManager::new(
             1.0,
             WorldClockConfig::Synthetic {
@@ -7527,7 +9046,8 @@ mod tests {
             CharacterClass::Cleric,
             CharacterAppearance::default(),
         );
-        mgr.handle_join(1, "ClockWatcher".into(), rec, false, tx);
+        mgr.handle_join(1, "ClockWatcher".into(), rec, false, tx)
+            .await;
         while rx.try_recv().is_ok() {}
 
         for _ in 0..WORLD_TIME_SYNC_INTERVAL_TICKS {
@@ -7550,8 +9070,8 @@ mod tests {
         assert!(saw_periodic, "expected periodic WorldTimeSync at tick 1200");
     }
 
-    #[test]
-    fn m14_realtime_world_clock_tracks_server_local_time() {
+    #[tokio::test]
+    async fn m14_realtime_world_clock_tracks_server_local_time() {
         let mut mgr = ZoneManager::new(
             1.0,
             WorldClockConfig::Realtime,
@@ -7573,7 +9093,8 @@ mod tests {
             CharacterClass::Cleric,
             CharacterAppearance::default(),
         );
-        mgr.handle_join(1, "RealtimeWatcher".into(), rec, false, tx);
+        mgr.handle_join(1, "RealtimeWatcher".into(), rec, false, tx)
+            .await;
         let mut saw_realtime_sync = false;
         while let Ok(msg) = rx.try_recv() {
             if let ServerMessage::WorldTimeSync {
@@ -7750,7 +9271,12 @@ mod tests {
         let store: Arc<dyn CharacterStore> =
             Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
         let t1: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_1_spec());
-        let mut z1 = WorldState::new(STARTER_ZONE_ID, 1.0, Arc::clone(&store), Arc::clone(&t1));
+        let mut z1 = WorldState::new(
+            STARTER_ZONE_ID,
+            1.0,
+            Arc::clone(&store) as Arc<dyn CharacterStore>,
+            Arc::clone(&t1),
+        );
 
         let rowan_start = z1.npcs[&(NPC_ENTITY_ID_BASE + 8)].position;
         let aldric_start = z1.npcs[&(NPC_ENTITY_ID_BASE + 6)].position;
@@ -7835,9 +9361,9 @@ mod tests {
             },
         );
 
-        mgr.handle_join(1, "LeaderA".into(), r1, true, tx1);
-        mgr.handle_join(2, "BuddyB".into(), r2, true, tx2);
-        mgr.handle_join(3, "OutsiderC".into(), r3, true, tx3);
+        mgr.handle_join(1, "LeaderA".into(), r1, true, tx1).await;
+        mgr.handle_join(2, "BuddyB".into(), r2, true, tx2).await;
+        mgr.handle_join(3, "OutsiderC".into(), r3, true, tx3).await;
         while rx1.try_recv().is_ok() {}
         while rx2.try_recv().is_ok() {}
         while rx3.try_recv().is_ok() {}
@@ -7846,7 +9372,8 @@ mod tests {
         mgr.handle_command(ZoneCommand::PartyInvite {
             entity_id: 1,
             target_name: "buddyb".into(),
-        });
+        })
+        .await;
         let invite_id = match rx2.try_recv().expect("expected PartyInviteReceived") {
             ServerMessage::PartyInviteReceived {
                 invite_id,
@@ -7862,7 +9389,8 @@ mod tests {
             entity_id: 2,
             invite_id,
             accept: true,
-        });
+        })
+        .await;
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::PartySync {
@@ -7883,7 +9411,8 @@ mod tests {
             entity_id: 1,
             channel: "party".into(),
             text: "pulling wolf".into(),
-        });
+        })
+        .await;
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::ChatBroadcast { channel, .. } if channel == "party"
@@ -7909,7 +9438,8 @@ mod tests {
             entity_id: 1,
             ability_id: ABILITY_HEROIC_STRIKE.into(),
             target_id: Some(wolf_id),
-        });
+        })
+        .await;
         let z1 = &mgr.zones[&STARTER_ZONE_ID];
         assert_eq!(z1.players[&1].quests["cull_the_pack"].progress, 1);
         assert_eq!(z1.players[&2].quests["cull_the_pack"].progress, 1);
@@ -7920,7 +9450,8 @@ mod tests {
         // Leave auto-disbands 2-player party and sends empty PartySync to both.
         while rx1.try_recv().is_ok() {}
         while rx2.try_recv().is_ok() {}
-        mgr.handle_command(ZoneCommand::PartyLeave { entity_id: 1 });
+        mgr.handle_command(ZoneCommand::PartyLeave { entity_id: 1 })
+            .await;
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::PartySync { party_id: None, .. }
@@ -7929,5 +9460,832 @@ mod tests {
             rx2.try_recv().unwrap(),
             ServerMessage::PartySync { party_id: None, .. }
         ));
+    }
+    async fn create_test_persisted_character(
+        store: &Arc<SqliteCharacterStore>,
+        email: &str,
+        name: &str,
+        class_id: CharacterClass,
+    ) -> CharacterRecord {
+        use crate::persistence::{AccountStore, CharacterStore};
+        let acc = store
+            .register_account(
+                email.to_string(),
+                email.to_ascii_lowercase(),
+                "test_hash".to_string(),
+            )
+            .await
+            .expect("register account");
+        let summary = store
+            .create_character(
+                acc.id,
+                name.to_string(),
+                class_id,
+                CharacterAppearance::default(),
+            )
+            .await
+            .expect("create character");
+        store
+            .load_owned_character(acc.id, summary.character_id)
+            .await
+            .expect("load char")
+            .expect("char exists")
+    }
+
+    #[tokio::test]
+    async fn m18_cross_zone_whispers_offline_and_self_guard() {
+        let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let mut mgr = ZoneManager::new(
+            1.0,
+            WorldClockConfig::Realtime,
+            Arc::clone(&store) as Arc<dyn CharacterStore>,
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        let r1 = create_test_persisted_character(
+            &store,
+            "w1@test.dev",
+            "WhisperA",
+            CharacterClass::Warrior,
+        )
+        .await;
+        let mut r2 = create_test_persisted_character(
+            &store,
+            "w2@test.dev",
+            "WhisperB",
+            CharacterClass::Mage,
+        )
+        .await;
+        r2.zone_id = ZONE_2_ID;
+
+        let (tx1, mut rx1) = mpsc::channel(256);
+        let (tx2, mut rx2) = mpsc::channel(256);
+        mgr.handle_join(1, "WhisperA".into(), r1, true, tx1).await;
+        mgr.handle_join(2, "WhisperB".into(), r2, true, tx2).await;
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+
+        // Cross-zone whisper Zone 1 -> Zone 2
+        mgr.handle_command(ZoneCommand::WhisperSend {
+            entity_id: 1,
+            target_name: "whisperb".into(),
+            message: "Meet at Ashenwood?".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::WhisperReceived {
+                from_name,
+                to_name,
+                message,
+                outgoing: true
+            } if from_name == "WhisperA" && to_name == "WhisperB" && message == "Meet at Ashenwood?"
+        ));
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            ServerMessage::WhisperReceived {
+                from_name,
+                to_name,
+                message,
+                outgoing: false
+            } if from_name == "WhisperA" && to_name == "WhisperB" && message == "Meet at Ashenwood?"
+        ));
+
+        // Self-whisper rejected
+        mgr.handle_command(ZoneCommand::WhisperSend {
+            entity_id: 1,
+            target_name: "WhisperA".into(),
+            message: "talking to myself".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::CannotTargetSelf,
+                ..
+            }
+        ));
+
+        // Offline target returns PlayerNotFound
+        mgr.handle_command(ZoneCommand::WhisperSend {
+            entity_id: 1,
+            target_name: "NobodyOnline".into(),
+            message: "hello?".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::PlayerNotFound,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn m18_persistent_friends_live_presence_zone_sync_and_reconnect() {
+        let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let mut mgr = ZoneManager::new(
+            1.0,
+            WorldClockConfig::Realtime,
+            Arc::clone(&store) as Arc<dyn CharacterStore>,
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        let r1 = create_test_persisted_character(
+            &store,
+            "f1@test.dev",
+            "FriendA",
+            CharacterClass::Warrior,
+        )
+        .await;
+        let r2 = create_test_persisted_character(
+            &store,
+            "f2@test.dev",
+            "FriendB",
+            CharacterClass::Cleric,
+        )
+        .await;
+
+        let (tx1, mut rx1) = mpsc::channel(256);
+        let (tx2, mut rx2) = mpsc::channel(256);
+        mgr.handle_join(1, "FriendA".into(), r1.clone(), true, tx1)
+            .await;
+        mgr.handle_join(2, "FriendB".into(), r2.clone(), true, tx2)
+            .await;
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+
+        // Self-friend & unknown-friend errors
+        mgr.handle_command(ZoneCommand::FriendAdd {
+            entity_id: 1,
+            target_name: "FriendA".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::CannotTargetSelf,
+                ..
+            }
+        ));
+        mgr.handle_command(ZoneCommand::FriendAdd {
+            entity_id: 1,
+            target_name: "GhostPlayer".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::PlayerNotFound,
+                ..
+            }
+        ));
+
+        // Add FriendB -> FriendListSync with online=true, zone_id=1
+        mgr.handle_command(ZoneCommand::FriendAdd {
+            entity_id: 1,
+            target_name: "friendb".into(),
+        })
+        .await;
+        match rx1.try_recv().unwrap() {
+            ServerMessage::FriendListSync { friends } => {
+                assert_eq!(friends.len(), 1);
+                assert_eq!(friends[0].name, "FriendB");
+                assert!(friends[0].online);
+                assert_eq!(friends[0].zone_id, STARTER_ZONE_ID);
+            }
+            other => panic!("expected FriendListSync, got {other:?}"),
+        }
+
+        // Duplicate add rejected
+        mgr.handle_command(ZoneCommand::FriendAdd {
+            entity_id: 1,
+            target_name: "FriendB".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::AlreadyFriends,
+                ..
+            }
+        ));
+
+        // FriendB transfers to Zone 2 -> FriendA receives live FriendListSync with zone_id=2
+        mgr.zones
+            .get_mut(&STARTER_ZONE_ID)
+            .unwrap()
+            .players
+            .get_mut(&2)
+            .unwrap()
+            .position = Vec3::new(58.0, 0.0, -52.0);
+        let portal_id = PORTAL_Z1_TO_Z2.to_string();
+        mgr.handle_command(ZoneCommand::PortalUse {
+            entity_id: 2,
+            portal_id,
+        })
+        .await;
+        let mut saw_z2 = false;
+        while let Ok(msg) = rx1.try_recv() {
+            if let ServerMessage::FriendListSync { friends } = msg {
+                if friends.len() == 1 && friends[0].online && friends[0].zone_id == ZONE_2_ID {
+                    saw_z2 = true;
+                }
+            }
+        }
+        assert!(
+            saw_z2,
+            "expected live FriendListSync when friend moved to Zone 2"
+        );
+
+        // FriendB disconnects -> FriendA receives live FriendListSync with online=false
+        mgr.handle_command(ZoneCommand::Leave {
+            entity_id: 2,
+            reason: DespawnReason::Disconnected,
+            reply: None,
+        })
+        .await;
+        let mut saw_offline = false;
+        while let Ok(msg) = rx1.try_recv() {
+            if let ServerMessage::FriendListSync { friends } = msg {
+                if friends.len() == 1 && !friends[0].online {
+                    saw_offline = true;
+                }
+            }
+        }
+        assert!(
+            saw_offline,
+            "expected live FriendListSync when friend logged off"
+        );
+
+        // FriendA disconnects and reconnects -> persisted friend list pushed on join
+        mgr.handle_command(ZoneCommand::Leave {
+            entity_id: 1,
+            reason: DespawnReason::Disconnected,
+            reply: None,
+        })
+        .await;
+        let (tx1b, mut rx1b) = mpsc::channel(256);
+        mgr.handle_join(10, "FriendA".into(), r1, true, tx1b).await;
+        let mut saw_persisted = false;
+        while let Ok(msg) = rx1b.try_recv() {
+            if let ServerMessage::FriendListSync { friends } = msg {
+                if friends.len() == 1 && friends[0].name == "FriendB" && !friends[0].online {
+                    saw_persisted = true;
+                }
+            }
+        }
+        assert!(
+            saw_persisted,
+            "expected persisted FriendListSync on reconnect"
+        );
+
+        // Remove friend -> empty list, second remove returns NotFriends
+        mgr.handle_command(ZoneCommand::FriendRemove {
+            entity_id: 10,
+            target_name: "FriendB".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1b.try_recv().unwrap(),
+            ServerMessage::FriendListSync { friends } if friends.is_empty()
+        ));
+        mgr.handle_command(ZoneCommand::FriendRemove {
+            entity_id: 10,
+            target_name: "FriendB".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1b.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::NotFriends,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn m18_persistent_guilds_charter_ranks_motd_kick_chat_snapshots_leave_disband() {
+        let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let mut mgr = ZoneManager::new(
+            1.0,
+            WorldClockConfig::Realtime,
+            Arc::clone(&store) as Arc<dyn CharacterStore>,
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        let mut r1 = create_test_persisted_character(
+            &store,
+            "g1@test.dev",
+            "GuildLead",
+            CharacterClass::Warrior,
+        )
+        .await;
+        let mut r2 = create_test_persisted_character(
+            &store,
+            "g2@test.dev",
+            "GuildOff",
+            CharacterClass::Mage,
+        )
+        .await;
+        let r3 = create_test_persisted_character(
+            &store,
+            "g3@test.dev",
+            "GuildMem",
+            CharacterClass::Cleric,
+        )
+        .await;
+        r1.gold = 5; // below 10g charter cost
+        r2.zone_id = ZONE_2_ID;
+
+        let (tx1, mut rx1) = mpsc::channel(256);
+        let (tx2, mut rx2) = mpsc::channel(256);
+        let (tx3, mut rx3) = mpsc::channel(256);
+        mgr.handle_join(1, "GuildLead".into(), r1.clone(), true, tx1)
+            .await;
+        mgr.handle_join(2, "GuildOff".into(), r2.clone(), true, tx2)
+            .await;
+        mgr.handle_join(3, "GuildMem".into(), r3.clone(), true, tx3)
+            .await;
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+        while rx3.try_recv().is_ok() {}
+
+        // Insufficient gold guard
+        mgr.handle_command(ZoneCommand::GuildCreate {
+            entity_id: 1,
+            name: "Dawn Guard".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InsufficientGold,
+                ..
+            }
+        ));
+
+        // Fund 15g and create guild -> deducts 10g, broadcasts GuildSync
+        mgr.zones
+            .get_mut(&STARTER_ZONE_ID)
+            .unwrap()
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .gold = 15;
+        mgr.handle_command(ZoneCommand::GuildCreate {
+            entity_id: 1,
+            name: "Dawn Guard".into(),
+        })
+        .await;
+        assert_eq!(mgr.zones[&STARTER_ZONE_ID].players[&1].gold, 5);
+        let mut guild_id = 0i64;
+        while let Ok(msg) = rx1.try_recv() {
+            if let ServerMessage::GuildSync { guild: Some(info) } = msg {
+                assert_eq!(info.name, "Dawn Guard");
+                assert_eq!(info.members.len(), 1);
+                assert_eq!(info.members[0].rank, GuildRank::Leader);
+                guild_id = info.id;
+            }
+        }
+        assert!(guild_id > 0);
+
+        // Snapshot carries guild_name for player in guild
+        mgr.step_tick();
+        let mut saw_guild_tag = false;
+        while let Ok(msg) = rx3.try_recv() {
+            if let ServerMessage::WorldSnapshot { entities, .. } = msg {
+                if entities
+                    .iter()
+                    .any(|e| e.entity_id == 1 && e.guild_name.as_deref() == Some("Dawn Guard"))
+                {
+                    saw_guild_tag = true;
+                }
+            }
+        }
+        assert!(
+            saw_guild_tag,
+            "expected EntitySnapshot.guild_name to be populated"
+        );
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+
+        // Invite GuildOff (decline first, then re-invite & accept)
+        mgr.handle_command(ZoneCommand::GuildInvite {
+            entity_id: 1,
+            target_name: "GuildOff".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            ServerMessage::GuildInviteReceived { guild_id: gid, .. } if gid == guild_id
+        ));
+        mgr.handle_command(ZoneCommand::GuildInviteResponse {
+            entity_id: 2,
+            guild_id,
+            accept: false,
+        })
+        .await;
+        mgr.handle_command(ZoneCommand::GuildInvite {
+            entity_id: 1,
+            target_name: "GuildOff".into(),
+        })
+        .await;
+        let _ = rx2.try_recv().unwrap();
+        mgr.handle_command(ZoneCommand::GuildInviteResponse {
+            entity_id: 2,
+            guild_id,
+            accept: true,
+        })
+        .await;
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+
+        // Invite & accept GuildMem
+        mgr.handle_command(ZoneCommand::GuildInvite {
+            entity_id: 1,
+            target_name: "GuildMem".into(),
+        })
+        .await;
+        let _ = rx3.try_recv().unwrap();
+        mgr.handle_command(ZoneCommand::GuildInviteResponse {
+            entity_id: 3,
+            guild_id,
+            accept: true,
+        })
+        .await;
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+        while rx3.try_recv().is_ok() {}
+
+        // Promote GuildOff to Officer; Member cannot set MOTD, Officer can
+        mgr.handle_command(ZoneCommand::GuildPromote {
+            entity_id: 1,
+            target_name: "GuildOff".into(),
+            rank: GuildRank::Officer,
+        })
+        .await;
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+        while rx3.try_recv().is_ok() {}
+
+        mgr.handle_command(ZoneCommand::GuildSetMotd {
+            entity_id: 3,
+            motd: "sneaky".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx3.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InsufficientGuildRank,
+                ..
+            }
+        ));
+
+        mgr.handle_command(ZoneCommand::GuildSetMotd {
+            entity_id: 2,
+            motd: "Raid at 8pm CT!".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::GuildSync { guild: Some(g) } if g.motd == "Raid at 8pm CT!"
+        ));
+        while rx2.try_recv().is_ok() {}
+        while rx3.try_recv().is_ok() {}
+
+        // Cross-zone /g chat reaches Zone 1 & Zone 2 members
+        mgr.handle_command(ZoneCommand::Chat {
+            entity_id: 2,
+            channel: "guild".into(),
+            text: "Hello from Zone 2!".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::ChatBroadcast { channel, text, .. } if channel == "guild" && text == "Hello from Zone 2!"
+        ));
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            ServerMessage::ChatBroadcast { channel, .. } if channel == "guild"
+        ));
+        assert!(matches!(
+            rx3.try_recv().unwrap(),
+            ServerMessage::ChatBroadcast { channel, .. } if channel == "guild"
+        ));
+
+        // Officer cannot kick Leader, but can kick Member
+        mgr.handle_command(ZoneCommand::GuildKick {
+            entity_id: 2,
+            target_name: "GuildLead".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InsufficientGuildRank,
+                ..
+            }
+        ));
+        mgr.handle_command(ZoneCommand::GuildKick {
+            entity_id: 2,
+            target_name: "GuildMem".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx3.try_recv().unwrap(),
+            ServerMessage::GuildSync { guild: None }
+        ));
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+
+        // Leader leaves -> leadership transfers to GuildOff; persistence across reconnect
+        mgr.handle_command(ZoneCommand::GuildLeave { entity_id: 1 })
+            .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::GuildSync { guild: None }
+        ));
+        match rx2.try_recv().unwrap() {
+            ServerMessage::GuildSync { guild: Some(g) } => {
+                assert_eq!(g.members.len(), 1);
+                assert_eq!(g.members[0].name, "GuildOff");
+                assert_eq!(g.members[0].rank, GuildRank::Leader);
+            }
+            other => panic!("expected leader transfer GuildSync, got {other:?}"),
+        }
+
+        // Reconnect GuildOff -> still leader of Dawn Guard
+        mgr.handle_command(ZoneCommand::Leave {
+            entity_id: 2,
+            reason: DespawnReason::Disconnected,
+            reply: None,
+        })
+        .await;
+        let (tx2b, mut rx2b) = mpsc::channel(256);
+        mgr.handle_join(20, "GuildOff".into(), r2, true, tx2b).await;
+        let mut saw_persisted_guild = false;
+        while let Ok(msg) = rx2b.try_recv() {
+            if let ServerMessage::GuildSync { guild: Some(g) } = msg {
+                if g.name == "Dawn Guard"
+                    && g.members.len() == 1
+                    && g.members[0].rank == GuildRank::Leader
+                {
+                    saw_persisted_guild = true;
+                }
+            }
+        }
+        assert!(
+            saw_persisted_guild,
+            "expected persisted GuildSync on reconnect"
+        );
+
+        // Disband clears guild
+        mgr.handle_command(ZoneCommand::GuildDisband { entity_id: 20 })
+            .await;
+        assert!(matches!(
+            rx2b.try_recv().unwrap(),
+            ServerMessage::GuildSync { guild: None }
+        ));
+        assert!(store.load_guild_by_id(guild_id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn m18_crafting_stations_recipes_reagents_and_negative_guards() {
+        let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let mut mgr = ZoneManager::new(
+            1.0,
+            WorldClockConfig::Realtime,
+            Arc::clone(&store) as Arc<dyn CharacterStore>,
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        let mut r1 = create_test_persisted_character(
+            &store,
+            "c1@test.dev",
+            "CrafterA",
+            CharacterClass::Warrior,
+        )
+        .await;
+        r1.bag.push(BagSlotEntry {
+            slot: 0,
+            item_id: "silverleaf_herb".into(),
+            quantity: 2,
+        });
+        r1.bag.push(BagSlotEntry {
+            slot: 1,
+            item_id: "iron_ore".into(),
+            quantity: 3,
+        });
+
+        let (tx1, mut rx1) = mpsc::channel(256);
+        mgr.handle_join(1, "CrafterA".into(), r1, true, tx1).await;
+        // Join pushes CraftRecipesSync with 8 recipes
+        let mut saw_recipes_on_join = false;
+        while let Ok(msg) = rx1.try_recv() {
+            if let ServerMessage::CraftRecipesSync { recipes } = msg {
+                assert_eq!(recipes.len(), 8);
+                saw_recipes_on_join = true;
+            }
+        }
+        assert!(saw_recipes_on_join, "expected CraftRecipesSync on join");
+
+        // Verify all 4 hub crafting stations exist across Zone 1 & Zone 2
+        assert_eq!(
+            mgr.zones[&STARTER_ZONE_ID].world_objects[&3_000_008].station_kind,
+            Some("alchemy")
+        );
+        assert_eq!(
+            mgr.zones[&STARTER_ZONE_ID].world_objects[&3_000_009].station_kind,
+            Some("blacksmithing")
+        );
+        assert_eq!(
+            mgr.zones[&ZONE_2_ID].world_objects[&3_000_108].station_kind,
+            Some("alchemy")
+        );
+        assert_eq!(
+            mgr.zones[&ZONE_2_ID].world_objects[&3_000_109].station_kind,
+            Some("blacksmithing")
+        );
+
+        // OutOfRange guard when far from Sanctuary Alchemy Table
+        let alchemy_pos = mgr.zones[&STARTER_ZONE_ID].world_objects[&3_000_008].position;
+        mgr.zones
+            .get_mut(&STARTER_ZONE_ID)
+            .unwrap()
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .position = Vec3::new(alchemy_pos.x + 25.0, alchemy_pos.y, alchemy_pos.z);
+        mgr.handle_command(ZoneCommand::CraftRequest {
+            entity_id: 1,
+            station_object_id: 3_000_008,
+            recipe_id: "craft_minor_healing_potion".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::CraftResult { success: false, .. }
+        ));
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::OutOfRange,
+                ..
+            }
+        ));
+
+        // Move within range of Alchemy Table
+        mgr.zones
+            .get_mut(&STARTER_ZONE_ID)
+            .unwrap()
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .position = Vec3::new(alchemy_pos.x + 1.0, alchemy_pos.y, alchemy_pos.z);
+
+        // Interact with CraftingStation sends CraftRecipesSync
+        mgr.handle_command(ZoneCommand::WorldObjectInteract {
+            entity_id: 1,
+            object_id: 3_000_008,
+        })
+        .await;
+        assert!(
+            matches!(rx1.try_recv().unwrap(), ServerMessage::CraftRecipesSync { recipes } if recipes.len() == 8)
+        );
+
+        // Invalid recipe guard
+        mgr.handle_command(ZoneCommand::CraftRequest {
+            entity_id: 1,
+            station_object_id: 3_000_008,
+            recipe_id: "nonexistent_recipe".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::CraftResult { success: false, .. }
+        ));
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::RecipeNotFound,
+                ..
+            }
+        ));
+
+        // Wrong station guard (blacksmithing recipe at alchemy table)
+        mgr.handle_command(ZoneCommand::CraftRequest {
+            entity_id: 1,
+            station_object_id: 3_000_008,
+            recipe_id: "craft_forged_iron_blade".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::CraftResult { success: false, .. }
+        ));
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::WrongStation,
+                ..
+            }
+        ));
+
+        // Valid craft consumes 2x silverleaf_herb and grants 2x minor_healing_potion + InventorySync
+        mgr.handle_command(ZoneCommand::CraftRequest {
+            entity_id: 1,
+            station_object_id: 3_000_008,
+            recipe_id: "craft_minor_healing_potion".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::CraftResult {
+                success: true,
+                output_item_id,
+                output_quantity: 2,
+                error: None,
+                ..
+            } if output_item_id == "minor_healing_potion"
+        ));
+        match rx1.try_recv().unwrap() {
+            ServerMessage::InventorySync { bag, .. } => {
+                assert!(!bag.iter().any(|s| s.item_id == "silverleaf_herb"));
+                assert!(bag
+                    .iter()
+                    .any(|s| s.item_id == "minor_healing_potion" && s.quantity == 2));
+            }
+            other => panic!("expected InventorySync, got {other:?}"),
+        }
+
+        // MissingReagents guard now that silverleaf_herb is gone
+        mgr.handle_command(ZoneCommand::CraftRequest {
+            entity_id: 1,
+            station_object_id: 3_000_008,
+            recipe_id: "craft_minor_healing_potion".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::CraftResult { success: false, .. }
+        ));
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::MissingReagents,
+                ..
+            }
+        ));
+
+        // InventoryFull guard: fill all remaining bag slots with non-stacking weapons, keep 3x iron_ore in slot 1 (partial consume leaves slot 1 empty only if all consumed; fill slot 1 with 4 iron_ore so slot 1 remains occupied!)
+        let forge_pos = mgr.zones[&STARTER_ZONE_ID].world_objects[&3_000_009].position;
+        {
+            let p = mgr
+                .zones
+                .get_mut(&STARTER_ZONE_ID)
+                .unwrap()
+                .players
+                .get_mut(&1)
+                .unwrap();
+            p.position = Vec3::new(forge_pos.x + 1.0, forge_pos.y, forge_pos.z);
+            for slot in &mut p.bag {
+                *slot = Some(BagSlot {
+                    item_id: "worn_shortsword".into(),
+                    quantity: 1,
+                });
+            }
+            // Slot 0 holds 4 iron_ore -> crafting blade consumes 3, leaving 1 in slot 0 so 0 free slots remain!
+            p.bag[0] = Some(BagSlot {
+                item_id: "iron_ore".into(),
+                quantity: 4,
+            });
+        }
+        mgr.handle_command(ZoneCommand::CraftRequest {
+            entity_id: 1,
+            station_object_id: 3_000_009,
+            recipe_id: "craft_forged_iron_blade".into(),
+        })
+        .await;
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::CraftResult { success: false, .. }
+        ));
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::InventoryFull,
+                ..
+            }
+        ));
+        // Verify atomic rollback: still has 4 iron_ore!
+        assert_eq!(
+            mgr.zones[&STARTER_ZONE_ID].players[&1].bag[0]
+                .as_ref()
+                .unwrap()
+                .quantity,
+            4
+        );
     }
 }

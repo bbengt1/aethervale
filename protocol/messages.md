@@ -1,8 +1,7 @@
-# Protocol Messages — v0.8 (Locked)
+# Protocol Messages — v0.9 (Locked)
 
-> **Status:** Locked for **Milestone 17** (`protocol_version = 8`; Living World & Social —
-> Interactive World Objects, `/sit` Posture, Authoritative Guard & Wildlife Patrols, and
-> Ephemeral 5-Player Parties per `docs/ADR-0018-living-world-and-social.md`). Changes require
+> **Status:** Locked for **Milestone 18** (`protocol_version = 9`; Guilds, Whispers, Friends &
+> Crafting Foundations per `docs/ADR-0019-guilds-whispers-and-crafting.md`). Changes require
 > Architect review and must land with matching server/client/test updates.
 
 All messages are UTF-8 JSON objects framed per [README.md](README.md) (`[u32 BE length][JSON]`).
@@ -1050,3 +1049,68 @@ Standing up is automatic on any non-zero `MoveInput`, `AbilityUse`, incoming com
 
 ### New Error Codes (v0.8)
 `object_not_found`, `object_unavailable`, `not_in_party`, `already_in_party`, `party_full`, `not_party_leader`, `invite_not_found`, `player_not_found`.
+
+---
+
+## Protocol v0.9 — Guilds, Whispers, Friends & Crafting Foundations (Milestone 18, `ADR-0019`)
+
+- `protocol_version` bumped from `8` to `9`.
+- SQLite `user_version` migrated idempotently from `4` to `5` (`friends`, `idx_friends_reverse`, `guilds`, `guild_members`).
+- Constants: `GUILD_CREATE_COST_GOLD = 10`, `MAX_GUILD_MEMBERS = 50`, `MAX_FRIENDS = 50`, `GUILD_INVITE_TIMEOUT_SECS = 30`, `GUILD_INVITE_TIMEOUT_TICKS = 600`, `MIN_GUILD_NAME_LEN = 3`, `MAX_GUILD_NAME_LEN = 24`, `MAX_GUILD_MOTD_LEN = 200`, `CRAFT_INTERACT_RANGE = 4.0` m, `STATION_ALCHEMY = "alchemy"`, `STATION_BLACKSMITHING = "blacksmithing"`.
+
+### Additive Fields on Existing Payloads
+
+- `EntitySnapshot.guild_name: Option<String>` (omitted when `null`; populated for players in a guild so clients render `<Guild Name>` under nameplates).
+- `WorldObjectKind::CraftingStation` (`"crafting_station"`) and `WorldObjectEntry.station_kind: Option<String>` (`"alchemy"` or `"blacksmithing"`, omitted when `null`).
+- `ChatSend` / `ChatBroadcast` now accept `channel: "guild"` (`/g`), routed cross-zone to all online guild members (rejects with `not_in_guild` if not in a guild).
+
+### Cross-Zone Whispers (`/w`)
+
+- **`WhisperSend` (C → S):** `{ "type": "WhisperSend", "target_name": "WhisperB", "message": "Meet at Ashenwood?" }`
+  - Validated with the same non-empty / <=256 char / no-control-char rules and 5-per-5s chat rate limit as `ChatSend`.
+  - Rejects with `cannot_target_self` on self-whisper or `player_not_found` if target is offline.
+- **`WhisperReceived` (S → C):** `{ "type": "WhisperReceived", "from_name": "WhisperA", "to_name": "WhisperB", "message": "Meet at Ashenwood?", "outgoing": false }`
+  - Delivered to receiver with `outgoing: false` and echoed to sender with `outgoing: true`.
+
+### Persistent Friends
+
+- **C → S:** `FriendAdd { target_name }`, `FriendRemove { target_name }`, `FriendListRequest`.
+- **S → C:** `FriendListSync { friends: [ { name, class_id, level, online, zone_id } ] }`.
+  - Pushed on `CharacterEnterWorld` and pushed live to online reverse-friends whenever a friend logs in, logs out, or transfers zones.
+  - Max `50` friends per character (`friend_list_full`, `already_friends`, `not_friends`, `cannot_target_self`, `player_not_found`).
+
+### Persistent Guilds
+
+- **C → S:**
+  - `GuildCreate { name }` (3–24 ASCII letters/numbers/single spaces, unique case-insensitively, deducts `10` gold atomically + sends updated `InventorySync`)
+  - `GuildInvite { target_name }` (Leader or Officer; target must be online and not in a guild)
+  - `GuildInviteResponse { guild_id, accept }` (30 s / 600-tick expiry)
+  - `GuildLeave` (leader leaving transfers leadership to the longest-tenured Officer/Member; last member leaving disbands the guild)
+  - `GuildKick { target_name }` (Leader can kick Officers/Members; Officers can kick Members only)
+  - `GuildPromote { target_name, rank }` (Leader only; `rank` is `"leader" | "officer" | "member"`; promoting to `"leader"` transfers leadership and demotes previous leader to `"officer"`)
+  - `GuildSetMotd { motd }` (Leader or Officer; <=200 chars, no control chars)
+  - `GuildDisband` (Leader only)
+- **S → C:**
+  - `GuildInviteReceived { guild_id, guild_name, inviter_name, timeout_secs }`
+  - `GuildSync { guild: Option<{ id, name, motd, members: [ { character_id, name, class_id, level, rank, online, zone_id } ] }> }` (pushed on join, zone transfer, disconnect, and every guild mutation; `guild: null` when leaving/kicked/disbanded).
+
+### Authoritative Hub Crafting Stations & 8 Starter Recipes
+
+- **4 Hub Stations (`WorldObjectKind::CraftingStation`):**
+  - Zone 1 (Whispering Sanctuary): *Sanctuary Alchemy Table* (`3_000_008`, `alchemy`) & *Sanctuary Forge* (`3_000_009`, `blacksmithing`).
+  - Zone 2 (Ashenwood Outpost): *Outpost Alchemy Table* (`3_000_108`, `alchemy`) & *Outpost Forge* (`3_000_109`, `blacksmithing`).
+- **`CraftRecipesSync` (S → C):** `{ "type": "CraftRecipesSync", "recipes": [ { recipe_id, name, station_kind, ingredients: [{ item_id, quantity }], output_item_id, output_quantity } ] }` — sent on `CharacterEnterWorld` and on `WorldObjectInteract` with a `crafting_station`.
+- **`CraftRequest` (C → S):** `{ "type": "CraftRequest", "station_object_id": 3000008, "recipe_id": "craft_minor_healing_potion" }` — validates alive, same zone, within `4.0` m of matching `station_kind`, reagent counts, and bag capacity atomically before consuming reagents, granting output, saving to SQLite, and sending `CraftResult` + `InventorySync`.
+- **`CraftResult` (S → C):** `{ "type": "CraftResult", "success": true, "recipe_id": "...", "output_item_id": "...", "output_quantity": 2, "error": null }`.
+- **8 Starter Recipes:**
+  1. `craft_minor_healing_potion` (`alchemy`): 2× `silverleaf_herb` → 2× `minor_healing_potion`
+  2. `craft_greater_healing_potion` (`alchemy`): 2× `silverleaf_herb` + 1× `ashen_cap_mushroom` → 2× `greater_healing_potion`
+  3. `craft_ashen_mana_elixir` (`alchemy`): 2× `ashen_cap_mushroom` → 2× `ashen_mana_elixir`
+  4. `craft_silverleaf_salve` (`alchemy`): 3× `silverleaf_herb` → 1× `silverleaf_salve`
+  5. `craft_forged_iron_blade` (`blacksmithing`): 3× `iron_ore` → 1× `forged_iron_blade`
+  6. `craft_forged_iron_helm` (`blacksmithing`): 3× `iron_ore` → 1× `forged_iron_helm`
+  7. `craft_forged_iron_chestplate` (`blacksmithing`): 4× `iron_ore` → 1× `forged_iron_chestplate`
+  8. `craft_ashen_iron_greatsword` (`blacksmithing`): 5× `iron_ore` + 2× `ashen_cap_mushroom` → 1× `ashen_iron_greatsword`
+
+### New Error Codes (v0.9)
+`not_in_guild`, `already_in_guild`, `guild_full`, `guild_name_taken`, `invalid_guild_name`, `insufficient_guild_rank`, `friend_list_full`, `already_friends`, `not_friends`, `cannot_target_self`, `recipe_not_found`, `wrong_station`, `missing_reagents`.
