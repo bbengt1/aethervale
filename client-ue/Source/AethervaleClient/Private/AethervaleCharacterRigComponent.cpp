@@ -1126,6 +1126,10 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 		DeathBlendAlpha = 0.0f;
 		auto ResolveLocomotionState = [this]() -> EAethervaleAnimState
 		{
+			if (bIsAuthoritativeSeated && !bIsDead)
+			{
+				return EAethervaleAnimState::Idle;
+			}
 			if (CurrentSpeedCmPerSec < WalkSpeedThresholdCm)
 			{
 				return EAethervaleAnimState::Idle;
@@ -2023,15 +2027,26 @@ void UAethervaleCharacterRigComponent::UpdateBehavior(float DeltaSeconds)
 		return;
 	}
 
+	// Authoritative seated posture (Protocol v0.8) stays active until the server
+	// clears it via SetSeated(false) — never cancel on the 1-frame snap velocity onto a bench.
+	if (bIsAuthoritativeSeated && !bIsDead && ActiveEmote != EAethervaleEmote::Sit)
+	{
+		ActiveEmote = EAethervaleEmote::Sit;
+		EmoteTimeSec = 0.0f;
+		PlayingSkeletalClip.Empty();
+	}
+
 	// Persistent emotes cancel on movement; any emote yields to combat actions.
 	if (ActiveEmote != EAethervaleEmote::None)
 	{
 		EmoteTimeSec += Dt;
 		const bool bMovingNow = CurrentSpeedCmPerSec >= WalkSpeedThresholdCm;
 		const float OneShot = OneShotDurationSec(ActiveEmote);
-		if (ActionTimerSec > 0.0f
-			|| (IsPersistentEmote(ActiveEmote) && bMovingNow)
-			|| (OneShot > 0.0f && EmoteTimeSec >= OneShot))
+		const bool bAuthoritativeSitLocked = bIsAuthoritativeSeated && ActiveEmote == EAethervaleEmote::Sit;
+		if (!bAuthoritativeSitLocked
+			&& (ActionTimerSec > 0.0f
+				|| (IsPersistentEmote(ActiveEmote) && bMovingNow)
+				|| (OneShot > 0.0f && EmoteTimeSec >= OneShot)))
 		{
 			CancelEmote();
 		}
@@ -2838,6 +2853,19 @@ void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
 	}
 
 	UAnimSequence* Sequence = LoadObject<UAnimSequence>(nullptr, *ClipPath, nullptr, LOAD_Quiet | LOAD_NoWarn);
+	if (!Sequence && ActiveEmote == EAethervaleEmote::Sit && UsesUniversalCharacter(VisualArchetype))
+	{
+		const FString IdleFallback = TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop");
+		if (IdleFallback != PlayingSkeletalClip)
+		{
+			Sequence = LoadObject<UAnimSequence>(nullptr, *IdleFallback, nullptr, LOAD_Quiet | LOAD_NoWarn);
+			if (Sequence)
+			{
+				ClipPath = IdleFallback;
+				bLoop = true;
+			}
+		}
+	}
 	if (!Sequence)
 	{
 		return;
@@ -2854,9 +2882,14 @@ bool UAethervaleCharacterRigComponent::ShouldApplyUniversalBoneOverlay() const
 	{
 		return false;
 	}
-	if (CurrentSpeedCmPerSec >= WalkSpeedThresholdCm)
+	const bool bAuthoritativeSit = bIsAuthoritativeSeated && ActiveEmote == EAethervaleEmote::Sit;
+	if (!bAuthoritativeSit && CurrentSpeedCmPerSec >= WalkSpeedThresholdCm)
 	{
 		return false;
+	}
+	if (ActiveEmote == EAethervaleEmote::Sit && !PlayingSkeletalClip.Contains(TEXT("Sitting")))
+	{
+		return true;
 	}
 	return ActiveEmote == EAethervaleEmote::Wave
 		|| ActiveEmote == EAethervaleEmote::Cheer
@@ -2929,6 +2962,33 @@ void UAethervaleCharacterRigComponent::ApplyUniversalBoneOverlay()
 			}
 		}
 	}
+
+	auto AddBoneTranslation = [&](const TCHAR* BoneName, const FVector& DeltaCharSpace)
+	{
+		const int32 BoneIdx = RefSkel.FindBoneIndex(FName(BoneName));
+		if (BoneIdx == INDEX_NONE || BoneIdx >= NumBones || DeltaCharSpace.IsNearlyZero())
+		{
+			return;
+		}
+		const FVector DeltaCS = CharacterForward * DeltaCharSpace.X + CharacterRight * DeltaCharSpace.Y + CharacterUp * DeltaCharSpace.Z;
+		const int32 ParentIdx = RefSkel.GetParentIndex(BoneIdx);
+		const FTransform ParentCS = (ParentIdx != INDEX_NONE && ParentIdx < BoneIdx)
+			? EditCS[ParentIdx]
+			: FTransform::Identity;
+		const FVector LocalDelta = ParentCS.InverseTransformVectorNoScale(DeltaCS);
+		LocalTransforms[BoneIdx].AddToTranslation(LocalDelta);
+		EditCS[BoneIdx] = (ParentIdx != INDEX_NONE && ParentIdx < BoneIdx)
+			? (LocalTransforms[BoneIdx] * EditCS[ParentIdx])
+			: LocalTransforms[BoneIdx];
+		for (int32 ChildIdx = BoneIdx + 1; ChildIdx < NumBones; ++ChildIdx)
+		{
+			const int32 ChildParent = RefSkel.GetParentIndex(ChildIdx);
+			if (ChildParent >= BoneIdx)
+			{
+				EditCS[ChildIdx] = LocalTransforms[ChildIdx] * EditCS[ChildParent];
+			}
+		}
+	};
 
 	auto AddBoneRotation = [&](const TCHAR* BoneName, float PitchDeg, float YawDeg, float RollDeg)
 	{
@@ -3005,6 +3065,24 @@ void UAethervaleCharacterRigComponent::ApplyUniversalBoneOverlay()
 		AddBoneRotation(TEXT("spine_02"), -18.0f * Env, 0.0f, 0.0f);
 		AddBoneRotation(TEXT("spine_03"), -14.0f * Env, 0.0f, 0.0f);
 		AddBoneRotation(TEXT("Head"), -15.0f * Env, 0.0f, 0.0f);
+		break;
+	}
+	case EAethervaleEmote::Sit:
+	{
+		// Skip direct bone sit overlay if an authored sitting AnimSequence is playing.
+		if (PlayingSkeletalClip.Contains(TEXT("Sitting")))
+		{
+			return;
+		}
+		const float Blend = FMath::Clamp(T / 0.35f, 0.0f, 1.0f);
+		AddBoneTranslation(TEXT("pelvis"), FVector(-8.0f * Blend, 0.0f, -38.0f * Blend));
+		AddBoneRotation(TEXT("thigh_l"), 85.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("thigh_r"), 85.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("calf_l"), -85.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("calf_r"), -85.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("spine_01"), 6.0f * Blend, 0.0f, 0.0f);
+		AddBoneRotation(TEXT("upperarm_l"), 16.0f * Blend, 0.0f, -6.0f * Blend);
+		AddBoneRotation(TEXT("upperarm_r"), 16.0f * Blend, 0.0f, 6.0f * Blend);
 		break;
 	}
 	default:

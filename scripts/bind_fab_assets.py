@@ -94,6 +94,9 @@ def score_candidate_for_slot(candidate: DiscoveredAsset, slot: dict[str, Any]) -
         return -1
 
     haystack = f"{candidate.object_path} {candidate.asset_name}".lower()
+    for excl in slot.get("fab_exclude_patterns", []):
+        if excl.lower() in haystack:
+            return -1
     patterns = [p.lower() for p in slot.get("fab_name_patterns", [])]
     pattern_score = 0
     for idx, pat in enumerate(patterns):

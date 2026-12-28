@@ -158,3 +158,25 @@ class TestBindFabAssets(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_boulder_slots_exclude_single_sided_cliff_meshes():
+    import json
+    from pathlib import Path
+    import bind_fab_assets as bfa
+
+    slots_data = json.loads(Path("client-ue/Config/fab_asset_slots.json").read_text())
+    slots = {s["slot_id"]: s for s in slots_data["slots"]}
+    cliff = bfa.DiscoveredAsset(
+        object_path="/Game/Frostscape/Meshes/SM_Cliff_01.SM_Cliff_01",
+        asset_name="SM_Cliff_01",
+        asset_kind="static_mesh",
+    )
+    boulder = bfa.DiscoveredAsset(
+        object_path="/Game/Fab/Mossy_Forest_Boulder_wfstcdnaw/SM_Mossy_Boulder.SM_Mossy_Boulder",
+        asset_name="SM_Mossy_Boulder",
+        asset_kind="static_mesh",
+    )
+    for sid in ("boulder", "z2_basalt_columnar"):
+        assert bfa.score_candidate_for_slot(cliff, slots[sid]) == -1, f"{sid} must reject SM_Cliff"
+        assert bfa.score_candidate_for_slot(boulder, slots[sid]) > 0, f"{sid} must accept closed boulder"

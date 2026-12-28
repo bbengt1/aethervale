@@ -3903,6 +3903,17 @@ bool FAethervalePhase17CPartyUiAndPatrolTest::RunTest(const FString& Parameters)
 		Rig->UpdateAnimation(0.05f, 0.0f);
 		TestEqual(TEXT("Stopped guard returns to Idle"),
 			static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Idle));
+
+		// 4. Authoritative SetSeated(true) must survive a bench-snap velocity spike (180 cm/s)
+		Rig->SetSeated(true);
+		Rig->UpdateAnimation(0.05f, 180.0f);
+		TestEqual(TEXT("Authoritative seated posture stays Idle/Sit through snap velocity"),
+			static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Idle));
+		TestEqual(TEXT("Authoritative seated emote remains Sit"),
+			static_cast<uint8>(Rig->GetActiveEmote()), static_cast<uint8>(EAethervaleEmote::Sit));
+		Rig->SetSeated(false);
+		TestEqual(TEXT("Standing clears Sit emote"),
+			static_cast<uint8>(Rig->GetActiveEmote()), static_cast<uint8>(EAethervaleEmote::None));
 		TestWorld->DestroyWorld(false);
 	}
 

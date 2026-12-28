@@ -40,8 +40,9 @@ void AAethervaleWorldObjectActor::InitWorldObject(const FAethervaleWorldObjectEn
 		{Entry.WirePosition.X, Entry.WirePosition.Y, Entry.WirePosition.Z}
 	);
 	const double UeYawDeg = aethervale::FAethervaleCoords::WireYawToUnrealDeg(Entry.WireYawRad);
+	// Embed world objects slightly (-6 cm) so bench legs, stools, and gate posts stay grounded on slopes.
 	SetActorLocationAndRotation(
-		FVector(UePos.x, UePos.y, UePos.z),
+		FVector(UePos.x, UePos.y, UePos.z - 6.0),
 		FRotator(0.0, UeYawDeg, 0.0)
 	);
 
@@ -188,9 +189,10 @@ void AAethervaleWorldObjectActor::BuildVisualsForEntry()
 
 	BaseMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 
-	const FLinearColor WarmWood(0.32f, 0.21f, 0.12f, 1.0f);
-	const FLinearColor DarkWood(0.20f, 0.13f, 0.08f, 1.0f);
-	const FLinearColor IronDark(0.18f, 0.20f, 0.24f, 1.0f);
+	const FLinearColor WarmWood(0.18f, 0.11f, 0.06f, 1.0f);
+	const FLinearColor DarkWood(0.10f, 0.06f, 0.035f, 1.0f);
+	const FLinearColor StonePlinth(0.22f, 0.23f, 0.24f, 1.0f);
+	const FLinearColor IronDark(0.11f, 0.12f, 0.15f, 1.0f);
 
 	if (Entry.Kind == TEXT("seat"))
 	{
@@ -222,10 +224,19 @@ void AAethervaleWorldObjectActor::BuildVisualsForEntry()
 	}
 	else if (Entry.Kind == TEXT("door"))
 	{
-		// Twin posts + lintel + hinged gate leaf on DoorPivot
+		// Twin posts + stone plinths + flanking palisade rails + lintel + hinged gate leaf
+		AddPart(VisualRoot, TEXT("PlinthLeft"), CubeMesh, FVector(0.0, -110.0, 24.0), FRotator::ZeroRotator, FVector(0.46, 0.46, 0.52), StonePlinth, true);
+		AddPart(VisualRoot, TEXT("PlinthRight"), CubeMesh, FVector(0.0, 110.0, 24.0), FRotator::ZeroRotator, FVector(0.46, 0.46, 0.52), StonePlinth, true);
 		AddPart(VisualRoot, TEXT("PostLeft"), CubeMesh, FVector(0.0, -110.0, 130.0), FRotator::ZeroRotator, FVector(0.28, 0.28, 2.60), DarkWood, true);
 		AddPart(VisualRoot, TEXT("PostRight"), CubeMesh, FVector(0.0, 110.0, 130.0), FRotator::ZeroRotator, FVector(0.28, 0.28, 2.60), DarkWood, true);
 		AddPart(VisualRoot, TEXT("Lintel"), CubeMesh, FVector(0.0, 0.0, 255.0), FRotator::ZeroRotator, FVector(0.32, 2.55, 0.24), DarkWood, false);
+		// Flanking timber fence wings so the gate reads as an anchored outpost entrance
+		AddPart(VisualRoot, TEXT("WingPostLeft"), CubeMesh, FVector(0.0, -245.0, 88.0), FRotator::ZeroRotator, FVector(0.22, 0.22, 1.80), DarkWood, true);
+		AddPart(VisualRoot, TEXT("WingRailLeftTop"), CubeMesh, FVector(0.0, -178.0, 138.0), FRotator::ZeroRotator, FVector(0.12, 1.35, 0.14), WarmWood, false);
+		AddPart(VisualRoot, TEXT("WingRailLeftBot"), CubeMesh, FVector(0.0, -178.0, 66.0), FRotator::ZeroRotator, FVector(0.12, 1.35, 0.14), WarmWood, false);
+		AddPart(VisualRoot, TEXT("WingPostRight"), CubeMesh, FVector(0.0, 245.0, 88.0), FRotator::ZeroRotator, FVector(0.22, 0.22, 1.80), DarkWood, true);
+		AddPart(VisualRoot, TEXT("WingRailRightTop"), CubeMesh, FVector(0.0, 178.0, 138.0), FRotator::ZeroRotator, FVector(0.12, 1.35, 0.14), WarmWood, false);
+		AddPart(VisualRoot, TEXT("WingRailRightBot"), CubeMesh, FVector(0.0, 178.0, 66.0), FRotator::ZeroRotator, FVector(0.12, 1.35, 0.14), WarmWood, false);
 
 		if (DoorPivot)
 		{
@@ -337,17 +348,24 @@ void AAethervaleWorldObjectActor::Tick(float DeltaSeconds)
 		DoorPivot->SetRelativeRotation(FRotator(0.0f, CurrentDoorAngleDeg, 0.0f));
 	}
 
-	// Billboard label toward active camera
-	if (LabelText && LabelText->IsVisible())
+	// Billboard label toward active camera and hide beyond 8 m so hub nameplates stay uncluttered
+	if (LabelText)
 	{
-		if (const UWorld* World = GetWorld())
+		const bool bStateAllowsLabel = (Entry.Kind != TEXT("harvest_node")) || (Entry.State == TEXT("ready"));
+		if (!bStateAllowsLabel)
+		{
+			LabelText->SetVisibility(false);
+		}
+		else if (const UWorld* World = GetWorld())
 		{
 			if (const APlayerController* PC = World->GetFirstPlayerController())
 			{
 				if (const APlayerCameraManager* CamMgr = PC->PlayerCameraManager)
 				{
 					const FVector ToCam = CamMgr->GetCameraLocation() - LabelText->GetComponentLocation();
-					if (!ToCam.IsNearlyZero())
+					const bool bWithinLabelRange = ToCam.SizeSquared() <= (800.0 * 800.0);
+					LabelText->SetVisibility(bWithinLabelRange);
+					if (bWithinLabelRange && !ToCam.IsNearlyZero())
 					{
 						FRotator FaceRot = ToCam.Rotation();
 						FaceRot.Pitch = 0.0f;

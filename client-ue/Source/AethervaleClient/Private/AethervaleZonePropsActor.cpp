@@ -1119,19 +1119,46 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 		}
 		case aethervale::EBiomePropKind::Boulder:
 		{
+			// Keep giant Megascans/Fab boulders clear of the central hub (gates, benches, campfire, NPCs).
+			const double HubDistSq = Inst.wire_x * Inst.wire_x + Inst.wire_z * Inst.wire_z;
+			if (HubDistSq < 16.0 * 16.0)
+			{
+				break;
+			}
 			if (BoulderHism)
 			{
-				const double FootprintRadiusCm = 48.0 * FMath::Max(Inst.scale_x, Inst.scale_y);
-				const double SlopeSinkCm = ComputeSlopeSinkCm(SlopeDeg, FootprintRadiusCm);
-				const double EmbedCm = FMath::Min(72.0, 16.0 * Inst.scale_z + SlopeSinkCm);
+				const double BoulderSx = Inst.scale_x * BoulderFabScale;
+				const double BoulderSy = Inst.scale_y * BoulderFabScale;
 				const double BoulderSz = Inst.scale_z * BoulderFabScale;
+				double FootprintRadiusCm = 48.0 * FMath::Max(Inst.scale_x, Inst.scale_y);
+				double ScaledHeightCm = 100.0 * BoulderSz;
+				if (BoulderStaticMesh)
+				{
+					const FBox Box = BoulderStaticMesh->GetBoundingBox();
+					if (Box.IsValid != 0)
+					{
+						const FVector Extent = Box.GetExtent();
+						const double MeshHalfXY = FMath::Max(static_cast<double>(Extent.X) * BoulderSx, static_cast<double>(Extent.Y) * BoulderSy);
+						FootprintRadiusCm = FMath::Max(FootprintRadiusCm, MeshHalfXY);
+						ScaledHeightCm = FMath::Max(40.0, static_cast<double>(Extent.Z) * 2.0 * BoulderSz);
+					}
+				}
+				const double SlopeSinkCm = ComputeSlopeSinkCm(SlopeDeg, FootprintRadiusCm);
+				// Flat-bottomed photogrammetry boulders need deep embedding proportional to actual mesh bounds + slope drop.
+				const double EmbedCm = bBoulderOverride
+					? FMath::Clamp(ScaledHeightCm * 0.34 + SlopeSinkCm, 24.0, ScaledHeightCm * 0.72)
+					: FMath::Min(72.0, 16.0 * Inst.scale_z + SlopeSinkCm);
 				const double BoulderZOffset = ComputeGroundZOffset(
 					BoulderStaticMesh, BoulderSz, EmbedCm,
 					(bBoulderOverride ? (-14.0 * Inst.scale_z) : (Inst.scale_z * 28.0)) - FMath::Min(56.0, SlopeSinkCm));
+				// Never pitch/roll flat-bottomed Fab/Megascans boulders, which lifts their scan underside off slopes.
+				const FRotator BoulderRot = bBoulderOverride
+					? FRotator(0.0, Yaw, 0.0)
+					: FRotator(Inst.pitch_deg, Yaw, Inst.roll_deg);
 				BoulderHism->AddInstance(FTransform(
-					FRotator(Inst.pitch_deg, Yaw, Inst.roll_deg),
+					BoulderRot,
 					BaseLoc + FVector(0.0, 0.0, BoulderZOffset),
-					FVector(Inst.scale_x * BoulderFabScale, Inst.scale_y * BoulderFabScale, BoulderSz)));
+					FVector(BoulderSx, BoulderSy, BoulderSz)));
 			}
 			PlacedProps.Add({EAethervalePropKind::Boulder, Inst.wire_x, Inst.wire_z, Inst.wire_y, BaseLoc});
 			break;
@@ -1143,8 +1170,18 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 				const FVector ShrubScale = bShrubUsingOverride
 					? FVector(1.10 * Inst.scale_x * ShrubFabScale, 1.05 * Inst.scale_y * ShrubFabScale, 0.95 * Inst.scale_z * ShrubFabScale)
 					: FVector(1.05 * Inst.scale_x, 0.95 * Inst.scale_y, 0.65 * Inst.scale_z);
-				const double SlopeSinkCm = ComputeSlopeSinkCm(SlopeDeg, 42.0 * FMath::Max(Inst.scale_x, Inst.scale_y));
-				const double EmbedCm = 8.0 * Inst.scale_z + SlopeSinkCm;
+				double ShrubFootprintCm = 42.0 * FMath::Max(Inst.scale_x, Inst.scale_y);
+				if (ShrubStaticMesh)
+				{
+					const FBox SBox = ShrubStaticMesh->GetBoundingBox();
+					if (SBox.IsValid != 0)
+					{
+						const FVector SExt = SBox.GetExtent();
+						ShrubFootprintCm = FMath::Max(ShrubFootprintCm, FMath::Max(static_cast<double>(SExt.X) * ShrubScale.X, static_cast<double>(SExt.Y) * ShrubScale.Y));
+					}
+				}
+				const double SlopeSinkCm = ComputeSlopeSinkCm(SlopeDeg, ShrubFootprintCm);
+				const double EmbedCm = 12.0 * Inst.scale_z + SlopeSinkCm;
 				const double ShrubZOffset = ComputeGroundZOffset(
 					ShrubStaticMesh, ShrubScale.Z, EmbedCm,
 					(bShrubUsingOverride ? (-8.0 * Inst.scale_z) : (24.0 * Inst.scale_z)) - SlopeSinkCm);
