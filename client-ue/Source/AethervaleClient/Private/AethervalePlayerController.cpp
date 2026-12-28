@@ -918,10 +918,7 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 		{
 			if (ZoneChatWidget.IsValid())
 			{
-				ZoneChatWidget->SetLocalCharacterName(SelfState.Name);
-		ZoneChatWidget->UpdateFriends(CachedFriends);
-		ZoneChatWidget->UpdateGuild(CachedGuild);
-		ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] %s"), *AudioReply));
+				ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] %s"), *AudioReply));
 				ZoneChatWidget->SetAudioMuted(Audio->IsMuted());
 			}
 			return;
@@ -1591,8 +1588,11 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	}
 	if (ZoneChatWidget.IsValid())
 	{
+		ZoneChatWidget->SetLocalCharacterName(SelfState.Name);
+		ZoneChatWidget->UpdateFriends(CachedFriends);
+		ZoneChatWidget->UpdateGuild(CachedGuild);
 		ZoneChatWidget->AppendChatMessage(FString::Printf(
-			TEXT("[System] Entered Zone %d: %s. Press Tab to target, 1-4 for abilities, E to interact/portal, M for map, I for bag."),
+			TEXT("[System] Entered Zone %d: %s. Press Tab to target, 1-4 for abilities, E to interact/portal, M for map, I for bag, O for social."),
 			SpawnZoneId,
 			*FAethervaleMapProjection::GetZoneDisplayName(SpawnZoneId)));
 	}
