@@ -106,6 +106,14 @@ void AAethervalePlayerCharacter::UpdateAliveState(bool bAlive)
 	}
 }
 
+void AAethervalePlayerCharacter::UpdateSeatedState(bool bSeated)
+{
+	if (CharacterRig)
+	{
+		CharacterRig->SetSeated(bSeated);
+	}
+}
+
 void AAethervalePlayerCharacter::TriggerCombatAnimation(bool bIsSpellCast)
 {
 	if (CharacterRig)

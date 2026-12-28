@@ -10,6 +10,7 @@
 #include "AethervaleCombatVfxActor.h"
 #include "AethervaleAtmosphereActor.h"
 #include "AethervaleLootActor.h"
+#include "AethervaleWorldObjectActor.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleZonePropsActor.h"
@@ -87,6 +88,7 @@ void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReas
 	ClearActiveWidget();
 	ClearRemoteEntities();
 	ClearLootActors();
+	ClearWorldObjectActors();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -241,6 +243,8 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnVendorCatalog.AddUObject(this, &AAethervalePlayerController::OnNetVendorCatalog);
 	Net->OnZoneTransfer.AddUObject(this, &AAethervalePlayerController::OnNetZoneTransfer);
 	Net->OnWorldTimeSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldTimeSync);
+	Net->OnWorldObjectSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectSync);
+	Net->OnWorldObjectUpdate.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectUpdate);
 }
 
 void AAethervalePlayerController::ClearActiveWidget()
@@ -351,6 +355,18 @@ void AAethervalePlayerController::ClearLootActors()
 	LootActors.Empty();
 }
 
+void AAethervalePlayerController::ClearWorldObjectActors()
+{
+	for (auto& Pair : WorldObjectActors)
+	{
+		if (AAethervaleWorldObjectActor* Actor = Pair.Value.Get())
+		{
+			Actor->Destroy();
+		}
+	}
+	WorldObjectActors.Empty();
+}
+
 bool AAethervalePlayerController::IsChatInputFocused() const
 {
 	return ZoneChatWidget.IsValid() && ZoneChatWidget->IsChatInputFocused();
@@ -432,6 +448,7 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	if (WasInputKeyJustPressed(EKeys::Three)) { HandleUseAbilitySlot(2); }
 	if (WasInputKeyJustPressed(EKeys::Four)) { HandleUseAbilitySlot(3); }
 	if (WasInputKeyJustPressed(EKeys::E)) { HandleLootNearby(); }
+	if (WasInputKeyJustPressed(EKeys::F)) { HandleInteractWorldObject(); }
 	if ((WasInputKeyJustPressed(EKeys::I) || WasInputKeyJustPressed(EKeys::B)) && ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->ToggleInventory();
@@ -645,6 +662,11 @@ void AAethervalePlayerController::RefreshInWorldHud()
 		{
 			ZoneChatWidget->SetNearbyLoot(true, FString::Printf(TEXT("[E] Enter Runestone Portal -> %s"), *DestName));
 		}
+		else if (AAethervaleWorldObjectActor* NearbyObj = FindNearestWorldObject())
+		{
+			const FString Prompt = NearbyObj->GetInteractPromptText(LocalEntityId);
+			ZoneChatWidget->SetNearbyLoot(!Prompt.IsEmpty(), Prompt);
+		}
 		else
 		{
 			ZoneChatWidget->SetNearbyLoot(false, FString());
@@ -788,6 +810,7 @@ void AAethervalePlayerController::HandleLogout()
 	}
 	ClearRemoteEntities();
 	ClearLootActors();
+	ClearWorldObjectActors();
 	ShowPhaseWidget(EAethervaleClientPhase::Login);
 }
 
@@ -808,6 +831,7 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 	CooldownTracker.Clear();
 	ClearRemoteEntities();
 	ClearLootActors();
+	ClearWorldObjectActors();
 	ShowPhaseWidget(EAethervaleClientPhase::CharacterSelect);
 }
 
@@ -829,6 +853,17 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 		}
 	}
 
+	if (Trimmed.Equals(TEXT("/sit"), ESearchCase::IgnoreCase))
+	{
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+			{
+				Net->SendEmoteSit();
+			}
+		}
+		return;
+	}
 	if (Trimmed.Equals(TEXT("/map"), ESearchCase::IgnoreCase))
 	{
 		if (ZoneChatWidget.IsValid())
@@ -1107,6 +1142,65 @@ void AAethervalePlayerController::HandleLootNearby()
 				}
 			}
 		}
+		return;
+	}
+
+	HandleInteractWorldObject();
+}
+
+AAethervaleWorldObjectActor* AAethervalePlayerController::FindNearestWorldObject() const
+{
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (!LocalChar)
+	{
+		return nullptr;
+	}
+	const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
+	double BestDistSq = TNumericLimits<double>::Max();
+	AAethervaleWorldObjectActor* BestObj = nullptr;
+
+	for (const auto& Pair : WorldObjectActors)
+	{
+		AAethervaleWorldObjectActor* Actor = Pair.Value.Get();
+		if (!Actor || !Actor->IsInteractable(LocalEntityId))
+		{
+			continue;
+		}
+		const double MaxRange = Actor->GetInteractRangeMeters();
+		const double MaxDistSq = MaxRange * MaxRange;
+		const FVector ObjPos = Actor->GetWirePosition();
+		const double Dx = ObjPos.X - PlayerPos.X;
+		const double Dz = ObjPos.Z - PlayerPos.Z;
+		const double DistSq = Dx * Dx + Dz * Dz;
+		if (DistSq <= MaxDistSq && DistSq < BestDistSq)
+		{
+			BestDistSq = DistSq;
+			BestObj = Actor;
+		}
+	}
+	return BestObj;
+}
+
+void AAethervalePlayerController::HandleInteractWorldObject()
+{
+	AAethervaleWorldObjectActor* TargetObj = FindNearestWorldObject();
+	if (!TargetObj)
+	{
+		return;
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendWorldObjectInteract(TargetObj->GetObjectId());
+			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+			{
+				if (UAethervaleCharacterRigComponent* LocalRig = LocalChar->FindComponentByClass<UAethervaleCharacterRigComponent>())
+				{
+					LocalRig->TriggerGesture(EAethervaleGesture::Interact);
+				}
+			}
+		}
 	}
 }
 
@@ -1200,6 +1294,7 @@ void AAethervalePlayerController::OnNetDisconnected(const FString& Reason)
 	CooldownTracker.Clear();
 	ClearRemoteEntities();
 	ClearLootActors();
+	ClearWorldObjectActors();
 
 	// If we are already on the login screen, keep the existing widget so the user's typed
 	// Host/Port/Email (and any edits) survive. Otherwise rebuild it pre-filled with the last
@@ -1244,6 +1339,7 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 
 	ClearRemoteEntities();
 	ClearLootActors();
+	ClearWorldObjectActors();
 	ShowPhaseWidget(EAethervaleClientPhase::InWorld);
 	const int32 SpawnZoneId = (SelfState.ZoneId == 2) ? 2 : 1;
 	ApplyZoneSwap(SpawnZoneId, FAethervaleMapProjection::GetZoneDisplayName(SpawnZoneId));
@@ -1260,6 +1356,7 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 			LocalChar->ApplyEquipment(CachedInventory.Equipment);
 		}
 		LocalChar->UpdateAliveState(SelfState.State != TEXT("dead") && SelfState.Hp > 0);
+		LocalChar->UpdateSeatedState(SelfState.Posture == TEXT("seated"));
 		LocalChar->ResetAuthoritativeState(SelfState.WirePosition, SelfState.WireYawRad);
 	}
 	if (ZoneChatWidget.IsValid())
@@ -1284,10 +1381,12 @@ void AAethervalePlayerController::OnNetWorldSnapshot(const FAethervaleWorldSnaps
 			LocalSelfState.Resource = Ent.Resource;
 			LocalSelfState.MaxResource = Ent.MaxResource;
 			LocalSelfState.State = Ent.State;
+			LocalSelfState.Posture = Ent.Posture;
 			LocalSelfState.Effects = Ent.Effects;
 			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 			{
 				LocalChar->UpdateAliveState(Ent.State != TEXT("dead") && Ent.Hp > 0);
+				LocalChar->UpdateSeatedState(Ent.Posture == TEXT("seated"));
 				LocalChar->ReconcileFromSnapshot(static_cast<uint32>(Snapshot.AckSeq), Ent.WirePosition, Ent.WireYawRad);
 			}
 		}
@@ -1767,6 +1866,7 @@ void AAethervalePlayerController::UpsertRemoteEntity(const FAethervaleEntityStat
 		{
 			Actor->PushServerSnapshot(NowSeconds, State.WirePosition, State.WireYawRad);
 			Actor->UpdateVitals(State.Hp, State.MaxHp, State.State, State.Effects);
+			Actor->UpdateSeatedState(State.Posture == TEXT("seated"));
 			return;
 		}
 		RemoteEntities.Remove(State.EntityId);
@@ -1804,7 +1904,7 @@ AAethervaleRemoteCharacter* AAethervalePlayerController::FindNearestFriendlyNpc(
 	for (const auto& Pair : RemoteEntities)
 	{
 		AAethervaleRemoteCharacter* Actor = Pair.Value.Get();
-		if (!Actor || !Actor->IsFriendlyNpc())
+		if (!Actor || (!Actor->IsQuestGiver() && !Actor->IsVendor()))
 		{
 			continue;
 		}
@@ -1931,6 +2031,7 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	PendingLootPickupId = 0;
 	ClearRemoteEntities();
 	ClearLootActors();
+	ClearWorldObjectActors();
 
 	LocalSelfState.ZoneId = Data.ToZoneId;
 	LocalSelfState.WirePosition = Data.WirePosition;
@@ -1991,5 +2092,60 @@ void AAethervalePlayerController::OnNetWorldTimeSync(const FAethervaleWorldTimeS
 			*AAethervaleAtmosphereActor::FormatWorldClock(Data.TimeOfDayHours),
 			*AAethervaleAtmosphereActor::GetTimeOfDayPhaseLabel(Data.TimeOfDayHours));
 		ZoneChatWidget->SetWorldClockText(ClockStr);
+	}
+}
+
+
+void AAethervalePlayerController::OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data)
+{
+	ClearWorldObjectActors();
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	for (const FAethervaleWorldObjectEntry& Entry : Data.Objects)
+	{
+		if (AAethervaleWorldObjectActor* Spawned = World->SpawnActor<AAethervaleWorldObjectActor>(
+			AAethervaleWorldObjectActor::StaticClass(),
+			FVector::ZeroVector,
+			FRotator::ZeroRotator,
+			SpawnParams))
+		{
+			Spawned->InitWorldObject(Entry);
+			WorldObjectActors.Add(Entry.ObjectId, Spawned);
+		}
+	}
+}
+
+void AAethervalePlayerController::OnNetWorldObjectUpdate(const FAethervaleWorldObjectEntry& Entry)
+{
+	if (TWeakObjectPtr<AAethervaleWorldObjectActor>* Found = WorldObjectActors.Find(Entry.ObjectId))
+	{
+		if (AAethervaleWorldObjectActor* Actor = Found->Get())
+		{
+			Actor->ApplyUpdate(Entry);
+			return;
+		}
+		WorldObjectActors.Remove(Entry.ObjectId);
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AAethervaleWorldObjectActor* Spawned = World->SpawnActor<AAethervaleWorldObjectActor>(
+			AAethervaleWorldObjectActor::StaticClass(),
+			FVector::ZeroVector,
+			FRotator::ZeroRotator,
+			SpawnParams))
+		{
+			Spawned->InitWorldObject(Entry);
+			WorldObjectActors.Add(Entry.ObjectId, Spawned);
+		}
 	}
 }

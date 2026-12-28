@@ -30,6 +30,7 @@ public:
 	void InitEntity(const FAethervaleEntityState& InitialState);
 	void PushServerSnapshot(double NowSeconds, const FVector& WirePos, double WireYawRad);
 	void UpdateVitals(int32 NewHp, int32 NewMaxHp, const FString& NewState, const TArray<FAethervaleStatusEffect>& NewEffects);
+	void UpdateSeatedState(bool bSeated);
 	void SetTargeted(bool bInTargeted);
 	void TriggerCombatAnimation(bool bIsSpellCast);
 	void TriggerHitReact();
@@ -67,7 +68,8 @@ public:
 	const FString& GetEntityState() const { return EntityState; }
 	const TArray<FAethervaleStatusEffect>& GetEffects() const { return ActiveEffects; }
 	bool IsAlive() const { return EntityState != TEXT("dead") && Hp > 0; }
-	bool IsFriendlyNpc() const { return Archetype == TEXT("quest_giver") || Archetype == TEXT("vendor"); }
+	bool IsFriendlyNpc() const { return Archetype == TEXT("quest_giver") || Archetype == TEXT("vendor") || Archetype == TEXT("guard"); }
+	bool IsGuard() const { return Archetype == TEXT("guard"); }
 	bool IsQuestGiver() const { return Archetype == TEXT("quest_giver"); }
 	bool IsVendor() const { return Archetype == TEXT("vendor"); }
 	bool IsHostileNpc() const { return (EntityKind == TEXT("npc") || EntityKind == TEXT("mob")) && !IsFriendlyNpc(); }

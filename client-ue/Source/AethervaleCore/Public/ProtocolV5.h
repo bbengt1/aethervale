@@ -78,6 +78,14 @@ public:
 
 	// --- Canonical C -> S v0.7 Multi-Zone Portal JSON builder ---
 	static std::string MakePortalUse(std::string_view portal_id);
+
+	// --- Canonical C -> S v0.8 Living World & Social JSON builders (ADR-0018) ---
+	static std::string MakeWorldObjectInteract(uint64_t object_id);
+	static std::string MakeEmoteSit();
+	static std::string MakePartyInvite(std::string_view target_name);
+	static std::string MakePartyInviteResponse(uint64_t invite_id, bool accept);
+	static std::string MakePartyLeave();
+	static std::string MakePartyKick(int64_t target_character_id);
 };
 
 } // namespace aethervale

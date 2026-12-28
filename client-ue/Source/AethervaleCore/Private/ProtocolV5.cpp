@@ -297,4 +297,37 @@ std::string FProtocolV5::MakePortalUse(std::string_view portal_id) {
 	return oss.str();
 }
 
+std::string FProtocolV5::MakeWorldObjectInteract(uint64_t object_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"WorldObjectInteract\",\"object_id\":" << object_id << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeEmoteSit() {
+	return "{\"type\":\"EmoteSit\"}";
+}
+
+std::string FProtocolV5::MakePartyInvite(std::string_view target_name) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"PartyInvite\",\"target_name\":\"" << EscapeJsonString(target_name) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakePartyInviteResponse(uint64_t invite_id, bool accept) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"PartyInviteResponse\",\"invite_id\":" << invite_id
+		<< ",\"accept\":" << (accept ? "true" : "false") << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakePartyLeave() {
+	return "{\"type\":\"PartyLeave\"}";
+}
+
+std::string FProtocolV5::MakePartyKick(int64_t target_character_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"PartyKick\",\"target_character_id\":" << target_character_id << "}";
+	return oss.str();
+}
+
 } // namespace aethervale

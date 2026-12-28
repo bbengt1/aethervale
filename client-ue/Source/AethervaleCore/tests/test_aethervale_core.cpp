@@ -180,7 +180,7 @@ void TestProtocolV5() {
 void TestItemCatalog() {
 	using namespace aethervale;
 
-	Expect(FItemCatalog::AllItems().size() == 24, "24 canonical items (13 Zone 1 + 11 Zone 2)");
+	Expect(FItemCatalog::AllItems().size() == 27, "27 canonical items (13 Zone 1 + 11 Zone 2 + 3 harvestables)");
 	Expect(FItemCatalog::BAG_CAPACITY == 16, "bag capacity == 16");
 
 	const FItemDef* sword = FItemCatalog::Lookup("iron_broadsword");
@@ -772,6 +772,32 @@ int main(int argc, char** argv) {
 		Expect(parsed.size() == 1 && parsed[0].slot_id == "z1_oak_tree", "Parsed 1 binding with expected slot_id");
 		Expect(parsed[0].wpo_disable_distance_cm == 4500 && parsed[0].nanite_enabled, "Parsed WPO clamp and Nanite flag");
 		Expect(parsed[0].anim_idle == "/Game/ForestAnimalsPack/Anims/AS_Wolf_Idle.AS_Wolf_Idle" && parsed[0].anim_run == "/Game/ForestAnimalsPack/Anims/AS_Wolf_Run.AS_Wolf_Run", "Parsed Fab anim clip paths");
+	}
+
+	// Phase 17B: Protocol v0.8 Living World & Social builders + harvestable items
+	Expect(aethervale::FProtocolV5::MakeWorldObjectInteract(3000001) ==
+		"{\"type\":\"WorldObjectInteract\",\"object_id\":3000001}", "MakeWorldObjectInteract");
+	Expect(aethervale::FProtocolV5::MakeEmoteSit() ==
+		"{\"type\":\"EmoteSit\"}", "MakeEmoteSit");
+	Expect(aethervale::FProtocolV5::MakePartyInvite("BuddyB") ==
+		"{\"type\":\"PartyInvite\",\"target_name\":\"BuddyB\"}", "MakePartyInvite");
+	Expect(aethervale::FProtocolV5::MakePartyInviteResponse(42, true) ==
+		"{\"type\":\"PartyInviteResponse\",\"invite_id\":42,\"accept\":true}", "MakePartyInviteResponse accept");
+	Expect(aethervale::FProtocolV5::MakePartyInviteResponse(42, false) ==
+		"{\"type\":\"PartyInviteResponse\",\"invite_id\":42,\"accept\":false}", "MakePartyInviteResponse decline");
+	Expect(aethervale::FProtocolV5::MakePartyLeave() ==
+		"{\"type\":\"PartyLeave\"}", "MakePartyLeave");
+	Expect(aethervale::FProtocolV5::MakePartyKick(7) ==
+		"{\"type\":\"PartyKick\",\"target_character_id\":7}", "MakePartyKick");
+	Expect(aethervale::FProtocolV5::MakeChatSend("Ready!", "party") ==
+		"{\"type\":\"ChatSend\",\"channel\":\"party\",\"text\":\"Ready!\"}", "MakeChatSend party");
+	{
+		const auto* herb = aethervale::FItemCatalog::Lookup("silverleaf_herb");
+		const auto* shroom = aethervale::FItemCatalog::Lookup("ashen_cap_mushroom");
+		const auto* ore = aethervale::FItemCatalog::Lookup("iron_ore");
+		Expect(herb != nullptr && herb->sell_value == 5 && herb->max_stack == 20, "silverleaf_herb catalog");
+		Expect(shroom != nullptr && shroom->sell_value == 8 && shroom->max_stack == 20, "ashen_cap_mushroom catalog");
+		Expect(ore != nullptr && ore->sell_value == 10 && ore->max_stack == 20, "iron_ore catalog");
 	}
 
 	if (g_failures > 0) {

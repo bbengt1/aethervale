@@ -18,6 +18,7 @@
 
 #include "AethervaleCoords.h"
 #include "AethervaleNetSubsystem.h"
+#include "AethervaleWorldObjectActor.h"
 #include "AethervaleAnimInstance.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -3603,5 +3604,208 @@ bool FAethervalePhase16BFabRigBindingTest::RunTest(const FString& Parameters)
 	double OutYaw = 0.0;
 	TestNull(TEXT("No Fab wolf mesh in clean CI checkout"),
 		FAethervaleFabAssetRegistry::Get().TryLoadLocalFabSkeletalMesh(TEXT("creature_timber_wolf"), &OutScale, &OutYaw));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase17BProtocolV8AndWorldObjectsTest,
+	"Aethervale.Phase17B.ProtocolV8WorldObjectsAndSit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAethervalePhase17BProtocolV8AndWorldObjectsTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+
+	// 1. Guard archetype resolves to humanoid warrior (not wolf)
+	TestEqual(
+		TEXT("guard archetype resolves to PlayerWarrior"),
+		static_cast<uint8>(UAethervaleCharacterRigComponent::ResolveVisualArchetype(
+			TEXT("npc"), TEXT("guard"), TEXT(""), TEXT("Sanctuary Guard Rowan"))),
+		static_cast<uint8>(EAethervaleVisualArchetype::PlayerWarrior));
+
+	// 2. Protocol v0.8 S->C JSON decoding via UAethervaleNetSubsystem
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>();
+	TestNotNull(TEXT("Net subsystem allocated"), Net);
+	if (!Net)
+	{
+		return false;
+	}
+
+	int32 SyncZoneId = 0;
+	int32 SyncObjectCount = 0;
+	FString FirstObjName;
+	Net->OnWorldObjectSync.AddLambda([&](const FAethervaleWorldObjectSyncData& Sync)
+	{
+		SyncZoneId = Sync.ZoneId;
+		SyncObjectCount = Sync.Objects.Num();
+		if (Sync.Objects.Num() > 0)
+		{
+			FirstObjName = Sync.Objects[0].Name;
+		}
+	});
+
+	const FString SyncJson = TEXT(
+		"{\"type\":\"WorldObjectSync\",\"zone_id\":1,\"objects\":["
+		"{\"object_id\":3000001,\"kind\":\"seat\",\"template_id\":\"sanctuary_bench\",\"name\":\"Sanctuary Bench\",\"position\":{\"x\":4.0,\"y\":0.0,\"z\":1.0},\"yaw\":0.0,\"state\":\"ready\"},"
+		"{\"object_id\":3000004,\"kind\":\"door\",\"template_id\":\"sanctuary_gate\",\"name\":\"Sanctuary Gate\",\"position\":{\"x\":0.0,\"y\":0.0,\"z\":-12.0},\"yaw\":0.0,\"state\":\"closed\"},"
+		"{\"object_id\":3000005,\"kind\":\"harvest_node\",\"template_id\":\"silverleaf_herb\",\"name\":\"Silverleaf Herb\",\"position\":{\"x\":14.0,\"y\":0.0,\"z\":8.0},\"yaw\":0.0,\"state\":\"ready\"}"
+		"]}");
+	TestTrue(TEXT("WorldObjectSync decoded"), Net->ProcessServerPayload(SyncJson));
+	TestEqual(TEXT("WorldObjectSync zone_id == 1"), SyncZoneId, 1);
+	TestEqual(TEXT("WorldObjectSync objects.Num() == 3"), SyncObjectCount, 3);
+	TestEqual(TEXT("WorldObjectSync first name"), FirstObjName, FString(TEXT("Sanctuary Bench")));
+
+	int64 UpdatedObjId = 0;
+	int64 UpdatedOccupiedBy = 0;
+	Net->OnWorldObjectUpdate.AddLambda([&](const FAethervaleWorldObjectEntry& Entry)
+	{
+		UpdatedObjId = Entry.ObjectId;
+		UpdatedOccupiedBy = Entry.OccupiedBy;
+	});
+	const FString UpdateJson = TEXT(
+		"{\"type\":\"WorldObjectUpdate\",\"object\":{"
+		"\"object_id\":3000001,\"kind\":\"seat\",\"template_id\":\"sanctuary_bench\",\"name\":\"Sanctuary Bench\","
+		"\"position\":{\"x\":4.0,\"y\":0.0,\"z\":1.0},\"yaw\":0.0,\"state\":\"ready\",\"occupied_by\":42}}");
+	TestTrue(TEXT("WorldObjectUpdate decoded"), Net->ProcessServerPayload(UpdateJson));
+	TestEqual(TEXT("WorldObjectUpdate object_id"), UpdatedObjId, static_cast<int64>(3000001));
+	TestEqual(TEXT("WorldObjectUpdate occupied_by"), UpdatedOccupiedBy, static_cast<int64>(42));
+
+	FString DecodedPosture;
+	Net->OnWorldSnapshot.AddLambda([&](const FAethervaleWorldSnapshotData& Snap)
+	{
+		if (Snap.Entities.Num() > 0)
+		{
+			DecodedPosture = Snap.Entities[0].Posture;
+		}
+	});
+	const FString SnapJson = TEXT(
+		"{\"type\":\"WorldSnapshot\",\"server_tick\":10,\"ack_seq\":1,\"entities\":["
+		"{\"entity_id\":42,\"position\":{\"x\":4.0,\"y\":0.0,\"z\":1.0},\"yaw\":0.0,\"hp\":100,\"max_hp\":100,\"resource\":0,\"max_resource\":100,\"state\":\"alive\",\"posture\":\"seated\",\"effects\":[]}"
+		"]}");
+	TestTrue(TEXT("WorldSnapshot with posture decoded"), Net->ProcessServerPayload(SnapJson));
+	TestEqual(TEXT("EntitySnapshot.posture == seated"), DecodedPosture, FString(TEXT("seated")));
+
+	int64 DecodedInviteId = 0;
+	FString DecodedFromName;
+	Net->OnPartyInviteReceived.AddLambda([&](const FAethervalePartyInviteData& Inv)
+	{
+		DecodedInviteId = Inv.InviteId;
+		DecodedFromName = Inv.FromName;
+	});
+	TestTrue(TEXT("PartyInviteReceived decoded"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"PartyInviteReceived\",\"invite_id\":9,\"from_name\":\"LeaderA\"}")));
+	TestEqual(TEXT("PartyInviteReceived invite_id"), DecodedInviteId, static_cast<int64>(9));
+	TestEqual(TEXT("PartyInviteReceived from_name"), DecodedFromName, FString(TEXT("LeaderA")));
+
+	int64 DecodedPartyId = 0;
+	int32 DecodedMemberCount = 0;
+	Net->OnPartySync.AddLambda([&](const FAethervalePartySyncData& Sync)
+	{
+		DecodedPartyId = Sync.PartyId;
+		DecodedMemberCount = Sync.Members.Num();
+	});
+	TestTrue(TEXT("PartySync decoded"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"PartySync\",\"party_id\":5,\"leader_character_id\":1,\"members\":["
+		     "{\"character_id\":1,\"entity_id\":101,\"name\":\"LeaderA\",\"class_id\":\"warrior\",\"level\":2,\"zone_id\":1,\"hp\":120,\"max_hp\":120,\"resource\":10,\"max_resource\":100,\"online\":true},"
+		     "{\"character_id\":2,\"entity_id\":102,\"name\":\"BuddyB\",\"class_id\":\"mage\",\"level\":2,\"zone_id\":2,\"hp\":80,\"max_hp\":90,\"resource\":60,\"max_resource\":100,\"online\":true}"
+		     "]}")));
+	TestEqual(TEXT("PartySync party_id"), DecodedPartyId, static_cast<int64>(5));
+	TestEqual(TEXT("PartySync members.Num()"), DecodedMemberCount, 2);
+
+	// 3. AAethervaleWorldObjectActor seat / door / harvest_node state transitions
+	if (UWorld* World = UWorld::CreateWorld(EWorldType::Game, false))
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+		// Seat occupancy
+		if (AAethervaleWorldObjectActor* Seat = World->SpawnActor<AAethervaleWorldObjectActor>(
+			AAethervaleWorldObjectActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params))
+		{
+			FAethervaleWorldObjectEntry E;
+			E.ObjectId = 3000001;
+			E.Kind = TEXT("seat");
+			E.TemplateId = TEXT("sanctuary_bench");
+			E.Name = TEXT("Sanctuary Bench");
+			E.State = TEXT("ready");
+			Seat->InitWorldObject(E);
+			TestTrue(TEXT("Unoccupied seat is interactable"), Seat->IsInteractable(42));
+			TestTrue(TEXT("Unoccupied seat prompt contains Sit"), Seat->GetInteractPromptText(42).Contains(TEXT("Sit")));
+
+			E.OccupiedBy = 99;
+			Seat->ApplyUpdate(E);
+			TestFalse(TEXT("Seat occupied by other is not interactable"), Seat->IsInteractable(42));
+			TestTrue(TEXT("Seat occupied by other prompt says Occupied"), Seat->GetInteractPromptText(42).Contains(TEXT("Occupied")));
+
+			E.OccupiedBy = 42;
+			Seat->ApplyUpdate(E);
+			TestTrue(TEXT("Seat occupied by self is interactable to stand"), Seat->IsInteractable(42));
+			TestTrue(TEXT("Seat occupied by self prompt says Stand Up"), Seat->GetInteractPromptText(42).Contains(TEXT("Stand Up")));
+		}
+
+		// Door swing
+		if (AAethervaleWorldObjectActor* Door = World->SpawnActor<AAethervaleWorldObjectActor>(
+			AAethervaleWorldObjectActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params))
+		{
+			FAethervaleWorldObjectEntry E;
+			E.ObjectId = 3000004;
+			E.Kind = TEXT("door");
+			E.TemplateId = TEXT("sanctuary_gate");
+			E.Name = TEXT("Sanctuary Gate");
+			E.State = TEXT("closed");
+			Door->InitWorldObject(E);
+			TestNearlyEqual(TEXT("Closed door alpha == 0"), Door->GetDoorOpenAlpha(), 0.0f, 0.01f);
+
+			E.State = TEXT("open");
+			Door->ApplyUpdate(E);
+			Door->Tick(0.6f);
+			TestTrue(TEXT("Open door swung to >= 0.95"), Door->GetDoorOpenAlpha() >= 0.95f);
+
+			E.State = TEXT("closed");
+			Door->ApplyUpdate(E);
+			Door->Tick(0.6f);
+			TestNearlyEqual(TEXT("Re-closed door alpha == 0"), Door->GetDoorOpenAlpha(), 0.0f, 0.01f);
+		}
+
+		// Harvest node ready <-> depleted
+		if (AAethervaleWorldObjectActor* Node = World->SpawnActor<AAethervaleWorldObjectActor>(
+			AAethervaleWorldObjectActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params))
+		{
+			FAethervaleWorldObjectEntry E;
+			E.ObjectId = 3000005;
+			E.Kind = TEXT("harvest_node");
+			E.TemplateId = TEXT("silverleaf_herb");
+			E.Name = TEXT("Silverleaf Herb");
+			E.State = TEXT("ready");
+			Node->InitWorldObject(E);
+			TestTrue(TEXT("Ready harvest node visible"), Node->IsHarvestNodeVisible());
+			TestTrue(TEXT("Ready harvest node interactable"), Node->IsInteractable(42));
+
+			E.State = TEXT("depleted");
+			Node->ApplyUpdate(E);
+			TestFalse(TEXT("Depleted harvest node hidden"), Node->IsHarvestNodeVisible());
+			TestFalse(TEXT("Depleted harvest node not interactable"), Node->IsInteractable(42));
+
+			E.State = TEXT("ready");
+			Node->ApplyUpdate(E);
+			TestTrue(TEXT("Respawned harvest node visible"), Node->IsHarvestNodeVisible());
+		}
+
+		// RigComponent SetSeated state transitions
+		if (AActor* Dummy = World->SpawnActor<AActor>(AActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params))
+		{
+			UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(Dummy);
+			Rig->RegisterComponent();
+			Rig->ConfigureVisual(EAethervaleVisualArchetype::PlayerWarrior, 0, 3);
+			TestFalse(TEXT("Rig starts standing"), Rig->IsSeated());
+			Rig->SetSeated(true);
+			TestTrue(TEXT("Rig enters seated posture"), Rig->IsSeated());
+			Rig->SetSeated(false);
+			TestFalse(TEXT("Rig returns to standing posture"), Rig->IsSeated());
+		}
+
+		World->DestroyWorld(false);
+	}
+
 	return true;
 }

@@ -11,6 +11,7 @@
 #include "AethervalePlayerController.generated.h"
 
 class AAethervaleLootActor;
+class AAethervaleWorldObjectActor;
 class AAethervaleRemoteCharacter;
 class SAethervaleCharSelectWidget;
 class SAethervaleLoginWidget;
@@ -45,6 +46,7 @@ private:
 	void ClearActiveWidget();
 	void ClearRemoteEntities();
 	void ClearLootActors();
+	void ClearWorldObjectActors();
 	void TryLoadHeightmap();
 	void TryLoadHeightmapForZone(int32 ZoneId);
 	void ApplyZoneSwap(int32 NewZoneId, const FString& ZoneName);
@@ -52,6 +54,8 @@ private:
 	void PollInWorldHotkeys();
 	void RefreshInWorldHud();
 	int64 FindNearestLootDropId(double MaxRangeMeters) const;
+	AAethervaleWorldObjectActor* FindNearestWorldObject() const;
+	void HandleInteractWorldObject();
 	AAethervaleRemoteCharacter* FindNearestFriendlyNpc(double MaxRangeMeters) const;
 	void RefreshFriendlyNpcQuestMarkers();
 	FString ResolveEntityDisplayName(int64 EntityId) const;
@@ -105,6 +109,8 @@ private:
 	void OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog);
 	void OnNetZoneTransfer(const FAethervaleZoneTransferData& Data);
 	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
+	void OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data);
+	void OnNetWorldObjectUpdate(const FAethervaleWorldObjectEntry& Entry);
 
 	void UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds);
 
@@ -149,6 +155,7 @@ private:
 
 	TMap<int64, TWeakObjectPtr<AAethervaleRemoteCharacter>> RemoteEntities;
 	TMap<int64, TWeakObjectPtr<AAethervaleLootActor>> LootActors;
+	TMap<int64, TWeakObjectPtr<AAethervaleWorldObjectActor>> WorldObjectActors;
 
 	TSharedPtr<SWidget> ActiveViewportWidget;
 	TSharedPtr<SAethervaleLoginWidget> LoginWidget;

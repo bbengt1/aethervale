@@ -32,6 +32,10 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleQuestSyncEvent, const TArray<FAet
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleVendorCatalogEvent, const FAethervaleVendorCatalogData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleZoneTransferEvent, const FAethervaleZoneTransferData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWorldTimeSyncEvent, const FAethervaleWorldTimeSyncData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWorldObjectSyncEvent, const FAethervaleWorldObjectSyncData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWorldObjectUpdateEvent, const FAethervaleWorldObjectEntry&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervalePartyInviteReceivedEvent, const FAethervalePartyInviteData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervalePartySyncEvent, const FAethervalePartySyncData&);
 
 /**
  * Non-blocking TCP framed transport wired to AethervaleCore::FProtocolV5.
@@ -77,6 +81,12 @@ public:
 	bool SendVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity);
 	bool SendVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity);
 	bool SendPortalUse(const FString& PortalId);
+	bool SendWorldObjectInteract(int64 ObjectId);
+	bool SendEmoteSit();
+	bool SendPartyInvite(const FString& TargetName);
+	bool SendPartyInviteResponse(int64 InviteId, bool bAccept);
+	bool SendPartyLeave();
+	bool SendPartyKick(int64 TargetCharacterId);
 	bool SendChatSend(const FString& Text, const FString& Channel = TEXT("zone"));
 	bool SendPing();
 
@@ -108,6 +118,10 @@ public:
 	FAethervaleVendorCatalogEvent OnVendorCatalog;
 	FAethervaleZoneTransferEvent OnZoneTransfer;
 	FAethervaleWorldTimeSyncEvent OnWorldTimeSync;
+	FAethervaleWorldObjectSyncEvent OnWorldObjectSync;
+	FAethervaleWorldObjectUpdateEvent OnWorldObjectUpdate;
+	FAethervalePartyInviteReceivedEvent OnPartyInviteReceived;
+	FAethervalePartySyncEvent OnPartySync;
 
 	double GetLastRttMs() const { return LastRttMs; }
 
@@ -115,6 +129,7 @@ private:
 	bool SendJsonPayload(const std::string& JsonPayload);
 	static FAethervaleEntityState ParseEntityJson(const TSharedPtr<class FJsonObject>& Obj);
 	static TArray<FAethervaleCharacterSummary> ParseCharacterListJson(const TSharedPtr<class FJsonObject>& Obj);
+	static FAethervaleWorldObjectEntry ParseWorldObjectJson(const TSharedPtr<class FJsonObject>& Obj);
 
 	FSocket* Socket = nullptr;
 	bool bConnected = false;
