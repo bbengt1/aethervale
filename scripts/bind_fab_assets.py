@@ -124,7 +124,7 @@ def infer_asset_kind_from_name(stem: str, rel_path: str = "") -> str:
     upper = stem.upper()
     path_lower = rel_path.lower()
     # Reject non-mesh UE asset types (FoliageTypes, Map BuiltData, Textures, Blueprints, Skeletons, etc.)
-    if upper.endswith(("_BUILDDATA", "_FOLIAGETYPE")) or "/maps/" in path_lower or "/levels/" in path_lower or "/foliage/" in path_lower:
+    if upper.endswith(("_BUILDDATA", "_FOLIAGETYPE")) or "FOLIAGETYPE" in upper or "/maps/" in path_lower or "/levels/" in path_lower:
         return "other"
     if upper.startswith(("FT_", "T_", "BP_", "ABP_", "WBP_", "SKEL_", "PA_", "PHYS_", "CR_", "NS_", "MF_", "MPC_", "DT_", "PCG_", "BS_", "AO_", "SC_", "SW_", "L_")):
         return "other"
