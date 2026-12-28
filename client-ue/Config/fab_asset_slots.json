@@ -523,7 +523,7 @@
       "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
       "target_height_cm": 100.0,
       "expected_forward_axis": "+X",
-      "default_yaw_offset_deg": -90.0,
+      "default_yaw_offset_deg": 0.0,
       "require_nanite": false,
       "wpo_disable_distance_cm": 0
     },
@@ -547,7 +547,7 @@
       "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
       "target_height_cm": 92.0,
       "expected_forward_axis": "+X",
-      "default_yaw_offset_deg": -90.0,
+      "default_yaw_offset_deg": 0.0,
       "require_nanite": false,
       "wpo_disable_distance_cm": 0
     },
@@ -573,7 +573,7 @@
       "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
       "target_height_cm": 110.0,
       "expected_forward_axis": "+X",
-      "default_yaw_offset_deg": -90.0,
+      "default_yaw_offset_deg": 0.0,
       "require_nanite": false,
       "wpo_disable_distance_cm": 0
     }
