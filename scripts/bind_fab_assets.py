@@ -145,11 +145,12 @@ def infer_asset_kind_from_name(stem: str, rel_path: str = "") -> str:
 
 def infer_forward_axis_from_path(object_path: str) -> str:
     lower = object_path.lower()
-    # Native UE / Paragon / MetaHuman / Fab Unreal packs face +X by default.
-    if any(tag in lower for tag in ("/paragon", "/metahumans/", "/frostscape/", "/megascans/", "/electricdreams", "/forestanimals", "/ripvertices")):
-        return "+X"
-    if "fbx_y_forward" in lower or "quaternius" in lower:
+    # RipVertices / ForestAnimals UE Marketplace skeletal packs use standard UE +Y forward (-90 deg yaw to actor +X).
+    if any(tag in lower for tag in ("/forestanimals", "/ripvertices", "fbx_y_forward", "quaternius")):
         return "+Y"
+    # Native UE / Paragon / MetaHuman / static-mesh Fab packs face +X by default.
+    if any(tag in lower for tag in ("/paragon", "/metahumans/", "/frostscape/", "/megascans/", "/electricdreams")):
+        return "+X"
     return "+X"
 
 

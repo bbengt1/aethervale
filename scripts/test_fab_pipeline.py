@@ -128,5 +128,17 @@ class TestBindFabAssets(unittest.TestCase):
             self.assertNotIn("Doe", by_id["creature_timber_wolf"].get("anim_death", ""))
 
 
+    def test_forest_animals_infer_y_forward_minus_90_yaw(self):
+        self.assertEqual(
+            bind_fab_assets.infer_forward_axis_from_path(
+                "/Game/ForestAnimals/Animals/Wolf/Meshes/SK_Wolf.SK_Wolf"
+            ),
+            "+Y",
+        )
+        self.assertEqual(
+            bind_fab_assets.compute_forward_yaw_offset_deg("+Y"),
+            -90.0,
+        )
+
 if __name__ == "__main__":
     unittest.main()
