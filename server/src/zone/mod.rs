@@ -6,29 +6,35 @@
 //! character state asynchronously through `CharacterStore` off the tick loop,
 //! and never touches sockets directly.
 
+pub mod party;
+
+use self::party::{PartyManager, PartyRemovalOutcome};
 use crate::config::{current_local_time_hours, WorldClockConfig};
 use crate::items::{compute_character_stats, lookup_item, roll_mob_loot, ItemKind};
 use crate::persistence::{CharacterRecord, CharacterStore};
 use crate::protocol::{
     normalize_yaw, xp_to_next, zone_name, BagSlotEntry, CharacterAppearance, CharacterClass,
-    CharacterStats, CombatEventKind, DespawnReason, EntityKind, EntitySnapshot, EntityState,
-    EquipSlot, EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem, MoveInputData,
-    QuestStatus, ResourceType, ServerMessage, StatusEffectSnapshot, Vec3, ABILITY_ARCANE_BARRAGE,
+    CharacterStats, CombatEventKind, DespawnReason, EntityKind, EntityPosture, EntitySnapshot,
+    EntityState, EquipSlot, EquipmentLoadout, ErrorCode, LootDespawnReason, LootItem,
+    MoveInputData, PartyMemberSnapshot, QuestStatus, ResourceType, ServerMessage,
+    StatusEffectSnapshot, Vec3, WorldObjectEntry, WorldObjectKind, ABILITY_ARCANE_BARRAGE,
     ABILITY_ARCANE_BARRIER, ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL, ABILITY_FLASH_HEAL,
     ABILITY_FROST_NOVA, ABILITY_HEROIC_STRIKE, ABILITY_HOLY_BURN, ABILITY_NPC_ATTACK,
     ABILITY_SECOND_WIND, ABILITY_SHIELD_WALL, ABILITY_SMITE, ABILITY_WHIRLWIND,
-    ARCHETYPE_ASHEN_STALKER, ARCHETYPE_HOLLOW_RAVAGER, ARCHETYPE_MOSSBACK_GOLEM, ARCHETYPE_PLAYER,
-    ARCHETYPE_QUEST_GIVER, ARCHETYPE_TIMBER_WOLF, ARCHETYPE_TRAINING_DUMMY, ARCHETYPE_VENDOR,
-    ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED, BAG_CAPACITY,
-    CONSUMABLE_COOLDOWN_TICKS, EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING,
-    EFFECT_FROZEN, EFFECT_SHIELD_WALL, GCD_MS, GCD_TICKS, INTERACT_RANGE, LOOT_DESPAWN_TICKS,
+    ARCHETYPE_ASHEN_STALKER, ARCHETYPE_GUARD, ARCHETYPE_HOLLOW_RAVAGER, ARCHETYPE_MOSSBACK_GOLEM,
+    ARCHETYPE_PLAYER, ARCHETYPE_QUEST_GIVER, ARCHETYPE_TIMBER_WOLF, ARCHETYPE_TRAINING_DUMMY,
+    ARCHETYPE_VENDOR, ARCHETYPE_WILD_BOAR, AUTOSAVE_INTERVAL_TICKS, BACKPEDAL_SPEED, BAG_CAPACITY,
+    CONSUMABLE_COOLDOWN_TICKS, DOOR_AUTO_CLOSE_TICKS, DOOR_INTERACT_RANGE, EFFECT_ARCANE_BARRIER,
+    EFFECT_BLESSED, EFFECT_BURNING, EFFECT_FROZEN, EFFECT_SHIELD_WALL, GCD_MS, GCD_TICKS,
+    HARVEST_INTERACT_RANGE, HARVEST_RESPAWN_TICKS, INTERACT_RANGE, LOOT_DESPAWN_TICKS,
     LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_RESOURCE,
     MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED,
-    NPC_MELEE_RANGE, OUT_OF_COMBAT_DELAY_TICKS, PLAYER_RESPAWN_TICKS, PORTAL_COOLDOWN_TICKS,
-    PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z2_TO_Z1, REGEN_INTERVAL_TICKS, RUN_SPEED,
-    SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, TICK_DT, TICK_INTERVAL_MS,
-    TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID,
-    ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    NPC_MELEE_RANGE, NPC_PATROL_SPEED, OUT_OF_COMBAT_DELAY_TICKS, PARTY_SHARE_RANGE,
+    PARTY_SYNC_INTERVAL_TICKS, PARTY_XP_BONUS_PER_MEMBER_PCT, PLAYER_RESPAWN_TICKS,
+    PORTAL_COOLDOWN_TICKS, PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z2_TO_Z1,
+    REGEN_INTERVAL_TICKS, RUN_SPEED, SEAT_INTERACT_RANGE, SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID,
+    TICK_DT, TICK_INTERVAL_MS, TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, WORLD_OBJECT_ID_BASE,
+    WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::quests::{
     build_quest_sync_entries, build_vendor_catalog_items_for_zone, lookup_quest,
@@ -121,8 +127,32 @@ pub enum ZoneCommand {
         entity_id: u64,
         portal_id: String,
     },
+    WorldObjectInteract {
+        entity_id: u64,
+        object_id: u64,
+    },
+    EmoteSit {
+        entity_id: u64,
+    },
+    PartyInvite {
+        entity_id: u64,
+        target_name: String,
+    },
+    PartyInviteResponse {
+        entity_id: u64,
+        invite_id: u64,
+        accept: bool,
+    },
+    PartyLeave {
+        entity_id: u64,
+    },
+    PartyKick {
+        entity_id: u64,
+        target_character_id: i64,
+    },
     Chat {
         entity_id: u64,
+        channel: String,
         text: String,
     },
     Leave {
@@ -403,10 +433,99 @@ impl ZoneHandle {
         }
     }
 
-    pub async fn send_chat(&self, entity_id: u64, text: String) {
+    pub async fn send_world_object_interact(&self, entity_id: u64, object_id: u64) {
         if self
             .tx
-            .send(ZoneCommand::Chat { entity_id, text })
+            .send(ZoneCommand::WorldObjectInteract {
+                entity_id,
+                object_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(
+                entity_id,
+                "failed to forward WorldObjectInteract: zone closed"
+            );
+        }
+    }
+
+    pub async fn send_emote_sit(&self, entity_id: u64) {
+        if self
+            .tx
+            .send(ZoneCommand::EmoteSit { entity_id })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward EmoteSit: zone closed");
+        }
+    }
+
+    pub async fn send_party_invite(&self, entity_id: u64, target_name: String) {
+        if self
+            .tx
+            .send(ZoneCommand::PartyInvite {
+                entity_id,
+                target_name,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward PartyInvite: zone closed");
+        }
+    }
+
+    pub async fn send_party_invite_response(&self, entity_id: u64, invite_id: u64, accept: bool) {
+        if self
+            .tx
+            .send(ZoneCommand::PartyInviteResponse {
+                entity_id,
+                invite_id,
+                accept,
+            })
+            .await
+            .is_err()
+        {
+            warn!(
+                entity_id,
+                "failed to forward PartyInviteResponse: zone closed"
+            );
+        }
+    }
+
+    pub async fn send_party_leave(&self, entity_id: u64) {
+        if self
+            .tx
+            .send(ZoneCommand::PartyLeave { entity_id })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward PartyLeave: zone closed");
+        }
+    }
+
+    pub async fn send_party_kick(&self, entity_id: u64, target_character_id: i64) {
+        if self
+            .tx
+            .send(ZoneCommand::PartyKick {
+                entity_id,
+                target_character_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward PartyKick: zone closed");
+        }
+    }
+
+    pub async fn send_chat(&self, entity_id: u64, channel: String, text: String) {
+        if self
+            .tx
+            .send(ZoneCommand::Chat {
+                entity_id,
+                channel,
+                text,
+            })
             .await
             .is_err()
         {
@@ -509,6 +628,46 @@ impl WorldLoot {
     }
 }
 
+/// Authoritative interactive world object inside a zone (`ADR-0018`, Protocol v8).
+#[derive(Debug, Clone)]
+struct WorldObject {
+    object_id: u64,
+    kind: WorldObjectKind,
+    template_id: &'static str,
+    name: &'static str,
+    position: Vec3,
+    yaw: f32,
+    state: &'static str,
+    occupied_by: Option<u64>,
+    harvest_item_id: Option<&'static str>,
+    reset_at_tick: u64,
+}
+
+impl WorldObject {
+    fn to_entry(&self) -> WorldObjectEntry {
+        WorldObjectEntry {
+            object_id: self.object_id,
+            kind: self.kind,
+            template_id: self.template_id.to_string(),
+            name: self.name.to_string(),
+            position: self.position,
+            yaw: self.yaw,
+            state: self.state.to_string(),
+            occupied_by: self.occupied_by,
+        }
+    }
+}
+
+/// Deferred NPC kill record resolved inline with optional party sharing (`ADR-0018`).
+#[derive(Debug, Clone)]
+struct NpcKillRecord {
+    killer_entity_id: u64,
+    npc_entity_id: u64,
+    archetype: &'static str,
+    position: Vec3,
+    xp_reward: u32,
+}
+
 /// Maximum number of queued `MoveInput` frames buffered per player (150 ms jitter buffer at 20 Hz).
 const MAX_PENDING_MOVE_INPUTS: usize = 3;
 /// Maximum number of queued `MoveInput` frames simulated in a single 50 ms server tick
@@ -544,6 +703,8 @@ struct ZonePlayer {
     level: u32,
     xp: u32,
     state: EntityState,
+    posture: EntityPosture,
+    seated_object_id: Option<u64>,
     target_id: Option<u64>,
     last_processed_seq: u32,
     pending_inputs: VecDeque<MoveInputData>,
@@ -743,6 +904,7 @@ impl ZonePlayer {
             resource: self.resource,
             max_resource: self.max_resource,
             state: self.state,
+            posture: self.posture,
             target_id: self.target_id,
             effects: self.effects.iter().map(ActiveEffect::to_snapshot).collect(),
         }
@@ -805,11 +967,17 @@ struct ZoneNpc {
     last_hit_tick: u64,
     respawn_at_tick: u64,
     effects: Vec<ActiveEffect>,
+    patrol_waypoints: Vec<Vec3>,
+    patrol_index: usize,
+    patrol_pause_until_tick: u64,
+    patrol_pause_ticks: u64,
 }
 
 impl ZoneNpc {
     fn is_friendly(&self) -> bool {
-        self.archetype == ARCHETYPE_QUEST_GIVER || self.archetype == ARCHETYPE_VENDOR
+        self.archetype == ARCHETYPE_QUEST_GIVER
+            || self.archetype == ARCHETYPE_VENDOR
+            || self.archetype == ARCHETYPE_GUARD
     }
 
     fn has_effect(&self, id: &str) -> bool {
@@ -827,6 +995,7 @@ impl ZoneNpc {
             resource: 0,
             max_resource: 0,
             state: self.state,
+            posture: EntityPosture::Standing,
             target_id: self.target_id,
             effects: self.effects.iter().map(ActiveEffect::to_snapshot).collect(),
         }
@@ -1074,6 +1243,10 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 1,
@@ -1099,6 +1272,10 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 2,
@@ -1124,6 +1301,10 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 3,
@@ -1149,6 +1330,10 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 4,
@@ -1174,6 +1359,10 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 5,
@@ -1199,6 +1388,10 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 6,
@@ -1224,6 +1417,10 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 7,
@@ -1249,8 +1446,59 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
     ];
+
+    // Sanctuary Guard Rowan: friendly roaming patrol loop around the Zone 1 hub (`ADR-0018`).
+    let rowan_loop = vec![at(-8.0, -8.0), at(8.0, -8.0), at(8.0, 6.0), at(-8.0, 6.0)];
+    let mut specs = specs;
+    // Assign deterministic <= 8 m idle patrol loops to Zone 1 Timber Wolves & Wild Boars.
+    for npc in &mut specs {
+        if npc.archetype == ARCHETYPE_TIMBER_WOLF || npc.archetype == ARCHETYPE_WILD_BOAR {
+            let h = npc.home_position;
+            npc.patrol_waypoints = vec![
+                at(h.x + 5.0, h.z),
+                at(h.x, h.z + 5.0),
+                at(h.x - 5.0, h.z),
+                at(h.x, h.z - 5.0),
+            ];
+            npc.patrol_pause_until_tick = 40; // 2 s initial pause before roaming
+            npc.patrol_pause_ticks = 60; // 3 s waypoint pause
+        }
+    }
+    specs.push(ZoneNpc {
+        entity_id: NPC_ENTITY_ID_BASE + 8,
+        archetype: ARCHETYPE_GUARD,
+        name: "Sanctuary Guard Rowan",
+        home_position: rowan_loop[0],
+        position: rowan_loop[0],
+        yaw: 0.0,
+        speed: 0.0,
+        move_speed: NPC_PATROL_SPEED,
+        hp: 500,
+        max_hp: 500,
+        level: 10,
+        melee_damage: 0,
+        attack_interval_ticks: 0,
+        respawn_ticks: 0,
+        xp_reward: 0,
+        passive: true,
+        state: EntityState::Alive,
+        ai: NpcAiState::Idle,
+        target_id: None,
+        next_attack_tick: 0,
+        last_hit_tick: 0,
+        respawn_at_tick: 0,
+        effects: Vec::new(),
+        patrol_waypoints: rowan_loop,
+        patrol_index: 1,
+        patrol_pause_until_tick: 0,
+        patrol_pause_ticks: 80, // 4 s pause at each waypoint
+    });
 
     specs.into_iter().map(|n| (n.entity_id, n)).collect()
 }
@@ -1386,6 +1634,10 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 101,
@@ -1411,6 +1663,10 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 102,
@@ -1436,6 +1692,10 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 103,
@@ -1461,6 +1721,10 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 104,
@@ -1486,6 +1750,10 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 105,
@@ -1511,6 +1779,10 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 106,
@@ -1536,6 +1808,10 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
         ZoneNpc {
             entity_id: NPC_ENTITY_ID_BASE + 107,
@@ -1561,10 +1837,255 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
             last_hit_tick: 0,
             respawn_at_tick: 0,
             effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
         },
     ];
 
+    // Outpost Scout Kael: friendly roaming patrol loop around the Zone 2 outpost (`ADR-0018`).
+    let kael_loop = vec![at(-8.0, -8.0), at(8.0, -8.0), at(8.0, 5.0), at(-8.0, 5.0)];
+    let mut specs = specs;
+    // Assign deterministic <= 8 m idle patrol loops to Zone 2 Ashen Stalkers.
+    for npc in &mut specs {
+        if npc.archetype == ARCHETYPE_ASHEN_STALKER {
+            let h = npc.home_position;
+            npc.patrol_waypoints = vec![
+                at(h.x + 5.5, h.z),
+                at(h.x, h.z + 5.5),
+                at(h.x - 5.5, h.z),
+                at(h.x, h.z - 5.5),
+            ];
+            npc.patrol_pause_until_tick = 40;
+            npc.patrol_pause_ticks = 60;
+        }
+    }
+    specs.push(ZoneNpc {
+        entity_id: NPC_ENTITY_ID_BASE + 108,
+        archetype: ARCHETYPE_GUARD,
+        name: "Outpost Scout Kael",
+        home_position: kael_loop[0],
+        position: kael_loop[0],
+        yaw: 0.0,
+        speed: 0.0,
+        move_speed: NPC_PATROL_SPEED,
+        hp: 500,
+        max_hp: 500,
+        level: 10,
+        melee_damage: 0,
+        attack_interval_ticks: 0,
+        respawn_ticks: 0,
+        xp_reward: 0,
+        passive: true,
+        state: EntityState::Alive,
+        ai: NpcAiState::Idle,
+        target_id: None,
+        next_attack_tick: 0,
+        last_hit_tick: 0,
+        respawn_at_tick: 0,
+        effects: Vec::new(),
+        patrol_waypoints: kael_loop,
+        patrol_index: 1,
+        patrol_pause_until_tick: 0,
+        patrol_pause_ticks: 80,
+    });
+
     specs.into_iter().map(|n| (n.entity_id, n)).collect()
+}
+
+/// Deterministic Zone 1 interactive world objects (`ADR-0018`, Protocol v8).
+fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {
+    let at = |x: f32, z: f32| Vec3::new(x, terrain.height_at(x, z), z);
+    let specs = vec![
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 1,
+            kind: WorldObjectKind::Seat,
+            template_id: "sanctuary_bench",
+            name: "Sanctuary Bench",
+            position: at(-3.0, -7.5),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 2,
+            kind: WorldObjectKind::Seat,
+            template_id: "campfire_stool",
+            name: "Campfire Stool",
+            position: at(3.0, -7.5),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 3,
+            kind: WorldObjectKind::Seat,
+            template_id: "tavern_chair",
+            name: "Oak Chair",
+            position: at(0.0, -9.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 4,
+            kind: WorldObjectKind::Door,
+            template_id: "sanctuary_gate",
+            name: "Sanctuary Gate",
+            position: at(0.0, -14.0),
+            yaw: 0.0,
+            state: "closed",
+            occupied_by: None,
+            harvest_item_id: None,
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 5,
+            kind: WorldObjectKind::HarvestNode,
+            template_id: "silverleaf_herb",
+            name: "Silverleaf Herb",
+            position: at(-14.0, -12.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: Some("silverleaf_herb"),
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 6,
+            kind: WorldObjectKind::HarvestNode,
+            template_id: "silverleaf_herb",
+            name: "Silverleaf Herb",
+            position: at(15.0, -16.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: Some("silverleaf_herb"),
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 7,
+            kind: WorldObjectKind::HarvestNode,
+            template_id: "silverleaf_herb",
+            name: "Silverleaf Herb",
+            position: at(-18.0, 12.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: Some("silverleaf_herb"),
+            reset_at_tick: 0,
+        },
+    ];
+    specs.into_iter().map(|o| (o.object_id, o)).collect()
+}
+
+/// Deterministic Zone 2 interactive world objects (`ADR-0018`, Protocol v8).
+fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {
+    let at = |x: f32, z: f32| Vec3::new(x, terrain.height_at(x, z), z);
+    let specs = vec![
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 101,
+            kind: WorldObjectKind::Seat,
+            template_id: "outpost_bench",
+            name: "Outpost Bench",
+            position: at(-3.5, -7.5),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 102,
+            kind: WorldObjectKind::Seat,
+            template_id: "campfire_stool",
+            name: "Camp Stool",
+            position: at(3.5, -7.5),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 103,
+            kind: WorldObjectKind::Door,
+            template_id: "outpost_gate",
+            name: "Outpost Gate",
+            position: at(0.0, -13.5),
+            yaw: 0.0,
+            state: "closed",
+            occupied_by: None,
+            harvest_item_id: None,
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 104,
+            kind: WorldObjectKind::HarvestNode,
+            template_id: "ashen_cap_mushroom",
+            name: "Ashen Cap Mushroom",
+            position: at(-16.0, -14.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: Some("ashen_cap_mushroom"),
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 105,
+            kind: WorldObjectKind::HarvestNode,
+            template_id: "ashen_cap_mushroom",
+            name: "Ashen Cap Mushroom",
+            position: at(14.0, 12.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: Some("ashen_cap_mushroom"),
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 106,
+            kind: WorldObjectKind::HarvestNode,
+            template_id: "iron_vein",
+            name: "Iron Vein",
+            position: at(18.0, -10.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: Some("iron_ore"),
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 107,
+            kind: WorldObjectKind::HarvestNode,
+            template_id: "iron_vein",
+            name: "Iron Vein",
+            position: at(-20.0, 10.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: Some("iron_ore"),
+            reset_at_tick: 0,
+        },
+    ];
+    specs.into_iter().map(|o| (o.object_id, o)).collect()
+}
+
+fn build_zone_world_objects(
+    zone_id: u32,
+    terrain: &dyn TerrainSampler,
+) -> BTreeMap<u64, WorldObject> {
+    match zone_id {
+        ZONE_2_ID => build_zone_2_world_objects(terrain),
+        _ => build_zone_1_world_objects(terrain),
+    }
 }
 
 fn build_zone_npcs(
@@ -1582,11 +2103,14 @@ fn build_zone_npcs(
 struct WorldState {
     zone_id: u32,
     tick: u64,
+    respawn_scale: f32,
     player_respawn_ticks: u64,
     players: BTreeMap<u64, ZonePlayer>,
     npcs: BTreeMap<u64, ZoneNpc>,
+    world_objects: BTreeMap<u64, WorldObject>,
     loot_drops: BTreeMap<u64, WorldLoot>,
     next_loot_id: u64,
+    pending_npc_kills: Vec<NpcKillRecord>,
     store: Arc<dyn CharacterStore>,
     terrain: Arc<dyn TerrainSampler>,
 }
@@ -1599,16 +2123,31 @@ impl WorldState {
         terrain: Arc<dyn TerrainSampler>,
     ) -> Self {
         let npcs = build_zone_npcs(zone_id, respawn_scale, terrain.as_ref());
+        let world_objects = build_zone_world_objects(zone_id, terrain.as_ref());
         Self {
             zone_id,
             tick: 0,
+            respawn_scale,
             player_respawn_ticks: scale_ticks(PLAYER_RESPAWN_TICKS, respawn_scale),
             players: BTreeMap::new(),
             npcs,
+            world_objects,
             loot_drops: BTreeMap::new(),
             next_loot_id: LOOT_ID_BASE + 1,
+            pending_npc_kills: Vec::new(),
             store,
             terrain,
+        }
+    }
+
+    fn build_world_object_sync(&self) -> ServerMessage {
+        ServerMessage::WorldObjectSync {
+            zone_id: self.zone_id,
+            objects: self
+                .world_objects
+                .values()
+                .map(WorldObject::to_entry)
+                .collect(),
         }
     }
 
@@ -1707,6 +2246,9 @@ impl WorldState {
             quests: build_quest_sync_entries(&record.quests),
         });
 
+        // 1d. Immediately send WorldObjectSync to the joining player (protocol v0.8).
+        let _ = outbound.try_send(self.build_world_object_sync());
+
         // 2. Send Spawn for every existing player to the newcomer.
         for existing in self.players.values() {
             let _ = outbound.try_send(ServerMessage::Spawn {
@@ -1781,6 +2323,8 @@ impl WorldState {
                 level,
                 xp,
                 state: EntityState::Alive,
+                posture: EntityPosture::Standing,
+                seated_object_id: None,
                 target_id: None,
                 last_processed_seq: 0,
                 pending_inputs: VecDeque::with_capacity(MAX_PENDING_MOVE_INPUTS),
@@ -1938,13 +2482,14 @@ impl WorldState {
                 target_max_hp,
             });
 
-            if killed_xp > 0 {
-                self.award_xp(source_id, killed_xp);
-            }
-            if let Some((archetype, position)) = killed_loot_info {
-                self.spawn_loot_for_npc(archetype, position, source_id, npc_id);
-            }
-            self.advance_quests(source_id, QuestObjectiveKind::KillNpc, npc_archetype);
+            let kill_pos = killed_loot_info.map(|(_, pos)| pos).unwrap_or(Vec3::ZERO);
+            self.pending_npc_kills.push(NpcKillRecord {
+                killer_entity_id: source_id,
+                npc_entity_id: npc_id,
+                archetype: npc_archetype,
+                position: kill_pos,
+                xp_reward: killed_xp,
+            });
         }
 
         npc_died
@@ -1998,7 +2543,402 @@ impl WorldState {
         });
     }
 
+    /// Stands a seated player up and releases any occupied seat, broadcasting `WorldObjectUpdate`.
+    fn stand_up_player(&mut self, entity_id: u64) {
+        let released_object_id = if let Some(player) = self.players.get_mut(&entity_id) {
+            if player.posture == EntityPosture::Standing && player.seated_object_id.is_none() {
+                return;
+            }
+            player.posture = EntityPosture::Standing;
+            player.seated_object_id.take()
+        } else {
+            None
+        };
+        if let Some(oid) = released_object_id {
+            if let Some(obj) = self.world_objects.get_mut(&oid) {
+                if obj.occupied_by == Some(entity_id) {
+                    obj.occupied_by = None;
+                    obj.state = "ready";
+                    let update = ServerMessage::WorldObjectUpdate {
+                        object: obj.to_entry(),
+                    };
+                    self.broadcast(&update);
+                }
+            }
+        }
+    }
+
+    /// Snaps a player into a specific unoccupied seat and broadcasts `WorldObjectUpdate`.
+    fn seat_player_on_object(&mut self, entity_id: u64, object_id: u64) {
+        self.stand_up_player(entity_id);
+        let Some((seat_pos, seat_yaw, update)) =
+            self.world_objects.get_mut(&object_id).map(|obj| {
+                obj.occupied_by = Some(entity_id);
+                obj.state = "occupied";
+                (
+                    obj.position,
+                    obj.yaw,
+                    ServerMessage::WorldObjectUpdate {
+                        object: obj.to_entry(),
+                    },
+                )
+            })
+        else {
+            return;
+        };
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.position = seat_pos;
+            player.yaw = seat_yaw;
+            player.speed = 0.0;
+            player.pending_inputs.clear();
+            player.move_input_overflowed = false;
+            player.posture = EntityPosture::Seated;
+            player.seated_object_id = Some(object_id);
+            player.dirty = true;
+        }
+        self.broadcast(&update);
+    }
+
+    /// Handles `WorldObjectInteract` (`ADR-0018`, Protocol v8).
+    fn handle_world_object_interact(&mut self, entity_id: u64, object_id: u64) {
+        let (player_alive, player_pos) = match self.players.get(&entity_id) {
+            Some(p) => (p.state == EntityState::Alive, p.position),
+            None => return,
+        };
+        if !player_alive {
+            if let Some(p) = self.players.get(&entity_id) {
+                let _ = p.outbound.try_send(ServerMessage::error(
+                    ErrorCode::Dead,
+                    "cannot interact with world objects while dead",
+                ));
+            }
+            return;
+        }
+
+        let Some((kind, obj_pos, obj_state, occupied_by, harvest_item_id)) =
+            self.world_objects.get(&object_id).map(|o| {
+                (
+                    o.kind,
+                    o.position,
+                    o.state,
+                    o.occupied_by,
+                    o.harvest_item_id,
+                )
+            })
+        else {
+            if let Some(p) = self.players.get(&entity_id) {
+                let _ = p.outbound.try_send(ServerMessage::error(
+                    ErrorCode::ObjectNotFound,
+                    format!("world object {object_id} not found"),
+                ));
+            }
+            return;
+        };
+
+        // Re-interacting with the seat you are currently occupying stands you up.
+        if kind == WorldObjectKind::Seat && occupied_by == Some(entity_id) {
+            self.stand_up_player(entity_id);
+            return;
+        }
+
+        let max_range = match kind {
+            WorldObjectKind::Seat => SEAT_INTERACT_RANGE,
+            WorldObjectKind::Door => DOOR_INTERACT_RANGE,
+            WorldObjectKind::HarvestNode => HARVEST_INTERACT_RANGE,
+        };
+        let dist = player_pos.planar_distance(obj_pos);
+        if dist > max_range {
+            if let Some(p) = self.players.get(&entity_id) {
+                let _ = p.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    format!("too far from world object {object_id} ({dist:.2}m > {max_range:.1}m)"),
+                ));
+            }
+            return;
+        }
+
+        match kind {
+            WorldObjectKind::Seat => {
+                if occupied_by.is_some() {
+                    if let Some(p) = self.players.get(&entity_id) {
+                        let _ = p.outbound.try_send(ServerMessage::error(
+                            ErrorCode::ObjectUnavailable,
+                            "seat is already occupied",
+                        ));
+                    }
+                    return;
+                }
+                self.seat_player_on_object(entity_id, object_id);
+            }
+            WorldObjectKind::Door => {
+                let tick = self.tick;
+                if let Some(obj) = self.world_objects.get_mut(&object_id) {
+                    if obj.state == "open" {
+                        obj.state = "closed";
+                        obj.reset_at_tick = 0;
+                    } else {
+                        obj.state = "open";
+                        obj.reset_at_tick = tick + DOOR_AUTO_CLOSE_TICKS;
+                    }
+                    let update = ServerMessage::WorldObjectUpdate {
+                        object: obj.to_entry(),
+                    };
+                    self.broadcast(&update);
+                }
+            }
+            WorldObjectKind::HarvestNode => {
+                if obj_state != "ready" {
+                    if let Some(p) = self.players.get(&entity_id) {
+                        let _ = p.outbound.try_send(ServerMessage::error(
+                            ErrorCode::ObjectUnavailable,
+                            "harvest node is currently depleted",
+                        ));
+                    }
+                    return;
+                }
+                let Some(item_id) = harvest_item_id else {
+                    return;
+                };
+                // Deterministic 1..=2 yield per harvest.
+                let qty = 1 + ((self.tick.wrapping_add(object_id)) % 2) as u32;
+                let mut save_record = None;
+                if let Some(player) = self.players.get_mut(&entity_id) {
+                    if !player.can_fit_items(&[(item_id, qty)]) {
+                        let _ = player.outbound.try_send(ServerMessage::error(
+                            ErrorCode::InventoryFull,
+                            "not enough bag space to harvest",
+                        ));
+                        return;
+                    }
+                    let rem = player.try_add_item(item_id, qty);
+                    debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
+                    player.send_inventory_sync();
+                    save_record = Some(player.to_character_record(self.zone_id));
+                    player.dirty = false;
+                }
+                if let Some(rec) = save_record {
+                    self.spawn_save(rec);
+                }
+                let respawn_ticks = scale_ticks(HARVEST_RESPAWN_TICKS, self.respawn_scale);
+                if let Some(obj) = self.world_objects.get_mut(&object_id) {
+                    obj.state = "depleted";
+                    obj.reset_at_tick = self.tick + respawn_ticks;
+                    let update = ServerMessage::WorldObjectUpdate {
+                        object: obj.to_entry(),
+                    };
+                    self.broadcast(&update);
+                }
+            }
+        }
+    }
+
+    /// Handles `EmoteSit` (`/sit`, `ADR-0018`, Protocol v8).
+    fn handle_emote_sit(&mut self, entity_id: u64) {
+        let (alive, posture, pos) = match self.players.get(&entity_id) {
+            Some(p) => (p.state == EntityState::Alive, p.posture, p.position),
+            None => return,
+        };
+        if !alive {
+            if let Some(p) = self.players.get(&entity_id) {
+                let _ = p.outbound.try_send(ServerMessage::error(
+                    ErrorCode::Dead,
+                    "cannot sit while dead",
+                ));
+            }
+            return;
+        }
+        if posture == EntityPosture::Seated {
+            self.stand_up_player(entity_id);
+            return;
+        }
+
+        // Find nearest unoccupied seat within SEAT_INTERACT_RANGE (2.5 m).
+        let nearest_seat = self
+            .world_objects
+            .values()
+            .filter(|o| o.kind == WorldObjectKind::Seat && o.occupied_by.is_none())
+            .filter_map(|o| {
+                let d = pos.planar_distance(o.position);
+                if d <= SEAT_INTERACT_RANGE {
+                    Some((o.object_id, d))
+                } else {
+                    None
+                }
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+
+        if let Some((seat_id, _)) = nearest_seat {
+            self.seat_player_on_object(entity_id, seat_id);
+        } else if let Some(player) = self.players.get_mut(&entity_id) {
+            player.posture = EntityPosture::Seated;
+            player.seated_object_id = None;
+            player.speed = 0.0;
+            player.pending_inputs.clear();
+            player.move_input_overflowed = false;
+        }
+    }
+
+    /// Ticks door auto-close timers and harvest node respawn timers.
+    fn step_world_objects(&mut self) {
+        let tick = self.tick;
+        let mut updates = Vec::new();
+        for obj in self.world_objects.values_mut() {
+            match obj.kind {
+                WorldObjectKind::Door => {
+                    if obj.state == "open" && obj.reset_at_tick > 0 && tick >= obj.reset_at_tick {
+                        obj.state = "closed";
+                        obj.reset_at_tick = 0;
+                        updates.push(ServerMessage::WorldObjectUpdate {
+                            object: obj.to_entry(),
+                        });
+                    }
+                }
+                WorldObjectKind::HarvestNode => {
+                    if obj.state == "depleted" && tick >= obj.reset_at_tick {
+                        obj.state = "ready";
+                        obj.reset_at_tick = 0;
+                        updates.push(ServerMessage::WorldObjectUpdate {
+                            object: obj.to_entry(),
+                        });
+                    }
+                }
+                WorldObjectKind::Seat => {}
+            }
+        }
+        for u in updates {
+            self.broadcast(&u);
+        }
+    }
+
+    /// Resolves any NPC kills recorded during an ability cast or DoT tick, applying
+    /// 40 m same-zone party sharing (quest credit, XP bonus split, gold split, and
+    /// Round-Robin item loot) when the killer is in an active party (`ADR-0018`).
+    fn drain_pending_kills(&mut self, mut parties: Option<&mut PartyManager>) {
+        let kills: Vec<NpcKillRecord> = std::mem::take(&mut self.pending_npc_kills);
+        for kill in kills {
+            let mut eligible: Vec<(u64, i64)> = Vec::new();
+            let killer_cid = self
+                .players
+                .get(&kill.killer_entity_id)
+                .map(|p| p.character_id);
+            let party_id =
+                killer_cid.and_then(|cid| parties.as_deref().and_then(|pm| pm.party_id_for(cid)));
+
+            if let (Some(pid), Some(pm)) = (party_id, parties.as_deref()) {
+                if let Some(party) = pm.get_party(pid) {
+                    for &member_cid in &party.members {
+                        if let Some(member) =
+                            self.players.values().find(|p| p.character_id == member_cid)
+                        {
+                            if member.entity_id == kill.killer_entity_id
+                                || member.position.planar_distance(kill.position)
+                                    <= PARTY_SHARE_RANGE
+                            {
+                                eligible.push((member.entity_id, member_cid));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if eligible.len() <= 1 {
+                if kill.xp_reward > 0 {
+                    self.award_xp(kill.killer_entity_id, kill.xp_reward);
+                }
+                self.spawn_loot_for_npc(
+                    kill.archetype,
+                    kill.position,
+                    kill.killer_entity_id,
+                    kill.npc_entity_id,
+                );
+                self.advance_quests(
+                    kill.killer_entity_id,
+                    QuestObjectiveKind::KillNpc,
+                    kill.archetype,
+                );
+                continue;
+            }
+
+            let count = eligible.len() as u32;
+            if kill.xp_reward > 0 {
+                let extra = (count - 1).min(4);
+                let bonus_pct = 100 + extra * PARTY_XP_BONUS_PER_MEMBER_PCT;
+                let total_xp = (kill.xp_reward * bonus_pct) / 100;
+                let share = (total_xp / count).max(1);
+                for &(eid, _) in &eligible {
+                    self.award_xp(eid, share);
+                }
+            }
+
+            let killer_class = self
+                .players
+                .get(&kill.killer_entity_id)
+                .map(|p| p.class_id)
+                .unwrap_or_default();
+            if let Some((gold, items)) =
+                roll_mob_loot(kill.archetype, killer_class, self.tick, kill.npc_entity_id)
+            {
+                if gold > 0 {
+                    let gold_share = (gold / count).max(1);
+                    for &(eid, _) in &eligible {
+                        if let Some(member) = self.players.get_mut(&eid) {
+                            member.gold = member.gold.saturating_add(gold_share);
+                            member.dirty = true;
+                            member.send_inventory_sync();
+                        }
+                    }
+                }
+                if !items.is_empty() {
+                    let eligible_cids: Vec<i64> = eligible.iter().map(|&(_, cid)| cid).collect();
+                    let chosen_cid = party_id.and_then(|pid| {
+                        parties
+                            .as_deref_mut()
+                            .and_then(|pm| pm.get_party_mut(pid))
+                            .and_then(|p| p.next_round_robin_owner(&eligible_cids))
+                    });
+                    let owner_entity_id = chosen_cid
+                        .and_then(|cid| {
+                            eligible
+                                .iter()
+                                .find(|&&(_, mc)| mc == cid)
+                                .map(|&(eid, _)| eid)
+                        })
+                        .unwrap_or(kill.killer_entity_id);
+                    let loot_id = self.next_loot_id;
+                    self.next_loot_id = self.next_loot_id.saturating_add(1);
+                    let drop = WorldLoot {
+                        loot_id,
+                        owner_entity_id,
+                        position: kill.position,
+                        gold: 0,
+                        items,
+                        exclusive_until_tick: self.tick + LOOT_OWNER_EXCLUSIVITY_TICKS,
+                        expires_at_tick: self.tick + LOOT_DESPAWN_TICKS,
+                    };
+                    let msg = drop.to_spawn_message();
+                    self.loot_drops.insert(loot_id, drop);
+                    self.broadcast(&msg);
+                }
+            }
+
+            for &(eid, _) in &eligible {
+                self.advance_quests(eid, QuestObjectiveKind::KillNpc, kill.archetype);
+            }
+        }
+    }
+
     fn handle_ability_use(&mut self, entity_id: u64, ability_id: String, target_id: Option<u64>) {
+        self.handle_ability_use_with_party(entity_id, ability_id, target_id, None);
+    }
+
+    fn handle_ability_use_with_party(
+        &mut self,
+        entity_id: u64,
+        ability_id: String,
+        target_id: Option<u64>,
+        parties: Option<&mut PartyManager>,
+    ) {
+        self.stand_up_player(entity_id);
         let Some(player) = self.players.get(&entity_id) else {
             return;
         };
@@ -2329,6 +3269,7 @@ impl WorldState {
                 }
             }
         }
+        self.drain_pending_kills(parties);
     }
 
     fn award_xp(&mut self, entity_id: u64, xp_gain: u32) {
@@ -3377,6 +4318,7 @@ impl WorldState {
         reason: DespawnReason,
         spawn_async_save: bool,
     ) -> Option<CharacterRecord> {
+        self.stand_up_player(entity_id);
         if let Some(player) = self.players.remove(&entity_id) {
             let record = player.to_character_record(self.zone_id);
             if spawn_async_save {
@@ -3407,6 +4349,7 @@ impl WorldState {
 
     fn step_npcs(&mut self) {
         let mut events: Vec<ServerMessage> = Vec::new();
+        let mut stood_up_players: Vec<u64> = Vec::new();
         let tick = self.tick;
         let player_respawn_ticks = self.player_respawn_ticks;
 
@@ -3441,6 +4384,8 @@ impl WorldState {
                         npc.hp = npc.max_hp;
                         npc.state = EntityState::Alive;
                         npc.ai = NpcAiState::Idle;
+                        npc.patrol_index = 0;
+                        npc.patrol_pause_until_tick = tick + npc.patrol_pause_ticks;
                         events.push(ServerMessage::CombatEvent {
                             server_tick: tick,
                             source_id: npc.entity_id,
@@ -3454,8 +4399,8 @@ impl WorldState {
                     }
                 }
                 NpcAiState::Idle => {
-                    npc.speed = 0.0;
                     npc.target_id = None;
+                    let mut aggroed = false;
                     if !npc.passive {
                         let mut best: Option<(u64, f32)> = None;
                         for &(pid, ppos) in &alive_players {
@@ -3467,6 +4412,32 @@ impl WorldState {
                         if let Some((pid, _)) = best {
                             npc.target_id = Some(pid);
                             npc.ai = NpcAiState::Chasing;
+                            aggroed = true;
+                        }
+                    }
+                    if !aggroed {
+                        if !npc.patrol_waypoints.is_empty() && tick >= npc.patrol_pause_until_tick {
+                            let goal = npc.patrol_waypoints[npc.patrol_index];
+                            let dist = npc.position.planar_distance(goal);
+                            let step = NPC_PATROL_SPEED * TICK_DT;
+                            if dist <= step.max(0.15) {
+                                npc.position = goal;
+                                npc.speed = 0.0;
+                                npc.patrol_index =
+                                    (npc.patrol_index + 1) % npc.patrol_waypoints.len();
+                                npc.patrol_pause_until_tick = tick + npc.patrol_pause_ticks;
+                            } else {
+                                npc.yaw = yaw_towards(npc.position, goal);
+                                npc.speed = step_towards(
+                                    &mut npc.position,
+                                    goal,
+                                    step,
+                                    0.0,
+                                    self.terrain.as_ref(),
+                                );
+                            }
+                        } else {
+                            npc.speed = 0.0;
                         }
                     }
                 }
@@ -3542,6 +4513,9 @@ impl WorldState {
                                     target_max_hp: p_max_hp,
                                 });
 
+                                if dmg > 0 && player.posture == EntityPosture::Seated {
+                                    stood_up_players.push(target_pid);
+                                }
                                 if player.hp == 0 {
                                     player.state = EntityState::Dead;
                                     player.speed = 0.0;
@@ -3579,6 +4553,8 @@ impl WorldState {
                         npc.speed = 0.0;
                         npc.hp = npc.max_hp;
                         npc.ai = NpcAiState::Idle;
+                        npc.patrol_index = 0;
+                        npc.patrol_pause_until_tick = tick + npc.patrol_pause_ticks;
                     } else {
                         npc.yaw = yaw_towards(npc.position, npc.home_position);
                         npc.speed = step_towards(
@@ -3593,15 +4569,23 @@ impl WorldState {
             }
         }
 
+        for pid in stood_up_players {
+            self.stand_up_player(pid);
+        }
         for ev in events {
             self.broadcast(&ev);
         }
     }
 
     fn step_tick(&mut self) {
+        self.step_tick_with_party(None);
+    }
+
+    fn step_tick_with_party(&mut self, parties: Option<&mut PartyManager>) {
         self.tick += 1;
         let tick = self.tick;
         let mut respawn_events: Vec<ServerMessage> = Vec::new();
+        let mut stood_up_from_move: Vec<u64> = Vec::new();
 
         // 1. Step every player: movement, death/respawn, and out-of-combat regen.
         for player in self.players.values_mut() {
@@ -3655,6 +4639,11 @@ impl WorldState {
                 let Some(input) = player.pending_inputs.pop_front() else {
                     break;
                 };
+                if (input.forward != 0 || input.strafe != 0)
+                    && player.posture == EntityPosture::Seated
+                {
+                    stood_up_from_move.push(player.entity_id);
+                }
                 let prev_pos = player.position;
                 let prev_yaw = player.yaw;
                 step_movement_on_terrain(
@@ -3725,15 +4714,22 @@ impl WorldState {
             }
         }
 
+        for pid in stood_up_from_move {
+            self.stand_up_player(pid);
+        }
         for ev in respawn_events {
             self.broadcast(&ev);
         }
 
-        // 2. Step active status effects (HoTs, DoTs, buffs, roots).
+        // 2. Step active status effects (HoTs, DoTs, buffs, roots) and resolve any DoT kills.
         self.step_status_effects();
+        self.drain_pending_kills(parties);
 
-        // 3. Step NPC AI, combat, leashing, and respawns.
+        // 3. Step NPC AI, patrols, combat, leashing, and respawns.
         self.step_npcs();
+
+        // 3a. Step world-object timers (door auto-close & harvest node respawns).
+        self.step_world_objects();
 
         // 3b. Expire unlooted world loot drops.
         self.step_loot_drops();
@@ -3780,6 +4776,7 @@ impl WorldState {
     /// Removes a player from this zone for a portal transfer, clearing NPC aggro
     /// and broadcasting `Despawn { reason: ZoneTransfer }` to remaining players.
     fn take_player_for_transfer(&mut self, entity_id: u64) -> Option<ZonePlayer> {
+        self.stand_up_player(entity_id);
         let player = self.players.remove(&entity_id)?;
         for npc in self.npcs.values_mut() {
             if npc.target_id == Some(entity_id) {
@@ -3883,9 +4880,10 @@ impl WorldState {
             let _ = player.outbound.try_send(drop.to_spawn_message());
         }
 
-        // 5. Confirm InventorySync and QuestSync after transfer (ADR-0015).
+        // 5. Confirm InventorySync, QuestSync, and WorldObjectSync after transfer.
         player.send_inventory_sync();
         player.send_quest_sync();
+        let _ = player.outbound.try_send(self.build_world_object_sync());
 
         // 6. Broadcast transferring player's Spawn to existing players in destination zone.
         let newcomer_spawn = ServerMessage::Spawn {
@@ -4047,7 +5045,29 @@ pub fn spawn_zone(
                                 ));
                             }
                         }
-                        ZoneCommand::Chat { entity_id, text } => {
+                        ZoneCommand::WorldObjectInteract {
+                            entity_id,
+                            object_id,
+                        } => {
+                            world.handle_world_object_interact(entity_id, object_id);
+                        }
+                        ZoneCommand::EmoteSit { entity_id } => {
+                            world.handle_emote_sit(entity_id);
+                        }
+                        ZoneCommand::PartyInvite { entity_id, .. }
+                        | ZoneCommand::PartyInviteResponse { entity_id, .. }
+                        | ZoneCommand::PartyLeave { entity_id }
+                        | ZoneCommand::PartyKick { entity_id, .. } => {
+                            if let Some(player) = world.players.get(&entity_id) {
+                                let _ = player.outbound.try_send(ServerMessage::error(
+                                    ErrorCode::NotInParty,
+                                    "parties require multi-zone manager",
+                                ));
+                            }
+                        }
+                        ZoneCommand::Chat {
+                            entity_id, text, ..
+                        } => {
                             world.handle_chat(entity_id, text);
                         }
                         ZoneCommand::Leave {
@@ -4127,6 +5147,7 @@ struct ZoneManager {
     zones: BTreeMap<u32, WorldState>,
     entity_zones: HashMap<u64, u32>,
     portal_cooldown_until_tick: HashMap<u64, u64>,
+    parties: PartyManager,
     tick: u64,
     world_clock: WorldClockConfig,
     world_time_hours: f32,
@@ -4159,6 +5180,7 @@ impl ZoneManager {
             zones,
             entity_zones: HashMap::new(),
             portal_cooldown_until_tick: HashMap::new(),
+            parties: PartyManager::new(),
             tick: 0,
             world_clock,
             world_time_hours: world_clock.initial_time_hours(),
@@ -4265,6 +5287,14 @@ impl ZoneManager {
             self.entity_zones.insert(entity_id, portal.to_zone_id);
             self.portal_cooldown_until_tick
                 .insert(entity_id, self.tick + PORTAL_COOLDOWN_TICKS);
+            if let Some(cid) = self
+                .find_player_by_entity_id(entity_id)
+                .map(|(_, p)| p.character_id)
+            {
+                if let Some(pid) = self.parties.party_id_for(cid) {
+                    self.broadcast_party_sync(pid);
+                }
+            }
             debug!(
                 entity_id,
                 from_zone_id,
@@ -4272,6 +5302,213 @@ impl ZoneManager {
                 portal_id = portal.portal_id,
                 "player transferred across zones"
             );
+        }
+    }
+
+    fn find_player_by_entity_id(&self, entity_id: u64) -> Option<(u32, &ZonePlayer)> {
+        let &zid = self.entity_zones.get(&entity_id)?;
+        let player = self.zones.get(&zid)?.players.get(&entity_id)?;
+        Some((zid, player))
+    }
+
+    fn find_player_by_character_id(&self, character_id: i64) -> Option<(u32, &ZonePlayer)> {
+        for (&zid, zone) in &self.zones {
+            if let Some(p) = zone
+                .players
+                .values()
+                .find(|p| p.character_id == character_id)
+            {
+                return Some((zid, p));
+            }
+        }
+        None
+    }
+
+    fn find_player_by_name(&self, name: &str) -> Option<(u32, &ZonePlayer)> {
+        for (&zid, zone) in &self.zones {
+            if let Some(p) = zone
+                .players
+                .values()
+                .find(|p| p.name.eq_ignore_ascii_case(name))
+            {
+                return Some((zid, p));
+            }
+        }
+        None
+    }
+
+    fn send_empty_party_sync(&self, character_id: i64) {
+        if let Some((_, p)) = self.find_player_by_character_id(character_id) {
+            let _ = p.outbound.try_send(ServerMessage::PartySync {
+                party_id: None,
+                leader_character_id: None,
+                members: Vec::new(),
+            });
+        }
+    }
+
+    fn broadcast_party_sync(&self, party_id: u64) {
+        let Some(party) = self.parties.get_party(party_id) else {
+            return;
+        };
+        let mut snapshots = Vec::with_capacity(party.members.len());
+        let mut outbounds = Vec::with_capacity(party.members.len());
+        for &cid in &party.members {
+            if let Some((zid, p)) = self.find_player_by_character_id(cid) {
+                snapshots.push(PartyMemberSnapshot {
+                    character_id: p.character_id,
+                    entity_id: p.entity_id,
+                    name: p.name.clone(),
+                    class_id: p.class_id,
+                    level: p.level,
+                    zone_id: zid,
+                    hp: p.hp,
+                    max_hp: p.max_hp,
+                    resource: p.resource,
+                    max_resource: p.max_resource,
+                    online: true,
+                });
+                outbounds.push(p.outbound.clone());
+            }
+        }
+        let msg = ServerMessage::PartySync {
+            party_id: Some(party.party_id),
+            leader_character_id: Some(party.leader_character_id),
+            members: snapshots,
+        };
+        for tx in outbounds {
+            let _ = tx.try_send(msg.clone());
+        }
+    }
+
+    fn apply_party_removal_outcome(&self, outcome: PartyRemovalOutcome) {
+        match outcome {
+            PartyRemovalOutcome::NotInParty => {}
+            PartyRemovalOutcome::Disbanded { cleared_members } => {
+                for cid in cleared_members {
+                    self.send_empty_party_sync(cid);
+                }
+            }
+            PartyRemovalOutcome::Updated {
+                removed_character_id,
+                remaining_party_id,
+            } => {
+                self.send_empty_party_sync(removed_character_id);
+                self.broadcast_party_sync(remaining_party_id);
+            }
+        }
+    }
+
+    fn handle_party_invite(&mut self, entity_id: u64, target_name: String) {
+        let Some((_, inviter)) = self.find_player_by_entity_id(entity_id) else {
+            return;
+        };
+        let inviter_cid = inviter.character_id;
+        let inviter_name = inviter.name.clone();
+        let inviter_tx = inviter.outbound.clone();
+
+        let trimmed = target_name.trim();
+        let Some((_, target)) = self.find_player_by_name(trimmed) else {
+            let _ = inviter_tx.try_send(ServerMessage::error(
+                ErrorCode::PlayerNotFound,
+                format!("player '{trimmed}' is not online"),
+            ));
+            return;
+        };
+        let target_cid = target.character_id;
+        let target_tx = target.outbound.clone();
+
+        match self
+            .parties
+            .create_invite(inviter_cid, inviter_name, target_cid, self.tick)
+        {
+            Ok(inv) => {
+                let _ = target_tx.try_send(ServerMessage::PartyInviteReceived {
+                    invite_id: inv.invite_id,
+                    from_name: inv.from_name,
+                    party_id: inv.party_id,
+                });
+            }
+            Err((code, msg)) => {
+                let _ = inviter_tx.try_send(ServerMessage::error(code, msg));
+            }
+        }
+    }
+
+    fn handle_party_invite_response(&mut self, entity_id: u64, invite_id: u64, accept: bool) {
+        let Some((_, responder)) = self.find_player_by_entity_id(entity_id) else {
+            return;
+        };
+        let responder_cid = responder.character_id;
+        let responder_tx = responder.outbound.clone();
+
+        let result = self
+            .parties
+            .respond_invite(responder_cid, invite_id, accept, true, self.tick);
+        match result {
+            Ok(Some(party_id)) => {
+                self.broadcast_party_sync(party_id);
+            }
+            Ok(None) => {}
+            Err((code, msg)) => {
+                let _ = responder_tx.try_send(ServerMessage::error(code, msg));
+            }
+        }
+    }
+
+    fn handle_party_leave(&mut self, entity_id: u64) {
+        let Some((_, player)) = self.find_player_by_entity_id(entity_id) else {
+            return;
+        };
+        let cid = player.character_id;
+        let tx = player.outbound.clone();
+        let outcome = self.parties.remove_member(cid);
+        if outcome == PartyRemovalOutcome::NotInParty {
+            let _ = tx.try_send(ServerMessage::error(
+                ErrorCode::NotInParty,
+                "you are not in a party",
+            ));
+            return;
+        }
+        self.apply_party_removal_outcome(outcome);
+    }
+
+    fn handle_party_kick(&mut self, entity_id: u64, target_character_id: i64) {
+        let Some((_, player)) = self.find_player_by_entity_id(entity_id) else {
+            return;
+        };
+        let leader_cid = player.character_id;
+        let tx = player.outbound.clone();
+        match self.parties.kick_member(leader_cid, target_character_id) {
+            Ok(outcome) => self.apply_party_removal_outcome(outcome),
+            Err((code, msg)) => {
+                let _ = tx.try_send(ServerMessage::error(code, msg));
+            }
+        }
+    }
+
+    fn handle_party_chat(&self, entity_id: u64, text: String) {
+        let Some((_, sender)) = self.find_player_by_entity_id(entity_id) else {
+            return;
+        };
+        let Some(party) = self.parties.party_for_character(sender.character_id) else {
+            let _ = sender.outbound.try_send(ServerMessage::error(
+                ErrorCode::NotInParty,
+                "you are not in a party",
+            ));
+            return;
+        };
+        let broadcast = ServerMessage::ChatBroadcast {
+            channel: "party".to_string(),
+            from_entity_id: sender.entity_id,
+            from_name: sender.name.clone(),
+            text,
+            server_tick: self.tick,
+        };
+        for &cid in &party.members {
+            if let Some((_, member)) = self.find_player_by_character_id(cid) {
+                let _ = member.outbound.try_send(broadcast.clone());
+            }
         }
     }
 
@@ -4324,9 +5561,53 @@ impl ZoneManager {
             } => {
                 if let Some(&zid) = self.entity_zones.get(&entity_id) {
                     if let Some(z) = self.zones.get_mut(&zid) {
-                        z.handle_ability_use(entity_id, ability_id, target_id);
+                        z.handle_ability_use_with_party(
+                            entity_id,
+                            ability_id,
+                            target_id,
+                            Some(&mut self.parties),
+                        );
                     }
                 }
+            }
+            ZoneCommand::WorldObjectInteract {
+                entity_id,
+                object_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_world_object_interact(entity_id, object_id);
+                    }
+                }
+            }
+            ZoneCommand::EmoteSit { entity_id } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_emote_sit(entity_id);
+                    }
+                }
+            }
+            ZoneCommand::PartyInvite {
+                entity_id,
+                target_name,
+            } => {
+                self.handle_party_invite(entity_id, target_name);
+            }
+            ZoneCommand::PartyInviteResponse {
+                entity_id,
+                invite_id,
+                accept,
+            } => {
+                self.handle_party_invite_response(entity_id, invite_id, accept);
+            }
+            ZoneCommand::PartyLeave { entity_id } => {
+                self.handle_party_leave(entity_id);
+            }
+            ZoneCommand::PartyKick {
+                entity_id,
+                target_character_id,
+            } => {
+                self.handle_party_kick(entity_id, target_character_id);
             }
             ZoneCommand::LootPickup { entity_id, loot_id } => {
                 if let Some(&zid) = self.entity_zones.get(&entity_id) {
@@ -4441,8 +5722,14 @@ impl ZoneManager {
                     }
                 }
             }
-            ZoneCommand::Chat { entity_id, text } => {
-                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+            ZoneCommand::Chat {
+                entity_id,
+                channel,
+                text,
+            } => {
+                if channel == "party" {
+                    self.handle_party_chat(entity_id, text);
+                } else if let Some(&zid) = self.entity_zones.get(&entity_id) {
                     if let Some(z) = self.zones.get(&zid) {
                         z.handle_chat(entity_id, text);
                     }
@@ -4454,6 +5741,9 @@ impl ZoneManager {
                 reply,
             } => {
                 self.portal_cooldown_until_tick.remove(&entity_id);
+                let departing_cid = self
+                    .find_player_by_entity_id(entity_id)
+                    .map(|(_, p)| p.character_id);
                 let rec = if let Some(zid) = self.entity_zones.remove(&entity_id) {
                     debug!(zone_id = zid, entity_id, ?reason, "player left zone");
                     let spawn_save = reply.is_none();
@@ -4463,6 +5753,10 @@ impl ZoneManager {
                 } else {
                     None
                 };
+                if let Some(cid) = departing_cid {
+                    let outcome = self.parties.handle_disconnect(cid);
+                    self.apply_party_removal_outcome(outcome);
+                }
                 if let Some(tx) = reply {
                     let _ = tx.send(rec);
                 }
@@ -4490,8 +5784,17 @@ impl ZoneManager {
             }
         }
 
+        self.parties.expire_invites(self.tick);
+
         for zone in self.zones.values_mut() {
-            zone.step_tick();
+            zone.step_tick_with_party(Some(&mut self.parties));
+        }
+
+        #[allow(clippy::manual_is_multiple_of)]
+        if self.tick % PARTY_SYNC_INTERVAL_TICKS == 0 {
+            for pid in self.parties.party_ids() {
+                self.broadcast_party_sync(pid);
+            }
         }
 
         #[allow(clippy::manual_is_multiple_of)]
@@ -4713,7 +6016,7 @@ mod tests {
     fn starter_npc_roster_is_deterministic() {
         let terrain = crate::terrain::HeightmapTerrain::from_zone_1_spec();
         let npcs = build_starter_npcs(1.0, &terrain);
-        assert_eq!(npcs.len(), 8);
+        assert_eq!(npcs.len(), 9);
         assert_eq!(npcs[&1_000_000].archetype, ARCHETYPE_TRAINING_DUMMY);
         assert_eq!(npcs[&1_000_001].archetype, ARCHETYPE_TIMBER_WOLF);
         assert_eq!(npcs[&1_000_002].archetype, ARCHETYPE_TIMBER_WOLF);
@@ -4726,6 +6029,9 @@ mod tests {
         assert_eq!(npcs[&1_000_007].archetype, ARCHETYPE_VENDOR);
         assert_eq!(npcs[&1_000_007].name, "Merchant Mara");
         assert!(npcs[&1_000_007].is_friendly());
+        assert_eq!(npcs[&1_000_008].archetype, ARCHETYPE_GUARD);
+        assert_eq!(npcs[&1_000_008].name, "Sanctuary Guard Rowan");
+        assert!(npcs[&1_000_008].is_friendly());
     }
 
     #[tokio::test]
@@ -5951,7 +7257,9 @@ mod tests {
     async fn m14_zone_2_npc_roster_quests_and_vendor_are_zone_scoped() {
         let terrain = HeightmapTerrain::from_zone_2_spec();
         let npcs = build_zone_2_npcs(1.0, &terrain);
-        assert_eq!(npcs.len(), 8);
+        assert_eq!(npcs.len(), 9);
+        assert_eq!(npcs[&1_000_108].name, "Outpost Scout Kael");
+        assert_eq!(npcs[&1_000_108].archetype, ARCHETYPE_GUARD);
         assert_eq!(npcs[&1_000_100].name, "Ranger Lyra");
         assert_eq!(npcs[&1_000_100].archetype, ARCHETYPE_QUEST_GIVER);
         assert_eq!(npcs[&1_000_101].name, "Quartermaster Bram");
@@ -6140,6 +7448,7 @@ mod tests {
         // Chat isolation: Traveler in Zone 2 chats; Watcher in Zone 1 must NOT receive it.
         mgr.handle_command(ZoneCommand::Chat {
             entity_id: 1,
+            channel: "zone".into(),
             text: "hello ashenwood".into(),
         });
         assert!(matches!(
@@ -6285,5 +7594,340 @@ mod tests {
             }
         }
         assert!(saw_realtime_sync, "expected realtime WorldTimeSync on join");
+    }
+
+    #[tokio::test]
+    async fn m17_world_objects_seats_doors_harvest_and_sit() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_1_spec());
+        // respawn_scale = 0.01 -> harvest node respawns in 9 ticks (450 ms) for fast testing.
+        let mut world = WorldState::new(STARTER_ZONE_ID, 0.01, store, terrain);
+
+        let (tx1, mut rx1) = mpsc::channel(256);
+        let (tx2, mut rx2) = mpsc::channel(256);
+        let rec1 = CharacterRecord::new_starter(
+            1,
+            1,
+            "SitterA".into(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        let rec2 = CharacterRecord::new_starter(
+            2,
+            2,
+            "SitterB".into(),
+            CharacterClass::Mage,
+            CharacterAppearance::default(),
+        );
+        world.handle_join(1, "SitterA".into(), rec1, true, tx1);
+        world.handle_join(2, "SitterB".into(), rec2, true, tx2);
+
+        // Both players receive WorldObjectSync on join with seats, door, and harvest nodes.
+        let mut saw_sync = false;
+        while let Ok(msg) = rx1.try_recv() {
+            if let ServerMessage::WorldObjectSync { zone_id, objects } = msg {
+                assert_eq!(zone_id, STARTER_ZONE_ID);
+                assert!(objects.len() >= 7);
+                saw_sync = true;
+            }
+        }
+        assert!(saw_sync, "expected WorldObjectSync on join");
+        while rx2.try_recv().is_ok() {}
+
+        // 1. Seat interaction: move player 1 within 2.5 m of Sanctuary Bench (3_000_001).
+        let bench_id = WORLD_OBJECT_ID_BASE + 1;
+        let bench_pos = world.world_objects[&bench_id].position;
+        world.players.get_mut(&1).unwrap().position =
+            Vec3::new(bench_pos.x + 1.0, bench_pos.y, bench_pos.z);
+        world.players.get_mut(&2).unwrap().position =
+            Vec3::new(bench_pos.x + 1.2, bench_pos.y, bench_pos.z);
+
+        world.handle_world_object_interact(1, bench_id);
+        assert_eq!(world.players[&1].posture, EntityPosture::Seated);
+        assert_eq!(world.players[&1].position, bench_pos);
+        assert_eq!(world.world_objects[&bench_id].occupied_by, Some(1));
+
+        // Player 2 tries the same occupied seat -> ObjectUnavailable.
+        while rx2.try_recv().is_ok() {}
+        world.handle_world_object_interact(2, bench_id);
+        let err = rx2.try_recv().expect("expected error for occupied seat");
+        assert!(matches!(
+            err,
+            ServerMessage::Error {
+                code: ErrorCode::ObjectUnavailable,
+                ..
+            }
+        ));
+
+        // Non-zero MoveInput stands player 1 up and releases the seat.
+        world.handle_move_input(
+            1,
+            MoveInputData {
+                seq: 1,
+                forward: 1,
+                strafe: 0,
+                turn: 0,
+                yaw: 0.0,
+                run: true,
+            },
+        );
+        world.step_tick();
+        assert_eq!(world.players[&1].posture, EntityPosture::Standing);
+        assert_eq!(world.world_objects[&bench_id].occupied_by, None);
+
+        // /sit (EmoteSit) near a free seat snaps to it; /sit again stands up.
+        world.players.get_mut(&2).unwrap().position =
+            Vec3::new(bench_pos.x + 1.0, bench_pos.y, bench_pos.z);
+        world.handle_emote_sit(2);
+        assert_eq!(world.players[&2].posture, EntityPosture::Seated);
+        assert_eq!(world.world_objects[&bench_id].occupied_by, Some(2));
+        world.handle_emote_sit(2);
+        assert_eq!(world.players[&2].posture, EntityPosture::Standing);
+        assert_eq!(world.world_objects[&bench_id].occupied_by, None);
+
+        // /sit away from any seat enters ground-sit.
+        world.players.get_mut(&1).unwrap().position = Vec3::new(40.0, 0.0, 40.0);
+        world.handle_emote_sit(1);
+        assert_eq!(world.players[&1].posture, EntityPosture::Seated);
+        assert_eq!(world.players[&1].seated_object_id, None);
+        // Using an ability stands them back up.
+        world.handle_ability_use(1, ABILITY_SECOND_WIND.into(), None);
+        assert_eq!(world.players[&1].posture, EntityPosture::Standing);
+
+        // 2. Door toggle + 60 s auto-close.
+        let gate_id = WORLD_OBJECT_ID_BASE + 4;
+        let gate_pos = world.world_objects[&gate_id].position;
+        world.players.get_mut(&1).unwrap().position =
+            Vec3::new(gate_pos.x, gate_pos.y, gate_pos.z + 1.5);
+        world.handle_world_object_interact(1, gate_id);
+        assert_eq!(world.world_objects[&gate_id].state, "open");
+        for _ in 0..DOOR_AUTO_CLOSE_TICKS {
+            world.step_tick();
+        }
+        assert_eq!(world.world_objects[&gate_id].state, "closed");
+
+        // 3. Harvest node: InventoryFull keeps node ready, then normal harvest depletes & respawns.
+        let herb_id = WORLD_OBJECT_ID_BASE + 5;
+        let herb_pos = world.world_objects[&herb_id].position;
+        world.players.get_mut(&1).unwrap().position =
+            Vec3::new(herb_pos.x + 1.0, herb_pos.y, herb_pos.z);
+        for slot in &mut world.players.get_mut(&1).unwrap().bag {
+            *slot = Some(BagSlot {
+                item_id: "wolf_pelt".into(),
+                quantity: 20,
+            });
+        }
+        while rx1.try_recv().is_ok() {}
+        world.handle_world_object_interact(1, herb_id);
+        let full_err = rx1.try_recv().expect("expected InventoryFull");
+        assert!(matches!(
+            full_err,
+            ServerMessage::Error {
+                code: ErrorCode::InventoryFull,
+                ..
+            }
+        ));
+        assert_eq!(world.world_objects[&herb_id].state, "ready");
+
+        // Free one bag slot and harvest -> depleted + InventorySync with silverleaf_herb.
+        world.players.get_mut(&1).unwrap().bag[0] = None;
+        world.handle_world_object_interact(1, herb_id);
+        assert_eq!(world.world_objects[&herb_id].state, "depleted");
+        assert_eq!(
+            world.players[&1].bag[0].as_ref().unwrap().item_id,
+            "silverleaf_herb"
+        );
+        // Step scaled respawn ticks -> node returns to "ready".
+        for _ in 0..15 {
+            world.step_tick();
+        }
+        assert_eq!(world.world_objects[&herb_id].state, "ready");
+    }
+
+    #[tokio::test]
+    async fn m17_authoritative_patrols_and_anchored_hub_npcs() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let t1: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_1_spec());
+        let mut z1 = WorldState::new(STARTER_ZONE_ID, 1.0, Arc::clone(&store), Arc::clone(&t1));
+
+        let rowan_start = z1.npcs[&(NPC_ENTITY_ID_BASE + 8)].position;
+        let aldric_start = z1.npcs[&(NPC_ENTITY_ID_BASE + 6)].position;
+        let mara_start = z1.npcs[&(NPC_ENTITY_ID_BASE + 7)].position;
+        let wolf_home = z1.npcs[&(NPC_ENTITY_ID_BASE + 1)].home_position;
+
+        for _ in 0..120 {
+            z1.step_tick();
+        }
+
+        // Guard Rowan moved along patrol loop and stays terrain-snapped.
+        let rowan = &z1.npcs[&(NPC_ENTITY_ID_BASE + 8)];
+        assert!(
+            rowan.position.planar_distance(rowan_start) > 1.0,
+            "Guard Rowan must patrol"
+        );
+        assert!(
+            (rowan.position.y - t1.height_at(rowan.position.x, rowan.position.z)).abs() <= 0.002
+        );
+
+        // Idle Timber Wolf roamed within <= 8 m of home_position.
+        let wolf = &z1.npcs[&(NPC_ENTITY_ID_BASE + 1)];
+        let wolf_dist = wolf.position.planar_distance(wolf_home);
+        assert!(wolf_dist > 0.5 && wolf_dist <= 8.0, "wolf dist={wolf_dist}");
+
+        // Quest & Vendor NPCs remain strictly anchored.
+        assert_eq!(z1.npcs[&(NPC_ENTITY_ID_BASE + 6)].position, aldric_start);
+        assert_eq!(z1.npcs[&(NPC_ENTITY_ID_BASE + 7)].position, mara_start);
+    }
+
+    #[tokio::test]
+    async fn m17_party_lifecycle_cross_zone_chat_and_shared_combat() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let mut mgr = ZoneManager::new(
+            1.0,
+            WorldClockConfig::Realtime,
+            store,
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+
+        let (tx1, mut rx1) = mpsc::channel(256);
+        let (tx2, mut rx2) = mpsc::channel(256);
+        let (tx3, mut rx3) = mpsc::channel(256);
+        let mut r1 = CharacterRecord::new_starter(
+            1,
+            1,
+            "LeaderA".into(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        let mut r2 = CharacterRecord::new_starter(
+            2,
+            2,
+            "BuddyB".into(),
+            CharacterClass::Mage,
+            CharacterAppearance::default(),
+        );
+        let r3 = CharacterRecord::new_starter(
+            3,
+            3,
+            "OutsiderC".into(),
+            CharacterClass::Cleric,
+            CharacterAppearance::default(),
+        );
+        // Give both LeaderA and BuddyB the active wolf_cull quest.
+        r1.quests.insert(
+            "cull_the_pack".into(),
+            PersistedQuestState {
+                quest_id: "cull_the_pack".into(),
+                status: QuestStatus::InProgress,
+                progress: 0,
+            },
+        );
+        r2.quests.insert(
+            "cull_the_pack".into(),
+            PersistedQuestState {
+                quest_id: "cull_the_pack".into(),
+                status: QuestStatus::InProgress,
+                progress: 0,
+            },
+        );
+
+        mgr.handle_join(1, "LeaderA".into(), r1, true, tx1);
+        mgr.handle_join(2, "BuddyB".into(), r2, true, tx2);
+        mgr.handle_join(3, "OutsiderC".into(), r3, true, tx3);
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+        while rx3.try_recv().is_ok() {}
+
+        // Invite BuddyB and accept -> PartySync received by both.
+        mgr.handle_command(ZoneCommand::PartyInvite {
+            entity_id: 1,
+            target_name: "buddyb".into(),
+        });
+        let invite_id = match rx2.try_recv().expect("expected PartyInviteReceived") {
+            ServerMessage::PartyInviteReceived {
+                invite_id,
+                from_name,
+                ..
+            } => {
+                assert_eq!(from_name, "LeaderA");
+                invite_id
+            }
+            other => panic!("unexpected msg: {other:?}"),
+        };
+        mgr.handle_command(ZoneCommand::PartyInviteResponse {
+            entity_id: 2,
+            invite_id,
+            accept: true,
+        });
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::PartySync {
+                party_id: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            ServerMessage::PartySync {
+                party_id: Some(_),
+                ..
+            }
+        ));
+
+        // Party chat reaches LeaderA & BuddyB, NOT OutsiderC.
+        mgr.handle_command(ZoneCommand::Chat {
+            entity_id: 1,
+            channel: "party".into(),
+            text: "pulling wolf".into(),
+        });
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::ChatBroadcast { channel, .. } if channel == "party"
+        ));
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            ServerMessage::ChatBroadcast { channel, .. } if channel == "party"
+        ));
+        assert!(rx3.try_recv().is_err(), "non-party member must not see /p");
+
+        // Shared kill within 40 m: both get quest credit, +10% split XP, and gold split.
+        let wolf_id = NPC_ENTITY_ID_BASE + 1;
+        let wolf_pos = mgr.zones[&STARTER_ZONE_ID].npcs[&wolf_id].position;
+        {
+            let z1 = mgr.zones.get_mut(&STARTER_ZONE_ID).unwrap();
+            z1.players.get_mut(&1).unwrap().position =
+                Vec3::new(wolf_pos.x + 1.5, wolf_pos.y, wolf_pos.z);
+            z1.players.get_mut(&2).unwrap().position =
+                Vec3::new(wolf_pos.x + 10.0, wolf_pos.y, wolf_pos.z);
+            z1.npcs.get_mut(&wolf_id).unwrap().hp = 1;
+        }
+        mgr.handle_command(ZoneCommand::AbilityUse {
+            entity_id: 1,
+            ability_id: ABILITY_HEROIC_STRIKE.into(),
+            target_id: Some(wolf_id),
+        });
+        let z1 = &mgr.zones[&STARTER_ZONE_ID];
+        assert_eq!(z1.players[&1].quests["cull_the_pack"].progress, 1);
+        assert_eq!(z1.players[&2].quests["cull_the_pack"].progress, 1);
+        // Wolf XP = 35; 2-player bonus = +10% -> 38 / 2 = 19 XP each.
+        assert_eq!(z1.players[&1].xp, 19);
+        assert_eq!(z1.players[&2].xp, 19);
+
+        // Leave auto-disbands 2-player party and sends empty PartySync to both.
+        while rx1.try_recv().is_ok() {}
+        while rx2.try_recv().is_ok() {}
+        mgr.handle_command(ZoneCommand::PartyLeave { entity_id: 1 });
+        assert!(matches!(
+            rx1.try_recv().unwrap(),
+            ServerMessage::PartySync { party_id: None, .. }
+        ));
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            ServerMessage::PartySync { party_id: None, .. }
+        ));
     }
 }

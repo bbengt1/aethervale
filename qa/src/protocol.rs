@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -41,7 +41,7 @@ pub const HOLY_BURN_COOLDOWN_MS: u32 = 6000;
 pub const FLASH_HEAL_COOLDOWN_MS: u32 = 3000;
 pub const BLESSING_OF_LIGHT_COOLDOWN_MS: u32 = 10000;
 
-pub const STARTER_NPC_COUNT: usize = 8;
+pub const STARTER_NPC_COUNT: usize = 9;
 pub const TIMBER_WOLF_XP: u32 = 35;
 
 // Account, character, and appearance constants (v0.3+)
@@ -59,7 +59,7 @@ pub const CONSUMABLE_COOLDOWN_MS: u32 = 5_000;
 pub const STARTER_ZONE_ID: u32 = 1;
 pub const ZONE_2_ID: u32 = 2;
 pub const ZONE_2_NAME: &str = "Ashenwood Hollow";
-pub const ZONE_2_NPC_COUNT: usize = 8;
+pub const ZONE_2_NPC_COUNT: usize = 9;
 pub const PORTAL_Z1_TO_Z2: &str = "portal_z1_to_z2";
 pub const PORTAL_Z2_TO_Z1: &str = "portal_z2_to_z1";
 pub const ZONE_1_PORTAL_POS: Vec3 = Vec3 {
@@ -225,6 +225,35 @@ pub struct VendorCatalogItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorldObjectEntry {
+    pub object_id: u64,
+    pub kind: String,
+    pub name: String,
+    pub position: Vec3,
+    pub yaw: f32,
+    pub state: String,
+    #[serde(default)]
+    pub occupied_by: Option<u64>,
+    #[serde(default)]
+    pub item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartyMemberSnapshot {
+    pub character_id: u64,
+    pub entity_id: Option<u64>,
+    pub name: String,
+    pub class_id: String,
+    pub level: u32,
+    pub zone_id: u32,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub resource: u32,
+    pub max_resource: u32,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
     Hello {
@@ -314,6 +343,21 @@ pub enum ClientMessage {
     PortalUse {
         portal_id: String,
     },
+    WorldObjectInteract {
+        object_id: u64,
+    },
+    EmoteSit,
+    PartyInvite {
+        target_name: String,
+    },
+    PartyInviteResponse {
+        invite_id: u64,
+        accept: bool,
+    },
+    PartyLeave,
+    PartyKick {
+        target_character_id: u64,
+    },
     Ping {
         nonce: u64,
         client_time_ms: u64,
@@ -336,6 +380,8 @@ pub struct EntitySnapshot {
     pub target_id: Option<u64>,
     #[serde(default)]
     pub effects: Vec<ActiveEffect>,
+    #[serde(default)]
+    pub posture: String,
 }
 
 #[allow(dead_code)]
@@ -512,6 +558,23 @@ pub enum ServerMessage {
         day_length_seconds: f32,
         server_tick: u64,
     },
+    WorldObjectSync {
+        zone_id: u32,
+        objects: Vec<WorldObjectEntry>,
+    },
+    WorldObjectUpdate {
+        object: WorldObjectEntry,
+    },
+    PartyInviteReceived {
+        invite_id: u64,
+        from_name: String,
+        party_id: Option<u64>,
+    },
+    PartySync {
+        party_id: Option<u64>,
+        leader_character_id: Option<u64>,
+        members: Vec<PartyMemberSnapshot>,
+    },
     Error {
         code: String,
         message: String,
@@ -636,7 +699,7 @@ mod tests {
     fn server_messages_deserialize_from_v04_spec_examples() {
         let samples = [
             r#"{ "type": "HelloAck", "protocol_version": 6, "server_tick_rate": 20 }"#,
-            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 7 }"#,
+            r#"{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 8 }"#,
             r#"{ "type": "AuthOk", "account_id": 1, "email": "brent@example.com", "max_characters": 5, "characters": [ { "character_id": 7, "name": "Brent", "class_id": "warrior", "level": 1, "zone_id": 1, "appearance": { "primary_color": 0, "accent_color": 3 } } ] }"#,
             r#"{ "type": "AuthReject", "reason": "invalid_credentials" }"#,
             r#"{ "type": "AuthLoggedOut" }"#,

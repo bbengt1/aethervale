@@ -453,6 +453,55 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         heal_hp: 0,
         restore_mana: 0,
     },
+    // --- Harvestable world-object items (ADR-0018, v0.8) ---
+    ItemDef {
+        id: "silverleaf_herb",
+        name: "Silverleaf Herb",
+        kind: ItemKind::Junk,
+        rarity: ItemRarity::Common,
+        max_stack: 20,
+        sell_value: 5,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "ashen_cap_mushroom",
+        name: "Ashen Cap Mushroom",
+        kind: ItemKind::Junk,
+        rarity: ItemRarity::Common,
+        max_stack: 20,
+        sell_value: 8,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
+    ItemDef {
+        id: "iron_ore",
+        name: "Iron Ore",
+        kind: ItemKind::Junk,
+        rarity: ItemRarity::Common,
+        max_stack: 20,
+        sell_value: 10,
+        slot: None,
+        class_restriction: None,
+        requires_mana: false,
+        bonus_hp: 0,
+        bonus_power: 0,
+        bonus_armor: 0,
+        heal_hp: 0,
+        restore_mana: 0,
+    },
 ];
 
 /// Looks up an item definition by its canonical `item_id`.
@@ -664,8 +713,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_24_unique_valid_items() {
-        assert_eq!(ITEM_CATALOG.len(), 24);
+    fn catalog_has_27_unique_valid_items() {
+        assert_eq!(ITEM_CATALOG.len(), 27);
         let mut ids = std::collections::HashSet::new();
         for item in ITEM_CATALOG {
             assert!(ids.insert(item.id), "duplicate item_id: {}", item.id);

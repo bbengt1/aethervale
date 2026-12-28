@@ -1057,7 +1057,7 @@ async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
                 .iter()
                 .filter(|e| e.entity_id >= 1_000_000)
                 .collect();
-            if npcs.len() == 8 {
+            if npcs.len() == 9 {
                 for npc in &npcs {
                     let expected = terrain.height_at(npc.position.x, npc.position.z);
                     assert!(
@@ -1075,7 +1075,7 @@ async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
             }
         }
     }
-    assert_eq!(checked_npcs, 8, "expected 8 starter NPCs in WorldSnapshot");
+    assert_eq!(checked_npcs, 9, "expected 9 starter NPCs in WorldSnapshot");
 
     // 3. Walk across the hill and confirm authoritative y tracks terrain height.
     for seq in 1..=10u32 {

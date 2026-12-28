@@ -958,6 +958,27 @@ async fn handle_connection<S: SessionStore>(
                     ClientMessage::PortalUse { portal_id } => {
                         zone.send_portal_use(entity_id, portal_id).await;
                     }
+                    ClientMessage::WorldObjectInteract { object_id } => {
+                        zone.send_world_object_interact(entity_id, object_id).await;
+                    }
+                    ClientMessage::EmoteSit => {
+                        zone.send_emote_sit(entity_id).await;
+                    }
+                    ClientMessage::PartyInvite { target_name } => {
+                        zone.send_party_invite(entity_id, target_name).await;
+                    }
+                    ClientMessage::PartyInviteResponse { invite_id, accept } => {
+                        zone.send_party_invite_response(entity_id, invite_id, accept)
+                            .await;
+                    }
+                    ClientMessage::PartyLeave => {
+                        zone.send_party_leave(entity_id).await;
+                    }
+                    ClientMessage::PartyKick {
+                        target_character_id,
+                    } => {
+                        zone.send_party_kick(entity_id, target_character_id).await;
+                    }
                     ClientMessage::ChatSend { channel, text } => {
                         match validate_chat(&channel, &text) {
                             Ok(cleaned) => {
@@ -969,7 +990,7 @@ async fn handle_connection<S: SessionStore>(
                                         ))
                                         .await;
                                 } else {
-                                    zone.send_chat(entity_id, cleaned).await;
+                                    zone.send_chat(entity_id, channel, cleaned).await;
                                 }
                             }
                             Err(err) => {
