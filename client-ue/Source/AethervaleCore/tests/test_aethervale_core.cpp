@@ -129,10 +129,10 @@ void TestHeightmapGoldenSamples(const std::string& r16_path) {
 void TestProtocolV5() {
 	using namespace aethervale;
 
-	Expect(FProtocolV5::PROTOCOL_VERSION == 8, "PROTOCOL_VERSION == 8");
+	Expect(FProtocolV5::PROTOCOL_VERSION == 9, "PROTOCOL_VERSION == 9");
 	const std::string hello = FProtocolV5::MakeHello();
 	Expect(hello.find("\"type\":\"Hello\"") != std::string::npos, "Hello type");
-	Expect(hello.find("\"protocol_version\":8") != std::string::npos, "Hello protocol_version 8");
+	Expect(hello.find("\"protocol_version\":9") != std::string::npos, "Hello protocol_version 9");
 	Expect(FProtocolV5::ExtractMessageType(hello) == "Hello", "ExtractMessageType(Hello)");
 
 	const std::string login = FProtocolV5::MakeAuthLogin("hero@example.com", "p@ss\"word\\123");

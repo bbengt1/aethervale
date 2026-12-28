@@ -81,7 +81,7 @@ bool FAethervaleCoreBridgeTest::RunTest(const FString& Parameters)
 	TestNearlyEqual(TEXT("Wire X roundtrip"), RoundTrip.x, WirePos.x, 1e-6);
 	TestNearlyEqual(TEXT("Wire Y roundtrip"), RoundTrip.y, WirePos.y, 1e-6);
 	TestNearlyEqual(TEXT("Wire Z roundtrip"), RoundTrip.z, WirePos.z, 1e-6);
-	TestEqual(TEXT("Protocol v0.8 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(8));
+	TestEqual(TEXT("Protocol v0.9 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(9));
 	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 27);
 
 	return true;
@@ -172,15 +172,15 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 		GotTickInfo = Info;
 	});
 	TestTrue(TEXT("HelloAck parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"HelloAck\",\"protocol_version\":8,\"server_tick_rate\":20}")
+		TEXT("{\"type\":\"HelloAck\",\"protocol_version\":9,\"server_tick_rate\":20}")
 	));
-	TestEqual(TEXT("HelloAck protocol_version == 8"), GotProto, 8);
+	TestEqual(TEXT("HelloAck protocol_version == 9"), GotProto, 9);
 	TestEqual(TEXT("HelloAck server_tick_rate == 20Hz"), GotTickInfo, TEXT("20Hz"));
 
 	FString GotAuthErr;
 	Net->OnAuthError.AddLambda([&GotAuthErr](const FString& Err) { GotAuthErr = Err; });
 	TestTrue(TEXT("HelloReject parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"HelloReject\",\"reason\":\"unsupported_protocol_version\",\"supported_version\":8}")
+		TEXT("{\"type\":\"HelloReject\",\"reason\":\"unsupported_protocol_version\",\"supported_version\":9}")
 	));
 	TestTrue(TEXT("HelloReject reports reason"), GotAuthErr.Contains(TEXT("unsupported_protocol_version")));
 

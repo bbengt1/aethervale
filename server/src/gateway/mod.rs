@@ -11,11 +11,12 @@ use crate::config::ServerConfig;
 use crate::persistence::{AccountCreateError, AccountStore, CharacterCreateError, CharacterStore};
 use crate::protocol::{
     decode_client_payload, encode_frame, normalize_and_validate_email, validate_chat,
-    validate_client_version, validate_display_name, validate_frame_length, validate_move_input,
-    validate_password, AuthRejectReason, CharacterAction, CharacterActionRejectReason,
-    CharacterClass, ClientMessage, DespawnReason, ErrorCode, FrameError, HelloRejectReason,
-    MoveInputData, ServerMessage, AUTH_RATE_LIMIT_WINDOW_SECS, CHAT_RATE_LIMIT_MAX,
-    CHAT_RATE_LIMIT_WINDOW_SECS, MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION, TICK_RATE_HZ,
+    validate_chat_text, validate_client_version, validate_display_name, validate_frame_length,
+    validate_move_input, validate_password, AuthRejectReason, CharacterAction,
+    CharacterActionRejectReason, CharacterClass, ClientMessage, DespawnReason, ErrorCode,
+    FrameError, HelloRejectReason, MoveInputData, ServerMessage, AUTH_RATE_LIMIT_WINDOW_SECS,
+    CHAT_RATE_LIMIT_MAX, CHAT_RATE_LIMIT_WINDOW_SECS, MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION,
+    TICK_RATE_HZ,
 };
 use crate::session::{SessionStore, WorldSessionRecord};
 use crate::zone::ZoneHandle;
@@ -836,6 +837,25 @@ async fn handle_connection<S: SessionStore>(
                     | ClientMessage::VendorBuy { .. }
                     | ClientMessage::VendorSell { .. }
                     | ClientMessage::PortalUse { .. }
+                    | ClientMessage::WorldObjectInteract { .. }
+                    | ClientMessage::EmoteSit
+                    | ClientMessage::PartyInvite { .. }
+                    | ClientMessage::PartyInviteResponse { .. }
+                    | ClientMessage::PartyLeave
+                    | ClientMessage::PartyKick { .. }
+                    | ClientMessage::WhisperSend { .. }
+                    | ClientMessage::FriendAdd { .. }
+                    | ClientMessage::FriendRemove { .. }
+                    | ClientMessage::FriendListRequest
+                    | ClientMessage::GuildCreate { .. }
+                    | ClientMessage::GuildInvite { .. }
+                    | ClientMessage::GuildInviteResponse { .. }
+                    | ClientMessage::GuildLeave
+                    | ClientMessage::GuildKick { .. }
+                    | ClientMessage::GuildPromote { .. }
+                    | ClientMessage::GuildSetMotd { .. }
+                    | ClientMessage::GuildDisband
+                    | ClientMessage::CraftRequest { .. }
                     | ClientMessage::ChatSend { .. }
                     | ClientMessage::ReturnToCharacterSelect => {
                         let _ = outbound_tx
@@ -978,6 +998,69 @@ async fn handle_connection<S: SessionStore>(
                         target_character_id,
                     } => {
                         zone.send_party_kick(entity_id, target_character_id).await;
+                    }
+                    ClientMessage::WhisperSend {
+                        target_name,
+                        message,
+                    } => match validate_chat_text(&message) {
+                        Ok(cleaned) => {
+                            if !chat_limiter.check_and_record(Instant::now()) {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::error(
+                                        ErrorCode::RateLimited,
+                                        "chat rate limit exceeded (max 5 messages per 5 seconds)",
+                                    ))
+                                    .await;
+                            } else {
+                                zone.send_whisper(entity_id, target_name, cleaned).await;
+                            }
+                        }
+                        Err(err) => {
+                            let _ = outbound_tx
+                                .send(ServerMessage::error(err.error_code(), err.message()))
+                                .await;
+                        }
+                    },
+                    ClientMessage::FriendAdd { target_name } => {
+                        zone.send_friend_add(entity_id, target_name).await;
+                    }
+                    ClientMessage::FriendRemove { target_name } => {
+                        zone.send_friend_remove(entity_id, target_name).await;
+                    }
+                    ClientMessage::FriendListRequest => {
+                        zone.send_friend_list_request(entity_id).await;
+                    }
+                    ClientMessage::GuildCreate { name } => {
+                        zone.send_guild_create(entity_id, name).await;
+                    }
+                    ClientMessage::GuildInvite { target_name } => {
+                        zone.send_guild_invite(entity_id, target_name).await;
+                    }
+                    ClientMessage::GuildInviteResponse { guild_id, accept } => {
+                        zone.send_guild_invite_response(entity_id, guild_id, accept)
+                            .await;
+                    }
+                    ClientMessage::GuildLeave => {
+                        zone.send_guild_leave(entity_id).await;
+                    }
+                    ClientMessage::GuildKick { target_name } => {
+                        zone.send_guild_kick(entity_id, target_name).await;
+                    }
+                    ClientMessage::GuildPromote { target_name, rank } => {
+                        zone.send_guild_promote(entity_id, target_name, rank).await;
+                    }
+                    ClientMessage::GuildSetMotd { motd } => {
+                        zone.send_guild_set_motd(entity_id, motd).await;
+                    }
+                    ClientMessage::GuildDisband => {
+                        zone.send_guild_disband(entity_id).await;
+                    }
+                    ClientMessage::CraftRequest {
+                        station_object_id,
+                        recipe_id,
+                    } => {
+                        zone.send_craft_request(entity_id, station_object_id, recipe_id)
+                            .await;
                     }
                     ClientMessage::ChatSend { channel, text } => {
                         match validate_chat(&channel, &text) {
