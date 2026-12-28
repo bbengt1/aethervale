@@ -869,6 +869,10 @@ bool UAethervaleCharacterRigComponent::TryActivateLocalFabSkeletalRig(EAetherval
 	RenderMode = EAethervaleRigRenderMode::Skeletal;
 	bUsingLocalFabRig = true;
 	bBuiltOnce = true;
+	FabBaseYawDeg = static_cast<float>(FabYawDeg);
+	FabBaseZOffsetCm = FabMeshZOffset;
+	const aethervale::FLocalFabBinding* ActiveBinding = FAethervaleFabAssetRegistry::Get().FindBinding(SlotId);
+	bFabHasDeathAnim = (ActiveBinding != nullptr && !ActiveBinding->anim_death.empty());
 	ActiveFabSlotId = SlotId;
 	PlayingSkeletalClip.Empty();
 	BuiltParts.Add(OptionalSkeletalMesh);
@@ -1147,7 +1151,25 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 			AnimInst->SyncBehaviorState(ActiveEmote, ActiveIdleVariation, ActiveGesture, FacingYawOffsetDeg);
 		}
 		UpdateSkeletalPlayback();
-		if (!bUsingLocalFabRig && UsesUniversalCharacter(VisualArchetype) && OptionalSkeletalMesh)
+		if (bUsingLocalFabRig && OptionalSkeletalMesh)
+		{
+			if (bIsDead && !bFabHasDeathAnim)
+			{
+				// Procedural side-collapse fallback when a Fab wildlife pack has no species-specific death clip.
+				const float RollDeg = 88.0f * DeathBlendAlpha;
+				const float CollapseLiftZ = 18.0f * DeathBlendAlpha;
+				OptionalSkeletalMesh->SetRelativeRotation(FRotator(0.0f, FabBaseYawDeg, RollDeg));
+				OptionalSkeletalMesh->SetRelativeLocation(FVector(0.0f, 0.0f, FabBaseZOffsetCm + CollapseLiftZ));
+				OptionalSkeletalMesh->SetPlayRate(DeathBlendAlpha >= 0.9f ? 0.0f : 1.0f);
+			}
+			else
+			{
+				OptionalSkeletalMesh->SetRelativeRotation(FRotator(0.0f, FabBaseYawDeg, 0.0f));
+				OptionalSkeletalMesh->SetRelativeLocation(FVector(0.0f, 0.0f, FabBaseZOffsetCm));
+				OptionalSkeletalMesh->SetPlayRate(1.0f);
+			}
+		}
+		else if (!bUsingLocalFabRig && UsesUniversalCharacter(VisualArchetype) && OptionalSkeletalMesh)
 		{
 			// UAL1 has no backward walk clip, so walking backward plays the walk in reverse
 			// instead of the forward walk sliding backward (the moonwalk).
