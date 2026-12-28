@@ -244,6 +244,60 @@ impl HeadlessClient {
         .await
     }
 
+    /// Interact with a world object (`seat`, `door`, or `harvest_node`) (`ADR-0018`).
+    pub async fn world_object_interact(&mut self, object_id: u64) -> Result<(), String> {
+        self.send(&ClientMessage::WorldObjectInteract { object_id })
+            .await
+    }
+
+    /// Toggle `/sit` posture or snap into a nearby seat (`ADR-0018`).
+    pub async fn emote_sit(&mut self) -> Result<(), String> {
+        self.send(&ClientMessage::EmoteSit).await
+    }
+
+    /// Invite `target_name` into a party (`ADR-0018`).
+    pub async fn party_invite(&mut self, target_name: &str) -> Result<(), String> {
+        self.send(&ClientMessage::PartyInvite {
+            target_name: target_name.to_string(),
+        })
+        .await
+    }
+
+    /// Accept or decline a pending party invite (`ADR-0018`).
+    pub async fn party_invite_response(
+        &mut self,
+        invite_id: u64,
+        accept: bool,
+    ) -> Result<(), String> {
+        self.send(&ClientMessage::PartyInviteResponse { invite_id, accept })
+            .await
+    }
+
+    /// Leave the current party (`ADR-0018`).
+    pub async fn party_leave(&mut self) -> Result<(), String> {
+        self.send(&ClientMessage::PartyLeave).await
+    }
+
+    /// Kick `target_character_id` from the current party (leader only) (`ADR-0018`).
+    pub async fn party_kick(&mut self, target_character_id: u64) -> Result<(), String> {
+        self.send(&ClientMessage::PartyKick {
+            target_character_id,
+        })
+        .await
+    }
+
+    /// Wait for the next `WorldObjectSync` message and return `(zone_id, objects)`.
+    pub async fn expect_world_object_sync(
+        &mut self,
+        wait: Duration,
+    ) -> Result<(u32, Vec<crate::protocol::WorldObjectEntry>), String> {
+        self.recv_until(wait, |msg| match msg {
+            ServerMessage::WorldObjectSync { zone_id, objects } => Some((zone_id, objects)),
+            _ => None,
+        })
+        .await
+    }
+
     /// Wait for the next `QuestSync` frame.
     pub async fn expect_quest_sync(&mut self, wait: Duration) -> Result<Vec<QuestEntry>, String> {
         self.recv_until(wait, |msg| match msg {

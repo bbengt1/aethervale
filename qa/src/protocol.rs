@@ -228,6 +228,8 @@ pub struct VendorCatalogItem {
 pub struct WorldObjectEntry {
     pub object_id: u64,
     pub kind: String,
+    #[serde(default)]
+    pub template_id: String,
     pub name: String,
     pub position: Vec3,
     pub yaw: f32,
@@ -720,6 +722,10 @@ mod tests {
             r#"{ "type": "ChatBroadcast", "channel": "zone", "from_entity_id": 42, "from_name": "Brent", "text": "Hello, Aethervale!", "server_tick": 1002 }"#,
             r#"{ "type": "Pong", "nonce": 9, "client_time_ms": 1734530000000, "server_tick": 1003 }"#,
             r#"{ "type": "Error", "code": "insufficient_resource", "message": "not enough rage" }"#,
+            r#"{ "type": "WorldObjectSync", "zone_id": 1, "objects": [{ "object_id": 1001, "kind": "seat", "template_id": "sanctuary_bench", "name": "Sanctuary Bench", "position": { "x": 1.0, "y": 0.0, "z": 2.0 }, "yaw": 0.0, "state": "ready" }] }"#,
+            r#"{ "type": "WorldObjectUpdate", "object": { "object_id": 1001, "kind": "seat", "template_id": "sanctuary_bench", "name": "Sanctuary Bench", "position": { "x": 1.0, "y": 0.0, "z": 2.0 }, "yaw": 0.0, "state": "occupied", "occupied_by": 42 } }"#,
+            r#"{ "type": "PartyInviteReceived", "invite_id": 7, "from_name": "Aldric", "party_id": 3 }"#,
+            r#"{ "type": "PartySync", "party_id": 3, "leader_character_id": 11, "members": [{ "character_id": 11, "entity_id": 42, "name": "Aldric", "class_id": "warrior", "level": 1, "zone_id": 1, "hp": 120, "max_hp": 120, "resource": 0, "max_resource": 100, "online": true }] }"#,
         ];
         for raw in samples {
             let parsed: Result<ServerMessage, _> = serde_json::from_str(raw);
