@@ -110,6 +110,7 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 		if (ZoneChatWidget.IsValid())
 		{
 			ZoneChatWidget->TickSpellCast(DeltaTime);
+			ZoneChatWidget->TickPartyInvite(DeltaTime);
 		}
 		RefreshInWorldHud();
 		UpdateNpcInteraction();
@@ -245,6 +246,8 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnWorldTimeSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldTimeSync);
 	Net->OnWorldObjectSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectSync);
 	Net->OnWorldObjectUpdate.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectUpdate);
+	Net->OnPartyInviteReceived.AddUObject(this, &AAethervalePlayerController::OnNetPartyInviteReceived);
+	Net->OnPartySync.AddUObject(this, &AAethervalePlayerController::OnNetPartySync);
 }
 
 void AAethervalePlayerController::ClearActiveWidget()
@@ -305,6 +308,11 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			.OnChatSubmitted_UObject(this, &AAethervalePlayerController::HandleChatSubmit)
 			.OnMuteToggleClicked_UObject(this, &AAethervalePlayerController::HandleMuteToggle)
 			.OnMouseSensitivityChanged_UObject(this, &AAethervalePlayerController::HandleMouseSensitivityChanged)
+			.OnPartyMemberClicked_UObject(this, &AAethervalePlayerController::HandlePartyMemberClicked)
+			.OnPartyKickClicked_UObject(this, &AAethervalePlayerController::HandlePartyKickClicked)
+			.OnPartyLeaveClicked_UObject(this, &AAethervalePlayerController::HandlePartyLeaveClicked)
+			.OnPartyInviteResponded_UObject(this, &AAethervalePlayerController::HandlePartyInviteResponded)
+			.OnInviteTargetClicked_UObject(this, &AAethervalePlayerController::HandleInviteTargetClicked)
 			.OnReturnToCharSelect_UObject(this, &AAethervalePlayerController::HandleReturnToCharSelect)
 			.OnAbilitySlotClicked_UObject(this, &AAethervalePlayerController::HandleUseAbilitySlot)
 			.OnClearTargetClicked_UObject(this, &AAethervalePlayerController::HandleClearTarget)
@@ -832,6 +840,12 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 	ClearRemoteEntities();
 	ClearLootActors();
 	ClearWorldObjectActors();
+	CachedPartyState = FAethervalePartySyncData();
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->UpdatePartyState(CachedPartyState, 0, ActiveZoneId);
+		ZoneChatWidget->DismissPartyInvite();
+	}
 	ShowPhaseWidget(EAethervaleClientPhase::CharacterSelect);
 }
 
@@ -853,6 +867,60 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 		}
 	}
 
+	// Phase 17C: Party slash commands (/p, /party, /invite <name>, /leave, /kick <name>).
+	if (Trimmed.StartsWith(TEXT("/p "), ESearchCase::IgnoreCase) ||
+		Trimmed.StartsWith(TEXT("/party "), ESearchCase::IgnoreCase))
+	{
+		const int32 SpaceIdx = Trimmed.Find(TEXT(" "));
+		const FString PartyMsg = (SpaceIdx != INDEX_NONE) ? Trimmed.Mid(SpaceIdx + 1).TrimStartAndEnd() : FString();
+		if (!PartyMsg.IsEmpty())
+		{
+			if (UGameInstance* GI = GetGameInstance())
+			{
+				if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+				{
+					Net->SendChatSend(PartyMsg, TEXT("party"));
+				}
+			}
+		}
+		return;
+	}
+	if (Trimmed.StartsWith(TEXT("/invite "), ESearchCase::IgnoreCase))
+	{
+		const FString TargetName = Trimmed.Mid(8).TrimStartAndEnd();
+		if (!TargetName.IsEmpty())
+		{
+			HandleInviteTargetClicked(TargetName);
+		}
+		return;
+	}
+	if (Trimmed.Equals(TEXT("/leave"), ESearchCase::IgnoreCase))
+	{
+		HandlePartyLeaveClicked();
+		return;
+	}
+	if (Trimmed.StartsWith(TEXT("/kick "), ESearchCase::IgnoreCase))
+	{
+		const FString KickName = Trimmed.Mid(6).TrimStartAndEnd();
+		int64 FoundCharId = 0;
+		for (const FAethervalePartyMemberData& M : CachedPartyState.Members)
+		{
+			if (M.Name.Equals(KickName, ESearchCase::IgnoreCase))
+			{
+				FoundCharId = M.CharacterId;
+				break;
+			}
+		}
+		if (FoundCharId > 0)
+		{
+			HandlePartyKickClicked(FoundCharId);
+		}
+		else if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] No party member named '%s'."), *KickName));
+		}
+		return;
+	}
 	if (Trimmed.Equals(TEXT("/sit"), ESearchCase::IgnoreCase))
 	{
 		if (UGameInstance* GI = GetGameInstance())
@@ -1470,7 +1538,10 @@ void AAethervalePlayerController::OnNetChatMessage(const FAethervaleChatEntry& E
 	}
 	if (ZoneChatWidget.IsValid())
 	{
-		const FString Line = FString::Printf(TEXT("[%s] %s: %s"), *Entry.Channel, *Entry.SenderName, *Entry.Text);
+		const FString ChannelLabel = Entry.Channel.Equals(TEXT("party"), ESearchCase::IgnoreCase)
+			? TEXT("Party")
+			: Entry.Channel;
+		const FString Line = FString::Printf(TEXT("[%s] %s: %s"), *ChannelLabel, *Entry.SenderName, *Entry.Text);
 		ZoneChatWidget->AppendChatMessage(Line);
 	}
 }
@@ -2146,6 +2217,97 @@ void AAethervalePlayerController::OnNetWorldObjectUpdate(const FAethervaleWorldO
 		{
 			Spawned->InitWorldObject(Entry);
 			WorldObjectActors.Add(Entry.ObjectId, Spawned);
+		}
+	}
+}
+
+void AAethervalePlayerController::OnNetPartyInviteReceived(const FAethervalePartyInviteData& Invite)
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ShowPartyInvite(Invite, 30.0f);
+		ZoneChatWidget->AppendChatMessage(FString::Printf(
+			TEXT("[Party] %s invited you to join their party."), *Invite.FromName));
+	}
+}
+
+void AAethervalePlayerController::OnNetPartySync(const FAethervalePartySyncData& Party)
+{
+	const bool bWasInParty = (CachedPartyState.PartyId > 0 && CachedPartyState.Members.Num() >= 2);
+	CachedPartyState = Party;
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->UpdatePartyState(CachedPartyState, LocalEntityId, ActiveZoneId);
+		const bool bNowInParty = (CachedPartyState.PartyId > 0 && CachedPartyState.Members.Num() >= 2);
+		if (bWasInParty && !bNowInParty)
+		{
+			ZoneChatWidget->AppendChatMessage(TEXT("[Party] You are no longer in a party."));
+		}
+	}
+}
+
+void AAethervalePlayerController::HandlePartyMemberClicked(int64 EntityId)
+{
+	if (EntityId <= 0 || EntityId == LocalEntityId)
+	{
+		return;
+	}
+	SelectTargetById(EntityId);
+}
+
+void AAethervalePlayerController::HandlePartyKickClicked(int64 CharacterId)
+{
+	if (CharacterId <= 0)
+	{
+		return;
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendPartyKick(CharacterId);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandlePartyLeaveClicked()
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendPartyLeave();
+		}
+	}
+}
+
+void AAethervalePlayerController::HandlePartyInviteResponded(int64 InviteId, bool bAccept)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendPartyInviteResponse(InviteId, bAccept);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleInviteTargetClicked(const FString& TargetName)
+{
+	if (TargetName.IsEmpty())
+	{
+		return;
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendPartyInvite(TargetName);
+			if (ZoneChatWidget.IsValid())
+			{
+				ZoneChatWidget->AppendChatMessage(FString::Printf(
+					TEXT("[Party] Invited %s to your party."), *TargetName));
+			}
 		}
 	}
 }

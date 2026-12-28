@@ -24,8 +24,9 @@
 
 namespace
 {
-	constexpr float WalkSpeedThresholdCm = 25.0f;
-	constexpr float RunSpeedThresholdCm = 420.0f;
+	// ADR-0018 Phase 17C: 0.1..3.0 m/s (10..300 cm/s) = Walk (patrols at 1.8 m/s), >= 3.0 m/s = Run.
+	constexpr float WalkSpeedThresholdCm = 10.0f;
+	constexpr float RunSpeedThresholdCm = 300.0f;
 	constexpr float HitReactDurationSec = 0.42f;
 }
 

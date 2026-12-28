@@ -260,6 +260,10 @@ void SAethervaleChatPanel::HandleTextCommitted(const FText& Text, ETextCommit::T
 
 FLinearColor SAethervaleChatPanel::GetLineColor(const FChatEntry& Entry) const
 {
+	if (Entry.Line.StartsWith(TEXT("[Party]"), ESearchCase::IgnoreCase))
+	{
+		return FLinearColor(0.667f, 0.671f, 0.996f, 1.0f); // Classic WoW #AAABFE party blue
+	}
 	if (Entry.Line.StartsWith(TEXT("[Error]"), ESearchCase::IgnoreCase))
 	{
 		return FLinearColor(0.96f, 0.42f, 0.40f, 1.0f);

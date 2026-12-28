@@ -3,6 +3,7 @@
 #include "UI/AethervaleDraggableFrame.h"
 #include "UI/AethervaleUITheme.h"
 #include "UI/AethervaleUnitFrame.h"
+#include "UI/AethervalePartyFrame.h"
 #include "UI/AethervaleMinimap.h"
 #include "UI/AethervaleWorldMap.h"
 #include "UI/AethervaleQuestTracker.h"
@@ -457,6 +458,11 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 	OnVendorSellClicked = InArgs._OnVendorSellClicked;
 	OnMuteToggleClicked = InArgs._OnMuteToggleClicked;
 	OnMouseSensitivityChanged = InArgs._OnMouseSensitivityChanged;
+	OnPartyMemberClicked = InArgs._OnPartyMemberClicked;
+	OnPartyKickClicked = InArgs._OnPartyKickClicked;
+	OnPartyLeaveClicked = InArgs._OnPartyLeaveClicked;
+	OnPartyInviteResponded = InArgs._OnPartyInviteResponded;
+	OnInviteTargetClicked = InArgs._OnInviteTargetClicked;
 
 	FAethervaleHudLayoutStore::LoadFromFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
 	auto GetSavedOffset = [this](const TCHAR* Id) -> FVector2D
@@ -559,6 +565,16 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					.bIsPlayerFrame(true)
 				]
 			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.HAlign(HAlign_Left)
+			.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+			[
+				SAssignNew(PartyFrameWidget, SAethervalePartyFrame)
+				.OnMemberClicked_Lambda([this](int64 EntityId) { OnPartyMemberClicked.ExecuteIfBound(EntityId); })
+				.OnKickClicked_Lambda([this](int64 CharId) { OnPartyKickClicked.ExecuteIfBound(CharId); })
+				.OnLeaveClicked_Lambda([this]() { OnPartyLeaveClicked.ExecuteIfBound(); })
+			]
 		]
 		// Top-center Ornate Draggable Target Unit Frame
 		+ SOverlay::Slot()
@@ -571,10 +587,56 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 			.InitialOffset(GetSavedOffset(TEXT("target_frame")))
 			.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
 			[
-				SAssignNew(TargetUnitFrame, SAethervaleUnitFrame)
-				.bIsPlayerFrame(false)
-				.OnClearTargetClicked_Lambda([this]() { OnClearTargetClicked.ExecuteIfBound(); })
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SAssignNew(TargetUnitFrame, SAethervaleUnitFrame)
+					.bIsPlayerFrame(false)
+					.OnClearTargetClicked_Lambda([this]() { OnClearTargetClicked.ExecuteIfBound(); })
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.HAlign(HAlign_Right)
+				.Padding(0.0f, 2.0f, 0.0f, 0.0f)
+				[
+					SAssignNew(InviteTargetContainer, SBorder)
+					.Visibility(EVisibility::Collapsed)
+					.BorderImage(FAethervaleUITheme::WhiteBrush())
+					.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
+					.Padding(FMargin(2.0f))
+					[
+						SNew(SButton)
+						.ContentPadding(FMargin(6.0f, 2.0f))
+						.OnClicked_Lambda([this]()
+						{
+							if (!CurrentTargetDisplayName.IsEmpty())
+							{
+								OnInviteTargetClicked.ExecuteIfBound(CurrentTargetDisplayName);
+							}
+							return FReply::Handled();
+						})
+						[
+							SNew(STextBlock)
+							.Text(FText::FromString(TEXT("Invite to Party")))
+							.Font(FAethervaleUITheme::MakeFont(8, true))
+							.ColorAndOpacity(FSlateColor(FLinearColor(0.667f, 0.671f, 0.996f, 1.0f)))
+						]
+					]
+				]
 			]
+		]
+		// Top-center Party Invite Modal (ADR-0018 Phase 17C)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Top)
+		.Padding(FMargin(0.0f, 156.0f, 0.0f, 0.0f))
+		[
+			SAssignNew(PartyInviteModal, SAethervalePartyInviteModal)
+			.OnInviteResponse_Lambda([this](int64 InviteId, bool bAccept)
+			{
+				OnPartyInviteResponded.ExecuteIfBound(InviteId, bAccept);
+			})
 		]
 		// Top-right Ornate Minimap + Collapsible Quest Tracker (ADR-0014 Phase 13B)
 		+ SOverlay::Slot()
@@ -1121,9 +1183,15 @@ void SAethervaleZoneChatWidget::SetTargetEntityVitals(
 	const FString& StateText,
 	const TArray<FAethervaleStatusEffect>& Effects)
 {
+	CurrentTargetDisplayName = bHasTarget ? DisplayName : FString();
 	if (TargetUnitFrame.IsValid())
 	{
 		TargetUnitFrame->UpdateTargetState(bHasTarget, DisplayName, Level, EntityKind, Archetype, Hp, MaxHp, StateText, Effects);
+	}
+	if (InviteTargetContainer.IsValid())
+	{
+		const bool bCanInvite = bHasTarget && EntityKind.Equals(TEXT("player"), ESearchCase::IgnoreCase);
+		InviteTargetContainer->SetVisibility(bCanInvite ? EVisibility::Visible : EVisibility::Collapsed);
 	}
 }
 
@@ -1802,4 +1870,36 @@ void SAethervaleZoneChatWidget::SetWorldMapOpen(bool bOpen)
 bool SAethervaleZoneChatWidget::IsWorldMapOpen() const
 {
 	return WorldMapWidget.IsValid() && WorldMapWidget->IsMapOpen();
+}
+
+void SAethervaleZoneChatWidget::UpdatePartyState(const FAethervalePartySyncData& InParty, int64 InLocalEntityId, int32 InLocalZoneId)
+{
+	if (PartyFrameWidget.IsValid())
+	{
+		PartyFrameWidget->UpdatePartyState(InParty, InLocalEntityId, InLocalZoneId);
+	}
+}
+
+void SAethervaleZoneChatWidget::ShowPartyInvite(const FAethervalePartyInviteData& Invite, float TimeoutSeconds)
+{
+	if (PartyInviteModal.IsValid())
+	{
+		PartyInviteModal->ShowInvite(Invite, TimeoutSeconds);
+	}
+}
+
+void SAethervaleZoneChatWidget::DismissPartyInvite()
+{
+	if (PartyInviteModal.IsValid())
+	{
+		PartyInviteModal->DismissInvite();
+	}
+}
+
+void SAethervaleZoneChatWidget::TickPartyInvite(float DeltaSeconds)
+{
+	if (PartyInviteModal.IsValid())
+	{
+		PartyInviteModal->TickCountdown(DeltaSeconds);
+	}
 }

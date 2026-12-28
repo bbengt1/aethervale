@@ -19,6 +19,7 @@
 #include "AethervaleCoords.h"
 #include "AethervaleNetSubsystem.h"
 #include "AethervaleWorldObjectActor.h"
+#include "UI/AethervalePartyFrame.h"
 #include "AethervaleAnimInstance.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -3806,6 +3807,103 @@ bool FAethervalePhase17BProtocolV8AndWorldObjectsTest::RunTest(const FString& Pa
 		}
 
 		World->DestroyWorld(false);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase17CPartyUiAndPatrolTest,
+	"Aethervale.Phase17C.PartyUiAndPatrolWalk",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase17CPartyUiAndPatrolTest::RunTest(const FString& Parameters)
+{
+	// 1. Party Unit Frame visibility & teammate row rendering
+	TSharedRef<SAethervalePartyFrame> PartyFrame = SNew(SAethervalePartyFrame);
+	TestFalse(TEXT("PartyFrame starts hidden when solo"), PartyFrame->IsInParty());
+	TestEqual(TEXT("Zero teammate rows when solo"), PartyFrame->GetTeammateRowCount(), 0);
+
+	FAethervalePartySyncData Party;
+	Party.PartyId = 101;
+	Party.LeaderCharacterId = 10;
+
+	FAethervalePartyMemberData Leader;
+	Leader.CharacterId = 10;
+	Leader.EntityId = 1001;
+	Leader.Name = TEXT("Aldric");
+	Leader.ClassId = TEXT("warrior");
+	Leader.Level = 3;
+	Leader.ZoneId = 1;
+	Leader.Hp = 140;
+	Leader.MaxHp = 140;
+	Leader.Resource = 40;
+	Leader.MaxResource = 100;
+	Leader.bOnline = true;
+
+	FAethervalePartyMemberData Teammate;
+	Teammate.CharacterId = 11;
+	Teammate.EntityId = 1002;
+	Teammate.Name = TEXT("Lyra");
+	Teammate.ClassId = TEXT("mage");
+	Teammate.Level = 2;
+	Teammate.ZoneId = 2;
+	Teammate.Hp = 75;
+	Teammate.MaxHp = 100;
+	Teammate.Resource = 90;
+	Teammate.MaxResource = 120;
+	Teammate.bOnline = true;
+
+	Party.Members = { Leader, Teammate };
+	PartyFrame->UpdatePartyState(Party, 1001, 1);
+	TestTrue(TEXT("PartyFrame becomes active with 2 members"), PartyFrame->IsInParty());
+	TestEqual(TEXT("Renders 1 teammate row excluding local player"), PartyFrame->GetTeammateRowCount(), 1);
+	TestEqual(TEXT("Zone 2 display name"), SAethervalePartyFrame::GetZoneDisplayName(2), TEXT("Ashenwood Hollow"));
+
+	// Disband hides frame again
+	FAethervalePartySyncData EmptyParty;
+	PartyFrame->UpdatePartyState(EmptyParty, 1001, 1);
+	TestFalse(TEXT("PartyFrame hides after disband"), PartyFrame->IsInParty());
+	TestEqual(TEXT("Zero teammate rows after disband"), PartyFrame->GetTeammateRowCount(), 0);
+
+	// 2. Party Invite Modal show + countdown expiration
+	TSharedRef<SAethervalePartyInviteModal> InviteModal = SNew(SAethervalePartyInviteModal);
+	TestFalse(TEXT("Invite modal starts inactive"), InviteModal->IsInviteActive());
+
+	FAethervalePartyInviteData Invite;
+	Invite.InviteId = 55;
+	Invite.FromName = TEXT("Lyra");
+	InviteModal->ShowInvite(Invite, 30.0f);
+	TestTrue(TEXT("Invite modal active after ShowInvite"), InviteModal->IsInviteActive());
+	TestEqual(TEXT("InviteId tracked"), InviteModal->GetActiveInviteId(), static_cast<int64>(55));
+
+	InviteModal->TickCountdown(10.0f);
+	TestTrue(TEXT("Invite modal still active at 20s remaining"), InviteModal->IsInviteActive());
+	InviteModal->TickCountdown(25.0f);
+	TestFalse(TEXT("Invite modal auto-dismisses when countdown hits 0"), InviteModal->IsInviteActive());
+
+	// 3. Patrol walk/run locomotion blending (ADR-0018: 1.8 m/s = 180 cm/s -> Walk, 3.5 m/s = 350 cm/s -> Run)
+	if (UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, false))
+	{
+		AActor* Dummy = TestWorld->SpawnActor<AActor>();
+		UAethervaleCharacterRigComponent* Rig = NewObject<UAethervaleCharacterRigComponent>(Dummy);
+		Rig->SetForceProceduralRig(true);
+		Rig->RegisterComponent();
+		Rig->ConfigureVisual(
+			UAethervaleCharacterRigComponent::ResolveVisualArchetype(TEXT("npc"), TEXT("guard"), TEXT(""), TEXT("Sanctuary Guard Rowan")),
+			0, 0, 88.0f);
+		Rig->UpdateAnimation(0.05f, 180.0f);
+		TestEqual(TEXT("Patrolling guard at 1.8 m/s plays Walk"),
+			static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Walk));
+
+		Rig->UpdateAnimation(0.05f, 350.0f);
+		TestEqual(TEXT("Sprinting/chasing at 3.5 m/s plays Run"),
+			static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Run));
+
+		Rig->UpdateAnimation(0.05f, 0.0f);
+		TestEqual(TEXT("Stopped guard returns to Idle"),
+			static_cast<uint8>(Rig->GetAnimState()), static_cast<uint8>(EAethervaleAnimState::Idle));
+		TestWorld->DestroyWorld(false);
 	}
 
 	return true;
