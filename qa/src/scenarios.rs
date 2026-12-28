@@ -4168,7 +4168,6 @@ pub async fn m14_world_expansion_portals_isolation_and_persistence(
     Ok(())
 }
 
-
 /// Milestone 17 Scenario 1: Interactive World Objects — seats, `/sit`, contention, auto-stand,
 /// disconnect cleanup, doors, and harvest nodes (`ADR-0018`, Protocol v0.8).
 pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(), String> {
@@ -4182,7 +4181,9 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
         .await
         .map_err(|e| format!("missing initial WorldObjectSync for A: {e}"))?;
     if zone_id != 1 {
-        return Err(format!("expected zone_id 1 in WorldObjectSync, got {zone_id}"));
+        return Err(format!(
+            "expected zone_id 1 in WorldObjectSync, got {zone_id}"
+        ));
     }
 
     let seat = objects
@@ -4435,7 +4436,10 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
                     saw_depleted = true;
                 }
                 ServerMessage::InventorySync { bag, .. } => {
-                    if bag.iter().any(|s| s.item_id == herb.template_id && s.quantity >= 1) {
+                    if bag
+                        .iter()
+                        .any(|s| s.item_id == herb.template_id && s.quantity >= 1)
+                    {
                         saw_item = true;
                     }
                 }
@@ -4487,7 +4491,9 @@ pub async fn m17_authoritative_patrols_and_anchored_hub_npcs(addr: &str) -> Resu
         .iter()
         .find(|n| n.archetype == "guard")
         .cloned()
-        .ok_or_else(|| "Zone 1 missing friendly guard patrol NPC (Sanctuary Guard Rowan)".to_string())?;
+        .ok_or_else(|| {
+            "Zone 1 missing friendly guard patrol NPC (Sanctuary Guard Rowan)".to_string()
+        })?;
     let aldric = npcs
         .iter()
         .find(|n| n.archetype == "quest_giver")
@@ -4544,9 +4550,7 @@ pub async fn m17_authoritative_patrols_and_anchored_hub_npcs(addr: &str) -> Resu
                 let start = *mara_initial.get_or_insert(m.position);
                 let d = start.planar_distance(&m.position);
                 if d > 0.01 {
-                    return Err(format!(
-                        "anchored vendor Merchant Mara drifted by {d:.3}m"
-                    ));
+                    return Err(format!("anchored vendor Merchant Mara drifted by {d:.3}m"));
                 }
             }
             if rowan_max_disp >= 0.5 && aldric_initial.is_some() && mara_initial.is_some() {
@@ -4827,9 +4831,13 @@ pub async fn m17_party_lifecycle_cross_zone_chat_and_shared_credit(
         .walk_within_range(ally_a_info.entity_id, aldric.position, 3.0, 120)
         .await?;
 
-    leader.quest_accept(aldric.entity_id, "cull_the_pack").await?;
+    leader
+        .quest_accept(aldric.entity_id, "cull_the_pack")
+        .await?;
     let _ = leader.expect_quest_sync(Duration::from_secs(2)).await?;
-    ally_a.quest_accept(aldric.entity_id, "cull_the_pack").await?;
+    ally_a
+        .quest_accept(aldric.entity_id, "cull_the_pack")
+        .await?;
     let _ = ally_a.expect_quest_sync(Duration::from_secs(2)).await?;
 
     // Walk both within 18 m of the Timber Wolf (well inside 40 m party credit & 22 m Fireball range).
