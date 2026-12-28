@@ -180,7 +180,7 @@ void TestProtocolV5() {
 void TestItemCatalog() {
 	using namespace aethervale;
 
-	Expect(FItemCatalog::AllItems().size() == 27, "27 canonical items (13 Zone 1 + 11 Zone 2 + 3 harvestables)");
+	Expect(FItemCatalog::AllItems().size() == 33, "33 canonical items (13 Zone 1 + 11 Zone 2 + 3 harvestables + 6 crafted)");
 	Expect(FItemCatalog::BAG_CAPACITY == 16, "bag capacity == 16");
 
 	const FItemDef* sword = FItemCatalog::Lookup("iron_broadsword");
@@ -798,6 +798,53 @@ int main(int argc, char** argv) {
 		Expect(herb != nullptr && herb->sell_value == 5 && herb->max_stack == 20, "silverleaf_herb catalog");
 		Expect(shroom != nullptr && shroom->sell_value == 8 && shroom->max_stack == 20, "ashen_cap_mushroom catalog");
 		Expect(ore != nullptr && ore->sell_value == 10 && ore->max_stack == 20, "iron_ore catalog");
+	}
+
+
+	// Phase 18B/18C: Protocol v0.9 Whispers, Friends, Guilds & Crafting builders + 6 crafted items
+	Expect(aethervale::FProtocolV5::MakeWhisperSend("WhisperB", "Meet at Ashenwood?") ==
+		"{\"type\":\"WhisperSend\",\"target_name\":\"WhisperB\",\"message\":\"Meet at Ashenwood?\"}", "MakeWhisperSend");
+	Expect(aethervale::FProtocolV5::MakeFriendAdd("BuddyB") ==
+		"{\"type\":\"FriendAdd\",\"target_name\":\"BuddyB\"}", "MakeFriendAdd");
+	Expect(aethervale::FProtocolV5::MakeFriendRemove("BuddyB") ==
+		"{\"type\":\"FriendRemove\",\"target_name\":\"BuddyB\"}", "MakeFriendRemove");
+	Expect(aethervale::FProtocolV5::MakeFriendListRequest() ==
+		"{\"type\":\"FriendListRequest\"}", "MakeFriendListRequest");
+	Expect(aethervale::FProtocolV5::MakeGuildCreate("Silver Order") ==
+		"{\"type\":\"GuildCreate\",\"name\":\"Silver Order\"}", "MakeGuildCreate");
+	Expect(aethervale::FProtocolV5::MakeGuildInvite("BuddyB") ==
+		"{\"type\":\"GuildInvite\",\"target_name\":\"BuddyB\"}", "MakeGuildInvite");
+	Expect(aethervale::FProtocolV5::MakeGuildInviteResponse(77, true) ==
+		"{\"type\":\"GuildInviteResponse\",\"guild_id\":77,\"accept\":true}", "MakeGuildInviteResponse accept");
+	Expect(aethervale::FProtocolV5::MakeGuildInviteResponse(77, false) ==
+		"{\"type\":\"GuildInviteResponse\",\"guild_id\":77,\"accept\":false}", "MakeGuildInviteResponse decline");
+	Expect(aethervale::FProtocolV5::MakeGuildLeave() ==
+		"{\"type\":\"GuildLeave\"}", "MakeGuildLeave");
+	Expect(aethervale::FProtocolV5::MakeGuildKick("BuddyB") ==
+		"{\"type\":\"GuildKick\",\"target_name\":\"BuddyB\"}", "MakeGuildKick");
+	Expect(aethervale::FProtocolV5::MakeGuildPromote("BuddyB", "officer") ==
+		"{\"type\":\"GuildPromote\",\"target_name\":\"BuddyB\",\"rank\":\"officer\"}", "MakeGuildPromote");
+	Expect(aethervale::FProtocolV5::MakeGuildSetMotd("Raid at 8!") ==
+		"{\"type\":\"GuildSetMotd\",\"motd\":\"Raid at 8!\"}", "MakeGuildSetMotd");
+	Expect(aethervale::FProtocolV5::MakeGuildDisband() ==
+		"{\"type\":\"GuildDisband\"}", "MakeGuildDisband");
+	Expect(aethervale::FProtocolV5::MakeCraftRequest(3000008, "craft_minor_healing_potion") ==
+		"{\"type\":\"CraftRequest\",\"station_object_id\":3000008,\"recipe_id\":\"craft_minor_healing_potion\"}", "MakeCraftRequest");
+	Expect(aethervale::FProtocolV5::MakeChatSend("For the guild!", "guild") ==
+		"{\"type\":\"ChatSend\",\"channel\":\"guild\",\"text\":\"For the guild!\"}", "MakeChatSend guild");
+	{
+		const auto* elixir = aethervale::FItemCatalog::Lookup("ashen_mana_elixir");
+		const auto* salve = aethervale::FItemCatalog::Lookup("silverleaf_salve");
+		const auto* blade = aethervale::FItemCatalog::Lookup("forged_iron_blade");
+		const auto* helm = aethervale::FItemCatalog::Lookup("forged_iron_helm");
+		const auto* chest = aethervale::FItemCatalog::Lookup("forged_iron_chestplate");
+		const auto* greatsword = aethervale::FItemCatalog::Lookup("ashen_iron_greatsword");
+		Expect(elixir != nullptr && elixir->restore_mana == 75 && elixir->requires_mana, "ashen_mana_elixir catalog");
+		Expect(salve != nullptr && salve->heal_hp == 130 && !salve->requires_mana, "silverleaf_salve catalog");
+		Expect(blade != nullptr && blade->bonus_hp == 15 && blade->bonus_power == 7 && blade->bonus_armor == 1, "forged_iron_blade catalog");
+		Expect(helm != nullptr && helm->bonus_hp == 22 && helm->bonus_armor == 4, "forged_iron_helm catalog");
+		Expect(chest != nullptr && chest->bonus_hp == 34 && chest->bonus_armor == 5, "forged_iron_chestplate catalog");
+		Expect(greatsword != nullptr && greatsword->bonus_hp == 26 && greatsword->bonus_power == 14 && greatsword->bonus_armor == 2 && greatsword->rarity == aethervale::EItemRarity::Rare, "ashen_iron_greatsword catalog");
 	}
 
 	if (g_failures > 0) {

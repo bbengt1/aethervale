@@ -74,6 +74,10 @@ void AAethervaleWorldObjectActor::ApplyUpdate(const FAethervaleWorldObjectEntry&
 
 double AAethervaleWorldObjectActor::GetInteractRangeMeters() const
 {
+	if (Entry.Kind == TEXT("crafting_station"))
+	{
+		return 4.0;
+	}
 	if (Entry.Kind == TEXT("door"))
 	{
 		return 3.0;
@@ -94,6 +98,10 @@ bool AAethervaleWorldObjectActor::IsInteractable(int64 LocalEntityId) const
 	if (Entry.Kind == TEXT("harvest_node"))
 	{
 		return Entry.State == TEXT("ready");
+	}
+	if (Entry.Kind == TEXT("crafting_station"))
+	{
+		return true;
 	}
 	return false;
 }
@@ -124,6 +132,18 @@ FString AAethervaleWorldObjectActor::GetInteractPromptText(int64 LocalEntityId) 
 			return FString();
 		}
 		return FString::Printf(TEXT("[F] Gather %s"), *Entry.Name);
+	}
+	if (Entry.Kind == TEXT("crafting_station"))
+	{
+		if (Entry.StationKind == TEXT("alchemy"))
+		{
+			return TEXT("[F] Craft (Alchemy)");
+		}
+		if (Entry.StationKind == TEXT("blacksmithing"))
+		{
+			return TEXT("[F] Craft (Blacksmithing)");
+		}
+		return FString::Printf(TEXT("[F] Craft (%s)"), *Entry.Name);
 	}
 	return FString::Printf(TEXT("[F] Interact: %s"), *Entry.Name);
 }
@@ -290,6 +310,58 @@ void AAethervaleWorldObjectActor::BuildVisualsForEntry()
 		}
 		if (LabelText) { LabelText->SetRelativeLocation(FVector(0.0, 0.0, 95.0)); }
 	}
+
+	else if (Entry.Kind == TEXT("crafting_station"))
+	{
+		if (Entry.StationKind == TEXT("alchemy"))
+		{
+			// Grounded Alchemy Table: timber workbench + legs + glowing potion flasks + mortar/herbs
+			AddPart(VisualRoot, TEXT("TableTop"), CubeMesh, FVector(0.0, 0.0, 82.0), FRotator::ZeroRotator, FVector(0.82, 1.55, 0.09), WarmWood, true);
+			AddPart(VisualRoot, TEXT("TableShelf"), CubeMesh, FVector(0.0, 0.0, 28.0), FRotator::ZeroRotator, FVector(0.70, 1.38, 0.05), DarkWood, false);
+			AddPart(VisualRoot, TEXT("LegFL"), CubeMesh, FVector(34.0, -68.0, 41.0), FRotator::ZeroRotator, FVector(0.10, 0.10, 0.82), DarkWood, false);
+			AddPart(VisualRoot, TEXT("LegFR"), CubeMesh, FVector(34.0, 68.0, 41.0), FRotator::ZeroRotator, FVector(0.10, 0.10, 0.82), DarkWood, false);
+			AddPart(VisualRoot, TEXT("LegBL"), CubeMesh, FVector(-34.0, -68.0, 41.0), FRotator::ZeroRotator, FVector(0.10, 0.10, 0.82), DarkWood, false);
+			AddPart(VisualRoot, TEXT("LegBR"), CubeMesh, FVector(-34.0, 68.0, 41.0), FRotator::ZeroRotator, FVector(0.10, 0.10, 0.82), DarkWood, false);
+
+			const FLinearColor EmeraldFlask(0.12f, 0.86f, 0.42f, 1.0f);
+			const FLinearColor VioletFlask(0.68f, 0.24f, 0.94f, 1.0f);
+			const FLinearColor CyanFlask(0.18f, 0.80f, 0.96f, 1.0f);
+			const FLinearColor HerbGreen(0.18f, 0.48f, 0.22f, 1.0f);
+
+			AddPart(VisualRoot, TEXT("FlaskEmerald"), SphereMesh, FVector(10.0, -38.0, 98.0), FRotator::ZeroRotator, FVector(0.22, 0.22, 0.26), EmeraldFlask, false);
+			AddPart(VisualRoot, TEXT("FlaskEmeraldNeck"), CylinderMesh, FVector(10.0, -38.0, 114.0), FRotator::ZeroRotator, FVector(0.07, 0.07, 0.14), EmeraldFlask, false);
+			AddPart(VisualRoot, TEXT("FlaskViolet"), SphereMesh, FVector(-8.0, -10.0, 100.0), FRotator::ZeroRotator, FVector(0.26, 0.26, 0.30), VioletFlask, false);
+			AddPart(VisualRoot, TEXT("FlaskVioletNeck"), CylinderMesh, FVector(-8.0, -10.0, 118.0), FRotator::ZeroRotator, FVector(0.08, 0.08, 0.16), VioletFlask, false);
+			AddPart(VisualRoot, TEXT("FlaskCyan"), ConeMesh, FVector(12.0, 18.0, 98.0), FRotator::ZeroRotator, FVector(0.20, 0.20, 0.26), CyanFlask, false);
+
+			AddPart(VisualRoot, TEXT("MortarBase"), CylinderMesh, FVector(-4.0, 48.0, 93.0), FRotator::ZeroRotator, FVector(0.24, 0.24, 0.14), StonePlinth, false);
+			AddPart(VisualRoot, TEXT("HerbBundle"), SphereMesh, FVector(16.0, 48.0, 92.0), FRotator::ZeroRotator, FVector(0.22, 0.28, 0.12), HerbGreen, false);
+
+			if (LabelText) { LabelText->SetRelativeLocation(FVector(0.0, 0.0, 158.0)); }
+		}
+		else
+		{
+			// Grounded Blacksmith Forge: stone hearth + glowing ember bed + chimney hood + dark iron anvil
+			const FLinearColor HearthStone(0.20f, 0.20f, 0.22f, 1.0f);
+			const FLinearColor EmberGlow(0.98f, 0.38f, 0.06f, 1.0f);
+			const FLinearColor HotCoal(0.96f, 0.68f, 0.14f, 1.0f);
+
+			AddPart(VisualRoot, TEXT("ForgeHearthBase"), CubeMesh, FVector(-12.0, -24.0, 44.0), FRotator::ZeroRotator, FVector(1.10, 1.25, 0.88), HearthStone, true);
+			AddPart(VisualRoot, TEXT("ForgeBackWall"), CubeMesh, FVector(-60.0, -24.0, 118.0), FRotator::ZeroRotator, FVector(0.22, 1.22, 0.90), HearthStone, false);
+			AddPart(VisualRoot, TEXT("ForgeChimneyHood"), ConeMesh, FVector(-34.0, -24.0, 185.0), FRotator::ZeroRotator, FVector(0.95, 1.05, 0.85), IronDark, false);
+			AddPart(VisualRoot, TEXT("ForgeChimneyFlue"), CylinderMesh, FVector(-34.0, -24.0, 240.0), FRotator::ZeroRotator, FVector(0.38, 0.38, 0.62), HearthStone, false);
+
+			AddPart(VisualRoot, TEXT("ForgeEmbers"), CubeMesh, FVector(-6.0, -24.0, 90.0), FRotator::ZeroRotator, FVector(0.74, 0.86, 0.10), EmberGlow, false);
+			AddPart(VisualRoot, TEXT("ForgeHotCoal"), SphereMesh, FVector(-2.0, -20.0, 96.0), FRotator::ZeroRotator, FVector(0.34, 0.42, 0.14), HotCoal, false);
+
+			AddPart(VisualRoot, TEXT("AnvilStump"), CylinderMesh, FVector(18.0, 74.0, 28.0), FRotator::ZeroRotator, FVector(0.46, 0.46, 0.56), DarkWood, true);
+			AddPart(VisualRoot, TEXT("AnvilFoot"), CubeMesh, FVector(18.0, 74.0, 62.0), FRotator::ZeroRotator, FVector(0.36, 0.50, 0.14), IronDark, false);
+			AddPart(VisualRoot, TEXT("AnvilBody"), CubeMesh, FVector(18.0, 74.0, 76.0), FRotator::ZeroRotator, FVector(0.32, 0.68, 0.18), IronDark, false);
+			AddPart(VisualRoot, TEXT("AnvilHorn"), ConeMesh, FVector(18.0, 114.0, 77.0), FRotator(0.0f, 0.0f, -90.0f), FVector(0.16, 0.16, 0.32), IronDark, false);
+
+			if (LabelText) { LabelText->SetRelativeLocation(FVector(0.0, 0.0, 200.0)); }
+		}
+	}
 }
 
 void AAethervaleWorldObjectActor::RefreshStateVisuals()
@@ -333,6 +405,17 @@ void AAethervaleWorldObjectActor::RefreshStateVisuals()
 				: Entry.Name;
 			LabelText->SetText(FText::FromString(Label));
 			LabelText->SetTextRenderColor(Entry.OccupiedBy != 0 ? FColor(180, 180, 195) : FColor(235, 225, 185));
+		}
+	}
+	else if (Entry.Kind == TEXT("crafting_station"))
+	{
+		if (LabelText)
+		{
+			LabelText->SetVisibility(true);
+			LabelText->SetText(FText::FromString(Entry.Name));
+			LabelText->SetTextRenderColor(Entry.StationKind == TEXT("alchemy")
+				? FColor(135, 245, 185)
+				: FColor(255, 185, 110));
 		}
 	}
 }

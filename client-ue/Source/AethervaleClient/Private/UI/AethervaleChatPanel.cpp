@@ -117,7 +117,7 @@ void SAethervaleChatPanel::Construct(const FArguments& InArgs)
 						+ SVerticalBox::Slot().AutoHeight()
 						[
 							SAssignNew(ChatInputBox, SEditableTextBox)
-							.HintText(FText::FromString(TEXT("Zone chat (Enter to send) | C: Char | B: Bag | M: Map | 1-5: Cast")))
+							.HintText(FText::FromString(TEXT("Chat (/w /r /g /p) | O: Social | C: Char | B: Bag | M: Map | F: Interact")))
 							.OnTextCommitted(this, &SAethervaleChatPanel::HandleTextCommitted)
 						]
 					]
@@ -178,6 +178,15 @@ void SAethervaleChatPanel::FocusChatInput()
 	{
 		FSlateApplication::Get().SetKeyboardFocus(ChatInputBox, EFocusCause::SetDirectly);
 	}
+}
+
+void SAethervaleChatPanel::SetChatInputText(const FString& Prefill)
+{
+	if (ChatInputBox.IsValid())
+	{
+		ChatInputBox->SetText(FText::FromString(Prefill));
+	}
+	FocusChatInput();
 }
 
 bool SAethervaleChatPanel::IsChatInputFocused() const
@@ -258,23 +267,39 @@ void SAethervaleChatPanel::HandleTextCommitted(const FText& Text, ETextCommit::T
 	}
 }
 
-FLinearColor SAethervaleChatPanel::GetLineColor(const FChatEntry& Entry) const
+FLinearColor SAethervaleChatPanel::ResolveLineColor(const FString& Line)
 {
-	if (Entry.Line.StartsWith(TEXT("[Party]"), ESearchCase::IgnoreCase))
+	if (Line.StartsWith(TEXT("[Whisper]"), ESearchCase::IgnoreCase) ||
+		Line.StartsWith(TEXT("[To "), ESearchCase::IgnoreCase) ||
+		Line.StartsWith(TEXT("[From "), ESearchCase::IgnoreCase))
+	{
+		return FLinearColor(1.0f, 0.494f, 1.0f, 1.0f); // Classic WoW #FF7EFF whisper pink
+	}
+	if (Line.StartsWith(TEXT("[Guild]"), ESearchCase::IgnoreCase))
+	{
+		return FLinearColor(0.25f, 1.0f, 0.25f, 1.0f); // Classic WoW #40FF40 guild green
+	}
+	if (Line.StartsWith(TEXT("[Party]"), ESearchCase::IgnoreCase))
 	{
 		return FLinearColor(0.667f, 0.671f, 0.996f, 1.0f); // Classic WoW #AAABFE party blue
 	}
-	if (Entry.Line.StartsWith(TEXT("[Error]"), ESearchCase::IgnoreCase))
+	if (Line.StartsWith(TEXT("[Error]"), ESearchCase::IgnoreCase))
 	{
 		return FLinearColor(0.96f, 0.42f, 0.40f, 1.0f);
 	}
-	if (Entry.Category == EAethervaleChatTab::Combat)
+	const EAethervaleChatTab Category = ClassifyChatLine(Line);
+	if (Category == EAethervaleChatTab::Combat)
 	{
 		return FLinearColor(0.96f, 0.72f, 0.42f, 1.0f);
 	}
-	if (Entry.Category == EAethervaleChatTab::System)
+	if (Category == EAethervaleChatTab::System)
 	{
 		return FAethervaleUITheme::TextGold();
 	}
 	return FAethervaleUITheme::TextPrimary();
+}
+
+FLinearColor SAethervaleChatPanel::GetLineColor(const FChatEntry& Entry) const
+{
+	return ResolveLineColor(Entry.Line);
 }

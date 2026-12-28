@@ -11,6 +11,7 @@
 #include "AethervaleAtmosphereActor.h"
 #include "AethervaleLootActor.h"
 #include "AethervaleWorldObjectActor.h"
+#include "UI/AethervaleCraftingWidget.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleZonePropsActor.h"
@@ -111,6 +112,31 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 		{
 			ZoneChatWidget->TickSpellCast(DeltaTime);
 			ZoneChatWidget->TickPartyInvite(DeltaTime);
+			ZoneChatWidget->TickGuildInvite(DeltaTime);
+			if (ZoneChatWidget->IsCraftingOpen())
+			{
+				const int64 StationId = ZoneChatWidget->GetActiveCraftingStationId();
+				if (const TWeakObjectPtr<AAethervaleWorldObjectActor>* Found = WorldObjectActors.Find(StationId))
+				{
+					if (AAethervaleWorldObjectActor* Station = Found->Get())
+					{
+						const FVector Delta = Station->GetWirePosition() - LocalSelfState.WirePosition;
+						const double Dist2D = FMath::Sqrt(Delta.X * Delta.X + Delta.Z * Delta.Z);
+						if (Dist2D > 4.5)
+						{
+							ZoneChatWidget->CloseCraftingStation();
+						}
+					}
+					else
+					{
+						ZoneChatWidget->CloseCraftingStation();
+					}
+				}
+				else
+				{
+					ZoneChatWidget->CloseCraftingStation();
+				}
+			}
 		}
 		RefreshInWorldHud();
 		UpdateNpcInteraction();
@@ -248,6 +274,12 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnWorldObjectUpdate.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectUpdate);
 	Net->OnPartyInviteReceived.AddUObject(this, &AAethervalePlayerController::OnNetPartyInviteReceived);
 	Net->OnPartySync.AddUObject(this, &AAethervalePlayerController::OnNetPartySync);
+	Net->OnWhisperReceived.AddUObject(this, &AAethervalePlayerController::OnNetWhisperReceived);
+	Net->OnFriendListSync.AddUObject(this, &AAethervalePlayerController::OnNetFriendListSync);
+	Net->OnGuildInviteReceived.AddUObject(this, &AAethervalePlayerController::OnNetGuildInviteReceived);
+	Net->OnGuildSync.AddUObject(this, &AAethervalePlayerController::OnNetGuildSync);
+	Net->OnCraftRecipesSync.AddUObject(this, &AAethervalePlayerController::OnNetCraftRecipesSync);
+	Net->OnCraftResult.AddUObject(this, &AAethervalePlayerController::OnNetCraftResult);
 }
 
 void AAethervalePlayerController::ClearActiveWidget()
@@ -313,6 +345,17 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			.OnPartyLeaveClicked_UObject(this, &AAethervalePlayerController::HandlePartyLeaveClicked)
 			.OnPartyInviteResponded_UObject(this, &AAethervalePlayerController::HandlePartyInviteResponded)
 			.OnInviteTargetClicked_UObject(this, &AAethervalePlayerController::HandleInviteTargetClicked)
+			.OnFriendAddClicked_UObject(this, &AAethervalePlayerController::HandleFriendAdd)
+			.OnFriendRemoveClicked_UObject(this, &AAethervalePlayerController::HandleFriendRemove)
+			.OnGuildCreateClicked_UObject(this, &AAethervalePlayerController::HandleGuildCreate)
+			.OnGuildInviteClicked_UObject(this, &AAethervalePlayerController::HandleGuildInvite)
+			.OnGuildInviteResponded_UObject(this, &AAethervalePlayerController::HandleGuildInviteResponded)
+			.OnGuildKickClicked_UObject(this, &AAethervalePlayerController::HandleGuildKick)
+			.OnGuildPromoteClicked_UObject(this, &AAethervalePlayerController::HandleGuildPromote)
+			.OnGuildSetMotdClicked_UObject(this, &AAethervalePlayerController::HandleGuildSetMotd)
+			.OnGuildLeaveClicked_UObject(this, &AAethervalePlayerController::HandleGuildLeave)
+			.OnGuildDisbandClicked_UObject(this, &AAethervalePlayerController::HandleGuildDisband)
+			.OnCraftClicked_UObject(this, &AAethervalePlayerController::HandleCraftRequested)
 			.OnReturnToCharSelect_UObject(this, &AAethervalePlayerController::HandleReturnToCharSelect)
 			.OnAbilitySlotClicked_UObject(this, &AAethervalePlayerController::HandleUseAbilitySlot)
 			.OnClearTargetClicked_UObject(this, &AAethervalePlayerController::HandleClearTarget)
@@ -414,7 +457,15 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	if (WasInputKeyJustPressed(EKeys::Tab)) { HandleCycleTarget(); }
 	if (WasInputKeyJustPressed(EKeys::Escape))
 	{
-		if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsSettingsPanelOpen())
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsCraftingOpen())
+		{
+			ZoneChatWidget->CloseCraftingStation();
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsSocialPanelOpen())
+		{
+			ZoneChatWidget->SetSocialPanelOpen(false);
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsSettingsPanelOpen())
 		{
 			ZoneChatWidget->SetSettingsPanelOpen(false);
 		}
@@ -465,7 +516,11 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	{
 		ZoneChatWidget->ToggleCharacterSheet();
 	}
-	if ((WasInputKeyJustPressed(EKeys::O) || WasInputKeyJustPressed(EKeys::F10)) && ZoneChatWidget.IsValid())
+	if (WasInputKeyJustPressed(EKeys::O) && ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ToggleSocialPanel();
+	}
+	if (WasInputKeyJustPressed(EKeys::F10) && ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->ToggleSettingsPanel();
 	}
@@ -845,6 +900,9 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 	{
 		ZoneChatWidget->UpdatePartyState(CachedPartyState, 0, ActiveZoneId);
 		ZoneChatWidget->DismissPartyInvite();
+		ZoneChatWidget->DismissGuildInvite();
+		ZoneChatWidget->CloseCraftingStation();
+		ZoneChatWidget->SetSocialPanelOpen(false);
 	}
 	ShowPhaseWidget(EAethervaleClientPhase::CharacterSelect);
 }
@@ -860,11 +918,108 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 		{
 			if (ZoneChatWidget.IsValid())
 			{
-				ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] %s"), *AudioReply));
+				ZoneChatWidget->SetLocalCharacterName(SelfState.Name);
+		ZoneChatWidget->UpdateFriends(CachedFriends);
+		ZoneChatWidget->UpdateGuild(CachedGuild);
+		ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] %s"), *AudioReply));
 				ZoneChatWidget->SetAudioMuted(Audio->IsMuted());
 			}
 			return;
 		}
+	}
+
+	// Phase 18B: Whispers (/w, /whisper, /r), Guild chat (/g, /guild), and social convenience commands (ADR-0019).
+	{
+		FString CmdKind, CmdTarget, CmdMsg;
+		if (ParseSocialChatCommand(Trimmed, LastWhisperSender, CmdKind, CmdTarget, CmdMsg))
+		{
+			if (CmdKind == TEXT("whisper"))
+			{
+				if (CmdTarget.IsEmpty())
+				{
+					if (ZoneChatWidget.IsValid())
+					{
+						ZoneChatWidget->AppendChatMessage(TEXT("[System] Nobody has whispered you yet. Use /w <name> <message>."));
+					}
+					return;
+				}
+				if (CmdMsg.IsEmpty())
+				{
+					if (ZoneChatWidget.IsValid())
+					{
+						ZoneChatWidget->AppendChatMessage(TEXT("[System] Usage: /w <name> <message>"));
+					}
+					return;
+				}
+				if (UGameInstance* GI = GetGameInstance())
+				{
+					if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+					{
+						Net->SendWhisper(CmdTarget, CmdMsg);
+					}
+				}
+				return;
+			}
+			if (CmdKind == TEXT("guild"))
+			{
+				if (!CmdMsg.IsEmpty())
+				{
+					if (UGameInstance* GI = GetGameInstance())
+					{
+						if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+						{
+							Net->SendChatSend(CmdMsg, TEXT("guild"));
+						}
+					}
+				}
+				return;
+			}
+		}
+	}
+	if (Trimmed.StartsWith(TEXT("/gcreate "), ESearchCase::IgnoreCase))
+	{
+		const FString GName = Trimmed.Mid(9).TrimStartAndEnd();
+		if (!GName.IsEmpty()) { HandleGuildCreate(GName); }
+		return;
+	}
+	if (Trimmed.StartsWith(TEXT("/ginvite "), ESearchCase::IgnoreCase))
+	{
+		const FString Target = Trimmed.Mid(9).TrimStartAndEnd();
+		if (!Target.IsEmpty()) { HandleGuildInvite(Target); }
+		return;
+	}
+	if (Trimmed.Equals(TEXT("/gleave"), ESearchCase::IgnoreCase))
+	{
+		HandleGuildLeave();
+		return;
+	}
+	if (Trimmed.StartsWith(TEXT("/gkick "), ESearchCase::IgnoreCase))
+	{
+		const FString Target = Trimmed.Mid(7).TrimStartAndEnd();
+		if (!Target.IsEmpty()) { HandleGuildKick(Target); }
+		return;
+	}
+	if (Trimmed.StartsWith(TEXT("/gmotd "), ESearchCase::IgnoreCase))
+	{
+		HandleGuildSetMotd(Trimmed.Mid(7).TrimStartAndEnd());
+		return;
+	}
+	if (Trimmed.Equals(TEXT("/gdisband"), ESearchCase::IgnoreCase))
+	{
+		HandleGuildDisband();
+		return;
+	}
+	if (Trimmed.StartsWith(TEXT("/friend "), ESearchCase::IgnoreCase))
+	{
+		const FString Target = Trimmed.Mid(8).TrimStartAndEnd();
+		if (!Target.IsEmpty()) { HandleFriendAdd(Target); }
+		return;
+	}
+	if (Trimmed.StartsWith(TEXT("/unfriend "), ESearchCase::IgnoreCase))
+	{
+		const FString Target = Trimmed.Mid(10).TrimStartAndEnd();
+		if (!Target.IsEmpty()) { HandleFriendRemove(Target); }
+		return;
 	}
 
 	// Phase 17C: Party slash commands (/p, /party, /invite <name>, /leave, /kick <name>).
@@ -1261,6 +1416,13 @@ void AAethervalePlayerController::HandleInteractWorldObject()
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
 			Net->SendWorldObjectInteract(TargetObj->GetObjectId());
+			const FAethervaleWorldObjectEntry& ObjEntry = TargetObj->GetObjectEntry();
+			if (ObjEntry.Kind == TEXT("crafting_station") && ZoneChatWidget.IsValid())
+			{
+				const TArray<FAethervaleCraftRecipe>& RecipesToUse =
+					CachedCraftRecipes.Num() > 0 ? CachedCraftRecipes : Net->GetCachedCraftRecipes();
+				ZoneChatWidget->OpenCraftingStation(ObjEntry.ObjectId, ObjEntry.Name, ObjEntry.StationKind, RecipesToUse);
+			}
 			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 			{
 				if (UAethervaleCharacterRigComponent* LocalRig = LocalChar->FindComponentByClass<UAethervaleCharacterRigComponent>())
@@ -1450,6 +1612,7 @@ void AAethervalePlayerController::OnNetWorldSnapshot(const FAethervaleWorldSnaps
 			LocalSelfState.MaxResource = Ent.MaxResource;
 			LocalSelfState.State = Ent.State;
 			LocalSelfState.Posture = Ent.Posture;
+			LocalSelfState.GuildName = Ent.GuildName;
 			LocalSelfState.Effects = Ent.Effects;
 			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 			{
@@ -1538,9 +1701,9 @@ void AAethervalePlayerController::OnNetChatMessage(const FAethervaleChatEntry& E
 	}
 	if (ZoneChatWidget.IsValid())
 	{
-		const FString ChannelLabel = Entry.Channel.Equals(TEXT("party"), ESearchCase::IgnoreCase)
-			? TEXT("Party")
-			: Entry.Channel;
+		FString ChannelLabel = Entry.Channel;
+		if (Entry.Channel.Equals(TEXT("party"), ESearchCase::IgnoreCase)) { ChannelLabel = TEXT("Party"); }
+		else if (Entry.Channel.Equals(TEXT("guild"), ESearchCase::IgnoreCase)) { ChannelLabel = TEXT("Guild"); }
 		const FString Line = FString::Printf(TEXT("[%s] %s: %s"), *ChannelLabel, *Entry.SenderName, *Entry.Text);
 		ZoneChatWidget->AppendChatMessage(Line);
 	}
@@ -1938,6 +2101,7 @@ void AAethervalePlayerController::UpsertRemoteEntity(const FAethervaleEntityStat
 			Actor->PushServerSnapshot(NowSeconds, State.WirePosition, State.WireYawRad);
 			Actor->UpdateVitals(State.Hp, State.MaxHp, State.State, State.Effects);
 			Actor->UpdateSeatedState(State.Posture == TEXT("seated"));
+			Actor->UpdateGuildName(State.GuildName);
 			return;
 		}
 		RemoteEntities.Remove(State.EntityId);
@@ -2103,6 +2267,7 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	ClearRemoteEntities();
 	ClearLootActors();
 	ClearWorldObjectActors();
+	if (ZoneChatWidget.IsValid()) { ZoneChatWidget->CloseCraftingStation(); }
 
 	LocalSelfState.ZoneId = Data.ToZoneId;
 	LocalSelfState.WirePosition = Data.WirePosition;
@@ -2308,6 +2473,263 @@ void AAethervalePlayerController::HandleInviteTargetClicked(const FString& Targe
 				ZoneChatWidget->AppendChatMessage(FString::Printf(
 					TEXT("[Party] Invited %s to your party."), *TargetName));
 			}
+		}
+	}
+}
+
+
+// ============================================================================
+// Phase 18B/18C: Whispers, Friends, Guilds & Crafting (ADR-0019)
+// ============================================================================
+
+bool AAethervalePlayerController::ParseSocialChatCommand(
+	const FString& Input,
+	const FString& InLastWhisperSender,
+	FString& OutKind,
+	FString& OutTarget,
+	FString& OutMessage)
+{
+	OutKind.Empty();
+	OutTarget.Empty();
+	OutMessage.Empty();
+
+	const FString Trimmed = Input.TrimStartAndEnd();
+	if (Trimmed.StartsWith(TEXT("/w "), ESearchCase::IgnoreCase) ||
+		Trimmed.StartsWith(TEXT("/whisper "), ESearchCase::IgnoreCase))
+	{
+		const int32 FirstSpace = Trimmed.Find(TEXT(" "));
+		const FString Rest = (FirstSpace != INDEX_NONE) ? Trimmed.Mid(FirstSpace + 1).TrimStartAndEnd() : FString();
+		const int32 SecondSpace = Rest.Find(TEXT(" "));
+		OutKind = TEXT("whisper");
+		if (SecondSpace != INDEX_NONE)
+		{
+			OutTarget = Rest.Left(SecondSpace).TrimStartAndEnd();
+			OutMessage = Rest.Mid(SecondSpace + 1).TrimStartAndEnd();
+		}
+		else
+		{
+			OutTarget = Rest;
+		}
+		return true;
+	}
+
+	if (Trimmed.StartsWith(TEXT("/r "), ESearchCase::IgnoreCase) ||
+		Trimmed.Equals(TEXT("/r"), ESearchCase::IgnoreCase))
+	{
+		OutKind = TEXT("whisper");
+		OutTarget = InLastWhisperSender;
+		OutMessage = Trimmed.Len() > 2 ? Trimmed.Mid(2).TrimStartAndEnd() : FString();
+		return true;
+	}
+
+	if (Trimmed.StartsWith(TEXT("/g "), ESearchCase::IgnoreCase) ||
+		Trimmed.StartsWith(TEXT("/guild "), ESearchCase::IgnoreCase))
+	{
+		const int32 FirstSpace = Trimmed.Find(TEXT(" "));
+		OutKind = TEXT("guild");
+		OutMessage = (FirstSpace != INDEX_NONE) ? Trimmed.Mid(FirstSpace + 1).TrimStartAndEnd() : FString();
+		return true;
+	}
+
+	return false;
+}
+
+void AAethervalePlayerController::OnNetWhisperReceived(const FAethervaleWhisperMessage& Whisper)
+{
+	if (!Whisper.bOutgoing && !Whisper.FromName.IsEmpty())
+	{
+		LastWhisperSender = Whisper.FromName;
+	}
+	if (ZoneChatWidget.IsValid())
+	{
+		const FString Line = Whisper.bOutgoing
+			? FString::Printf(TEXT("[To %s]: %s"), *Whisper.ToName, *Whisper.Message)
+			: FString::Printf(TEXT("[From %s]: %s"), *Whisper.FromName, *Whisper.Message);
+		ZoneChatWidget->AppendChatMessage(Line);
+	}
+}
+
+void AAethervalePlayerController::OnNetFriendListSync(const TArray<FAethervaleFriendEntry>& Friends)
+{
+	CachedFriends = Friends;
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->UpdateFriends(CachedFriends);
+	}
+}
+
+void AAethervalePlayerController::OnNetGuildInviteReceived(const FAethervaleGuildInvite& Invite)
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ShowGuildInvite(Invite);
+		ZoneChatWidget->AppendChatMessage(FString::Printf(
+			TEXT("[Guild] %s invited you to join <%s>."), *Invite.InviterName, *Invite.GuildName));
+	}
+}
+
+void AAethervalePlayerController::OnNetGuildSync(const FAethervaleGuildInfo& Guild)
+{
+	const bool bWasInGuild = CachedGuild.bInGuild;
+	CachedGuild = Guild;
+	LocalSelfState.GuildName = Guild.bInGuild ? Guild.Name : FString();
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->UpdateGuild(CachedGuild);
+		if (bWasInGuild && !CachedGuild.bInGuild)
+		{
+			ZoneChatWidget->AppendChatMessage(TEXT("[Guild] You are no longer in a guild."));
+		}
+	}
+}
+
+void AAethervalePlayerController::OnNetCraftRecipesSync(const TArray<FAethervaleCraftRecipe>& Recipes)
+{
+	CachedCraftRecipes = Recipes;
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->UpdateCraftRecipes(CachedCraftRecipes);
+	}
+}
+
+void AAethervalePlayerController::OnNetCraftResult(const FAethervaleCraftResult& Result)
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ShowCraftResult(Result);
+		if (Result.bSuccess)
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(
+				TEXT("[System] Crafted %dx %s."),
+				FMath::Max(1, Result.OutputQuantity),
+				*SAethervaleCraftingWidget::ResolveItemDisplayName(Result.OutputItemId)));
+		}
+		else
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(
+				TEXT("[Error] Crafting failed: %s"),
+				Result.Error.IsEmpty() ? TEXT("unknown error") : *Result.Error));
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleFriendAdd(const FString& TargetName)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendFriendAdd(TargetName);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleFriendRemove(const FString& TargetName)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendFriendRemove(TargetName);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleGuildCreate(const FString& GuildName)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendGuildCreate(GuildName);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleGuildInvite(const FString& TargetName)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendGuildInvite(TargetName);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleGuildInviteResponded(int64 GuildId, bool bAccept)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendGuildInviteResponse(GuildId, bAccept);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleGuildKick(const FString& TargetName)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendGuildKick(TargetName);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleGuildPromote(const FString& TargetName, const FString& Rank)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendGuildPromote(TargetName, Rank);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleGuildSetMotd(const FString& Motd)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendGuildSetMotd(Motd);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleGuildLeave()
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendGuildLeave();
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleGuildDisband()
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendGuildDisband();
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleCraftRequested(int64 StationObjectId, const FString& RecipeId)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendCraftRequest(StationObjectId, RecipeId);
 		}
 	}
 }

@@ -18,6 +18,9 @@ class SAethervaleDraggableFrame;
 class SAethervaleUnitFrame;
 class SAethervalePartyFrame;
 class SAethervalePartyInviteModal;
+class SAethervaleSocialWidget;
+class SAethervaleGuildInviteModal;
+class SAethervaleCraftingWidget;
 class SAethervaleMinimap;
 class SAethervaleWorldMap;
 class SAethervaleQuestTracker;
@@ -37,6 +40,8 @@ DECLARE_DELEGATE_ThreeParams(FAethervaleVendorSellAction, int64 /*NpcEntityId*/,
 DECLARE_DELEGATE_OneParam(FAethervaleFloatAction, float /*Value*/);
 DECLARE_DELEGATE_OneParam(FAethervaleInt64Action, int64 /*Id*/);
 DECLARE_DELEGATE_TwoParams(FAethervaleInviteResponseAction, int64 /*InviteId*/, bool /*bAccept*/);
+DECLARE_DELEGATE_TwoParams(FAethervaleStringPairAction, const FString& /*First*/, const FString& /*Second*/);
+DECLARE_DELEGATE_TwoParams(FAethervaleCraftSubmitAction, int64 /*StationObjectId*/, const FString& /*RecipeId*/);
 DECLARE_DELEGATE(FAethervaleSimpleAction);
 
 class AETHERVALECLIENT_API SAethervaleLoginWidget : public SCompoundWidget
@@ -129,6 +134,17 @@ public:
 		SLATE_EVENT(FAethervaleSimpleAction, OnPartyLeaveClicked)
 		SLATE_EVENT(FAethervaleInviteResponseAction, OnPartyInviteResponded)
 		SLATE_EVENT(FAethervaleStringAction, OnInviteTargetClicked)
+		SLATE_EVENT(FAethervaleStringAction, OnFriendAddClicked)
+		SLATE_EVENT(FAethervaleStringAction, OnFriendRemoveClicked)
+		SLATE_EVENT(FAethervaleStringAction, OnGuildCreateClicked)
+		SLATE_EVENT(FAethervaleStringAction, OnGuildInviteClicked)
+		SLATE_EVENT(FAethervaleInviteResponseAction, OnGuildInviteResponded)
+		SLATE_EVENT(FAethervaleStringAction, OnGuildKickClicked)
+		SLATE_EVENT(FAethervaleStringPairAction, OnGuildPromoteClicked)
+		SLATE_EVENT(FAethervaleStringAction, OnGuildSetMotdClicked)
+		SLATE_EVENT(FAethervaleSimpleAction, OnGuildLeaveClicked)
+		SLATE_EVENT(FAethervaleSimpleAction, OnGuildDisbandClicked)
+		SLATE_EVENT(FAethervaleCraftSubmitAction, OnCraftClicked)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -164,6 +180,23 @@ public:
 	void ShowPartyInvite(const FAethervalePartyInviteData& Invite, float TimeoutSeconds = 30.0f);
 	void DismissPartyInvite();
 	void TickPartyInvite(float DeltaSeconds);
+	// Phase 18B/18C Social & Crafting UI (ADR-0019)
+	void ToggleSocialPanel();
+	void SetSocialPanelOpen(bool bOpen);
+	bool IsSocialPanelOpen() const;
+	void SetLocalCharacterName(const FString& InName);
+	void UpdateFriends(const TArray<FAethervaleFriendEntry>& InFriends);
+	void UpdateGuild(const FAethervaleGuildInfo& InGuild);
+	void ShowGuildInvite(const FAethervaleGuildInvite& Invite);
+	void DismissGuildInvite();
+	void TickGuildInvite(float DeltaSeconds);
+	void PrefillWhisper(const FString& TargetName);
+	void OpenCraftingStation(int64 StationObjectId, const FString& StationName, const FString& StationKind, const TArray<FAethervaleCraftRecipe>& AllRecipes);
+	void CloseCraftingStation();
+	bool IsCraftingOpen() const;
+	int64 GetActiveCraftingStationId() const;
+	void UpdateCraftRecipes(const TArray<FAethervaleCraftRecipe>& AllRecipes);
+	void ShowCraftResult(const FAethervaleCraftResult& Result);
 	bool IsSettingsPanelOpen() const { return bSettingsPanelOpen; }
 	void SetWorldClockText(const FString& InClockText);
 	void ToggleWorldMap();
@@ -247,6 +280,20 @@ private:
 	FAethervaleSimpleAction OnPartyLeaveClicked;
 	FAethervaleInviteResponseAction OnPartyInviteResponded;
 	FAethervaleStringAction OnInviteTargetClicked;
+	TSharedPtr<SAethervaleSocialWidget> SocialWidget;
+	TSharedPtr<SAethervaleGuildInviteModal> GuildInviteModal;
+	TSharedPtr<SAethervaleCraftingWidget> CraftingWidget;
+	FAethervaleStringAction OnFriendAddClicked;
+	FAethervaleStringAction OnFriendRemoveClicked;
+	FAethervaleStringAction OnGuildCreateClicked;
+	FAethervaleStringAction OnGuildInviteClicked;
+	FAethervaleInviteResponseAction OnGuildInviteResponded;
+	FAethervaleStringAction OnGuildKickClicked;
+	FAethervaleStringPairAction OnGuildPromoteClicked;
+	FAethervaleStringAction OnGuildSetMotdClicked;
+	FAethervaleSimpleAction OnGuildLeaveClicked;
+	FAethervaleSimpleAction OnGuildDisbandClicked;
+	FAethervaleCraftSubmitAction OnCraftClicked;
 	TSharedPtr<SAethervaleCastBar> SpellCastBar;
 	TSharedPtr<SAethervaleActionBar> ActionBarWidget;
 	TMap<FString, FVector2D> SavedLayoutOffsets;
