@@ -4,19 +4,15 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Active / Proposed
 
-### Milestone 16 (Proposed) — AAA Visual Overhaul (Hybrid Fab + CC0 Pipeline)
-
-**Status:** Draft (proposed per Brent's request on December 27, 2026 — awaiting sign-off to start Phase 16A; spec in [ADR-0017](ADR-0017-hybrid-fab-cc0-aaa-asset-pipeline.md) and [MILESTONE-16.md](MILESTONE-16.md)).
-
-**Scope:**
-- **Hybrid 3-Tier Asset Pipeline (100% MIT Code):** Keep Aethervale's code MIT open-source with `.gitignore` + CI guards preventing Fab leakage; resolve assets in priority order `Local AAA Fab Pack -> Upgraded Poly Haven CC0 Baseline -> Headless CI Fallback` via `scripts/bind_fab_assets.py`.
-- **AAA Environment:** Free Quixel **Megaplants** (Nanite/PVE trees & ferns), **Frostscape**, and **Quixel Megascans** 4K/8K forest-floor PBR terrain, mossy boulders, and fallen logs.
-- **AAA Characters & NPCs:** Free Epic **Paragon** fantasy heroes (Warrior, Mage, Cleric/Ranger) + UE 5.9 **MetaHuman** friendly NPCs.
-- **AAA Wildlife:** Realistic rigged UE5 Fab wildlife pack for Timber Wolves, Wild Boars, and Ashen Stalkers with verified metric scale and forward facing.
+*(None currently active — Milestone 16 signed off on December 27, 2026; awaiting Brent's go-ahead to kick off Milestone 17.)*
 
 ---
 
 ## Recently Completed
+
+### Milestone 16 — AAA Visual Overhaul (Hybrid Fab + CC0 Pipeline)
+
+**Status:** Complete (signed off by Brent on December 27, 2026 on `main` @ `3fcbbae`; PRs #119–#127; spec in [ADR-0017](ADR-0017-hybrid-fab-cc0-aaa-asset-pipeline.md), [MILESTONE-16.md](MILESTONE-16.md), and [QA-MILESTONE-16-CHECKLIST.md](QA-MILESTONE-16-CHECKLIST.md)).
 
 ### Milestone 15 — Forest Visuals & Nanite Foliage
 

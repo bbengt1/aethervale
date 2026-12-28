@@ -1,6 +1,6 @@
 # Milestone 16: AAA Visual Overhaul (Hybrid Fab + CC0 Pipeline)
 
-- **Status:** Draft (proposed per Brent's request on 2026-12-27 — awaiting Brent's approval)
+- **Status:** Complete (signed off by Brent on 2026-12-27 on `main` @ `3fcbbae`; PRs #119–#127)
 - **Prerequisite:** Milestone 15 complete (`main` @ `9c82114`)
 - **Architecture:** [ADR-0017](ADR-0017-hybrid-fab-cc0-aaa-asset-pipeline.md)
 - **Visual North Star:** Photorealistic UE 5.9 fantasy forest MMO (Chlorophyll Engine forest north star + AAA Paragon/MetaHuman characters & realistic wildlife)
@@ -58,3 +58,9 @@ Milestone 16 is done when all of the following are true:
 - **Aethervale Client Dev:** 3-tier slot resolver, `scripts/bind_fab_assets.py`, `assets-polyhaven-v1` CC0 baseline, Megaplants/Megascans/Paragon/MetaHuman/Wildlife integration & animation wiring.
 - **Aethervale QA:** Milestone 16 QA checklist, CI Fab-leakage guard verification, metric scale & forward-axis rig audit, headless test coverage, and live Mac acceptance checklist.
 - **Aethervale Server Dev:** No server changes required (regression monitoring only).
+
+## Sign-Off Summary (2026-12-27)
+
+- **Merged PRs:** #119 (ADR-0017 & Milestone 16 spec), #120 (QA checklist), #121 (Phase 16A 3-tier slot pipeline, `.gitignore` + `check_fab_leakage.py`, `bind_fab_assets.py`), #122 (Phases 16B–16D Fab prop/character/wildlife rigs & Megaplants ignore paths), #123 (binder asset filtering, species-scoped anim matching, dusk sun bloom clamp), #124 (2.5 m world-metric terrain UVs, dusk/night visibility lift, mature tree scoring, removal of Zone 1 sphere blobs), #125 (duplicate `GroundOffsetZ` fix, Zone 2 Megascans ground fallback, Frostscape `z2_pine_subalpine`), #126 (`ForestAnimals` `+Y` / `-90°` forward yaw + `_FoliageType` filter for European Hornbeam), #127 (actor-space quaternion side-collapse fallback for Fab wildlife without death clips).
+- **Verified Live on MacBook Pro (Brent):** 100% MIT repo with zero Fab binaries committed (`client-ue/Content` `< 50 MiB`), crisp 2.5 m Megascans Forest Floor across Zone 1 & Zone 2, Frostscape Western Hemlocks & cliffs, European Hornbeam deciduous trees in Zone 1, readable dusk/night lighting, and furred Forest Animals Wolves & Wild Boars standing flush on terrain, charging nose-forward, and collapsing cleanly on their side on death.
+- **Deferred / Optional Follow-Up:** Importing optional free Epic Paragon heroes and UE 5.9 MetaHuman NPCs (slot plumbing is already wired in `fab_asset_slots.json` / `bind_fab_assets.py` whenever Brent adds those packs locally) and optional `assets-polyhaven-v1` CC0 baseline bundle.
