@@ -1079,4 +1079,329 @@ mod tests {
             let _ = parsed;
         }
     }
+
+    #[test]
+    fn client_v09_social_and_crafting_messages_roundtrip() {
+        let cases: Vec<(ClientMessage, &str)> = vec![
+            (
+                ClientMessage::WhisperSend {
+                    target_name: "Bob".into(),
+                    message: "meet at the forge".into(),
+                },
+                r#""type":"WhisperSend""#,
+            ),
+            (
+                ClientMessage::FriendAdd {
+                    target_name: "Bob".into(),
+                },
+                r#""type":"FriendAdd""#,
+            ),
+            (
+                ClientMessage::FriendRemove {
+                    target_name: "Bob".into(),
+                },
+                r#""type":"FriendRemove""#,
+            ),
+            (
+                ClientMessage::FriendListRequest,
+                r#""type":"FriendListRequest""#,
+            ),
+            (
+                ClientMessage::GuildCreate {
+                    name: "Silver Wardens".into(),
+                },
+                r#""type":"GuildCreate""#,
+            ),
+            (
+                ClientMessage::GuildInvite {
+                    target_name: "Bob".into(),
+                },
+                r#""type":"GuildInvite""#,
+            ),
+            (
+                ClientMessage::GuildInviteResponse {
+                    guild_id: 7,
+                    accept: true,
+                },
+                r#""guild_id":7"#,
+            ),
+            (ClientMessage::GuildLeave, r#""type":"GuildLeave""#),
+            (
+                ClientMessage::GuildKick {
+                    target_name: "Bob".into(),
+                },
+                r#""type":"GuildKick""#,
+            ),
+            (
+                ClientMessage::GuildPromote {
+                    target_name: "Bob".into(),
+                    rank: "officer".into(),
+                },
+                r#""rank":"officer""#,
+            ),
+            (
+                ClientMessage::GuildSetMotd {
+                    motd: "Raid at 8pm CT!".into(),
+                },
+                r#""type":"GuildSetMotd""#,
+            ),
+            (ClientMessage::GuildDisband, r#""type":"GuildDisband""#),
+            (
+                ClientMessage::CraftRequest {
+                    station_object_id: 3_000_008,
+                    recipe_id: "craft_minor_healing_potion".into(),
+                },
+                r#""station_object_id":3000008"#,
+            ),
+            (
+                ClientMessage::ChatSend {
+                    channel: "guild".into(),
+                    text: "hello guild".into(),
+                },
+                r#""channel":"guild""#,
+            ),
+        ];
+        for (msg, needle) in cases {
+            let encoded = serde_json::to_string(&msg).expect("serialize v0.9 client message");
+            assert!(
+                encoded.contains(needle),
+                "expected {needle} in encoded v0.9 message {encoded}"
+            );
+            let decoded: ClientMessage =
+                serde_json::from_str(&encoded).expect("deserialize v0.9 client message");
+            assert_eq!(decoded, msg);
+        }
+        assert_eq!(PROTOCOL_VERSION, 9);
+    }
+
+    #[test]
+    fn server_v09_social_and_crafting_examples_deserialize() {
+        let whisper: ServerMessage = serde_json::from_str(
+            r#"{
+                "type": "WhisperReceived",
+                "from_name": "Alice",
+                "to_name": "Bob",
+                "message": "meet at the forge",
+                "outgoing": true
+            }"#,
+        )
+        .expect("parse WhisperReceived");
+        assert!(matches!(
+            whisper,
+            ServerMessage::WhisperReceived { outgoing: true, .. }
+        ));
+
+        let friends: ServerMessage = serde_json::from_str(
+            r#"{
+                "type": "FriendListSync",
+                "friends": [
+                    { "name": "Bob", "class_id": "warrior", "level": 3, "online": true, "zone_id": 2 },
+                    { "name": "Carol", "class_id": "mage", "level": 1, "online": false, "zone_id": 1 }
+                ]
+            }"#,
+        )
+        .expect("parse FriendListSync");
+        match friends {
+            ServerMessage::FriendListSync { friends } => {
+                assert_eq!(friends.len(), 2);
+                assert!(friends[0].online);
+                assert_eq!(friends[0].zone_id, 2);
+                assert!(!friends[1].online);
+            }
+            other => panic!("expected FriendListSync, got {other:?}"),
+        }
+
+        let invite: ServerMessage = serde_json::from_str(
+            r#"{
+                "type": "GuildInviteReceived",
+                "guild_id": 7,
+                "guild_name": "Silver Wardens",
+                "inviter_name": "Alice",
+                "timeout_secs": 30
+            }"#,
+        )
+        .expect("parse GuildInviteReceived");
+        assert!(matches!(
+            invite,
+            ServerMessage::GuildInviteReceived {
+                guild_id: 7,
+                timeout_secs: 30,
+                ..
+            }
+        ));
+
+        let guild: ServerMessage = serde_json::from_str(
+            r#"{
+                "type": "GuildSync",
+                "guild": {
+                    "id": 7,
+                    "name": "Silver Wardens",
+                    "motd": "Raid at 8pm CT!",
+                    "members": [
+                        {
+                            "character_id": 1,
+                            "name": "Alice",
+                            "class_id": "mage",
+                            "level": 2,
+                            "rank": "leader",
+                            "online": true,
+                            "zone_id": 1
+                        }
+                    ]
+                }
+            }"#,
+        )
+        .expect("parse GuildSync");
+        match guild {
+            ServerMessage::GuildSync { guild: Some(info) } => {
+                assert_eq!(info.name, "Silver Wardens");
+                assert_eq!(info.members[0].rank, "leader");
+            }
+            other => panic!("expected GuildSync with guild, got {other:?}"),
+        }
+
+        let none: ServerMessage =
+            serde_json::from_str(r#"{ "type": "GuildSync", "guild": null }"#).expect("parse none");
+        assert!(matches!(none, ServerMessage::GuildSync { guild: None }));
+
+        let recipes: ServerMessage = serde_json::from_str(
+            r#"{
+                "type": "CraftRecipesSync",
+                "recipes": [
+                    {
+                        "recipe_id": "craft_minor_healing_potion",
+                        "name": "Minor Healing Potion",
+                        "station_kind": "alchemy",
+                        "ingredients": [ { "item_id": "silverleaf_herb", "quantity": 2 } ],
+                        "output_item_id": "minor_healing_potion",
+                        "output_quantity": 2
+                    }
+                ]
+            }"#,
+        )
+        .expect("parse CraftRecipesSync");
+        match recipes {
+            ServerMessage::CraftRecipesSync { recipes } => {
+                assert_eq!(recipes[0].recipe_id, "craft_minor_healing_potion");
+                assert_eq!(recipes[0].ingredients[0].quantity, 2);
+                assert_eq!(recipes[0].output_quantity, 2);
+            }
+            other => panic!("expected CraftRecipesSync, got {other:?}"),
+        }
+
+        let ok: ServerMessage = serde_json::from_str(
+            r#"{
+                "type": "CraftResult",
+                "success": true,
+                "recipe_id": "craft_minor_healing_potion",
+                "output_item_id": "minor_healing_potion",
+                "output_quantity": 2
+            }"#,
+        )
+        .expect("parse successful CraftResult without error field");
+        assert!(matches!(
+            ok,
+            ServerMessage::CraftResult {
+                success: true,
+                error: None,
+                ..
+            }
+        ));
+
+        let fail: ServerMessage = serde_json::from_str(
+            r#"{
+                "type": "CraftResult",
+                "success": false,
+                "recipe_id": "craft_minor_healing_potion",
+                "output_item_id": "",
+                "output_quantity": 0,
+                "error": "missing required reagents for 'Minor Healing Potion'"
+            }"#,
+        )
+        .expect("parse failed CraftResult");
+        assert!(matches!(
+            fail,
+            ServerMessage::CraftResult {
+                success: false,
+                error: Some(_),
+                ..
+            }
+        ));
+
+        let station: ServerMessage = serde_json::from_str(
+            r#"{
+                "type": "WorldObjectSync",
+                "zone_id": 1,
+                "objects": [
+                    {
+                        "object_id": 3000008,
+                        "kind": "crafting_station",
+                        "template_id": "station_alchemy",
+                        "name": "Sanctuary Alchemy Table",
+                        "position": { "x": -7.5, "y": 0.0, "z": -7.0 },
+                        "yaw": 0.4,
+                        "state": "ready",
+                        "station_kind": "alchemy"
+                    }
+                ]
+            }"#,
+        )
+        .expect("parse crafting station WorldObjectSync");
+        match station {
+            ServerMessage::WorldObjectSync { objects, .. } => {
+                assert_eq!(objects[0].kind, "crafting_station");
+                assert_eq!(objects[0].station_kind.as_deref(), Some("alchemy"));
+            }
+            other => panic!("expected WorldObjectSync, got {other:?}"),
+        }
+
+        let unguilded: EntitySnapshot = serde_json::from_str(
+            r#"{
+                "entity_id": 3,
+                "position": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                "yaw": 0.0,
+                "speed": 0.0,
+                "hp": 100,
+                "max_hp": 100,
+                "state": "alive",
+                "target_id": null
+            }"#,
+        )
+        .expect("parse snapshot without guild_name");
+        assert_eq!(unguilded.guild_name, None);
+
+        let guilded: EntitySnapshot = serde_json::from_str(
+            r#"{
+                "entity_id": 3,
+                "position": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                "yaw": 0.0,
+                "speed": 0.0,
+                "hp": 100,
+                "max_hp": 100,
+                "state": "alive",
+                "target_id": null,
+                "guild_name": "Silver Wardens"
+            }"#,
+        )
+        .expect("parse snapshot with guild_name");
+        assert_eq!(guilded.guild_name.as_deref(), Some("Silver Wardens"));
+
+        for code in [
+            "player_not_found",
+            "not_in_guild",
+            "already_in_guild",
+            "guild_name_taken",
+            "invalid_guild_name",
+            "insufficient_guild_rank",
+            "already_friends",
+            "not_friends",
+            "cannot_target_self",
+            "insufficient_gold",
+        ] {
+            let raw = format!(r#"{{ "type": "Error", "code": "{code}", "message": "x" }}"#);
+            let parsed: ServerMessage = serde_json::from_str(&raw)
+                .unwrap_or_else(|e| panic!("failed to parse v0.9 error {raw}: {e}"));
+            assert!(matches!(parsed, ServerMessage::Error { .. }));
+        }
+    }
 }
