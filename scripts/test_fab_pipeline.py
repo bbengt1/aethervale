@@ -140,5 +140,21 @@ class TestBindFabAssets(unittest.TestCase):
             -90.0,
         )
 
+    def test_rejects_quixel_foliagetype_suffix_on_sm_prefix(self):
+        self.assertEqual(
+            bind_fab_assets.infer_asset_kind_from_name(
+                "SM_EuropeanHornbeam_Field_01_PP_FoliageType",
+                "/Game/EuropeanHornbeam/Foliage/PivotPainter/SM_EuropeanHornbeam_Field_01_PP_FoliageType",
+            ),
+            "other",
+        )
+        self.assertEqual(
+            bind_fab_assets.infer_asset_kind_from_name(
+                "SM_EuropeanHornbeam_Field_01_PP",
+                "/Game/EuropeanHornbeam/Geometry/PivotPainter/SM_EuropeanHornbeam_Field_01_PP",
+            ),
+            "static_mesh",
+        )
+
 if __name__ == "__main__":
     unittest.main()
