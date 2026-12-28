@@ -183,7 +183,9 @@
         "cedar",
         "alpine",
         "fir",
-        "spruce"
+        "spruce",
+        "hemlock",
+        "pine"
       ],
       "cc0_baseline_path": "/Game/Props/Zone2/SM_Z2_Pine_Subalpine.SM_Z2_Pine_Subalpine",
       "engine_fallback_path": "/Engine/BasicShapes/Cone.Cone",
