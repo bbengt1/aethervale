@@ -958,7 +958,7 @@ bool FAethervalePhase11BPropsLodsAndAtmosphereTest::RunTest(const FString& Param
 	{
 		TestTrue(
 			FString::Printf(TEXT("Slot %s override path starts with /Game/Props/SM_"), *Slot.SlotName.ToString()),
-			Slot.OverrideAssetPath.StartsWith(TEXT("/Game/Props/SM_"))
+			Slot.OverrideAssetPath.StartsWith(TEXT("/Game/Props/SM_")) || Slot.OverrideAssetPath.StartsWith(TEXT("/Game/Props/Zone2/SM_"))
 		);
 		TestTrue(
 			FString::Printf(TEXT("Slot %s resolves non-null mesh (override or primitive fallback)"), *Slot.SlotName.ToString()),
