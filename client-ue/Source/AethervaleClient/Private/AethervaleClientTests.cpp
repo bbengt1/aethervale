@@ -84,7 +84,7 @@ bool FAethervaleCoreBridgeTest::RunTest(const FString& Parameters)
 	TestNearlyEqual(TEXT("Wire Y roundtrip"), RoundTrip.y, WirePos.y, 1e-6);
 	TestNearlyEqual(TEXT("Wire Z roundtrip"), RoundTrip.z, WirePos.z, 1e-6);
 	TestEqual(TEXT("Protocol v0.9 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(9));
-	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 27);
+	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 33);
 
 	return true;
 }
@@ -3931,7 +3931,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
 {
 	// 1. Protocol v9 S->C JSON decoding via UAethervaleNetSubsystem::ProcessServerPayload
-	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(GetTransientPackage());
+	UGameInstance* FakeGI = NewObject<UGameInstance>(GetTransientPackage());
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(FakeGI);
 	if (!TestNotNull(TEXT("NetSubsystem constructed headlessly"), Net))
 	{
 		return false;
