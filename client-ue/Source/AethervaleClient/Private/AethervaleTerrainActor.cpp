@@ -416,8 +416,14 @@ UMaterialInterface* AAethervaleTerrainActor::ResolveTerrainMaterial()
 	}
 
 	// 0. ADR-0017 Phase 16A: Tier 1 Local AAA Fab terrain material override if bound & present on disk.
+	// If Zone 2 lacks its own dedicated Fab terrain material, reuse terrain_material_z1 before falling back to flat vertex color.
 	const FString TerrainFabSlot = (ActiveZoneId == 2) ? TEXT("terrain_material_z2") : TEXT("terrain_material_z1");
-	if (UMaterialInterface* FabTerrainMat = FAethervaleFabAssetRegistry::Get().TryLoadLocalFabMaterial(TerrainFabSlot))
+	UMaterialInterface* FabTerrainMat = FAethervaleFabAssetRegistry::Get().TryLoadLocalFabMaterial(TerrainFabSlot);
+	if (!FabTerrainMat && ActiveZoneId == 2)
+	{
+		FabTerrainMat = FAethervaleFabAssetRegistry::Get().TryLoadLocalFabMaterial(TEXT("terrain_material_z1"));
+	}
+	if (FabTerrainMat)
 	{
 		CachedTerrainMaterial = FabTerrainMat;
 		ActiveMaterialMode = EAethervaleTerrainMaterialMode::AuthoredPbr;
