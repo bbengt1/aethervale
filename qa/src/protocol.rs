@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -625,6 +625,20 @@ pub enum ServerMessage {
         from_name: String,
         text: String,
         server_tick: u64,
+        /// Present only on AI NPC replies (v10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        utterance_id: Option<u64>,
+    },
+    /// One chunk of synthesized speech for an AI NPC reply (v10, ADR-0021).
+    NpcVoice {
+        npc_entity_id: u64,
+        utterance_id: u64,
+        codec: String,
+        sample_rate: u32,
+        chunk_index: u32,
+        #[serde(rename = "final")]
+        is_final: bool,
+        audio_b64: String,
     },
     Pong {
         nonce: u64,
@@ -1171,7 +1185,7 @@ mod tests {
                 serde_json::from_str(&encoded).expect("deserialize v0.9 client message");
             assert_eq!(decoded, msg);
         }
-        assert_eq!(PROTOCOL_VERSION, 9);
+        assert_eq!(PROTOCOL_VERSION, 10);
     }
 
     #[test]
@@ -1403,5 +1417,44 @@ mod tests {
                 .unwrap_or_else(|e| panic!("failed to parse v0.9 error {raw}: {e}"));
             assert!(matches!(parsed, ServerMessage::Error { .. }));
         }
+    }
+
+    #[test]
+    fn protocol_v10_npc_voice_wire_format() {
+        assert_eq!(PROTOCOL_VERSION, 10);
+        let voice = r#"{"type":"NpcVoice","npc_entity_id":1000100,"utterance_id":42,"codec":"opus","sample_rate":24000,"chunk_index":0,"final":true,"audio_b64":"AwCqu8w="}"#;
+        let m: ServerMessage = serde_json::from_str(voice).unwrap();
+        assert!(matches!(
+            &m,
+            ServerMessage::NpcVoice {
+                utterance_id: 42,
+                is_final: true,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&m).unwrap(), voice);
+
+        let chat = r#"{"type":"ChatBroadcast","channel":"zone","from_entity_id":42,"from_name":"A","text":"hi","server_tick":7}"#;
+        let m: ServerMessage = serde_json::from_str(chat).unwrap();
+        assert!(matches!(
+            &m,
+            ServerMessage::ChatBroadcast {
+                utterance_id: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&m).unwrap(), chat);
+        let npc = chat
+            .replace(r#""zone""#, r#""npc""#)
+            .replace('}', r#","utterance_id":42}"#);
+        let m: ServerMessage = serde_json::from_str(&npc).unwrap();
+        assert!(matches!(
+            &m,
+            ServerMessage::ChatBroadcast {
+                utterance_id: Some(42),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&m).unwrap(), npc);
     }
 }

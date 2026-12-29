@@ -1,0 +1,600 @@
+//! Voice delivery (ADR-0021 sections 5, 8 and 10): per-connection low-priority
+//! queues and the async TTS service that fills them.
+
+use super::limits::{CircuitBreaker, Ticket};
+use super::log::{PendingLog, TtsOutcome};
+use super::tts::{
+    validate_and_cap, TtsBackend, TtsChunk, TtsError, MAX_UTTERANCE_CHUNKS, MAX_UTTERANCE_SAMPLES,
+};
+use super::LYRA_ENTITY_ID;
+use crate::config::{AiNpcConfig, TtsCodec};
+use crate::protocol::{ServerMessage, NPC_VOICE_SAMPLE_RATE, NPC_VOICE_STALL_SECS};
+use base64::Engine;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, Notify, Semaphore};
+use tracing::debug;
+
+/// Next process-unique utterance id. Never 0.
+pub fn next_utterance_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn ms(samples: u32) -> u64 {
+    u64::from(samples) * 1000 / u64::from(NPC_VOICE_SAMPLE_RATE)
+}
+
+struct Active {
+    id: u64,
+    queue: VecDeque<(ServerMessage, u32)>,
+    delivered: u32,
+    cancel: Arc<Notify>,
+    log: Option<PendingLog>,
+    outcome: TtsOutcome,
+}
+
+impl Active {
+    fn finish(mut self, dropped: Option<&'static str>) {
+        if let Some(log) = self.log.take() {
+            self.outcome.dropped = dropped;
+            self.outcome.audio_ms = Some(ms(self.delivered));
+            log.finish(self.outcome);
+        }
+    }
+}
+
+/// Low-priority voice queue of one connection. Holds at most one utterance.
+#[derive(Default)]
+pub struct VoiceLane {
+    active: Mutex<Option<Active>>,
+    /// One credit to write a chunk, granted once per tick.
+    credit: std::sync::atomic::AtomicBool,
+    wake: Notify,
+}
+
+impl VoiceLane {
+    fn begin(&self, id: u64, log: Option<PendingLog>) -> Arc<Notify> {
+        let cancel = Arc::new(Notify::new());
+        let old = lock(&self.active).replace(Active {
+            id,
+            queue: VecDeque::new(),
+            delivered: 0,
+            cancel: Arc::clone(&cancel),
+            log,
+            outcome: TtsOutcome {
+                utterance_id: Some(id),
+                ..TtsOutcome::default()
+            },
+        });
+        if let Some(old) = old {
+            old.cancel.notify_one();
+            old.finish(Some("superseded"));
+        }
+        cancel
+    }
+
+    /// Drops whatever is queued and cancels its synthesis.
+    pub fn clear(&self, reason: &'static str) {
+        let old = lock(&self.active).take();
+        if let Some(old) = old {
+            old.cancel.notify_one();
+            old.finish(Some(reason));
+        }
+    }
+
+    pub fn current(&self) -> Option<u64> {
+        lock(&self.active).as_ref().map(|a| a.id)
+    }
+
+    fn update(&self, id: u64, f: impl FnOnce(&mut Active)) -> bool {
+        match lock(&self.active).as_mut() {
+            Some(a) if a.id == id => {
+                f(a);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn stop(&self, id: u64, reason: &'static str) {
+        let mut g = lock(&self.active);
+        if g.as_ref().is_some_and(|a| a.id == id) {
+            if let Some(a) = g.take() {
+                a.finish(Some(reason));
+            }
+        }
+    }
+
+    /// Allows one chunk to be written. The zone calls this once per tick,
+    /// after every world update of that tick has been queued.
+    pub fn grant_tick(&self) {
+        if lock(&self.active)
+            .as_ref()
+            .is_some_and(|a| !a.queue.is_empty())
+        {
+            self.credit.store(true, Ordering::SeqCst);
+            self.wake.notify_one();
+        }
+    }
+
+    /// Resolves when a credit may be available.
+    pub async fn woken(&self) {
+        self.wake.notified().await;
+    }
+
+    /// Takes at most one chunk per granted tick.
+    pub fn take_for_tick(&self) -> Option<ServerMessage> {
+        if self.credit.swap(false, Ordering::SeqCst) {
+            self.pop()
+        } else {
+            None
+        }
+    }
+
+    /// Takes the next chunk for writing.
+    pub fn pop(&self) -> Option<ServerMessage> {
+        let mut g = lock(&self.active);
+        let a = g.as_mut()?;
+        let (msg, samples) = a.queue.pop_front()?;
+        a.delivered += samples;
+        if matches!(msg, ServerMessage::NpcVoice { is_final: true, .. }) {
+            if let Some(a) = g.take() {
+                a.finish(None);
+            }
+        }
+        Some(msg)
+    }
+}
+
+#[cfg(test)]
+impl VoiceLane {
+    pub fn fill_for_test(&self, n: u32) {
+        self.begin(7, None);
+        for i in 0..n {
+            let m = ServerMessage::NpcVoice {
+                npc_entity_id: LYRA_ENTITY_ID,
+                utterance_id: 7,
+                codec: "pcm16".into(),
+                sample_rate: NPC_VOICE_SAMPLE_RATE,
+                chunk_index: i,
+                is_final: i + 1 == n,
+                audio_b64: "AAA=".into(),
+            };
+            self.update(7, |a| a.queue.push_back((m, 1)));
+        }
+    }
+}
+
+impl Drop for VoiceLane {
+    fn drop(&mut self) {
+        self.clear("left");
+    }
+}
+
+struct Limits {
+    breaker: CircuitBreaker,
+    admitted: usize,
+}
+
+type Lanes = Vec<(mpsc::WeakSender<ServerMessage>, Arc<VoiceLane>)>;
+
+struct Inner {
+    backend: Arc<dyn TtsBackend>,
+    codec: TtsCodec,
+    budget: Duration,
+    capacity: usize,
+    slots: Semaphore,
+    limits: Mutex<Limits>,
+    lanes: Mutex<Lanes>,
+}
+
+/// Handle to the async TTS service. Every method called from the zone is non-blocking.
+#[derive(Clone)]
+pub struct VoiceService {
+    inner: Arc<Inner>,
+}
+
+/// Releases admission and settles the breaker exactly once.
+struct Admission {
+    inner: Arc<Inner>,
+    ticket: Ticket,
+    verdict: Option<bool>,
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        let mut l = lock(&self.inner.limits);
+        l.admitted = l.admitted.saturating_sub(1);
+        match self.verdict {
+            Some(true) => l.breaker.success(self.ticket),
+            Some(false) => l.breaker.failure(self.ticket, Instant::now()),
+            None => l.breaker.abandon(self.ticket, Instant::now()),
+        }
+    }
+}
+
+impl VoiceService {
+    pub fn new(cfg: &AiNpcConfig, backend: Arc<dyn TtsBackend>) -> Self {
+        let cfg = cfg.normalized();
+        Self {
+            inner: Arc::new(Inner {
+                backend,
+                codec: cfg.tts_codec,
+                budget: Duration::from_millis(cfg.tts_budget_ms),
+                capacity: cfg.max_concurrent + cfg.max_queue,
+                slots: Semaphore::new(cfg.max_concurrent),
+                limits: Mutex::new(Limits {
+                    breaker: CircuitBreaker::new(
+                        cfg.breaker_threshold,
+                        Duration::from_millis(cfg.breaker_cooldown_ms),
+                    ),
+                    admitted: 0,
+                }),
+                lanes: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    /// Creates the voice lane for the connection that owns `outbound`.
+    pub fn register(&self, outbound: &mpsc::Sender<ServerMessage>) -> Arc<VoiceLane> {
+        let lane = Arc::new(VoiceLane::default());
+        let mut lanes = lock(&self.inner.lanes);
+        lanes.retain(|(w, _)| w.strong_count() > 0);
+        lanes.push((outbound.downgrade(), Arc::clone(&lane)));
+        lane
+    }
+
+    fn lane_for(&self, outbound: &mpsc::Sender<ServerMessage>) -> Option<Arc<VoiceLane>> {
+        lock(&self.inner.lanes)
+            .iter()
+            .find(|(w, _)| w.upgrade().is_some_and(|s| s.same_channel(outbound)))
+            .map(|(_, l)| Arc::clone(l))
+    }
+
+    fn admit(&self, now: Instant) -> Result<Admission, &'static str> {
+        let mut l = lock(&self.inner.limits);
+        if !l.breaker.allows(now) {
+            return Err("circuit_open");
+        }
+        if l.admitted >= self.inner.capacity {
+            return Err("queue_overflow");
+        }
+        let ticket = l.breaker.admit(now).ok_or("circuit_open")?;
+        l.admitted += 1;
+        Ok(Admission {
+            inner: Arc::clone(&self.inner),
+            ticket,
+            verdict: None,
+        })
+    }
+
+    /// Starts synthesizing `text`, which was sent at `sent`. Returns the lane
+    /// the audio will arrive on, or `None` if no audio will be produced.
+    pub fn speak(
+        &self,
+        outbound: &mpsc::Sender<ServerMessage>,
+        id: u64,
+        text: String,
+        sent: Instant,
+        log: Option<PendingLog>,
+    ) -> Option<Arc<VoiceLane>> {
+        let admitted = self
+            .lane_for(outbound)
+            .ok_or("not_delivered")
+            .and_then(|lane| Ok((lane, self.admit(Instant::now())?)));
+        let (lane, admission) = match admitted {
+            Ok(v) => v,
+            Err(reason) => {
+                if let Some(log) = log {
+                    log.finish(TtsOutcome {
+                        utterance_id: Some(id),
+                        dropped: Some(reason),
+                        ..TtsOutcome::default()
+                    });
+                }
+                return None;
+            }
+        };
+        let cancel = lane.begin(id, log);
+        let job = Job {
+            inner: Arc::clone(&self.inner),
+            lane: Arc::clone(&lane),
+            id,
+            sent,
+        };
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = cancel.notified() => {}
+                _ = job.run(text, admission) => {}
+            }
+        });
+        Some(lane)
+    }
+}
+
+struct Job {
+    inner: Arc<Inner>,
+    lane: Arc<VoiceLane>,
+    id: u64,
+    sent: Instant,
+}
+
+impl Job {
+    fn fail(&self, mut adm: Admission, reason: &'static str, verdict: Option<bool>) {
+        adm.verdict = verdict;
+        drop(adm);
+        let t = self.sent.elapsed().as_millis() as u64;
+        self.lane.update(self.id, |a| a.outcome.synth_ms = Some(t));
+        self.lane.stop(self.id, reason);
+    }
+
+    async fn run(&self, text: String, mut adm: Admission) {
+        let mut deadline = self.sent + self.inner.budget;
+        let stall = Duration::from_secs_f64(NPC_VOICE_STALL_SECS);
+
+        let _slot = match self.inner.slots.try_acquire() {
+            Ok(p) => p,
+            Err(_) => {
+                match tokio::time::timeout_at(deadline.into(), self.inner.slots.acquire()).await {
+                    Ok(Ok(p)) => p,
+                    _ => return self.fail(adm, "queue_timeout", None),
+                }
+            }
+        };
+        if !lock(&self.inner.limits).breaker.is_current(adm.ticket) {
+            return self.fail(adm, "circuit_open", None);
+        }
+
+        let (tx, mut rx) = mpsc::channel::<TtsChunk>(4);
+        let fut = self.inner.backend.synthesize(text, tx);
+        tokio::pin!(fut);
+        let mut ended: Option<Result<(), TtsError>> = None;
+        let (mut index, mut total) = (0u32, 0u32);
+
+        loop {
+            let late = if index == 0 {
+                "budget_exceeded"
+            } else {
+                "stalled"
+            };
+            let chunk = tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline.into()) => {
+                    return self.fail(adm, late, Some(false));
+                }
+                c = rx.recv() => c,
+                r = &mut fut, if ended.is_none() => {
+                    ended = Some(r);
+                    rx.try_recv().ok()
+                }
+            };
+            let Some(mut chunk) = chunk else {
+                let reason = match ended {
+                    Some(Err(TtsError::Unavailable(e))) => {
+                        debug!("TTS sidecar unavailable: {e}");
+                        "host_unavailable"
+                    }
+                    Some(Err(TtsError::Failed(e))) => {
+                        debug!("TTS sidecar failed: {e}");
+                        "error"
+                    }
+                    _ => "error",
+                };
+                return self.fail(adm, reason, Some(false));
+            };
+            let ready = Instant::now();
+            if index >= MAX_UTTERANCE_CHUNKS {
+                return self.fail(adm, "error", Some(false));
+            }
+            let samples = match validate_and_cap(
+                self.inner.codec,
+                &mut chunk.audio,
+                MAX_UTTERANCE_SAMPLES - total,
+            ) {
+                Ok(n) => n,
+                Err(e) => {
+                    debug!("TTS chunk rejected: {e:?}");
+                    return self.fail(adm, "error", Some(false));
+                }
+            };
+            total += samples;
+            let is_final = chunk.is_final || total >= MAX_UTTERANCE_SAMPLES;
+            let msg = ServerMessage::NpcVoice {
+                npc_entity_id: LYRA_ENTITY_ID,
+                utterance_id: self.id,
+                codec: self.inner.codec.as_str().to_string(),
+                sample_rate: NPC_VOICE_SAMPLE_RATE,
+                chunk_index: index,
+                is_final,
+                audio_b64: base64::engine::general_purpose::STANDARD.encode(&chunk.audio),
+            };
+            let t = ready.saturating_duration_since(self.sent).as_millis() as u64;
+            let live = self.lane.update(self.id, |a| {
+                if index == 0 {
+                    a.outcome.first_chunk_ms = Some(t);
+                }
+                if is_final {
+                    a.outcome.synth_ms = Some(t);
+                }
+                a.queue.push_back((msg, samples));
+            });
+            if !live {
+                return;
+            }
+            if is_final {
+                adm.verdict = Some(true);
+                return;
+            }
+            index += 1;
+            deadline = ready + stall;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai_npc::tts::opus_records;
+    use crate::persistence::BoxFuture;
+    use std::sync::atomic::AtomicUsize;
+
+    /// Steps of (delay ms, audio, final); no audio means fail.
+    type Step = (u64, Option<Vec<u8>>, bool);
+    #[derive(Default)]
+    struct Fake {
+        steps: Mutex<Vec<Step>>,
+        calls: AtomicUsize,
+        active: Arc<AtomicUsize>,
+    }
+    struct Guard(Arc<AtomicUsize>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    impl TtsBackend for Fake {
+        fn synthesize(
+            &self,
+            _text: String,
+            out: mpsc::Sender<TtsChunk>,
+        ) -> BoxFuture<'_, Result<(), TtsError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let steps = self.steps.lock().unwrap().clone();
+            self.active.fetch_add(1, Ordering::SeqCst);
+            let g = Guard(Arc::clone(&self.active));
+            Box::pin(async move {
+                let _g = g;
+                for (d, audio, is_final) in steps {
+                    tokio::time::sleep(Duration::from_millis(d)).await;
+                    let audio = audio.ok_or_else(|| TtsError::Failed("boom".into()))?;
+                    let _ = out.send(TtsChunk { audio, is_final }).await;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    fn setup(codec: TtsCodec, budget: u64) -> (VoiceService, Arc<Fake>) {
+        let fake = Arc::new(Fake::default());
+        let cfg = AiNpcConfig {
+            tts_codec: codec,
+            tts_budget_ms: budget,
+            ..AiNpcConfig::default()
+        };
+        (VoiceService::new(&cfg, fake.clone()), fake)
+    }
+    fn conn(s: &VoiceService) -> (mpsc::Sender<ServerMessage>, mpsc::Receiver<ServerMessage>) {
+        let (tx, rx) = mpsc::channel(1);
+        s.register(&tx);
+        (tx, rx)
+    }
+    async fn settle(fake: &Fake) {
+        for _ in 0..300 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if fake.calls.load(Ordering::SeqCst) > 0 && fake.active.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                return;
+            }
+        }
+        panic!("synthesis did not end");
+    }
+    fn drain(l: &VoiceLane) -> Vec<(u32, bool, Vec<u8>)> {
+        std::iter::from_fn(|| l.pop())
+            .map(|m| match m {
+                ServerMessage::NpcVoice {
+                    chunk_index,
+                    is_final,
+                    audio_b64,
+                    ..
+                } => (
+                    chunk_index,
+                    is_final,
+                    base64::engine::general_purpose::STANDARD
+                        .decode(audio_b64)
+                        .unwrap(),
+                ),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ids_are_unique_and_nonzero() {
+        let (a, b) = (next_utterance_id(), next_utterance_id());
+        assert!(a != 0 && b > a);
+    }
+
+    #[tokio::test]
+    async fn opus_is_forwarded_verbatim_and_capped() {
+        let (s, fake) = setup(TtsCodec::Opus, 3000);
+        let (tx, _rx) = conn(&s);
+        let c = opus_records(60, 60); // 1.2 s
+        *fake.steps.lock().unwrap() = vec![(0, Some(c.clone()), false); 25];
+        let lane = s.speak(&tx, 1, "hi".into(), Instant::now(), None).unwrap();
+        settle(&fake).await;
+        let got = drain(&lane);
+        assert_eq!(got.len(), 17);
+        for (i, (idx, fin, bytes)) in got.iter().enumerate() {
+            assert_eq!(*idx as usize, i);
+            assert_eq!(*fin, i == 16);
+            let want = if i == 16 { &c[..40 * 62] } else { &c[..] };
+            assert_eq!(bytes, want);
+        }
+        assert_eq!(lane.current(), None);
+    }
+
+    #[tokio::test]
+    async fn mid_stream_error_drops_queue_and_breaker_opens() {
+        let (s, fake) = setup(TtsCodec::Pcm16, 3000);
+        let (tx, _rx) = conn(&s);
+        *fake.steps.lock().unwrap() = vec![(0, Some(vec![0; 960]), false), (0, None, false)];
+        for i in 1..=3 {
+            let lane = s.speak(&tx, i, "hi".into(), Instant::now(), None).unwrap();
+            settle(&fake).await;
+            assert_eq!(lane.current(), None);
+            assert!(lane.pop().is_none());
+        }
+        assert!(s.speak(&tx, 4, "hi".into(), Instant::now(), None).is_none());
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn concurrency_queue_and_cancel() {
+        let (s, fake) = setup(TtsCodec::Pcm16, 5000);
+        *fake.steps.lock().unwrap() = vec![(60_000, Some(vec![0; 960]), true)];
+        let conns: Vec<_> = (0..7).map(|_| conn(&s)).collect();
+        let lanes: Vec<_> = conns
+            .iter()
+            .enumerate()
+            .map(|(i, (tx, _))| s.speak(tx, i as u64 + 1, "hi".into(), Instant::now(), None))
+            .collect();
+        assert!(lanes[..6].iter().all(Option::is_some));
+        assert!(lanes[6].is_none());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(fake.active.load(Ordering::SeqCst), 2);
+        for l in lanes.iter().flatten() {
+            l.clear("left");
+        }
+        settle(&fake).await;
+        assert_eq!(lock(&s.inner.limits).admitted, 0);
+    }
+
+    #[tokio::test]
+    async fn budget_counts_from_text_send_time() {
+        let (s, fake) = setup(TtsCodec::Pcm16, 300);
+        let (tx, _rx) = conn(&s);
+        *fake.steps.lock().unwrap() = vec![(0, Some(vec![0; 960]), true)];
+        let sent = Instant::now() - Duration::from_millis(400);
+        let lane = s.speak(&tx, 1, "hi".into(), sent, None).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(lane.current(), None);
+    }
+}

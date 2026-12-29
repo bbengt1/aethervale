@@ -86,7 +86,7 @@ bool FAethervaleCoreBridgeTest::RunTest(const FString& Parameters)
 	TestNearlyEqual(TEXT("Wire X roundtrip"), RoundTrip.x, WirePos.x, 1e-6);
 	TestNearlyEqual(TEXT("Wire Y roundtrip"), RoundTrip.y, WirePos.y, 1e-6);
 	TestNearlyEqual(TEXT("Wire Z roundtrip"), RoundTrip.z, WirePos.z, 1e-6);
-	TestEqual(TEXT("Protocol v0.9 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(9));
+	TestEqual(TEXT("Protocol v0.10 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(10));
 	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 33);
 
 	return true;

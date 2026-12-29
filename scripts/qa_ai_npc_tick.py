@@ -11,6 +11,10 @@ Run from the repo root (about one minute with the defaults):
     cargo build --manifest-path server/Cargo.toml
     python3 scripts/qa_ai_npc_tick.py
     python3 scripts/qa_ai_npc_tick.py --seconds 20 --out /tmp/tick.json
+    python3 scripts/qa_ai_npc_tick.py --voice
+
+--voice also enables fake pcm16 TTS (phase 21D) and measures on the first
+talker, whose connection carries the voice chunks.
 
 Pass criteria for every phase: median interval 50 ms +/- 5 ms, no gap over
 100 ms, and p99 no more than 10 ms above the baseline p99.
@@ -75,6 +79,7 @@ class Client:
         self.record = record
         self.snaps: list[tuple[float, int]] = []
         self.replies = 0
+        self.voice_chunks = 0
         self.errors: list[str] = []
         self.alive = True
         self.send(type="Hello", protocol_version=protocol_version(), client_version="qa-tick")
@@ -139,6 +144,8 @@ class Client:
                         self.replies += 1
                     else:
                         self.errors.append(f"unexpected chat: {m}")
+                elif m["type"] == "NpcVoice":
+                    self.voice_chunks += 1
                 elif m["type"] == "Error":
                     self.errors.append(str(m))
         except (OSError, EOFError) as e:
@@ -197,6 +204,7 @@ def run_phase(observer, talkers, seconds, talk):
     end = start + seconds
     next_talk = start
     before = sum(c.replies for c in talkers)
+    voice_before = sum(c.voice_chunks for c in talkers)
     sent = 0
     while time.perf_counter() < end:
         now = time.perf_counter()
@@ -211,6 +219,7 @@ def run_phase(observer, talkers, seconds, talk):
     r = stats(snaps, start, end)
     r["talk_sent"] = sent
     r["replies_seen"] = sum(c.replies for c in talkers) - before
+    r["voice_chunks"] = sum(c.voice_chunks for c in talkers) - voice_before
     return r
 
 
@@ -221,6 +230,8 @@ def main() -> int:
                     help="server binary (default server/target/debug/aethervale-server)")
     ap.add_argument("--seconds", type=float, default=10.0,
                     help="length of each of the 4 phases, at least 5 (default 10)")
+    ap.add_argument("--voice", action="store_true",
+                    help="stream fake TTS voice and measure on the first talker")
     ap.add_argument("--out", metavar="PATH", help="also write results as JSON")
     a = ap.parse_args()
     if a.seconds < 5:
@@ -228,7 +239,8 @@ def main() -> int:
     if not os.access(a.server, os.X_OK):
         ap.error(f"{a.server} not found; run: cargo build --manifest-path server/Cargo.toml")
 
-    model = fake_ai_npc.make_server("127.0.0.1", 0, "canned", delay=0.8)
+    # 8 s of pcm16 takes about 2.4 s to deliver, so it ends before the next /talk.
+    model = fake_ai_npc.make_server("127.0.0.1", 0, "canned", delay=0.8, tts_seconds=8.0)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     port = free_port()
     failures: list[str] = []
@@ -245,6 +257,12 @@ def main() -> int:
             "AETHERVALE_AI_NPC_RATE_LIMIT_PER_MINUTE": "1000",
             "RUST_LOG": "warn",
         })
+        if a.voice:
+            env.update({
+                "AETHERVALE_AI_NPC_TTS_ENABLED": "true",
+                "AETHERVALE_AI_NPC_TTS_URL": env["AETHERVALE_AI_NPC_URL"],
+                "AETHERVALE_AI_NPC_TTS_CODEC": "pcm16",
+            })
         log = open(os.path.join(tmp, "server.log"), "w+")
         srv = subprocess.Popen(
             [a.server, "--bind", f"127.0.0.1:{port}", "--db-path", db,
@@ -279,6 +297,9 @@ def main() -> int:
             for i, name in enumerate(NAMES):
                 talkers.append(Client(port, db, name, -6.0 + 0.3 * i, -2.5))
                 clients.append(talkers[-1])
+            if a.voice:
+                talkers[0].record = True
+                observer = talkers[0]
             time.sleep(1.5)
 
             base = results["baseline"] = run_phase(observer, talkers, a.seconds, False)
@@ -287,6 +308,14 @@ def main() -> int:
                 seen = len(read_logs(tmp))
                 r = results[mode] = run_phase(observer, talkers, a.seconds, True)
                 time.sleep(4.5)  # let outstanding requests finish before the next phase
+                if a.voice:
+                    # Log rows are written when the utterance ends.
+                    for _ in range(60):
+                        if len(read_logs(tmp)) - seen >= r["talk_sent"]:
+                            break
+                        time.sleep(0.1)
+                    if not r["voice_chunks"]:
+                        failures.append(f"{mode}: no voice chunks received")
                 rows = read_logs(tmp)[seen:]
                 counts = collections.Counter(row["fallback_reason"] or "model" for row in rows)
                 r["outcomes"] = dict(counts)
@@ -321,7 +350,8 @@ def main() -> int:
     for name, r in results.items():
         print(f"{name:<10}{r['intervals']:>6}{r['median_ms']:>9.2f}{r['p99_ms']:>9.2f}"
               f"{r['max_ms']:>9.2f}{r['skipped_ticks']:>9}{r['talk_sent']:>7}  "
-              f"{r.get('outcomes', '')} max_total_ms={r.get('max_total_ms', '-')}")
+              f"{r.get('outcomes', '')} max_total_ms={r.get('max_total_ms', '-')}"
+              + (f" voice_chunks={r['voice_chunks']}" if a.voice else ""))
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump({"seconds": a.seconds, "phases": results, "failures": failures}, f, indent=2)

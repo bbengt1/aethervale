@@ -494,8 +494,8 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
 
 /// Scenario 6: Negative framing, v0.1 & unknown protocol_version rejection, malformed JSON/UTF-8, state violations.
 pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
-    // 6a: Legacy protocol_version = 1..=4 AND unknown version = 99 -> HelloReject(supported_version: 5) + close.
-    for bad_ver in [1u32, 2u32, 3u32, 4u32, 99u32] {
+    // 6a: Legacy protocol_version = 1..=4 and 9 AND unknown version = 99 -> HelloReject(supported_version: 10) + close.
+    for bad_ver in [1u32, 2u32, 3u32, 4u32, 9u32, 99u32] {
         let mut c = HeadlessClient::connect(addr).await?;
         c.send(&ClientMessage::Hello {
             protocol_version: bad_ver,

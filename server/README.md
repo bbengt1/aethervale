@@ -20,6 +20,7 @@ Configuration flags / environment variables:
 | `--idle-timeout-ms` | `AETHERVALE_IDLE_TIMEOUT_MS` | `5000` | Idle disconnect timeout (ms) |
 | `--handshake-timeout-ms` | `AETHERVALE_HANDSHAKE_TIMEOUT_MS` | `5000` | `Hello` handshake timeout (ms) |
 | `--ai-npc-enabled` | `AETHERVALE_AI_NPC_ENABLED` | `false` | AI NPC pilot; all options in [AI-NPC-RUNBOOK](../docs/AI-NPC-RUNBOOK.md) |
+| `--ai-npc-tts-enabled` | `AETHERVALE_AI_NPC_TTS_ENABLED` | `false` | Spoken voice for the AI NPC; needs the AI NPC enabled |
 | — | `RUST_LOG` | `info` | Structured log filter (`tracing`) |
 
 Run quality checks locally:

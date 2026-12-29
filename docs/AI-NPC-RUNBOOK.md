@@ -1,6 +1,6 @@
 # AI NPC Runbook: Server Config and Operations
 
-Operator notes for [ADR-0021](ADR-0021-ai-voiced-npc.md) and [SIDEQUEST-AI-NPC.md](SIDEQUEST-AI-NPC.md), Phase 21B. Replace `<llm-host>` and `<port>` with your own values. Do not commit real addresses.
+Operator notes for [ADR-0021](ADR-0021-ai-voiced-npc.md) and [SIDEQUEST-AI-NPC.md](SIDEQUEST-AI-NPC.md), Phases 21B and 21D. Replace `<llm-host>`, `<tts-host>` and `<port>` with your own values. Do not commit real addresses.
 
 ## 21B: Start the model sidecar
 
@@ -32,7 +32,7 @@ Each variable also has a CLI flag, for example `--ai-npc-enabled true`.
 | `AETHERVALE_AI_NPC_URL` | unset | Sidecar base URL. If unset while enabled, scripted lines are used. |
 | `AETHERVALE_AI_NPC_MODEL` | `qwen3:4b-instruct-2507-q4_K_M` | Model name. |
 | `AETHERVALE_AI_NPC_DISABLE_THINKING` | auto | Auto-on for non-instruct Qwen3 models. |
-| `AETHERVALE_AI_NPC_API_KEY` | unset | Optional bearer token. Prefer the env var over the flag. |
+| `AETHERVALE_AI_NPC_API_KEY` | unset | Optional bearer token, sent to both sidecars. Prefer the env var over the flag. |
 | `AETHERVALE_AI_NPC_TIMEOUT_MS` | `4000` | Total budget, including queue wait. |
 | `AETHERVALE_AI_NPC_FIRST_TOKEN_TIMEOUT_MS` | `2500` | Time to first token. |
 | `AETHERVALE_AI_NPC_THINKING_DELAY_MS` | `1000` | Delay before "Lyra is thinking…"; `0` disables. |
@@ -49,20 +49,100 @@ Each variable also has a CLI flag, for example `--ai-npc-enabled true`.
 | `AETHERVALE_AI_NPC_LOG_DIR` | `ai-npc-logs` beside the DB | Log directory. |
 | `AETHERVALE_AI_NPC_LOG_RETENTION_DAYS` | `7` | Retention. |
 
-`AETHERVALE_AI_NPC_TTS_ENABLED` (`false`), `AETHERVALE_AI_NPC_TTS_URL` (unset) and `AETHERVALE_AI_NPC_TTS_BUDGET_MS` (`3000`) are accepted but reserved for Phase 21D. Until then replies are text only.
+Voice settings are in the 21D section below.
 
 ## Behavior
 
-- `/talk <text>` or `/lyra <text>` in zone chat is never broadcast. Replies are `ChatBroadcast` with `channel: "npc"` to the asker only. Protocol stays v9.
+- `/talk <text>` or `/lyra <text>` in zone chat is never broadcast. Replies are `ChatBroadcast` with `channel: "npc"` and an `utterance_id` to the asker only. The server speaks protocol v10.
 - Out of range, dead, or in another zone: a private `channel: "system"` hint.
 - Any limit, timeout, or failure gives a scripted Lyra line. Questions over 200 characters are not sent to the model.
 - Replies are capped at `max_tokens = 80` and trimmed to 300 characters.
-- If the player has left, died, or moved more than 5 m away before the text goes out, the whole reply is dropped. Once the text is sent it stays; in 21D only queued voice will be dropped.
+- If the player has left, died, or moved more than 5 m away before the text goes out, the whole reply is dropped. Once the text is sent it stays, and only unsent voice is dropped.
 - Replies rejected by the sanitizer do not count toward the circuit breaker.
+
+## 21D: Start the TTS sidecar
+
+Protocol v10: a v9 client is refused with `unsupported_protocol_version`. Deploy this server together with a v10 client.
+
+Run the sidecar on the same host as the model, as its own process. The settings match [BENCHMARK-21A.md](BENCHMARK-21A.md):
+
+```bash
+brew install espeak-ng opus
+uv venv --python 3.12 <models-dir>/kokoro-venv
+VIRTUAL_ENV=<models-dir>/kokoro-venv uv pip install kokoro==0.9.4 soundfile torch==2.8.0
+source <models-dir>/kokoro-venv/bin/activate
+# export AETHERVALE_AI_NPC_API_KEY=...   # optional, same value as on the game server
+python scripts/tts_sidecar.py --host <tts-host> --port <port>
+```
+
+- Use Python 3.12 and keep `torch==2.8.0`. Newer PyTorch (2.16) breaks spaCy's `curated_transformers`, which Kokoro's English pronunciation needs.
+- Activate the venv so misaki can install the spaCy model on first use. Kokoro downloads its weights into the Hugging Face cache on first start. Keep weights out of the repo.
+- The sidecar warms up before it listens. `GET /health` returns `ok`.
+- Allow only the game server to reach the port.
+
+Licenses: Kokoro-82M weights and the `kokoro` package are Apache-2.0; libopus is BSD-3-Clause. Kokoro's English path pulls in espeak-ng and phonemizer-fork (GPL-3.0), so it stays in this separate process, reached only over HTTP. Nothing GPL is linked into the server or committed here. Distributing an image that bundles those components would require their GPL notices and source.
+
+Opus encoding happens in the sidecar, as ADR-0021 requires: mono, 24 kHz, 20 ms frames, about 24 kbps, 300 ms per chunk. The Rust server has no codec dependency. It checks the framing and forwards the bytes unchanged.
+
+The sidecar synthesizes the whole reply before sending the first frame. Full replies took at most 1.74 s in the 21A benchmark, inside the 3 s budget, and this keeps a slow second segment from tripping the 1 s stall rule.
+
+## 21D: Enable voice on the game server
+
+```bash
+AETHERVALE_AI_NPC_TTS_ENABLED=true
+AETHERVALE_AI_NPC_TTS_URL=http://<tts-host>:<port>
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AETHERVALE_AI_NPC_TTS_ENABLED` | `false` | Speak replies. Also requires `AETHERVALE_AI_NPC_ENABLED=true`. |
+| `AETHERVALE_AI_NPC_TTS_URL` | unset | Sidecar base URL. If unset or invalid, replies are text only. |
+| `AETHERVALE_AI_NPC_TTS_BUDGET_MS` | `3000` | Time from sending the text until the first chunk must be ready. |
+| `AETHERVALE_AI_NPC_TTS_VOICE` | `af_heart` | Kokoro voice name. |
+| `AETHERVALE_AI_NPC_TTS_CODEC` | `opus` | `opus`, or `pcm16` for the fake sidecar or if Opus is unavailable. |
+
+Voice has its own concurrency limit, queue and circuit breaker, using the same `MAX_CONCURRENT`, `MAX_QUEUE` and `BREAKER_*` values as the model.
+
+- Text goes first. Audio goes only to the asker, at most one chunk per tick, after that tick's world updates.
+- If the first chunk misses the budget, no audio is sent. After that, a gap over 1.0 s between chunks stops the utterance.
+- Any early stop discards unsent chunks and sends no final chunk. The text and the connection are unaffected.
+- Audio is cut at 20 s and the last chunk is marked final.
+- Walking more than 5 m away, dying, changing zone, leaving the world or disconnecting drops unsent audio. So does a newer reply to the same player.
+- Scripted fallback lines are voiced too, except those caused by the per-player limits (`rate_limited`, `in_flight`).
+
+## TTS sidecar HTTP contract
+
+Request: `POST /v1/tts` with `Content-Type: application/json` and, if configured, `Authorization: Bearer <key>`.
+
+```json
+{"text": "Keep to the path, traveler.", "voice": "af_heart", "codec": "opus", "sample_rate": 24000}
+```
+
+Response: `200` with these headers, which must match the request:
+
+```
+Content-Type: application/vnd.aethervale.tts-stream
+X-Aethervale-Codec: opus
+X-Aethervale-Sample-Rate: 24000
+```
+
+The body is a sequence of frames, which may be streamed:
+
+```
+[u8 flags][u16 little-endian length N][N bytes of audio]
+```
+
+- `flags` bit 0 marks the final frame. Other bits must be 0.
+- `N` is 1 to 8192. The payload is exactly the decoded `audio_b64` of one `NpcVoice` chunk: `[u16 LE length][packet]` records of mono 20 ms Opus packets, or an even number of s16le bytes for `pcm16`.
+- Each frame becomes one `NpcVoice` chunk. At most 1000 frames per utterance.
+- A non-2xx status, a mismatched header, a malformed frame, or the body ending before a final frame is a failure.
+- The server cancels by closing the connection.
 
 ## Playtest logs
 
-One JSON object per reply in `ai-npc-logs/ai-npc-YYYY-MM-DD.jsonl` (UTC). Logging is on when the feature is enabled or `AETHERVALE_AI_NPC_LOG_DIR` is set. Expired entries are pruned hourly and at startup.
+One JSON object per reply in `ai-npc-logs/ai-npc-YYYY-MM-DD.jsonl` (UTC). Logging is on when the feature is enabled or `AETHERVALE_AI_NPC_LOG_DIR` is set. Expired entries are pruned hourly and at startup, including when the feature is off.
+
+`tts_result` is `disabled`, `sent` or `dropped`. With voice on, the entry is written when the utterance ends and adds `utterance_id`, `tts_first_chunk_ms`, `tts_ms` (time until synthesis ended), `tts_audio_ms` (audio delivered) and, when dropped, `tts_reason`: `budget_exceeded`, `stalled`, `error`, `host_unavailable`, `circuit_open`, `queue_overflow`, `queue_timeout`, `out_of_range`, `left`, `superseded`, `skipped` or `not_delivered`.
 
 ```bash
 python3 - <<'EOF'
@@ -71,6 +151,9 @@ rows = [json.loads(l) for f in glob.glob("/var/lib/aethervale/ai-npc-logs/*.json
 t = sorted(r["total_ms"] for r in rows)
 print("replies", len(t), "p95 ms", t[math.ceil(0.95 * len(t)) - 1],
       "fallback rate", sum(r["fell_back"] for r in rows) / len(rows))
+v = [r for r in rows if r["tts_result"] != "disabled"]
+if v:
+    print("tts drop rate", sum(r["tts_result"] == "dropped" for r in v) / len(v))
 EOF
 ```
 
@@ -79,4 +162,15 @@ EOF
 ```bash
 python3 scripts/fake_ai_npc.py --port 18080 --mode canned
 curl -X POST http://127.0.0.1:18080/mode/timeout   # canned|grant|hang|timeout|junk|error
+curl -X POST http://127.0.0.1:18080/tts-mode/stall # canned|slow|error|oversize|stall
+```
+
+The same process serves fake TTS. Point `AETHERVALE_AI_NPC_TTS_URL` at it and set `AETHERVALE_AI_NPC_TTS_CODEC=pcm16`. `--tts-seconds` and `--tts-delay` adjust length and delay.
+
+The strict 10 s tick checks during voice are manual, because a hard 100 ms limit on wall-clock gaps can fail on busy shared CI runners:
+
+```bash
+cargo build --manifest-path server/Cargo.toml
+python3 scripts/qa_ai_npc_tick.py --voice
+cargo test --manifest-path server/Cargo.toml --test npc_voice_e2e -- --ignored --nocapture
 ```
