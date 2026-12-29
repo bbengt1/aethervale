@@ -106,7 +106,7 @@ UE 5.9 client ──TCP 7777 (Protocol v10)──▶ aethervale-server (Rust, Ub
 - `/talk` is not handled locally by the client. `AAethervalePlayerController::HandleChatSubmit` sends unrecognized text as `ChatSend { channel: "zone" }`, so the server receives it unchanged.
 - The server intercepts `/talk` in the zone-chat path (`ZoneCommand::Chat` → `handle_chat` in `server/src/zone/mod.rs`) **before** the zone broadcast, so the question is never broadcast to the zone.
 - If the player is not within 5 m of Lyra, is dead, or is in another zone, the server replies privately with a short system line ("You need to be near Ranger Lyra to talk to her.").
-- Input limits for `/talk`: trimmed, **1–200 characters**, no control characters. Longer `/talk` text is rejected with a private hint and never sent to the model.
+- Input limits for `/talk`: trimmed, **1–200 characters**, no control characters. Longer `/talk` text gets one of Lyra's **scripted lines**, never an error or hint, and is never sent to the model (§8). The client chat box also caps `/talk` input at 200 characters, so only a modified client can send more.
 - **Later polish (21C, client-only):** a free-text input at the bottom of Lyra's Quest Dialog that sends the same `/talk` text.
 
 **Text reply (server → that one player only):**
@@ -146,7 +146,7 @@ UE 5.9 client ──TCP 7777 (Protocol v10)──▶ aethervale-server (Rust, Ub
 - **Drop rules:** the audio is dropped, and the text is still shown, if
   - TTS takes longer than the **3 s budget** measured from when the text reply was sent,
   - the TTS sidecar errors or is unavailable,
-  - the player has walked more than 5 m from Lyra, changed zone, or logged out, or
+  - the player has walked more than 5 m from Lyra, changed zone, or logged out **after the text reply was sent** (only voice chunks not yet sent are dropped; the text stays), or
   - the client receives chunks for an `utterance_id` it has no text reply for, or a newer utterance has started.
 - **Handshake:** `Hello` must carry `protocol_version = 10`. A v9 client gets `HelloReject { reason: "unsupported_protocol_version", supported_version: 10 }`.
 
@@ -209,7 +209,7 @@ Scripted fallback lines: a small server-side list of Lyra lines (for example gre
 - **Circuit breaker:** opens after **3 consecutive** failures or timeouts, stays open for **30 s**, then allows one probe request. While it is open, every `/talk` gets a scripted line immediately. TTS has its own breaker with the same settings.
 - **Global concurrency cap (always on):** at most **2** concurrent model requests (`AETHERVALE_AI_NPC_MAX_CONCURRENT`), a queue of at most **4**, and overflow goes straight to the fallback. A queued request that would miss its timeout is also failed fast to the fallback. TTS has the same cap of 2 and queue of 4. This protects the server and the inference host; it is not moderation.
 - **Per-player rate limits (on by default, Brent's later decision):** 1 request in flight per player, **1 `/talk` per 3 s**, and **10 `/talk` per minute** per player (`AETHERVALE_AI_NPC_RATE_LIMIT_ENABLED`, default `true`). Together with the 200-character input cap, the 300-character reply cap, and the global concurrency cap of 2 with queue 4, **anything over a limit gets one of Lyra's scripted lines, never an error**. The existing chat limit (5 messages per 5 s in the gateway) still applies to all chat. QA runs a playtest load test to see how many simultaneous `/talk` requests fit before replies hit the 4 s fallback.
-- **Staleness:** if the player has logged out or moved more than 5 m from Lyra before the answer arrives, the answer (text and audio) is dropped.
+- **Staleness / walking away:** if the player moves more than 5 m from Lyra, changes zone, or logs out **before the text reply is sent**, both the text and the voice are dropped; if it happens **after the text reply is sent**, only the voice chunks not yet sent are dropped, and the text stays. The same applies if the player changes zone or logs out. This matches the drop rules in §5.
 
 ### 9. Hardware feasibility and hosting
 
