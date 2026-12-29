@@ -54,6 +54,7 @@ public:
 
 	UAethervaleScreenLabelComponent* GetNameplateWidget() const { return NameplateWidget; }
 	UAethervaleScreenLabelComponent* GetQuestMarkerWidget() const { return QuestMarkerWidget; }
+	bool HasActiveQuestMarker() const { return bQuestMarkerActive; }
 
 	/**
 	 * Fixed screen-space pixel font sizes (scaled by the Interface UI scale) for the overhead nameplate.

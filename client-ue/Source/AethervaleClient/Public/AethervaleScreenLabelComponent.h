@@ -6,6 +6,7 @@
 
 class STextBlock;
 class SVerticalBox;
+class SBox;
 class AActor;
 
 /**
@@ -38,7 +39,21 @@ public:
 	void SetNameplateLines(const FString& NameLine, const FString& GuildLine, const FString& DetailLine,
 		const FColor& Color, int32 NameFontPx, int32 DetailFontPx);
 
+	/** Word-wrapped speech bubble, limited to MaxLines; longer text ends with an ellipsis. */
+	void SetWrappedLabel(const FString& Text, const FColor& Color, int32 FontPx, float MaxWidth, int32 MaxLines);
+
+	/** Bottom-centre the label on its anchor, with transparent space below the text (Slate units). */
+	void SetBottomAnchoredSpacing(float Spacing);
+
 	void SetLabelOpacity(float Opacity);
+
+	float GetWrapWidth() const { return WrapWidth; }
+	float GetBottomSpacing() const { return BottomSpacing; }
+	/** Measured size of the rendered label, in Slate units. */
+	FVector2D MeasureLabelSize() const;
+	/** Measured size of the main text block only, excluding bubble spacing. */
+	FVector2D MeasureMainTextSize() const;
+	FString GetRenderedText() const;
 
 	const FString& GetLabelString() const { return LabelString; }
 	bool IsScreenSpace() const { return GetWidgetSpace() == EWidgetSpace::Screen; }
@@ -60,6 +75,10 @@ private:
 	TSharedPtr<STextBlock> NameText;
 	TSharedPtr<STextBlock> GuildText;
 	TSharedPtr<STextBlock> DetailText;
+	TSharedPtr<SBox> BottomSpacer;
+
+	float WrapWidth = 0.0f;
+	float BottomSpacing = 0.0f;
 
 	FString LabelString;
 	FString GuildString;

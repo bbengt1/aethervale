@@ -475,20 +475,18 @@
       "slot_id": "npc_ranger_lyra",
       "pillar": "characters",
       "asset_kind": "skeletal_mesh",
-      "description": "Friendly NPC Ranger Lyra (UE 5.9 MetaHuman or Paragon Sparrow)",
+      "description": "Friendly NPC Ranger Lyra (UE 5.9 MetaHuman or male Ranger)",
       "fab_search_roots": [
         "/Game/MetaHumans/",
-        "/Game/ParagonSparrow/",
         "/Game/Fab/",
         "/Game/FabOverrides/"
       ],
       "fab_name_patterns": [
         "lyra",
         "metahuman",
-        "sparrow",
         "ranger"
       ],
-      "cc0_baseline_path": "/Game/QuaterniusTrial/UniversalBase/SK_Base_Female.SK_Base_Female",
+      "cc0_baseline_path": "/Game/QuaterniusTrial/UniversalBase/SK_Base_Male.SK_Base_Male",
       "engine_fallback_path": "/Engine/BasicShapes/Cylinder.Cylinder",
       "target_height_cm": 174.0,
       "expected_forward_axis": "+X",

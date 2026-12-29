@@ -8,7 +8,10 @@
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleScreenLabelComponent.h"
 
+#include "Blueprint/WidgetLayoutLibrary.h"
 #include "Components/AudioComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -302,9 +305,82 @@ void UAethervaleLyraClient::ShowBubble(AAethervaleRemoteCharacter* Lyra, const F
 		BubbleOwner = Lyra;
 	}
 	// UAethervaleScreenLabelComponent is screen space (drawn after TSR), never world-space text.
-	Bubble->SetLabel(Text, FColor(255, 236, 190), 14);
+	// Only the bubble is shortened; the chat line still carries the full reply.
+	BubbleSourceText = Text;
+	BubbleUiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
+	Bubble->SetWrappedLabel(Text, FColor(255, 236, 190), FMath::Max(1, FMath::RoundToInt(14.0f * BubbleUiScale)),
+		BubbleMaxWidth * BubbleUiScale, BubbleMaxLines);
+	UpdateBubblePlacement(Lyra);
 	Bubble->SetVisibility(true);
 	Bubble->SetHiddenInGame(false);
+}
+
+void UAethervaleLyraClient::UpdateBubblePlacement(AAethervaleRemoteCharacter* Lyra)
+{
+	if (!IsValid(Bubble) || !IsValid(Lyra))
+	{
+		return;
+	}
+	const float UiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
+	if (!FMath::IsNearlyEqual(UiScale, BubbleUiScale))
+	{
+		BubbleUiScale = UiScale;
+		Bubble->SetWrappedLabel(BubbleSourceText, FColor(255, 236, 190), FMath::Max(1, FMath::RoundToInt(14.0f * UiScale)),
+			BubbleMaxWidth * UiScale, BubbleMaxLines);
+	}
+
+	const UAethervaleScreenLabelComponent* Plate = Lyra->GetNameplateWidget();
+	const UAethervaleScreenLabelComponent* Marker = Lyra->GetQuestMarkerWidget();
+	// HasActiveQuestMarker stays true while the labels are briefly hidden by occlusion, so the bubble doesn't jump.
+	const bool bMarker = IsValid(Marker) && (Lyra->HasActiveQuestMarker() || Marker->IsVisible());
+
+	FVector Anchor = IsValid(Plate) ? Plate->GetRelativeLocation() : FVector(0.0f, 0.0f, 130.0f);
+	if (bMarker)
+	{
+		// Highest point of the marker's bob (28 cm above the nameplate, +/- 4 cm).
+		Anchor.Z += 32.0f;
+		Anchor.Z = FMath::Max(Anchor.Z, Marker->GetRelativeLocation().Z);
+	}
+	if (!Bubble->GetRelativeLocation().Equals(Anchor, 0.01f))
+	{
+		Bubble->SetRelativeLocation(Anchor);
+	}
+
+	const FVector AnchorWorld = Bubble->GetComponentLocation();
+	const UWorld* World = Lyra->GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	FVector2D AnchorScreen = FVector2D::ZeroVector;
+	const bool bProjected = PC && UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(PC, AnchorWorld, AnchorScreen, false);
+
+	float Clearance = 0.0f;
+	auto IncludeLabel = [&](const UAethervaleScreenLabelComponent* Label, float FallbackHeight, bool bHighest)
+	{
+		if (!IsValid(Label))
+		{
+			return;
+		}
+		float Height = static_cast<float>(Label->MeasureLabelSize().Y);
+		if (Height <= 0.0f)
+		{
+			Height = FallbackHeight * UiScale;
+		}
+		float Above = 0.0f;
+		if (!bHighest)
+		{
+			FVector2D LabelScreen = FVector2D::ZeroVector;
+			if (bProjected && UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(PC, Label->GetComponentLocation(), LabelScreen, false))
+			{
+				Above = FMath::Min(0.0f, static_cast<float>(LabelScreen.Y - AnchorScreen.Y));
+			}
+		}
+		Clearance = FMath::Max(Clearance, Above + Height * 0.5f);
+	};
+	IncludeLabel(Plate, 48.0f, !bMarker);
+	if (bMarker)
+	{
+		IncludeLabel(Marker, 40.0f, true);
+	}
+	Bubble->SetBottomAnchoredSpacing(Clearance + 8.0f * UiScale);
 }
 
 void UAethervaleLyraClient::HideBubble()
@@ -490,6 +566,10 @@ void UAethervaleLyraClient::Tick(float DeltaSeconds, AActor* LocalPawn, AAetherv
 	{
 		ShowBubble(Lyra, PendingBubbleText);
 		bBubblePending = false;
+	}
+	else if (Lyra && BubbleOwner.Get() == Lyra && IsBubbleVisible())
+	{
+		UpdateBubblePlacement(Lyra);
 	}
 
 	// Client behavior rule 3: the server may stop mid-stream without a final chunk. The utterance

@@ -13,6 +13,10 @@
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Rendering/SlateRenderer.h"
+#include "Styling/CoreStyle.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Dom/JsonObject.h"
@@ -192,7 +196,7 @@ bool FAethervaleLyraBubbleTest::RunTest(const FString& Parameters)
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
 	TestNotNull(TEXT("Lyra actor"), LyraActor);
-	TestNotNull(TEXT("Lyra keeps her body rig"), LyraActor ? LyraActor->GetCharacterRig() : nullptr);
+	TestNotNull(TEXT("Lyra keeps his body rig"), LyraActor ? LyraActor->GetCharacterRig() : nullptr);
 
 	UAethervaleLyraClient* Asker = NewObject<UAethervaleLyraClient>(GetTransientPackage());
 	Asker->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Well met, traveler. The stalkers are bold tonight."), true, 11);
@@ -727,6 +731,135 @@ bool FAethervaleLyraKokoroRealTest::RunTest(const FString& Parameters)
 	for (std::int16_t S : Pcm) { SumSq += static_cast<double>(S) * S; }
 	const double Rms = Pcm.empty() ? 0.0 : FMath::Sqrt(SumSq / Pcm.size());
 	TestTrue(FString::Printf(TEXT("Decoded Kokoro audio is not silent (RMS %.1f)"), Rms), Rms > 500.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraBubbleWrapTest, "Aethervale.Lyra.SpeechBubbleWrapsAndTruncates",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraBubbleWrapTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World)) { return false; }
+	World->InitializeActorsForPlay(FURL());
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (!TestNotNull(TEXT("Lyra actor"), LyraActor))
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+	UAethervaleScreenLabelComponent* Plate = LyraActor->GetNameplateWidget();
+	UAethervaleScreenLabelComponent* Marker = LyraActor->GetQuestMarkerWidget();
+	if (!TestNotNull(TEXT("Nameplate"), Plate) || !TestNotNull(TEXT("Quest marker"), Marker))
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+	Plate->SetNameplateLines(TEXT("Ranger Lyra"), TEXT(""), TEXT("[Lv 10] 500 / 500"), FColor::Green, 13, 12);
+	Plate->SetRelativeLocation(FVector(0.0f, 0.0f, 180.0f));
+	Marker->SetRelativeLocation(FVector(0.0f, 0.0f, 208.0f));
+	Marker->SetVisibility(false);
+
+	UAethervaleLyraClient* Asker = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	uint64 Id = 100;
+	auto Show = [&](const FString& Text) -> FAethervaleLyraChatAction
+	{
+		const FAethervaleLyraChatAction Action = Asker->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), Text, true, ++Id);
+		Asker->Tick(0.016f, nullptr, LyraActor, 1.0f);
+		return Action;
+	};
+
+	Show(TEXT("Hello."));
+	const UAethervaleScreenLabelComponent* Bubble = Asker->GetBubbleForTest();
+	if (!TestNotNull(TEXT("Bubble component"), Bubble))
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+	const FVector2D ShortSize = Bubble->MeasureMainTextSize();
+	const float Scale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
+	const float MaxWidth = UAethervaleLyraClient::BubbleMaxWidth * Scale;
+	TestEqual(TEXT("Short reply is unchanged"), Asker->GetBubbleText(), FString(TEXT("Hello.")));
+	TestEqual(TEXT("Bubble wraps at the scaled max width"), Bubble->GetWrapWidth(), MaxWidth);
+
+	const float FontScale = 1.0f;
+	const int32 FontPx = FMath::Max(1, FMath::RoundToInt(14.0f * Scale));
+	auto CheckLines = [&](const TCHAR* Case) -> TArray<FString>
+	{
+		TArray<FString> Lines;
+		const FString Rendered = Bubble->GetRenderedText();
+		TestEqual(FString::Printf(TEXT("%s: rendered text matches bubble text"), Case), Rendered, Asker->GetBubbleText());
+		Rendered.ParseIntoArray(Lines, TEXT("\n"), false);
+		TestTrue(FString::Printf(TEXT("%s: at most three lines"), Case), Lines.Num() >= 1 && Lines.Num() <= 3);
+		const FVector2D Size = Bubble->MeasureMainTextSize();
+		TestTrue(FString::Printf(TEXT("%s: rendered width %.1f is within %.1f"), Case, Size.X, MaxWidth), Size.X <= MaxWidth + 1.0f);
+		if (FSlateApplication::IsInitialized() && FSlateApplication::Get().GetRenderer())
+		{
+			const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+			const FSlateFontInfo Font = FCoreStyle::GetDefaultFontStyle("Bold", FontPx);
+			for (const FString& Line : Lines)
+			{
+				const double Width = Measure->Measure(FStringView(Line), Font, FontScale).X;
+				TestTrue(FString::Printf(TEXT("%s: line width %.1f is within %.1f"), Case, Width, MaxWidth), Width <= MaxWidth);
+			}
+		}
+		return Lines;
+	};
+
+	const FString Medium = TEXT("The Hollow was a quiet place, filled with ancient trees and soft green moss.");
+	Show(Medium);
+	const TArray<FString> MediumLines = CheckLines(TEXT("Medium reply"));
+	TestTrue(TEXT("Medium reply wraps into multiple lines"), MediumLines.Num() >= 2);
+	TestEqual(TEXT("Medium reply keeps every word"), FString::Join(MediumLines, TEXT(" ")), Medium);
+	const FVector2D MediumSize = Bubble->MeasureMainTextSize();
+	TestTrue(TEXT("Wrapped bubble grows in height"), MediumSize.Y > ShortSize.Y * 1.5);
+
+	FString Long;
+	const FString Sentence = TEXT("The Hollow was a quiet place, filled with ancient trees and soft moss. ");
+	while (Long.Len() < 300) { Long += Sentence; }
+	Long.LeftInline(300);
+	Long[299] = TEXT('Z');
+	const FAethervaleLyraChatAction Action = Show(Long);
+	const TArray<FString> LongLines = CheckLines(TEXT("300-character reply"));
+	TestEqual(TEXT("Long reply uses three lines"), LongLines.Num(), 3);
+	TestTrue(TEXT("Long reply ends with an ellipsis"), Asker->GetBubbleText().EndsWith(TEXT("\u2026")));
+	TestTrue(TEXT("Long reply shows its beginning"), Asker->GetBubbleText().StartsWith(TEXT("The Hollow was a quiet place")));
+	TestTrue(TEXT("Chat still receives the full reply"), Action.bAppend && Action.Line == TEXT("[NPC] Ranger Lyra says: ") + Long);
+	TestEqual(TEXT("Conversation keeps the full reply"), FString(UTF8_TO_TCHAR(Asker->GetConversation().GetReplyText().c_str())), Long);
+
+	// Placement: centred, following the actual nameplate height, and growing upwards.
+	TestTrue(TEXT("Bubble is centred above the nameplate"),
+		FMath::IsNearlyEqual(Bubble->GetRelativeLocation().X, Plate->GetRelativeLocation().X) &&
+		FMath::IsNearlyEqual(Bubble->GetRelativeLocation().Y, Plate->GetRelativeLocation().Y) &&
+		FMath::IsNearlyEqual(Bubble->GetPivot().X, 0.5) && FMath::IsNearlyEqual(Bubble->GetPivot().Y, 1.0));
+	TestTrue(TEXT("Bubble follows the nameplate height"), FMath::IsNearlyEqual(Bubble->GetRelativeLocation().Z, Plate->GetRelativeLocation().Z));
+	TestTrue(TEXT("Bubble text is above the nameplate"), Bubble->GetBottomSpacing() > static_cast<float>(Plate->MeasureLabelSize().Y) * 0.5f);
+	const FVector2D Whole = Bubble->MeasureLabelSize();
+	TestTrue(TEXT("Bubble layout includes clearance below its text"),
+		Whole.Y >= Bubble->MeasureMainTextSize().Y + Bubble->GetBottomSpacing() - 1.0f);
+
+	Marker->SetLabel(TEXT("!"), FColor(255, 215, 40), 26);
+	Marker->SetVisibility(true);
+	Asker->Tick(0.016f, nullptr, LyraActor, 1.0f);
+	TestTrue(TEXT("Bubble moves above the quest marker"), Bubble->GetRelativeLocation().Z >= Marker->GetRelativeLocation().Z);
+	TestTrue(TEXT("Bubble clears the top of the quest marker"), Bubble->GetBottomSpacing() > static_cast<float>(Marker->MeasureLabelSize().Y) * 0.5f);
+
+	FString Unbroken;
+	for (int32 i = 0; i < 300; ++i) { Unbroken.AppendChar(TEXT('W')); }
+	const FAethervaleLyraChatAction UnbrokenAction = Show(Unbroken);
+	const TArray<FString> UnbrokenLines = CheckLines(TEXT("Unbroken reply"));
+	TestEqual(TEXT("Unbroken reply is limited to three lines"), UnbrokenLines.Num(), 3);
+	TestTrue(TEXT("Unbroken reply ends with an ellipsis"), Asker->GetBubbleText().EndsWith(TEXT("\u2026")));
+	TestTrue(TEXT("Chat keeps the unbroken reply"), UnbrokenAction.Line.EndsWith(Unbroken));
+
+	Show(TEXT("Farewell."));
+	TestEqual(TEXT("A later short reply replaces the truncated text"), Asker->GetBubbleText(), FString(TEXT("Farewell.")));
+	TestFalse(TEXT("Other labels still don't wrap"), Plate->GetWrapWidth() > 0.0f);
+
+	Asker->ResetPlayback();
+	World->DestroyWorld(false);
 	return true;
 }
 
