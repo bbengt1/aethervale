@@ -78,6 +78,11 @@ public:
 	bool IsBubbleVisible() const;
 	bool IsBubbleScreenSpace() const;
 	FString GetBubbleText() const;
+	const UAethervaleScreenLabelComponent* GetBubbleForTest() const { return Bubble; }
+
+	/** Bubble width in Slate units (pixels at 1080p), before the interface UI scale. */
+	static constexpr float BubbleMaxWidth = 480.0f;
+	static constexpr int32 BubbleMaxLines = 3;
 	bool IsAudioPlaying() const { return bAudioPlaying; }
 	int32 GetQueuedSampleCount() const { return PendingPcm.Num() - PendingPcmOffset; }
 	int32 GetDecodedSampleCount() const { return TotalDecodedSamples; }
@@ -89,6 +94,7 @@ public:
 private:
 	void ShowBubble(AAethervaleRemoteCharacter* Lyra, const FString& Text);
 	void HideBubble();
+	void UpdateBubblePlacement(AAethervaleRemoteCharacter* Lyra);
 	void StartAudio(AAethervaleRemoteCharacter* Lyra, float Gain);
 	void StopAudio();
 	/** Stops and discards the current utterance's audio and frees it. The text stays. */
@@ -119,6 +125,8 @@ private:
 	bool bBubblePending = false;
 	double LastChunkTime = 0.0;
 	FString PendingBubbleText;
+	FString BubbleSourceText;
+	float BubbleUiScale = 1.0f;
 	double PlaybackStartTime = 0.0;
 
 	OpusDecoder* OpusDecoder = nullptr;
