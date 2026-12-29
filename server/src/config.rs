@@ -7,7 +7,8 @@ use crate::protocol::{
     REALTIME_DAY_LENGTH_SECS,
 };
 use chrono::Timelike;
-use clap::{Parser, ValueEnum};
+use clap::builder::BoolishValueParser;
+use clap::{Args, Parser, ValueEnum};
 use std::time::Duration;
 
 /// Argon2id cost profile (ADR-0005).
@@ -153,6 +154,243 @@ pub struct ServerConfig {
     /// `--world-clock realtime` is explicitly set.
     #[arg(long, env = "AETHERVALE_START_TIME_HOURS")]
     pub start_time_hours: Option<f32>,
+
+    /// AI NPC pilot settings (ADR-0021).
+    #[command(flatten)]
+    pub ai_npc: AiNpcConfig,
+}
+
+/// Ollama tag for Qwen3-4B-Instruct-2507 Q4_K_M (ADR-0021 §2).
+pub const DEFAULT_AI_NPC_MODEL: &str = "qwen3:4b-instruct-2507-q4_K_M";
+/// Smaller fallback model, selected by the operator if 21A shows the 4B misses budget.
+pub const FALLBACK_AI_NPC_MODEL: &str = "qwen3:1.7b";
+/// Hard upper bounds from ADR-0021; config may lower them but never raise them.
+pub const AI_NPC_MAX_INPUT_CHARS: usize = 200;
+pub const AI_NPC_MAX_REPLY_CHARS: usize = 300;
+
+/// API key for the LLM sidecar. `Debug` never prints the value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApiKey(pub String);
+
+impl std::str::FromStr for ApiKey {
+    type Err = std::convert::Infallible;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(s.to_string()))
+    }
+}
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApiKey(<redacted>)")
+    }
+}
+
+/// Configuration for the AI-voiced NPC pilot (ADR-0021, Phase 21B).
+#[derive(Debug, Clone, Args)]
+pub struct AiNpcConfig {
+    /// Enable model-written replies from Ranger Lyra. When off, `/talk` gets scripted lines.
+    #[arg(id = "ai_npc_enabled", long = "ai-npc-enabled", env = "AETHERVALE_AI_NPC_ENABLED",
+        default_value_t = false, action = clap::ArgAction::Set, value_parser = BoolishValueParser::new())]
+    pub enabled: bool,
+
+    /// Base URL of the OpenAI-compatible LLM sidecar, e.g. http://<llm-host>:<port>.
+    #[arg(id = "ai_npc_url", long = "ai-npc-url", env = "AETHERVALE_AI_NPC_URL")]
+    pub url: Option<String>,
+
+    /// Model name sent to the LLM sidecar.
+    #[arg(id = "ai_npc_model", long = "ai-npc-model", env = "AETHERVALE_AI_NPC_MODEL",
+        default_value = DEFAULT_AI_NPC_MODEL)]
+    pub model: String,
+
+    /// Disable thinking mode. Defaults to on for hybrid Qwen3 models such as qwen3:1.7b.
+    #[arg(id = "ai_npc_disable_thinking", long = "ai-npc-disable-thinking",
+        env = "AETHERVALE_AI_NPC_DISABLE_THINKING", action = clap::ArgAction::Set,
+        value_parser = BoolishValueParser::new())]
+    pub disable_thinking: Option<bool>,
+
+    /// Optional bearer token for the LLM sidecar.
+    #[arg(
+        id = "ai_npc_api_key",
+        long = "ai-npc-api-key",
+        env = "AETHERVALE_AI_NPC_API_KEY",
+        hide_env_values = true
+    )]
+    pub api_key: Option<ApiKey>,
+
+    /// Hard total timeout per request in milliseconds, including queue wait.
+    #[arg(
+        id = "ai_npc_timeout_ms",
+        long = "ai-npc-timeout-ms",
+        env = "AETHERVALE_AI_NPC_TIMEOUT_MS",
+        default_value_t = 4000
+    )]
+    pub timeout_ms: u64,
+
+    /// Timeout to the first streamed token in milliseconds.
+    #[arg(
+        id = "ai_npc_first_token_timeout_ms",
+        long = "ai-npc-first-token-timeout-ms",
+        env = "AETHERVALE_AI_NPC_FIRST_TOKEN_TIMEOUT_MS",
+        default_value_t = 2500
+    )]
+    pub first_token_timeout_ms: u64,
+
+    /// Delay before the "Lyra is thinking…" line in milliseconds (0 disables it).
+    #[arg(
+        id = "ai_npc_thinking_delay_ms",
+        long = "ai-npc-thinking-delay-ms",
+        env = "AETHERVALE_AI_NPC_THINKING_DELAY_MS",
+        default_value_t = 1000
+    )]
+    pub thinking_delay_ms: u64,
+
+    /// Maximum concurrent model requests.
+    #[arg(
+        id = "ai_npc_max_concurrent",
+        long = "ai-npc-max-concurrent",
+        env = "AETHERVALE_AI_NPC_MAX_CONCURRENT",
+        default_value_t = 2
+    )]
+    pub max_concurrent: usize,
+
+    /// Maximum requests waiting for a model slot.
+    #[arg(
+        id = "ai_npc_max_queue",
+        long = "ai-npc-max-queue",
+        env = "AETHERVALE_AI_NPC_MAX_QUEUE",
+        default_value_t = 4
+    )]
+    pub max_queue: usize,
+
+    /// Enable per-player `/talk` rate limits.
+    #[arg(id = "ai_npc_rate_limit_enabled", long = "ai-npc-rate-limit-enabled",
+        env = "AETHERVALE_AI_NPC_RATE_LIMIT_ENABLED", default_value_t = true,
+        action = clap::ArgAction::Set, value_parser = BoolishValueParser::new())]
+    pub rate_limit_enabled: bool,
+
+    /// Minimum milliseconds between one player's model requests.
+    #[arg(
+        id = "ai_npc_rate_limit_interval_ms",
+        long = "ai-npc-rate-limit-interval-ms",
+        env = "AETHERVALE_AI_NPC_RATE_LIMIT_INTERVAL_MS",
+        default_value_t = 3000
+    )]
+    pub rate_limit_interval_ms: u64,
+
+    /// Maximum model requests per player in any 60-second window.
+    #[arg(
+        id = "ai_npc_rate_limit_per_minute",
+        long = "ai-npc-rate-limit-per-minute",
+        env = "AETHERVALE_AI_NPC_RATE_LIMIT_PER_MINUTE",
+        default_value_t = 10
+    )]
+    pub rate_limit_per_minute: usize,
+
+    /// Maximum `/talk` question length in characters (at most 200).
+    #[arg(id = "ai_npc_max_input_chars", long = "ai-npc-max-input-chars",
+        env = "AETHERVALE_AI_NPC_MAX_INPUT_CHARS", default_value_t = AI_NPC_MAX_INPUT_CHARS)]
+    pub max_input_chars: usize,
+
+    /// Maximum reply length in characters (at most 300).
+    #[arg(id = "ai_npc_max_reply_chars", long = "ai-npc-max-reply-chars",
+        env = "AETHERVALE_AI_NPC_MAX_REPLY_CHARS", default_value_t = AI_NPC_MAX_REPLY_CHARS)]
+    pub max_reply_chars: usize,
+
+    /// Consecutive failures or timeouts that open the circuit breaker.
+    #[arg(
+        id = "ai_npc_breaker_threshold",
+        long = "ai-npc-breaker-threshold",
+        env = "AETHERVALE_AI_NPC_BREAKER_THRESHOLD",
+        default_value_t = 3
+    )]
+    pub breaker_threshold: u32,
+
+    /// Milliseconds the circuit breaker stays open before one probe.
+    #[arg(
+        id = "ai_npc_breaker_cooldown_ms",
+        long = "ai-npc-breaker-cooldown-ms",
+        env = "AETHERVALE_AI_NPC_BREAKER_COOLDOWN_MS",
+        default_value_t = 30000
+    )]
+    pub breaker_cooldown_ms: u64,
+
+    /// Include full question and reply text in the playtest log.
+    #[arg(id = "ai_npc_log_text", long = "ai-npc-log-text", env = "AETHERVALE_AI_NPC_LOG_TEXT",
+        default_value_t = true, action = clap::ArgAction::Set, value_parser = BoolishValueParser::new())]
+    pub log_text: bool,
+
+    /// Directory for playtest logs. Defaults to `ai-npc-logs` beside the SQLite file.
+    #[arg(
+        id = "ai_npc_log_dir",
+        long = "ai-npc-log-dir",
+        env = "AETHERVALE_AI_NPC_LOG_DIR"
+    )]
+    pub log_dir: Option<String>,
+
+    /// Days to keep playtest logs.
+    #[arg(
+        id = "ai_npc_log_retention_days",
+        long = "ai-npc-log-retention-days",
+        env = "AETHERVALE_AI_NPC_LOG_RETENTION_DAYS",
+        default_value_t = 7
+    )]
+    pub log_retention_days: u32,
+}
+
+impl Default for AiNpcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: None,
+            model: DEFAULT_AI_NPC_MODEL.to_string(),
+            disable_thinking: None,
+            api_key: None,
+            timeout_ms: 4000,
+            first_token_timeout_ms: 2500,
+            thinking_delay_ms: 1000,
+            max_concurrent: 2,
+            max_queue: 4,
+            rate_limit_enabled: true,
+            rate_limit_interval_ms: 3000,
+            rate_limit_per_minute: 10,
+            max_input_chars: AI_NPC_MAX_INPUT_CHARS,
+            max_reply_chars: AI_NPC_MAX_REPLY_CHARS,
+            breaker_threshold: 3,
+            breaker_cooldown_ms: 30000,
+            log_text: true,
+            log_dir: None,
+            log_retention_days: 7,
+        }
+    }
+}
+
+impl AiNpcConfig {
+    /// Returns a copy with out-of-range values clamped to safe bounds.
+    pub fn normalized(&self) -> Self {
+        let mut c = self.clone();
+        c.timeout_ms = c.timeout_ms.clamp(1, 60_000);
+        c.first_token_timeout_ms = c.first_token_timeout_ms.clamp(1, c.timeout_ms);
+        c.max_concurrent = c.max_concurrent.clamp(1, 16);
+        c.max_queue = c.max_queue.min(64);
+        c.rate_limit_per_minute = c.rate_limit_per_minute.clamp(1, 1000);
+        c.max_input_chars = c.max_input_chars.clamp(1, AI_NPC_MAX_INPUT_CHARS);
+        c.max_reply_chars = c.max_reply_chars.clamp(40, AI_NPC_MAX_REPLY_CHARS);
+        c.breaker_threshold = c.breaker_threshold.max(1);
+        c.breaker_cooldown_ms = c.breaker_cooldown_ms.min(3_600_000);
+        c.log_retention_days = c.log_retention_days.clamp(1, 365);
+        c.url = c
+            .url
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty());
+        c
+    }
+
+    pub fn should_disable_thinking(&self) -> bool {
+        self.disable_thinking.unwrap_or_else(|| {
+            let m = self.model.to_ascii_lowercase();
+            m.contains("qwen3") && !m.contains("instruct")
+        })
+    }
 }
 
 impl Default for ServerConfig {
@@ -169,6 +407,7 @@ impl Default for ServerConfig {
             world_clock: None,
             day_length_secs: None,
             start_time_hours: None,
+            ai_npc: AiNpcConfig::default(),
         }
     }
 }
@@ -272,6 +511,40 @@ mod tests {
             override_cfg.effective_world_clock(),
             WorldClockConfig::Realtime
         );
+    }
+
+    #[test]
+    fn ai_npc_defaults_match_cli_defaults() {
+        let parsed = ServerConfig::try_parse_from(["aethervale-server"]).unwrap();
+        let d = AiNpcConfig::default();
+        assert_eq!(format!("{:?}", parsed.ai_npc), format!("{d:?}"));
+        assert!(!d.enabled && d.rate_limit_enabled && d.log_text);
+        assert_eq!((d.first_token_timeout_ms, d.timeout_ms), (2500, 4000));
+        assert_eq!((d.max_concurrent, d.max_queue), (2, 4));
+        assert_eq!(
+            (d.rate_limit_interval_ms, d.rate_limit_per_minute),
+            (3000, 10)
+        );
+        assert!(!d.should_disable_thinking());
+    }
+
+    #[test]
+    fn ai_npc_flags_parse_and_redact_key() {
+        let parsed = ServerConfig::try_parse_from([
+            "aethervale-server",
+            "--ai-npc-enabled",
+            "true",
+            "--ai-npc-rate-limit-enabled",
+            "false",
+            "--ai-npc-model",
+            FALLBACK_AI_NPC_MODEL,
+            "--ai-npc-api-key",
+            "example-key-value",
+        ])
+        .unwrap();
+        assert!(parsed.ai_npc.enabled && !parsed.ai_npc.rate_limit_enabled);
+        assert!(parsed.ai_npc.should_disable_thinking());
+        assert!(!format!("{parsed:?}").contains("example-key-value"));
     }
 
     #[test]

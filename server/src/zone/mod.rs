@@ -6,6 +6,7 @@
 //! character state asynchronously through `CharacterStore` off the tick loop,
 //! and never touches sockets directly.
 
+mod ai_talk;
 pub mod party;
 
 use self::party::{PartyManager, PartyRemovalOutcome};
@@ -215,6 +216,8 @@ pub enum ZoneCommand {
         channel: String,
         text: String,
     },
+    /// Finished reply from the AI NPC service task (ADR-0021).
+    AiNpcReply(crate::ai_npc::TalkReply),
     Leave {
         entity_id: u64,
         reason: DespawnReason,
@@ -2508,6 +2511,7 @@ struct WorldState {
     pending_npc_kills: Vec<NpcKillRecord>,
     store: Arc<dyn CharacterStore>,
     terrain: Arc<dyn TerrainSampler>,
+    ai_talk: ai_talk::AiTalkState,
 }
 
 impl WorldState {
@@ -2532,6 +2536,7 @@ impl WorldState {
             pending_npc_kills: Vec::new(),
             store,
             terrain,
+            ai_talk: ai_talk::AiTalkState::default(),
         }
     }
 
@@ -4827,7 +4832,11 @@ impl WorldState {
         }
     }
 
-    fn handle_chat(&self, entity_id: u64, text: String) {
+    fn handle_chat(&mut self, entity_id: u64, text: String) {
+        if let Some(question) = crate::ai_npc::parse_talk(&text) {
+            self.handle_talk(entity_id, question);
+            return;
+        }
         let Some(sender) = self.players.get(&entity_id) else {
             return;
         };
@@ -4848,6 +4857,7 @@ impl WorldState {
         spawn_async_save: bool,
     ) -> Option<CharacterRecord> {
         self.stand_up_player(entity_id);
+        self.forget_ai_talk(entity_id);
         if let Some(player) = self.players.remove(&entity_id) {
             let record = player.to_character_record(self.zone_id);
             if spawn_async_save {
@@ -5112,6 +5122,7 @@ impl WorldState {
 
     fn step_tick_with_party(&mut self, parties: Option<&mut PartyManager>) {
         self.tick += 1;
+        self.step_ai_talk();
         let tick = self.tick;
         let mut respawn_events: Vec<ServerMessage> = Vec::new();
         let mut stood_up_from_move: Vec<u64> = Vec::new();
@@ -5306,6 +5317,7 @@ impl WorldState {
     /// and broadcasting `Despawn { reason: ZoneTransfer }` to remaining players.
     fn take_player_for_transfer(&mut self, entity_id: u64) -> Option<ZonePlayer> {
         self.stand_up_player(entity_id);
+        self.forget_ai_talk(entity_id);
         let player = self.players.remove(&entity_id)?;
         for npc in self.npcs.values_mut() {
             if npc.target_id == Some(entity_id) {
@@ -5625,6 +5637,7 @@ pub fn spawn_zone(
                         } => {
                             world.handle_chat(entity_id, text);
                         }
+                        ZoneCommand::AiNpcReply(reply) => world.handle_ai_reply(reply),
                         ZoneCommand::Leave {
                             entity_id,
                             reason,
@@ -7238,9 +7251,14 @@ impl ZoneManager {
                 } else if channel == "guild" {
                     self.handle_guild_chat(entity_id, text);
                 } else if let Some(&zid) = self.entity_zones.get(&entity_id) {
-                    if let Some(z) = self.zones.get(&zid) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
                         z.handle_chat(entity_id, text);
                     }
+                }
+            }
+            ZoneCommand::AiNpcReply(reply) => {
+                if let Some(z) = self.zones.get_mut(&ZONE_2_ID) {
+                    z.handle_ai_reply(reply);
                 }
             }
             ZoneCommand::Leave {
@@ -7305,6 +7323,7 @@ impl ZoneManager {
             .retain(|_, inv| now_tick <= inv.expires_at_tick);
 
         for zone in self.zones.values_mut() {
+            zone.ai_talk.world_time_hours = self.world_time_hours;
             zone.step_tick_with_party(Some(&mut self.parties));
         }
 
@@ -7340,9 +7359,23 @@ pub fn spawn_zone_manager(
     respawn_scale: f32,
     world_clock: WorldClockConfig,
     store: Arc<dyn CharacterStore>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> (ZoneHandle, tokio::task::JoinHandle<()>) {
+    spawn_zone_manager_with_ai(respawn_scale, world_clock, store, shutdown_rx, |_| {
+        crate::ai_npc::AiNpcHandle::default()
+    })
+}
+
+/// Like [`spawn_zone_manager`], attaching an AI NPC service to Zone 2.
+pub fn spawn_zone_manager_with_ai(
+    respawn_scale: f32,
+    world_clock: WorldClockConfig,
+    store: Arc<dyn CharacterStore>,
     mut shutdown_rx: watch::Receiver<bool>,
+    make_ai: impl FnOnce(crate::ai_npc::ReplySink) -> crate::ai_npc::AiNpcHandle,
 ) -> (ZoneHandle, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel::<ZoneCommand>(1024);
+    let ai_handle = make_ai(ai_talk::ai_reply_sink(tx.downgrade()));
     let current_tick = Arc::new(AtomicU64::new(0));
     let tick_counter = Arc::clone(&current_tick);
 
@@ -7357,6 +7390,10 @@ pub fn spawn_zone_manager(
         let z2_terrain: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_2_spec());
         let mut manager =
             ZoneManager::new(respawn_scale, world_clock, store, z1_terrain, z2_terrain);
+        if let Some(z2) = manager.zones.get_mut(&ZONE_2_ID) {
+            z2.ai_talk = ai_talk::AiTalkState::new(ai_handle);
+            z2.ai_talk.world_time_hours = manager.world_time_hours;
+        }
         let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
