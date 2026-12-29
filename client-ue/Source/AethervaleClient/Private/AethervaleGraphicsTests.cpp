@@ -28,7 +28,7 @@ namespace AethervaleGfxTest
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FAethervalePhase19PerfPresetsTest,
-	"Aethervale.Phase19.PerfPresets",
+	"Aethervale.Phase19A.ScalabilityPresets",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FAethervalePhase19PerfPresetsTest::RunTest(const FString& Parameters)
@@ -41,8 +41,6 @@ bool FAethervalePhase19PerfPresetsTest::RunTest(const FString& Parameters)
 		TestNearlyEqual(*What, static_cast<double>(CVar(Name)), static_cast<double>(Expected), 0.01);
 	};
 
-	TestTrue(TEXT("Mac benchmark clamps to Medium"), ClampBenchmarkPreset(3, true) == EPreset::Medium);
-	TestTrue(TEXT("Mac fallback is Medium"), ClampBenchmarkPreset(-1, true) == EPreset::Medium);
 
 	FAethervaleGraphics::Shutdown();
 	const Scalability::FQualityLevels Before = Scalability::GetQualityLevels();
@@ -93,38 +91,13 @@ bool FAethervalePhase19PerfPresetsTest::RunTest(const FString& Parameters)
 		}
 	}
 
-	// Frame pacing and clarity.
-	FGraphicsSettings G = DefaultsFor(EPreset::Medium);
-	TestEqual(TEXT("Default cap 60"), G.frame_cap, 60);
-	TestTrue(TEXT("VSync default on"), G.vsync);
-	TestTrue(TEXT("DynRes default on for Medium"), G.dynamic_resolution);
-	TestFalse(TEXT("DynRes default off for High"), DefaultsFor(EPreset::High).dynamic_resolution);
-	FAethervaleGraphics::Apply(G, nullptr, false);
-	ExpectCVar(TEXT("r.MotionBlurQuality"), 0.0f);
-	ExpectCVar(TEXT("r.AntiAliasingMethod"), 4.0f);
-	ExpectCVar(TEXT("r.Tonemapper.Sharpen"), 0.5f);
-	ExpectCVar(TEXT("t.MaxFPS"), 60.0f);
-	ExpectCVar(TEXT("r.VSync"), 1.0f);
-
-	const int32 Caps[] = {30, 120, 0};
-	for (int32 Cap : Caps)
-	{
-		G.frame_cap = Cap;
-		FAethervaleGraphics::Apply(G, nullptr, false);
-		ExpectCVar(TEXT("t.MaxFPS"), static_cast<float>(Cap));
-	}
-	struct FAaCase { EAntiAliasing Aa; float Expected; };
-	const FAaCase Cases[] = {{EAntiAliasing::Taa, 2.0f}, {EAntiAliasing::Fxaa, 1.0f}, {EAntiAliasing::Off, 0.0f}, {EAntiAliasing::Tsr, 4.0f}};
-	for (const FAaCase& Case : Cases)
-	{
-		G.anti_aliasing = Case.Aa;
-		FAethervaleGraphics::Apply(G, nullptr, false);
-		ExpectCVar(TEXT("r.AntiAliasingMethod"), Case.Expected);
-	}
-	FString Reply;
-	TestTrue(TEXT("/gfx handled"), FAethervaleGraphics::HandleCommand(TEXT("/gfx blur 0.5"), nullptr, Reply, false));
-	ExpectCVar(TEXT("r.MotionBlurQuality"), 4.0f);
-	TestFalse(TEXT("chat not handled"), FAethervaleGraphics::HandleCommand(TEXT("hello"), nullptr, Reply, false));
+	FString CustomReply;
+	FAethervaleGraphics::HandleCommand(TEXT("/gfx foliage 0.5"), nullptr, CustomReply, false);
+	TestTrue(TEXT("Changing one option yields Custom"), FAethervaleGraphics::Get().preset == EPreset::Custom);
+	TestNearlyEqual(TEXT("Custom density"), static_cast<double>(FAethervaleGraphics::GetActiveSpec().foliage_density), 0.5, 0.001);
+#if PLATFORM_MAC
+	ExpectCVar(TEXT("r.Lumen.HardwareRayTracing"), 0.0f);
+#endif
 
 	FAethervaleGraphics::Shutdown();
 	TestEqual(TEXT("Shutdown restores scalability"), Scalability::GetQualityLevels().ShadowQuality, Before.ShadowQuality);
@@ -133,7 +106,7 @@ bool FAethervalePhase19PerfPresetsTest::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FAethervalePhase19SettingsPersistenceTest,
-	"Aethervale.Phase19.GraphicsPersistence",
+	"Aethervale.Phase19A.GraphicsPersistence",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FAethervalePhase19SettingsPersistenceTest::RunTest(const FString& Parameters)
@@ -176,7 +149,7 @@ bool FAethervalePhase19SettingsPersistenceTest::RunTest(const FString& Parameter
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FAethervalePhase19WorldTuningTest,
-	"Aethervale.Phase19.WorldTuning",
+	"Aethervale.Phase19A.WorldTuning",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FAethervalePhase19WorldTuningTest::RunTest(const FString& Parameters)
@@ -255,6 +228,77 @@ bool FAethervalePhase19WorldTuningTest::RunTest(const FString& Parameters)
 		}
 		World->DestroyWorld(false);
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase19MacClampTest,
+	"Aethervale.Phase19A.MacDefaultPresetClamp",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase19MacClampTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::gfx;
+	TestTrue(TEXT("Mac fallback is Medium"), ClampBenchmarkPreset(-1, true) == EPreset::Medium);
+	TestTrue(TEXT("Weak Mac may pick Low"), ClampBenchmarkPreset(0, true) == EPreset::Low);
+	for (int32 Bench = 1; Bench <= 4; ++Bench)
+	{
+		TestTrue(TEXT("Mac benchmark clamps to Medium"), ClampBenchmarkPreset(Bench, true) == EPreset::Medium);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase19PacingTest,
+	"Aethervale.Phase19A.FramePacingAndBlurDefaults",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase19PacingTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::gfx;
+	using AethervaleGfxTest::CVar;
+	auto ExpectCVar = [this](const TCHAR* Name, float Expected)
+	{
+		const FString What = FString::Printf(TEXT("%s == %g"), Name, Expected);
+		TestNearlyEqual(*What, static_cast<double>(CVar(Name)), static_cast<double>(Expected), 0.01);
+	};
+	FAethervaleGraphics::Shutdown();
+	TestTrue(TEXT("DynRes default on for Low"), DefaultsFor(EPreset::Low).dynamic_resolution);
+	// Frame pacing and clarity.
+	FGraphicsSettings G = DefaultsFor(EPreset::Medium);
+	TestEqual(TEXT("Default cap 60"), G.frame_cap, 60);
+	TestTrue(TEXT("VSync default on"), G.vsync);
+	TestTrue(TEXT("DynRes default on for Medium"), G.dynamic_resolution);
+	TestFalse(TEXT("DynRes default off for High"), DefaultsFor(EPreset::High).dynamic_resolution);
+	FAethervaleGraphics::Apply(G, nullptr, false);
+	ExpectCVar(TEXT("r.MotionBlurQuality"), 0.0f);
+	ExpectCVar(TEXT("r.AntiAliasingMethod"), 4.0f);
+	ExpectCVar(TEXT("r.Tonemapper.Sharpen"), 0.5f);
+	ExpectCVar(TEXT("t.MaxFPS"), 60.0f);
+	ExpectCVar(TEXT("r.VSync"), 1.0f);
+
+	const int32 Caps[] = {30, 120, 0};
+	for (int32 Cap : Caps)
+	{
+		G.frame_cap = Cap;
+		FAethervaleGraphics::Apply(G, nullptr, false);
+		ExpectCVar(TEXT("t.MaxFPS"), static_cast<float>(Cap));
+	}
+	struct FAaCase { EAntiAliasing Aa; float Expected; };
+	const FAaCase Cases[] = {{EAntiAliasing::Taa, 2.0f}, {EAntiAliasing::Fxaa, 1.0f}, {EAntiAliasing::Off, 0.0f}, {EAntiAliasing::Tsr, 4.0f}};
+	for (const FAaCase& Case : Cases)
+	{
+		G.anti_aliasing = Case.Aa;
+		FAethervaleGraphics::Apply(G, nullptr, false);
+		ExpectCVar(TEXT("r.AntiAliasingMethod"), Case.Expected);
+	}
+	FString Reply;
+	TestTrue(TEXT("/gfx handled"), FAethervaleGraphics::HandleCommand(TEXT("/gfx blur 0.5"), nullptr, Reply, false));
+	ExpectCVar(TEXT("r.MotionBlurQuality"), 4.0f);
+	TestFalse(TEXT("chat not handled"), FAethervaleGraphics::HandleCommand(TEXT("hello"), nullptr, Reply, false));
+
+
+	FAethervaleGraphics::Shutdown();
 	return true;
 }
 

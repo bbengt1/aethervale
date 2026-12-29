@@ -417,7 +417,7 @@ inline bool ParseLevel(const std::string& s, int& out) {
 inline const char* CommandUsage() {
 	return "Usage: /gfx <low|medium|high|epic> | cap <30|60|120|unlimited> | vsync|dynres|fps [on|off] | "
 		"aa <tsr|taa|fxaa|off> | blur <0-1> | sharpen <0-2> | scale <25-100> | foliage <0.1-1> | "
-		"view <0.4-1.5> | shadows|gi <low|medium|high|epic>";
+		"view <0.4-1.5> | shadows|gi <low|medium|high|epic> | spot";
 }
 
 enum class ECommandResult { NotHandled, Status, Changed, Invalid };

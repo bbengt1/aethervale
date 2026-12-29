@@ -2,68 +2,196 @@
 
 - **Status:** pending Brent's Mac capture
 - **Spec:** [ADR-0020](ADR-0020-mac-performance-and-game-feel.md), [MILESTONE-19](MILESTONE-19.md)
-- **Target:** M-series macOS (Brent's M5 Pro), Metal. Medium holds a steady 60 FPS (frame time <= 16.7 ms) at every spot; Low holds 60 FPS everywhere.
+- **Procedure source:** the *Performance Capture Procedure* in `docs/QA-MILESTONE-19-CHECKLIST.md` (PR #144).
 
-No measurements have been taken yet. Every results cell below is intentionally empty.
-
-## Test environment (fill in at capture)
-
-| Field | Value |
-|---|---|
-| Date | |
-| Mac model / chip / memory | |
-| macOS version | |
-| UE 5.9 version | |
-| Launch mode (PIE / Standalone) | |
-| Window resolution | |
-| Fab assets bound (yes/no) | |
-| Power (plugged in / battery) | |
+No measurements or screenshots have been taken yet. Every results cell below is intentionally empty.
 
 ## Fixed capture spots
 
-Coordinates are the `Pos (x, y, z)` values shown in the HUD status bar (wire meters).
+Pin each spot once, during the baseline capture, and reuse it for every later capture. The suggested position is only a starting point, given as HUD `Pos` (x, z) in meters.
 
-| Spot | Zone | Position (x, z) | Facing |
-|---|---|---|---|
-| Zone 1 Sanctuary hub | 1 | (0, 0), the spawn pad | Toward Captain Aldric and Merchant Mara (negative z) |
-| Zone 2 Outpost hub | 2 | (0, 0), the spawn pad | Toward Ranger Lyra and Quartermaster Bram (negative z) |
-| Zone 2 forest (densest canopy) | 2 | (-45, 40) | Toward the outpost at (0, 0) |
+| ID | Spot | Viewpoint | Suggested start (x, z) | Pinned position | Camera yaw | Camera pitch | Zoom distance | Time of day |
+|---|---|---|---|---|---|---|---|---|
+| `Z1-HUB` | Zone 1 Sanctuary hub | Standing in the hub, camera facing the densest cluster of props/foliage and NPCs | (0, 0) | | | | | |
+| `Z2-HUB` | Zone 2 Outpost hub | Standing in the outpost, camera facing the hub structures and foliage | (0, 0) | | | | | |
+| `Z2-FOREST` | Densest Zone 2 forest | The densest Nanite foliage/canopy area, camera looking into the trees | (-45, 40) | | | | | |
 
-The forest spot is the point with the most canopy trees within 20 m in the deterministic `BiomeScatter` layout for Zone 2.
+(-45, 40) has the most canopy trees within 20 m in the deterministic `BiomeScatter` layout for Zone 2.
+
+- Before and after captures must use the **same spot, position, camera angle, zoom, and time of day**. A capture from a different viewpoint is not comparable and must be redone.
+- Use the same character and the same server (local `127.0.0.1:7777`) for before and after, with no other players moving in view if possible.
+- On the M19 build, `/gfx spot` prints the position, camera yaw/pitch, zoom, and time of day. The pre-M19 build `4cb0c66` has no such command: record the HUD position and clock there, keep the default camera zoom and pitch, and use the reference screenshot to line the view up again.
 
 ## Capture procedure
 
-1. Build the client and bind Fab assets as usual. Plug in power, close other heavy apps, and use the same launch mode and window size for every run.
-2. **Baseline (before).** Preferred: run the pre-M19 commit `4cb0c66` with editor scalability on Epic. On an M19 build, approximate it with these chat commands:
-   `/gfx epic`, `/gfx cap unlimited`, `/gfx vsync off`, `/gfx aa tsr`, `/gfx blur 0.5`, `/gfx sharpen 0`.
-3. Open the console and run `stat fps`, `stat unit`, and `stat gpu`.
-4. Stand at the spot, face the listed direction, and keep the default camera zoom and pitch. Note the in-game clock and reuse a similar time of day for later runs.
-5. Wait about 15 seconds for shaders and streaming to settle, then record the readings and take a screenshot.
-6. Repeat for all three spots.
-7. **After.** On the M19 build run `/gfx blur 0`, `/gfx sharpen 0.5`, `/gfx cap 60`, `/gfx vsync on`, then capture `/gfx medium` and `/gfx low` at the same spots. Also capture Medium uncapped (`/gfx cap unlimited`, `/gfx vsync off`, `/gfx dynres off`) to show headroom. `F11` toggles the in-game FPS overlay.
-8. Fill in the tables and replace `pending` with the capture date.
+1. **Setup.** Build the client and bind Fab assets as usual. Plug in power and turn Low Power Mode off. Use the same launch mode (PIE or Standalone) and window size throughout.
+2. **Baseline.** Capture on `main` @ `4cb0c66` ("today's look") with editor scalability on Epic, before moving to the M19 build.
+3. Open the console and turn on `stat fps`, `stat unit`, and `stat gpu`.
+4. **Warm-up.** Wait at least **10 s** after arriving at the spot, or after changing preset, before measuring. Note separately whether the first zone load hitched.
+5. **Stationary sample.** Stand still for **30 s** and record the values at the end of the window, or the average over it if the overlay shows one. State which method was used below.
+6. **Moving sample.** Run forward and turn the camera for **30 s** at the same spot and record the same fields.
+7. **Repeat.** Take each sample **twice**. If the two runs differ by more than about 10%, take a third and record all runs.
+8. **Reference screenshots.** During the baseline, take a screenshot at each spot with the stat overlays off.
+9. **After.** Repeat steps 3-7 on the M19 build for Epic, Medium, Low, and High (`/gfx epic`, `/gfx medium`, `/gfx low`, `/gfx high`). `F11` toggles the FPS overlay, which also shows the current screen percentage.
+   - For the Epic comparison, match the baseline's frame cap, VSync, and dynamic resolution. The pre-M19 engine defaults were no cap and VSync off: `/gfx cap unlimited`, `/gfx vsync off`, `/gfx dynres off`.
+   - Selecting a preset resets dynamic resolution to that preset's default, so set `/gfx dynres` after choosing the preset.
 
-## Baseline: Epic (pre-M19 look)
+| Session detail | Value |
+|---|---|
+| Character used | |
+| Launch mode (PIE / Standalone) | |
+| Sampling method (end of window / average) | |
 
-| Spot | Config | FPS | Frame (ms) | Game (ms) | Draw (ms) | RHIT (ms) | GPU (ms) | Top 3 `stat gpu` passes | Status |
+## Results
+
+Status: **pending Brent's Mac capture**.
+
+Record the window/output resolution and the screen percentage actually rendered. With dynamic resolution on, record the percentage it settled at. `stat gpu` top passes are optional but recommended.
+
+### Baseline: today's look (`4cb0c66`)
+
+| Spot ID | Sample | Run | Commit SHA | Date/time | Position | Cam yaw/pitch/zoom | Time of day | Preset | Resolution | Screen % | Dynamic res | Frame cap | VSync | FPS | Frame ms | Game ms | Draw ms | GPU ms | RHIT ms | Top `stat gpu` passes | Mac model/chip | macOS | Power state |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `Z1-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+
+### Epic
+
+| Spot ID | Sample | Run | Commit SHA | Date/time | Position | Cam yaw/pitch/zoom | Time of day | Preset | Resolution | Screen % | Dynamic res | Frame cap | VSync | FPS | Frame ms | Game ms | Draw ms | GPU ms | RHIT ms | Top `stat gpu` passes | Mac model/chip | macOS | Power state |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `Z1-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+
+### Medium
+
+| Spot ID | Sample | Run | Commit SHA | Date/time | Position | Cam yaw/pitch/zoom | Time of day | Preset | Resolution | Screen % | Dynamic res | Frame cap | VSync | FPS | Frame ms | Game ms | Draw ms | GPU ms | RHIT ms | Top `stat gpu` passes | Mac model/chip | macOS | Power state |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `Z1-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+
+### Low
+
+| Spot ID | Sample | Run | Commit SHA | Date/time | Position | Cam yaw/pitch/zoom | Time of day | Preset | Resolution | Screen % | Dynamic res | Frame cap | VSync | FPS | Frame ms | Game ms | Draw ms | GPU ms | RHIT ms | Top `stat gpu` passes | Mac model/chip | macOS | Power state |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `Z1-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+
+### High
+
+| Spot ID | Sample | Run | Commit SHA | Date/time | Position | Cam yaw/pitch/zoom | Time of day | Preset | Resolution | Screen % | Dynamic res | Frame cap | VSync | FPS | Frame ms | Game ms | Draw ms | GPU ms | RHIT ms | Top `stat gpu` passes | Mac model/chip | macOS | Power state |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `Z1-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z1-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-HUB` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Stationary | 2 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 1 | | | | | | | | | | | | | | | | | | | | | |
+| `Z2-FOREST` | Moving | 2 | | | | | | | | | | | | | | | | | | | | | |
+
+### Before/after comparison
+
+| Spot ID | Preset | Sample | Baseline FPS | After FPS | Change | Baseline frame ms | After frame ms | Pass/fail |
+|---|---|---|---|---|---|---|---|---|
+| `Z1-HUB` | Epic | Stationary | | | | | | |
+| `Z1-HUB` | Epic | Moving | | | | | | |
+| `Z1-HUB` | Medium | Stationary | | | | | | |
+| `Z1-HUB` | Medium | Moving | | | | | | |
+| `Z1-HUB` | Low | Stationary | | | | | | |
+| `Z1-HUB` | Low | Moving | | | | | | |
+| `Z1-HUB` | High | Stationary | | | | | | |
+| `Z1-HUB` | High | Moving | | | | | | |
+| `Z2-HUB` | Epic | Stationary | | | | | | |
+| `Z2-HUB` | Epic | Moving | | | | | | |
+| `Z2-HUB` | Medium | Stationary | | | | | | |
+| `Z2-HUB` | Medium | Moving | | | | | | |
+| `Z2-HUB` | Low | Stationary | | | | | | |
+| `Z2-HUB` | Low | Moving | | | | | | |
+| `Z2-HUB` | High | Stationary | | | | | | |
+| `Z2-HUB` | High | Moving | | | | | | |
+| `Z2-FOREST` | Epic | Stationary | | | | | | |
+| `Z2-FOREST` | Epic | Moving | | | | | | |
+| `Z2-FOREST` | Medium | Stationary | | | | | | |
+| `Z2-FOREST` | Medium | Moving | | | | | | |
+| `Z2-FOREST` | Low | Stationary | | | | | | |
+| `Z2-FOREST` | Low | Moving | | | | | | |
+| `Z2-FOREST` | High | Stationary | | | | | | |
+| `Z2-FOREST` | High | Moving | | | | | | |
+
+### First zone load (PSO pre-warm check)
+
+| Build | First-load time | Hitched on first load? | Mid-play first-time hitches? |
+|---|---|---|---|
+| Baseline (`4cb0c66`) | | | |
+| M19 | | | |
+
+## Comparison rules
+
+- Compare **like with like**: same spot, same preset, same resolution, same frame cap/VSync, same dynamic-resolution state. The baseline "today's look" is the reference for **Epic**.
+- **Epic:** must match the baseline within capture noise (the spread between the repeated baseline runs). It is not expected to get faster, and must not get slower or look different.
+- **Medium:** passes only if frame time is <= 16.7 ms (steady 60 FPS) at every spot, stationary, at 1080p-class render resolution. Report the change from baseline as well.
+- **Low:** passes only if it holds 60 FPS (<= 16.7 ms) at every spot.
+- **High:** no FPS target. Record it for information and compare it against the baseline only.
+- Note any 60 FPS result that dynamic resolution reached by dropping well below the preset's screen percentage.
+- Game, Draw, GPU, and RHIT times explain where time went. They are not pass/fail numbers.
+
+## Epic visual parity screenshots
+
+Status: **pending Brent's Mac capture**.
+
+Take the baseline screenshots on `main` @ `4cb0c66` alongside the baseline numbers, then repeat on the M19 build at Epic with the same position, camera, and time of day. Compare side by side: lighting/GI, reflections, shadows, foliage density and wind, draw distance, and sharpness must look the same.
+
+Motion blur and sharpening are independent of the preset. To match the pre-M19 image exactly, use `/gfx epic`, `/gfx aa tsr`, `/gfx blur 0.5`, and `/gfx sharpen 0` for the parity shots.
+
+| Spot ID | Baseline screenshot (`4cb0c66`) | M19 Epic screenshot | Lighting/GI | Reflections | Shadows | Foliage & wind | Draw distance | Sharpness | Match? |
 |---|---|---|---|---|---|---|---|---|---|
-| Zone 1 Sanctuary | Epic (before) | | | | | | | | pending |
-| Zone 2 Outpost | Epic (before) | | | | | | | | pending |
-| Zone 2 forest | Epic (before) | | | | | | | | pending |
-
-## After: Phase 19A presets
-
-| Spot | Config | FPS | Frame (ms) | Game (ms) | Draw (ms) | RHIT (ms) | GPU (ms) | Top 3 `stat gpu` passes | Status |
-|---|---|---|---|---|---|---|---|---|---|
-| Zone 1 Sanctuary | Medium, cap 60 | | | | | | | | pending |
-| Zone 1 Sanctuary | Medium, uncapped | | | | | | | | pending |
-| Zone 1 Sanctuary | Low, cap 60 | | | | | | | | pending |
-| Zone 2 Outpost | Medium, cap 60 | | | | | | | | pending |
-| Zone 2 Outpost | Medium, uncapped | | | | | | | | pending |
-| Zone 2 Outpost | Low, cap 60 | | | | | | | | pending |
-| Zone 2 forest | Medium, cap 60 | | | | | | | | pending |
-| Zone 2 forest | Medium, uncapped | | | | | | | | pending |
-| Zone 2 forest | Low, cap 60 | | | | | | | | pending |
+| `Z1-HUB` | | | | | | | | | |
+| `Z2-HUB` | | | | | | | | | |
+| `Z2-FOREST` | | | | | | | | | |
 
 ## Preset reference
 

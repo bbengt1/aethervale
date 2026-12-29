@@ -27,6 +27,9 @@
 #include "UI/AethervalePerfWidgets.h"
 #include "AethervaleGraphicsSettings.h"
 #include "Misc/App.h"
+#include "Camera/CameraComponent.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "AethervaleCoords.h"
 
 namespace
 {
@@ -948,6 +951,26 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 {
 	const FString Trimmed = Text.TrimStartAndEnd();
+	// Phase 19A: /gfx spot prints the viewpoint so perf captures can be repeated.
+	if (Trimmed.Equals(TEXT("/gfx spot"), ESearchCase::IgnoreCase))
+	{
+		const AAethervalePlayerCharacter* SpotChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+		if (SpotChar && SpotChar->FollowCamera && SpotChar->CameraBoom && ZoneChatWidget.IsValid())
+		{
+			const FVector Loc = SpotChar->GetActorLocation();
+			const aethervale::WireVec3 Wire = aethervale::FAethervaleCoords::UnrealToWirePos({Loc.X, Loc.Y, Loc.Z});
+			const FRotator Rot = SpotChar->FollowCamera->GetComponentRotation();
+			FString Clock = TEXT("?");
+			if (TActorIterator<AAethervaleAtmosphereActor> It(GetWorld()); It)
+			{
+				Clock = AAethervaleAtmosphereActor::FormatWorldClock(It->GetTimeOfDayHours());
+			}
+			ZoneChatWidget->AppendChatMessage(FString::Printf(
+				TEXT("[System] Spot: Zone %d pos (%.1f, %.1f, %.1f) yaw %.0f pitch %.0f zoom %.0f cm time %s"),
+				ActiveZoneId, Wire.x, Wire.y, Wire.z, Rot.Yaw, Rot.Pitch, SpotChar->CameraBoom->TargetArmLength, *Clock));
+		}
+		return;
+	}
 	// Phase 19A: /gfx is handled locally and never sent to the server.
 	{
 		FString GfxReply;
