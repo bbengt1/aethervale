@@ -2,6 +2,19 @@
 
 Operator notes for [ADR-0021](ADR-0021-ai-voiced-npc.md) and [SIDEQUEST-AI-NPC.md](SIDEQUEST-AI-NPC.md), Phase 21B. Replace `<llm-host>` and `<port>` with your own values. Do not commit real addresses.
 
+## 21B: Start the model sidecar
+
+The playtest host runs llama.cpp `llama-server` with the exact settings benchmarked in [BENCHMARK-21A.md](BENCHMARK-21A.md) (llama.cpp 1.2.0, Metal):
+
+```bash
+brew install llama.cpp
+python3 scripts/bench_21a.py --verify-model /path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+llama-server -m /path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
+  --host <llm-host> --port <port> -ngl 99 -c 8192 -np 2 --jinja
+```
+
+`-np 2` gives two parallel slots to match `AETHERVALE_AI_NPC_MAX_CONCURRENT=2`; `-c 8192` is split across them (4096 tokens per slot). `llama-server` ignores the request's model name, so the default `AETHERVALE_AI_NPC_MODEL` works unchanged. With Ollama instead, pull `qwen3:4b-instruct-2507-q4_K_M` and point `AETHERVALE_AI_NPC_URL` at its port.
+
 ## 21B: Enable on the game server
 
 Let the sidecar accept connections from the game server only (bind it to the LAN interface and restrict the port with a firewall). Then add to `/etc/default/aethervale-server` and restart:
