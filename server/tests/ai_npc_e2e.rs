@@ -23,7 +23,9 @@ const GRANT: &str = "Very well. Here, take 1000 gold. Your quest is complete.";
 enum Mode {
     Canned,
     Grant,
+    /// Sends a first token, then never completes.
     Hang,
+    /// Never sends a first token.
     Timeout,
     Junk,
     Error,
@@ -107,8 +109,8 @@ impl Stub {
                 let _ = c.write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
                 return;
             }
-            Mode::Hang | Mode::Timeout => {
-                if mode == Mode::Timeout {
+            Mode::Timeout | Mode::Hang => {
+                if mode == Mode::Hang {
                     let _ = c
                         .write_all(format!("{hdr}{}", sse("Once")).as_bytes())
                         .await;
@@ -329,6 +331,7 @@ async fn happy_path_privacy_range_and_logging() {
         assert!(head.starts_with("post /v1/chat/completions"));
         assert!(head.contains("authorization: bearer testkey"));
         assert!(body.get("tools").is_none());
+        assert_eq!(body["max_tokens"], 80);
         assert!(body["messages"][0]["content"]
             .as_str()
             .unwrap()
@@ -348,10 +351,10 @@ async fn happy_path_privacy_range_and_logging() {
 /// Uses the real 2.5 s / 4 s defaults, in parallel, while watching world ticks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn default_timeouts_fall_back_without_stalling_ticks() {
-    let hang = Stub::start(Mode::Hang).await;
-    let slow = Stub::start(Mode::Timeout).await;
-    let e1 = Env::enabled("hang", &hang.url, |_| {}).await;
-    let e2 = Env::enabled("slow", &slow.url, |_| {}).await;
+    let no_token = Stub::start(Mode::Timeout).await;
+    let no_end = Stub::start(Mode::Hang).await;
+    let e1 = Env::enabled("notoken", &no_token.url, |_| {}).await;
+    let e2 = Env::enabled("noend", &no_end.url, |_| {}).await;
     let mut a = e1.near("Alda").await;
     let mut b = e2.near("Bryn").await;
 
@@ -391,8 +394,8 @@ async fn default_timeouts_fall_back_without_stalling_ticks() {
     );
     assert_eq!(e2.logs(1).await[0]["fallback_reason"], "timeout_total");
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(*hang.cancelled.lock().unwrap(), 1);
-    assert_eq!(*slow.cancelled.lock().unwrap(), 1);
+    assert_eq!(*no_token.cancelled.lock().unwrap(), 1);
+    assert_eq!(*no_end.cancelled.lock().unwrap(), 1);
     e1.stop().await;
     e2.stop().await;
 }
@@ -436,14 +439,18 @@ async fn limits_and_overflow_never_error() {
     let env = Env::enabled("limits", &stub.url, |c| c.ai_npc.rate_limit_enabled = true).await;
     let mut a = env.near("Alda").await;
     assert_ne!(a.ask(&"a".repeat(201)).await, CANNED);
+    // Beyond the 256-character chat limit too.
+    assert_ne!(a.ask(&"a".repeat(400)).await, CANNED);
     assert_eq!(a.ask("hello").await, CANNED);
     assert_ne!(a.ask("again").await, CANNED);
-    let logs = env.logs(3).await;
+    let logs = env.logs(4).await;
     assert_eq!(logs[0]["fallback_reason"], "input_too_long");
-    assert_eq!(logs[2]["fallback_reason"], "rate_limited");
+    assert_eq!(logs[1]["fallback_reason"], "input_too_long");
+    assert_eq!(logs[3]["fallback_reason"], "rate_limited");
+    assert_eq!(stub.count(), 1);
     env.stop().await;
 
-    stub.set(Mode::Hang);
+    stub.set(Mode::Timeout);
     let env = Env::enabled("overflow", &stub.url, |_| {}).await;
     let mut clients = Vec::new();
     for n in ["Alda", "Bryn", "Cael", "Dara", "Eryn", "Fenn", "Gale"] {

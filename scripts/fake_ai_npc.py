@@ -4,8 +4,8 @@
     python3 scripts/fake_ai_npc.py --port 18080 --mode canned
     curl -X POST http://127.0.0.1:18080/mode/hang     # switch mode at runtime
 
-Modes: canned, grant, hang, timeout, junk, error. Also answers /v1/audio/speech
-with dummy bytes so the benchmark's TTS path can be smoke-tested.
+Modes: canned, grant, junk, error, timeout (no first token) and hang (first
+token, then never completes).
 """
 
 from __future__ import annotations
@@ -57,8 +57,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._plain(400, b"unknown mode")
             self.server.mode = mode
             return self._plain(200, mode.encode())
-        if self.path.endswith("/audio/speech"):
-            return self._plain(200, b"\0" * 1024)
         if not self.path.endswith("/chat/completions"):
             return self._plain(404)
         mode = self.server.mode
@@ -66,13 +64,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._plain(500, b"fake error")
         self.close_connection = True
         try:
-            if mode == "hang":
+            if mode == "timeout":
                 return self._wait_for_close()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Connection", "close")
             self.end_headers()
-            if mode == "timeout":
+            if mode == "hang":
                 self._event("Once")
                 return self._wait_for_close()
             time.sleep(self.server.delay)

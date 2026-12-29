@@ -199,6 +199,13 @@ impl WorldState {
         {
             s.pending = None;
         }
+        // Walk-away rule: if the player is out of range before the text goes
+        // out, the whole reply is dropped. In 21D, voice must only be queued
+        // after this point, and leaving range later drops only queued voice.
+        // TODO(21D): the TTS budget runs from sending this text until the first
+        // audio chunk is ready. After that, if the next chunk is not ready within
+        // NPC_VOICE_STALL_SECS (1.0) of the previous one, stop the utterance
+        // without a final chunk. The text stays.
         if let Some(p) = self.players.get(&reply.entity_id) {
             if self.can_talk_to_lyra(p) {
                 send_lyra(p, reply.text, self.tick);

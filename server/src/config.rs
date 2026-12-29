@@ -314,6 +314,28 @@ pub struct AiNpcConfig {
     )]
     pub breaker_cooldown_ms: u64,
 
+    /// Reserved for Phase 21D voice. Has no effect yet.
+    #[arg(id = "ai_npc_tts_enabled", long = "ai-npc-tts-enabled", env = "AETHERVALE_AI_NPC_TTS_ENABLED",
+        default_value_t = false, action = clap::ArgAction::Set, value_parser = BoolishValueParser::new())]
+    pub tts_enabled: bool,
+
+    /// Reserved for Phase 21D: TTS sidecar URL.
+    #[arg(
+        id = "ai_npc_tts_url",
+        long = "ai-npc-tts-url",
+        env = "AETHERVALE_AI_NPC_TTS_URL"
+    )]
+    pub tts_url: Option<String>,
+
+    /// Reserved for Phase 21D: TTS budget in milliseconds.
+    #[arg(
+        id = "ai_npc_tts_budget_ms",
+        long = "ai-npc-tts-budget-ms",
+        env = "AETHERVALE_AI_NPC_TTS_BUDGET_MS",
+        default_value_t = 3000
+    )]
+    pub tts_budget_ms: u64,
+
     /// Include full question and reply text in the playtest log.
     #[arg(id = "ai_npc_log_text", long = "ai-npc-log-text", env = "AETHERVALE_AI_NPC_LOG_TEXT",
         default_value_t = true, action = clap::ArgAction::Set, value_parser = BoolishValueParser::new())]
@@ -357,6 +379,9 @@ impl Default for AiNpcConfig {
             max_reply_chars: AI_NPC_MAX_REPLY_CHARS,
             breaker_threshold: 3,
             breaker_cooldown_ms: 30000,
+            tts_enabled: false,
+            tts_url: None,
+            tts_budget_ms: 3000,
             log_text: true,
             log_dir: None,
             log_retention_days: 7,
@@ -518,7 +543,7 @@ mod tests {
         let parsed = ServerConfig::try_parse_from(["aethervale-server"]).unwrap();
         let d = AiNpcConfig::default();
         assert_eq!(format!("{:?}", parsed.ai_npc), format!("{d:?}"));
-        assert!(!d.enabled && d.rate_limit_enabled && d.log_text);
+        assert!(!d.enabled && !d.tts_enabled && d.rate_limit_enabled && d.log_text);
         assert_eq!((d.first_token_timeout_ms, d.timeout_ms), (2500, 4000));
         assert_eq!((d.max_concurrent, d.max_queue), (2, 4));
         assert_eq!(

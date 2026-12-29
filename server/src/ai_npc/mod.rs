@@ -48,6 +48,15 @@ pub fn parse_talk(text: &str) -> Option<&str> {
     }
 }
 
+/// Shortens a `/talk` command that exceeds the chat length limit while keeping
+/// it over the `/talk` cap, so the zone answers with a scripted line.
+pub fn clamp_overlong_talk(text: &str) -> Option<String> {
+    let question = parse_talk(text)?;
+    let kept = prompt::truncate_chars(question, crate::config::AI_NPC_MAX_INPUT_CHARS + 40);
+    // The ellipsis keeps trailing spaces from trimming it back under the cap.
+    Some(format!("/talk {kept}…"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FallbackReason {
     Disabled,
@@ -177,6 +186,9 @@ impl AiNpcHandle {
     /// Starts the service from config. A bad or missing URL degrades to fallback.
     pub fn start(cfg: &AiNpcConfig, db_path: &str, sink: ReplySink) -> Self {
         let cfg = cfg.normalized();
+        if cfg.tts_enabled {
+            warn!("AI NPC voice is not implemented yet; sending text only");
+        }
         let write = cfg.enabled || cfg.log_dir.is_some();
         let log = match log_dir(&cfg, db_path) {
             Some(dir) => PlaytestLog::start(dir, cfg.log_retention_days, cfg.log_text, write),

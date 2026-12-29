@@ -51,7 +51,6 @@ The CI fake model stub is approved.
 
 ### 21A — Model host and benchmark
 - Runtime setup notes for the MacBook Pro playtest host (weights downloaded by the operator with a pinned SHA-256, never committed).
-- Setup steps, the benchmark command (`python3 scripts/bench_ai_npc.py --url http://<llm-host>:<port>`), and 21B server config are in [AI-NPC-RUNBOOK.md](AI-NPC-RUNBOOK.md).
 - Benchmark Qwen3-4B-Instruct-2507 Q4_K_M on the MacBook Pro, with Kokoro running alongside, at 1 and 2 concurrent requests: time to first token, total latency p50/p95, TTS synthesis time, memory, and game-server tick time.
 - Mac mini only with Brent's OK: same benchmark plus ArgusAI memory and latency checks.
 - **Gate:** playtest on the MacBook Pro if p95 text latency ≤ 4 s at 2 concurrent requests and TTS fits its 3 s budget. Try Qwen3-1.7B (thinking disabled) only if the 4B misses the budget.

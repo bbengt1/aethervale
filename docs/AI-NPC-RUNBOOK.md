@@ -1,61 +1,10 @@
-# AI NPC Runbook: Host Setup, Benchmark, and Server Config
+# AI NPC Runbook: Server Config and Operations
 
-Operator notes for [ADR-0021](ADR-0021-ai-voiced-npc.md) and [SIDEQUEST-AI-NPC.md](SIDEQUEST-AI-NPC.md), Phases 21A and 21B. Replace `<llm-host>` and `<port>` with your own values. Do not commit real addresses.
-
-## Models and licenses
-
-| Role | Model | Ollama tag | License |
-| --- | --- | --- | --- |
-| Primary LLM | Qwen3-4B-Instruct-2507, GGUF Q4_K_M | `qwen3:4b-instruct-2507-q4_K_M` | Apache-2.0 |
-| Fallback LLM | Qwen3-1.7B, GGUF Q4_K_M | `qwen3:1.7b` | Apache-2.0 |
-| Voice (21D) | Kokoro-82M | separate sidecar | Apache-2.0 (GPL phonemizer stays in the sidecar) |
-
-Weights are downloaded by the operator, kept outside the repository, and never committed.
-
-## 21A: Set up the model on the Mac
-
-### Option 1: Ollama
-
-```bash
-brew install ollama
-OLLAMA_NUM_PARALLEL=2 OLLAMA_KEEP_ALIVE=30m ollama serve
-# in a second terminal
-ollama pull qwen3:4b-instruct-2507-q4_K_M
-```
-
-Ollama verifies pulled layers against their content digests. To import a GGUF you verified yourself (Option 2), write a `Modelfile` containing `FROM /path/to/model.gguf` and run `ollama create qwen3:4b-instruct-2507-q4_K_M -f Modelfile`.
-
-### Option 2: Pinned GGUF with llama.cpp
-
-```bash
-python3 scripts/fetch_ai_npc_model.py            # add --model 1.7b for the fallback
-brew install llama.cpp
-llama-server -m ~/.cache/aethervale/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
-  --alias qwen3:4b-instruct-2507-q4_K_M -c 8192 -np 2 --port 8080
-```
-
-The fetch script downloads a fixed revision, checks size and the pinned SHA-256, and refuses to write inside the repository.
-
-## 21A: Run the benchmark
-
-From the repository root on the Mac (Python 3.9+, no packages needed):
-
-```bash
-# Ollama (default port 11434)
-python3 scripts/bench_ai_npc.py --url http://<llm-host>:<port> \
-  --mem-match 'ollama|llama-server' --json /tmp/ai-npc-bench.json
-```
-
-The script sends the server's real prompt shape, including three remembered turns, with `max_tokens = 80`. It discards one warm-up request, then measures 20 requests each at concurrency 1 and 2. It prints time to first token and total latency (p50/p95). A level passes when there are no errors and p95 total latency is at most 4 s. The exit code is 0 for PASS and 1 for FAIL.
-
-- **With TTS alongside:** add `--tts-url http://<tts-host>:<port>`. Each reply is then synthesized through an OpenAI-style `/v1/audio/speech` endpoint, and TTS p95 must be at most 3 s. The 21D sidecar contract is not final, so this is a provisional stand-in.
-- **Fallback model:** only if the 4B misses the budget, rerun with `--model qwen3:1.7b`. Thinking is disabled automatically.
-- **Game-server tick time:** the script does not measure it. Check it separately while the server is running with the feature on.
-- Run this on the shared production Mac only with the owner's approval (ADR-0021 §9).
+Operator notes for [ADR-0021](ADR-0021-ai-voiced-npc.md) and [SIDEQUEST-AI-NPC.md](SIDEQUEST-AI-NPC.md), Phase 21B. Replace `<llm-host>` and `<port>` with your own values. Do not commit real addresses.
 
 ## 21B: Enable on the game server
 
-Let the sidecar accept connections from the game server only (for Ollama, set `OLLAMA_HOST` and restrict the port with a firewall). Then add to `/etc/default/aethervale-server` and restart:
+Let the sidecar accept connections from the game server only (bind it to the LAN interface and restrict the port with a firewall). Then add to `/etc/default/aethervale-server` and restart:
 
 ```bash
 AETHERVALE_AI_NPC_ENABLED=true
@@ -87,14 +36,15 @@ Each variable also has a CLI flag, for example `--ai-npc-enabled true`.
 | `AETHERVALE_AI_NPC_LOG_DIR` | `ai-npc-logs` beside the DB | Log directory. |
 | `AETHERVALE_AI_NPC_LOG_RETENTION_DAYS` | `7` | Retention. |
 
-The TTS variables from ADR-0021 arrive with Phase 21D.
+`AETHERVALE_AI_NPC_TTS_ENABLED` (`false`), `AETHERVALE_AI_NPC_TTS_URL` (unset) and `AETHERVALE_AI_NPC_TTS_BUDGET_MS` (`3000`) are accepted but reserved for Phase 21D. Until then replies are text only.
 
 ## Behavior
 
 - `/talk <text>` or `/lyra <text>` in zone chat is never broadcast. Replies are `ChatBroadcast` with `channel: "npc"` to the asker only. Protocol stays v9.
 - Out of range, dead, or in another zone: a private `channel: "system"` hint.
 - Any limit, timeout, or failure gives a scripted Lyra line. Questions over 200 characters are not sent to the model.
-- A reply is dropped if the player has left, died, or moved out of range.
+- Replies are capped at `max_tokens = 80` and trimmed to 300 characters.
+- If the player has left, died, or moved more than 5 m away before the text goes out, the whole reply is dropped. Once the text is sent it stays; in 21D only queued voice will be dropped.
 - Replies rejected by the sanitizer do not count toward the circuit breaker.
 
 ## Playtest logs

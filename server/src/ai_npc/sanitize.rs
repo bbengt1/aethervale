@@ -258,6 +258,15 @@ mod tests {
     }
 
     #[test]
+    fn trims_308_char_reply_to_300() {
+        let reply = "The Ashen Stalkers have grown bold in the twilight woods beyond the sanctuary gate, and every traveler who comes through the Runestone Portal should watch the shadows between the trees. In the northern basalt ruins, the Hollow Ravager waits for anyone foolish enough to wander alone at dusk without a friend.";
+        assert_eq!(reply.chars().count(), 308);
+        let out = clean(reply).unwrap();
+        assert!(out.chars().count() <= 300);
+        assert!(out.ends_with("between the trees."));
+    }
+
+    #[test]
     fn no_leading_slash_survives() {
         for s in ["/wave", "//wave", "\"/wave\"", "Lyra: /dance"] {
             if let Some(o) = clean(s) {
