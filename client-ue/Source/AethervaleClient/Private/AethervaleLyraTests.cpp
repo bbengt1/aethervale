@@ -196,7 +196,7 @@ bool FAethervaleLyraBubbleTest::RunTest(const FString& Parameters)
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
 	TestNotNull(TEXT("Lyra actor"), LyraActor);
-	TestNotNull(TEXT("Lyra keeps her body rig"), LyraActor ? LyraActor->GetCharacterRig() : nullptr);
+	TestNotNull(TEXT("Lyra keeps his body rig"), LyraActor ? LyraActor->GetCharacterRig() : nullptr);
 
 	UAethervaleLyraClient* Asker = NewObject<UAethervaleLyraClient>(GetTransientPackage());
 	Asker->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Well met, traveler. The stalkers are bold tonight."), true, 11);

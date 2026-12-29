@@ -38,7 +38,7 @@ namespace aethervale::lyra
 	inline constexpr double NPC_VOICE_MAX_UTTERANCE_SECS = 20.0;
 
 	inline constexpr const char* kThinkingText = "Lyra is thinking\u2026";
-	inline constexpr const char* kOutOfRangeHint = "You need to be near Ranger Lyra to talk to her.";
+	inline constexpr const char* kOutOfRangeHint = "You need to be near Ranger Lyra to talk to him.";
 
 	/** Ground-plane distance in wire coordinates, which are Y-up: uses X and Z, like the server's planar_distance. */
 	inline double PlanarDistanceXZ(double Ax, double Az, double Bx, double Bz)

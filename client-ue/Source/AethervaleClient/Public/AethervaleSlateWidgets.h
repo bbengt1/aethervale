@@ -195,7 +195,7 @@ public:
 	void AppendChatMessage(const FString& Line);
 	/** Side quest 21C: Lyra NPC-colored line. */
 	void AppendColoredChatMessage(const FString& Line, const FLinearColor& Color);
-	/** Side quest 21C: replace the pending "Lyra is thinking…" line with her reply. */
+	/** Side quest 21C: replace the pending "Lyra is thinking…" line with his reply. */
 	bool ReplaceChatMessage(const FString& OldLine, const FString& NewLine, const FLinearColor& Color);
 	TSharedPtr<SAethervaleChatPanel> GetChatPanel() const { return ChatPanelWidget; }
 	void SetHudStatus(const FString& StatusLine);
