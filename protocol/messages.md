@@ -1114,3 +1114,185 @@ Standing up is automatic on any non-zero `MoveInput`, `AbilityUse`, incoming com
 
 ### New Error Codes (v0.9)
 `not_in_guild`, `already_in_guild`, `guild_full`, `guild_name_taken`, `invalid_guild_name`, `insufficient_guild_rank`, `friend_list_full`, `already_friends`, `not_friends`, `cannot_target_self`, `recipe_not_found`, `wrong_station`, `missing_reagents`.
+
+
+---
+
+## Protocol v0.10 — AI-Voiced NPC: `utterance_id` & `NpcVoice` (Side Quest 21, `ADR-0021`)
+
+> **Status:** Specification only (Phase 21D of [`docs/SIDEQUEST-AI-NPC.md`](../docs/SIDEQUEST-AI-NPC.md), per
+> [`docs/ADR-0021-ai-voiced-npc.md`](../docs/ADR-0021-ai-voiced-npc.md) §5 and §10). Server 21D and client
+> 21C/21D implement against this section. Until those PRs land, the server and client still speak v9.
+
+- `protocol_version` bumped from `9` to `10` (`PROTOCOL_VERSION = 10`).
+- SQLite `user_version` remains `5` (unchanged; conversation memory is in-process only).
+- No new client → server messages. `/talk <message>` (alias `/lyra <message>`) travels in the existing
+  `ChatSend { "channel": "zone" }` and is intercepted by the server before the zone broadcast.
+- Field names follow the `NpcVoice` example in `ADR-0021` §5: `final` and `audio_b64` (not `is_final` / `data`),
+  and there is no `channels` field because all v10 voice is mono. Opus is **24,000 Hz** (not 48,000 Hz), per
+  `ADR-0021` §5 and the side-quest scope.
+
+### Constants (v0.10)
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `PROTOCOL_VERSION` | `10` | Required `Hello.protocol_version`. |
+| `NPC_VOICE_MAX_CHUNK_BYTES` | `8192` | Maximum **decoded** `audio_b64` length of one `NpcVoice` chunk (8 KiB). |
+| `NPC_VOICE_TTS_BUDGET_SECS` | `3.0` | TTS budget, measured from when the text reply was sent. Audio not ready in time is dropped. |
+| `NPC_VOICE_MAX_UTTERANCE_SECS` | `20.0` | Maximum audio duration of one utterance; longer audio is cut at the cap. |
+| `NPC_VOICE_MAX_CHUNKS_PER_TICK` | `1` | Maximum voice chunks written per connection per tick. |
+| `NPC_VOICE_SAMPLE_RATE` | `24000` | Sample rate for both `opus` and `pcm16` (Hz). |
+| `NPC_VOICE_CHANNELS` | `1` | Mono. Not sent on the wire; documented here so both sides agree. |
+| `NPC_VOICE_OPUS_FRAME_MS` | `20` | Opus frame duration produced by the TTS sidecar. |
+| `NPC_VOICE_JITTER_CHUNKS` | `2` | Client starts playback once about 2 chunks (or the `final` chunk) have arrived. |
+| `NPC_VOICE_END_TIMEOUT_SECS` | `2.0` | Client treats a missing `final` chunk this long after the last received chunk as end of utterance. |
+
+### Handshake (v10)
+
+- The client sends `Hello` with `"protocol_version": 10`.
+- Any other `protocol_version` (including `9`) is rejected exactly as existing mismatches are: the server sends
+  `HelloReject { "reason": "unsupported_protocol_version", "supported_version": 10 }` and closes the connection.
+- On success the server replies `HelloAck { "protocol_version": 10, "server_tick_rate": 20 }`.
+
+```json
+{ "type": "Hello", "protocol_version": 10, "client_version": "0.10.0" }
+```
+```json
+{ "type": "HelloAck", "protocol_version": 10, "server_tick_rate": 20 }
+```
+```json
+{ "type": "HelloReject", "reason": "unsupported_protocol_version", "supported_version": 10 }
+```
+
+### `ChatBroadcast.utterance_id` (S → C, additive field)
+
+- `utterance_id`: `u64`, **optional**. Present **only** on AI NPC replies (`channel: "npc"`), which are sent only to
+  the asking player. Omitted on every other `ChatBroadcast` (zone, party, guild, system) and on the
+  "Lyra is thinking…" line, which has no audio.
+- Scripted fallback replies use the same `channel: "npc"` message and carry an `utterance_id` too; they may or may
+  not be followed by audio.
+- Unique per reply for the lifetime of the server process, never reused, and never `0`. Clients treat it as an
+  opaque identifier and must not assume consecutive values.
+- All existing fields are unchanged. Clients that do not use voice ignore the field.
+
+```json
+{
+  "type": "ChatBroadcast",
+  "channel": "npc",
+  "from_entity_id": 1000100,
+  "from_name": "Ranger Lyra",
+  "text": "The woods have grown restless since the Hollow Ravager stirred.",
+  "server_tick": 48210,
+  "utterance_id": 42
+}
+```
+
+A normal zone chat message is unchanged (no `utterance_id`):
+
+```json
+{
+  "type": "ChatBroadcast",
+  "channel": "zone",
+  "from_entity_id": 42,
+  "from_name": "Brent",
+  "text": "Hello, Aethervale!",
+  "server_tick": 48211
+}
+```
+
+### `NpcVoice` — S → C
+
+One chunk of synthesized speech for an AI NPC reply.
+
+```json
+{
+  "type": "NpcVoice",
+  "npc_entity_id": 1000100,
+  "utterance_id": 42,
+  "codec": "opus",
+  "sample_rate": 24000,
+  "chunk_index": 0,
+  "final": false,
+  "audio_b64": "<base64 length-prefixed Opus packets>"
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `npc_entity_id` | `u64` | Entity id of the speaking NPC (`1000100` for Ranger Lyra). Used to spatialize playback at the NPC. |
+| `utterance_id` | `u64` | Matches `ChatBroadcast.utterance_id` of the text reply this audio belongs to. |
+| `codec` | string | `"opus"` (default) or `"pcm16"`. |
+| `sample_rate` | `u32` | `24000` for both codecs in v10. |
+| `chunk_index` | `u32` | Starts at `0` for each utterance and increases by `1` per chunk. |
+| `final` | bool | `true` only on the last chunk of the utterance; `false` otherwise. |
+| `audio_b64` | string | Standard base64 (RFC 4648, with padding) of the encoded audio bytes. Decoded length **≤ `NPC_VOICE_MAX_CHUNK_BYTES` (8192)**. |
+
+All fields are required. Audio is mono for both codecs.
+
+#### Codec `opus` (default)
+
+- Raw Opus packets (RFC 6716), **no Ogg container**, no `OpusHead`/`OpusTags`.
+- The decoded `audio_b64` bytes are a sequence of **one or more** records, each:
+  `[u16 little-endian packet length N][N bytes of one Opus packet]`.
+- Records are packed back to back with no padding. A chunk never contains a partial record: the records in a
+  chunk decode to exactly the decoded length. A record with `N = 0`, or whose `N` runs past the end of the
+  decoded bytes, makes the chunk malformed.
+- Packets are in playback order, 20 ms frames, mono, encoded from 24 kHz audio at about 24 kbps.
+- The length prefix counts toward the 8,192-byte limit. A single Opus packet is far smaller than 8,190 bytes.
+
+Example layout of the decoded bytes for two packets of 3 and 2 bytes: `03 00 aa bb cc 02 00 dd ee`.
+
+#### Codec `pcm16` (CI fake TTS and fallback)
+
+- Raw signed 16-bit little-endian PCM samples, mono, 24,000 Hz. No header, no length prefixes.
+- The decoded length must be even (whole samples) and ≤ 8,192 bytes (at most 4,096 samples, about 170 ms).
+- Samples continue across chunk boundaries in `chunk_index` order.
+
+```json
+{
+  "type": "NpcVoice",
+  "npc_entity_id": 1000100,
+  "utterance_id": 42,
+  "codec": "pcm16",
+  "sample_rate": 24000,
+  "chunk_index": 3,
+  "final": true,
+  "audio_b64": "<base64 16-bit little-endian PCM>"
+}
+```
+
+### Delivery rules
+
+1. **Asker only.** `NpcVoice` is sent only to the player who sent the `/talk`. Nearby players receive neither the
+   text reply nor any `NpcVoice`.
+2. **Text first.** The text `ChatBroadcast` carrying `utterance_id` is sent before any `NpcVoice` with that
+   `utterance_id`. The server asks the TTS sidecar to synthesize that exact sanitized text after sending it.
+3. **Low priority.** Voice chunks wait in a per-connection low-priority queue. World and state messages always go
+   first. At most `NPC_VOICE_MAX_CHUNKS_PER_TICK` (1) voice chunk is written per connection per tick, and a voice
+   chunk is never written while world updates for that tick are still pending for that connection. Pacing runs
+   outside the simulation step and never blocks the 20 Hz tick loop.
+4. **Order.** Chunks of one utterance are written in increasing `chunk_index` order. Because the transport is TCP,
+   they arrive in that order; the client still orders by `chunk_index`.
+5. **Budget and drops.** The server sends no audio for an utterance (and stops an utterance already streaming) if
+   TTS exceeds `NPC_VOICE_TTS_BUDGET_SECS` (3 s) from when the text reply was sent, the TTS sidecar errors or is
+   unavailable, or the player has moved more than `5.0` m (`INTERACT_RANGE`) from the NPC, changed zone, or
+   logged out. The text reply stays visible. Audio longer than `NPC_VOICE_MAX_UTTERANCE_SECS` (20 s) is cut at the
+   cap; the last chunk sent is then marked `final: true`.
+6. **Early stop.** When the server stops mid-stream it simply sends no further chunks and sends no `final` chunk.
+   There is no separate cancel message.
+7. **Newer utterance.** If the same player starts a new AI NPC reply while an older utterance is still queued, the
+   server drops the older utterance's remaining queued chunks.
+
+### Client behavior
+
+1. Remember each `utterance_id` received on a `channel: "npc"` `ChatBroadcast`. Ignore any `NpcVoice` whose
+   `utterance_id` is unknown (no matching text reply), belongs to an utterance that already ended, or is older
+   than a newer utterance that has started.
+2. Buffer chunks and stitch them in `chunk_index` order. Start playback after the jitter buffer of about
+   `NPC_VOICE_JITTER_CHUNKS` (2) chunks, or as soon as the `final` chunk arrives if the utterance is shorter.
+3. The utterance ends when the chunk with `final: true` has been played, or when no `final` chunk arrives within
+   `NPC_VOICE_END_TIMEOUT_SECS` (2 s) of the last received chunk. A gap in `chunk_index` that is never filled
+   likewise ends that utterance's audio. In every case the text stays visible.
+4. An unknown `codec`, a `sample_rate` the client does not support, a malformed chunk, or a decoded length over
+   8,192 bytes: ignore that utterance's audio (stop and discard it). The connection stays open and the text stays.
+5. Playback is positional at the NPC and follows Master, mute, and the "NPC Voice" volume slider.
