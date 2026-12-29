@@ -10,7 +10,10 @@ Model modes: canned, grant, junk, error, timeout (no first token) and hang
 
 TTS modes (POST /v1/tts, always pcm16, so set
 AETHERVALE_AI_NPC_TTS_CODEC=pcm16): canned, slow (first chunk after 3.5 s),
-error, oversize (25 s of audio) and stall (1.5 s gap after the first chunk).
+error, oversize (25 s of audio), stall (1.5 s gap after the first chunk),
+silent (one chunk, then nothing with the connection held open), malformed
+(one chunk, then a frame with unknown flags) and bigframe (one chunk, then a
+frame declaring 8193 bytes).
 The audio is a deterministic tone.
 """
 
@@ -31,7 +34,7 @@ REPLIES = {
     "junk": '<think>internal</think>{"tool_call": "x"}<|im_end|>',
 }
 MODES = [*REPLIES, "hang", "timeout", "error"]
-TTS_MODES = ["canned", "slow", "error", "oversize", "stall"]
+TTS_MODES = ["canned", "slow", "error", "oversize", "stall", "silent", "malformed", "bigframe"]
 TTS_CONTENT_TYPE = "application/vnd.aethervale.tts-stream"
 RATE = 24000
 CHUNK_BYTES = 8192
@@ -96,6 +99,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Aethervale-Sample-Rate", str(RATE))
             self.send_header("Connection", "close")
             self.end_headers()
+            if mode in ("silent", "malformed", "bigframe"):
+                self.wfile.write(tts_frame(chunks[0], False))
+                self.wfile.flush()
+                if mode != "silent":
+                    time.sleep(0.3)
+                    bad = b"\x80\x02\x00\x00\x00" if mode == "malformed" else struct.pack("<BH", 0, 8193) + bytes(8193)
+                    self.wfile.write(bad)
+                    self.wfile.flush()
+                return self._wait_for_close()
             for i, c in enumerate(chunks):
                 if mode == "stall" and i == 1:
                     time.sleep(1.5)

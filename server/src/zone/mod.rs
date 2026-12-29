@@ -243,8 +243,8 @@ impl ZoneHandle {
     pub fn voice_lane(
         &self,
         outbound: &mpsc::Sender<ServerMessage>,
-    ) -> Option<Arc<crate::ai_npc::voice::VoiceLane>> {
-        self.voice.as_ref().map(|v| v.register(outbound))
+    ) -> Option<crate::ai_npc::voice::LaneGuard> {
+        self.voice.as_ref().map(|v| v.attach(outbound))
     }
 
     pub fn current_tick(&self) -> u64 {

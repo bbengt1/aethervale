@@ -105,7 +105,8 @@ Voice has its own concurrency limit, queue and circuit breaker, using the same `
 
 - Text goes first. Audio goes only to the asker, at most one chunk per tick, after that tick's world updates.
 - If the first chunk misses the budget, no audio is sent. After that, a gap over 1.0 s between chunks stops the utterance.
-- Any early stop discards unsent chunks and sends no final chunk. The text and the connection are unaffected.
+- A mid-stream sidecar error or bad frame still delivers the valid chunks already queued, with the last marked final. If none are queued, the stream just ends. The log still says `dropped` with reason `error`.
+- A stall discards unsent chunks and sends no final chunk. In every case the text and the connection are unaffected.
 - Audio is cut at 20 s and the last chunk is marked final.
 - Walking more than 5 m away, dying, changing zone, leaving the world or disconnecting drops unsent audio. So does a newer reply to the same player.
 - Scripted fallback lines are voiced too, except those caused by the per-player limits (`rate_limited`, `in_flight`).
@@ -134,6 +135,7 @@ The body is a sequence of frames, which may be streamed:
 
 - `flags` bit 0 marks the final frame. Other bits must be 0.
 - `N` is 1 to 8192. The payload is exactly the decoded `audio_b64` of one `NpcVoice` chunk: `[u16 LE length][packet]` records of mono 20 ms Opus packets, or an even number of s16le bytes for `pcm16`.
+- The server buffers at most one frame (8195 bytes) and rejects a declared length over 8192 as soon as it reads the header.
 - Each frame becomes one `NpcVoice` chunk. At most 1000 frames per utterance.
 - A non-2xx status, a mismatched header, a malformed frame, or the body ending before a final frame is a failure.
 - The server cancels by closing the connection.
@@ -162,7 +164,7 @@ EOF
 ```bash
 python3 scripts/fake_ai_npc.py --port 18080 --mode canned
 curl -X POST http://127.0.0.1:18080/mode/timeout   # canned|grant|hang|timeout|junk|error
-curl -X POST http://127.0.0.1:18080/tts-mode/stall # canned|slow|error|oversize|stall
+curl -X POST http://127.0.0.1:18080/tts-mode/stall # canned|slow|error|oversize|stall|silent|malformed|bigframe
 ```
 
 The same process serves fake TTS. Point `AETHERVALE_AI_NPC_TTS_URL` at it and set `AETHERVALE_AI_NPC_TTS_CODEC=pcm16`. `--tts-seconds` and `--tts-delay` adjust length and delay.

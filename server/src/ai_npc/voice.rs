@@ -38,6 +38,8 @@ struct Active {
     cancel: Arc<Notify>,
     log: Option<PendingLog>,
     outcome: TtsOutcome,
+    /// Why synthesis ended early, while queued chunks are still draining.
+    truncated: Option<&'static str>,
 }
 
 impl Active {
@@ -66,6 +68,7 @@ impl VoiceLane {
             id,
             queue: VecDeque::new(),
             delivered: 0,
+            truncated: None,
             cancel: Arc::clone(&cancel),
             log,
             outcome: TtsOutcome {
@@ -112,6 +115,26 @@ impl VoiceLane {
         }
     }
 
+    /// Ends synthesis after a sidecar error but keeps queued chunks, marking
+    /// the last one final. With nothing queued there is no chunk left to mark.
+    fn truncate(&self, id: u64, reason: &'static str) {
+        let mut g = lock(&self.active);
+        let Some(a) = g.as_mut().filter(|a| a.id == id) else {
+            return;
+        };
+        match a.queue.back_mut() {
+            Some((ServerMessage::NpcVoice { is_final, .. }, _)) => {
+                *is_final = true;
+                a.truncated = Some(reason);
+            }
+            _ => {
+                if let Some(a) = g.take() {
+                    a.finish(Some(reason));
+                }
+            }
+        }
+    }
+
     /// Allows one chunk to be written. The zone calls this once per tick,
     /// after every world update of that tick has been queued.
     pub fn grant_tick(&self) {
@@ -146,7 +169,8 @@ impl VoiceLane {
         a.delivered += samples;
         if matches!(msg, ServerMessage::NpcVoice { is_final: true, .. }) {
             if let Some(a) = g.take() {
-                a.finish(None);
+                let why = a.truncated;
+                a.finish(why);
             }
         }
         Some(msg)
@@ -251,6 +275,20 @@ impl VoiceService {
         lane
     }
 
+    /// Removes a connection's lane when the connection ends.
+    pub fn unregister(&self, lane: &Arc<VoiceLane>) {
+        lock(&self.inner.lanes).retain(|(_, l)| !Arc::ptr_eq(l, lane));
+        lane.clear("left");
+    }
+
+    /// Like [`Self::register`], returning a guard that unregisters on drop.
+    pub fn attach(&self, outbound: &mpsc::Sender<ServerMessage>) -> LaneGuard {
+        LaneGuard {
+            lane: self.register(outbound),
+            service: self.clone(),
+        }
+    }
+
     fn lane_for(&self, outbound: &mpsc::Sender<ServerMessage>) -> Option<Arc<VoiceLane>> {
         lock(&self.inner.lanes)
             .iter()
@@ -320,6 +358,18 @@ impl VoiceService {
     }
 }
 
+/// Keeps a connection's lane registered for as long as it lives.
+pub struct LaneGuard {
+    pub lane: Arc<VoiceLane>,
+    service: VoiceService,
+}
+
+impl Drop for LaneGuard {
+    fn drop(&mut self) {
+        self.service.unregister(&self.lane);
+    }
+}
+
 struct Job {
     inner: Arc<Inner>,
     lane: Arc<VoiceLane>,
@@ -333,7 +383,12 @@ impl Job {
         drop(adm);
         let t = self.sent.elapsed().as_millis() as u64;
         self.lane.update(self.id, |a| a.outcome.synth_ms = Some(t));
-        self.lane.stop(self.id, reason);
+        if matches!(reason, "error" | "host_unavailable") {
+            self.lane.truncate(self.id, reason);
+        } else {
+            // Budget misses and stalls end without a final chunk.
+            self.lane.stop(self.id, reason);
+        }
     }
 
     async fn run(&self, text: String, mut adm: Admission) {
@@ -552,15 +607,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mid_stream_error_drops_queue_and_breaker_opens() {
+    async fn mid_stream_error_keeps_queue_and_breaker_opens() {
         let (s, fake) = setup(TtsCodec::Pcm16, 3000);
         let (tx, _rx) = conn(&s);
-        *fake.steps.lock().unwrap() = vec![(0, Some(vec![0; 960]), false), (0, None, false)];
-        for i in 1..=3 {
-            let lane = s.speak(&tx, i, "hi".into(), Instant::now(), None).unwrap();
+        let ok = (0, Some(vec![0; 960]), false);
+        // A sidecar error, an oversized chunk and a malformed chunk.
+        for (i, bad) in [None, Some(vec![0; 8194]), Some(vec![0; 3])]
+            .into_iter()
+            .enumerate()
+        {
+            *fake.steps.lock().unwrap() = vec![ok.clone(), ok.clone(), (0, bad, false)];
+            let lane = s
+                .speak(&tx, i as u64 + 1, "hi".into(), Instant::now(), None)
+                .unwrap();
             settle(&fake).await;
+            let got = drain(&lane);
+            assert_eq!(got.len(), 2);
+            assert_eq!((got[0].0, got[0].1), (0, false));
+            assert_eq!((got[1].0, got[1].1), (1, true));
             assert_eq!(lane.current(), None);
-            assert!(lane.pop().is_none());
         }
         assert!(s.speak(&tx, 4, "hi".into(), Instant::now(), None).is_none());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 3);
@@ -585,6 +650,46 @@ mod tests {
         }
         settle(&fake).await;
         assert_eq!(lock(&s.inner.limits).admitted, 0);
+    }
+
+    #[tokio::test]
+    async fn truncated_queue_still_drops_and_stall_has_no_final() {
+        let (s, fake) = setup(TtsCodec::Pcm16, 3000);
+        let (tx, _rx) = conn(&s);
+        let ok = (0, Some(vec![0; 960]), false);
+        *fake.steps.lock().unwrap() = vec![ok.clone(), (0, None, false)];
+        let lane = s.speak(&tx, 1, "hi".into(), Instant::now(), None).unwrap();
+        settle(&fake).await;
+        assert_eq!(lane.current(), Some(1));
+        lane.clear("out_of_range");
+        assert!(lane.pop().is_none());
+
+        *fake.steps.lock().unwrap() = vec![ok.clone(), (5000, Some(vec![0; 960]), true)];
+        let lane = s.speak(&tx, 2, "hi".into(), Instant::now(), None).unwrap();
+        settle(&fake).await;
+        assert_eq!(lane.current(), None);
+        assert!(lane.pop().is_none());
+    }
+
+    #[tokio::test]
+    async fn lane_removed_when_connection_ends() {
+        let (s, fake) = setup(TtsCodec::Pcm16, 3000);
+        *fake.steps.lock().unwrap() = vec![(0, Some(vec![0; 960]), true)];
+        let (tx1, _rx1) = mpsc::channel(1);
+        let (tx2, _rx2) = mpsc::channel(1);
+        let g1 = s.attach(&tx1);
+        let g2 = s.attach(&tx2);
+        let lane = s.speak(&tx1, 1, "hi".into(), Instant::now(), None).unwrap();
+        settle(&fake).await;
+        assert_eq!(lane.current(), Some(1));
+        // Removed immediately, even while a sender is still alive.
+        drop(g1);
+        assert_eq!(lock(&s.inner.lanes).len(), 1);
+        assert_eq!(lane.current(), None);
+        assert!(s.lane_for(&tx1).is_none());
+        assert!(s.lane_for(&tx2).is_some());
+        drop(g2);
+        assert!(lock(&s.inner.lanes).is_empty());
     }
 
     #[tokio::test]

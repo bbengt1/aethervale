@@ -262,8 +262,10 @@ async fn handle_connection<S: SessionStore>(
 
     let (mut reader, writer) = stream.into_split();
     let (outbound_tx, outbound_rx) = mpsc::channel::<ServerMessage>(128);
+    // Dropping the guard unregisters the lane when this connection ends.
     let voice = zone.voice_lane(&outbound_tx);
-    let writer_handle = tokio::spawn(run_writer(writer, outbound_rx, voice));
+    let lane = voice.as_ref().map(|g| Arc::clone(&g.lane));
+    let writer_handle = tokio::spawn(run_writer(writer, outbound_rx, lane));
 
     let mut state = ConnectionState::Connected;
     let mut chat_limiter = ChatRateLimiter::new();
@@ -1213,6 +1215,7 @@ async fn handle_connection<S: SessionStore>(
         }
     }
 
+    drop(voice);
     drop(outbound_tx);
     let _ = writer_handle.await;
 }
