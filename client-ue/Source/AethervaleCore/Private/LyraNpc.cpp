@@ -587,3 +587,13 @@ namespace aethervale::lyra
 		return Count > 0;
 	}
 }
+
+namespace aethervale::lyra
+{
+	bool IsUtteranceStalled(double Now, double LastChunkTime, double BufferedAudioEndTime, bool bFinalReceived)
+	{
+		if (bFinalReceived) { return false; }
+		const double Since = std::max(LastChunkTime, BufferedAudioEndTime);
+		return Now - Since >= kVoiceStallGraceSec;
+	}
+}

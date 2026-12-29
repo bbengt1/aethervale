@@ -616,6 +616,13 @@ static void TestLyraNpcCore() {
 	Expect(Stop && !Walk.IsBubbleVisible(), "lyra: walking away stops audio and hides bubble");
 	Expect(Walk.GetReplyText() == "Stay close.", "lyra: text stays after walking away");
 	Expect(!Walk.OnChatBroadcast(1.0, "zone", 5, "Bob", "hi", false, 0, Out, Repl), "lyra: zone chat not consumed");
+
+	// Stream stops with no final chunk: stall ends 1.5 s after buffered audio runs out.
+	Expect(!IsUtteranceStalled(2.0, 1.0, 1.0, false), "lyra: stall not declared before 1.5 s");
+	Expect(IsUtteranceStalled(2.6, 1.0, 1.0, false), "lyra: stall declared 1.5 s after audio ran out");
+	Expect(!IsUtteranceStalled(4.0, 1.0, 3.0, false), "lyra: still-playing buffered audio is not a stall");
+	Expect(IsUtteranceStalled(4.6, 1.0, 3.0, false), "lyra: stall 1.5 s after buffered audio ends");
+	Expect(!IsUtteranceStalled(10.0, 1.0, 1.0, true), "lyra: final chunk means no stall");
 }
 
 int main(int argc, char** argv) {

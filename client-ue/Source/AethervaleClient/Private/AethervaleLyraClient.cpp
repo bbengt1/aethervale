@@ -120,6 +120,7 @@ FAethervaleLyraChatAction UAethervaleLyraClient::OnChatBroadcast(const FString& 
 	{
 		// A newer reply supersedes the previous utterance's audio.
 		StopAudio();
+		OpusDecoder.Reset(); // fresh decoder state for the new utterance
 		bAssemblerActive = false;
 		bAudioFailed = false;
 		bStreamEnded = false;
@@ -417,14 +418,22 @@ void UAethervaleLyraClient::Tick(float DeltaSeconds, AActor* LocalPawn, AAetherv
 		bBubblePending = false;
 	}
 
-	// protocol v10: no final chunk within 2 s of the last received chunk ends the utterance's audio.
-	if (bAssemblerActive && !bStreamEnded && !Assembler.IsFinalReceived()
-		&& T - LastChunkTime > aethervale::lyra::kVoiceEndTimeoutSec)
+	// The server may stop an utterance mid-stream without a final chunk (NPC_VOICE_STALL_SECS).
+	// Once the buffered audio has run out and no new chunk arrived for 1.5 s, end it cleanly.
+	if (bAssemblerActive && !Assembler.IsFinalReceived())
 	{
-		bStreamEnded = true;
-		if (!bAudioPlaying && PendingPcm.Num() == PendingPcmOffset)
+		double BufferedEnd = LastChunkTime;
+		if (bAudioPlaying && ActiveSampleRate > 0)
 		{
+			BufferedEnd = PlaybackStartTime + static_cast<double>(TotalDecodedSamples) / ActiveSampleRate;
+		}
+		if (aethervale::lyra::IsUtteranceStalled(T, LastChunkTime, BufferedEnd, false))
+		{
+			StopAudio();
 			bAssemblerActive = false;
+			bStreamEnded = true;
+			OpusDecoder.Reset();
+			Conversation.StopAudioAllowed(); // frees the utterance; later chunks for it are dropped. Text stays.
 		}
 	}
 

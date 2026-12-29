@@ -14,6 +14,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Misc/Base64.h"
 #include "Misc/Paths.h"
 #include "UObject/Package.h"
@@ -337,6 +338,49 @@ bool FAethervaleLyraTextSurvivesAudioFailureTest::RunTest(const FString& Paramet
 	TestTrue(TEXT("Walk away stops voice"), Stop);
 	TestEqual(TEXT("Walk away keeps text"), FString(UTF8_TO_TCHAR(Walk.GetReplyText().c_str())), FString(TEXT("Come back soon.")));
 	TestFalse(TEXT("Late chunks after walk away dropped"), Walk.AcceptsAudioFor(33));
+	return true;
+}
+
+
+// A stream that stops without a final chunk must not hang: the utterance is freed and the text stays.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraStallTest, "Aethervale.Lyra.StreamStopsWithoutFinal",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraStallTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World)) { return false; }
+	World->InitializeActorsForPlay(FURL());
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+
+	Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("The stallers never finish."), true, 41);
+	TArray<int16> Samples;
+	for (int32 i = 0; i < 240; ++i) { Samples.Add(static_cast<int16>(i)); }
+	// Two chunks, neither marked final, then the server stops sending.
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(41, 0, false, Samples));
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(41, 1, false, Samples));
+	TestEqual(TEXT("Chunks decoded"), Lyra->GetDecodedSampleCount(), 480);
+	TestTrue(TEXT("Utterance active before stall"), Lyra->GetConversation().AcceptsAudioFor(41));
+
+	Lyra->Tick(0.016f, nullptr, LyraActor, 1.0f);
+	TestTrue(TEXT("No stall immediately"), Lyra->GetConversation().AcceptsAudioFor(41));
+
+	const double Start = FPlatformTime::Seconds();
+	while (FPlatformTime::Seconds() - Start < 1.8)
+	{
+		FPlatformProcess::Sleep(0.05f);
+	}
+	Lyra->Tick(0.016f, nullptr, LyraActor, 1.0f);
+	TestFalse(TEXT("Stalled utterance freed after 1.5 s with no final"), Lyra->GetConversation().AcceptsAudioFor(41));
+	TestFalse(TEXT("Playback not left running"), Lyra->IsAudioPlaying());
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(41, 2, true, Samples));
+	TestEqual(TEXT("Late chunk for the freed utterance dropped"), Lyra->GetDecodedSampleCount(), 480);
+	TestEqual(TEXT("Text kept after stall"), FString(UTF8_TO_TCHAR(Lyra->GetConversation().GetReplyText().c_str())), FString(TEXT("The stallers never finish.")));
+	TestTrue(TEXT("Reply still recorded"), Lyra->GetConversation().HasReply());
+	World->DestroyWorld(false);
 	return true;
 }
 

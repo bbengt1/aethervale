@@ -103,6 +103,18 @@ namespace aethervale::lyra
 	 */
 	AETHERVALECORE_API bool ValidateOpusRecords(const std::vector<std::uint8_t>& Bytes);
 	inline constexpr double kVoiceEndTimeoutSec = 2.0;
+	/** Architect rule: server may stop mid-stream without final (NPC_VOICE_STALL_SECS = 1.0). */
+	inline constexpr double kVoiceStallSecs = 1.0;
+	/** Client grace after the buffered audio runs out with no new chunk and no final. */
+	inline constexpr double kVoiceStallGraceSec = 1.5;
+
+	/**
+	 * True when an active utterance that never received `final` should be finished:
+	 * no new chunk for at least kVoiceStallGraceSec after its buffered audio ran out.
+	 * BufferedAudioEndTime is when the decoded audio already handed to playback ends
+	 * (or the last chunk time if nothing is playing).
+	 */
+	AETHERVALECORE_API bool IsUtteranceStalled(double Now, double LastChunkTime, double BufferedAudioEndTime, bool bFinalReceived);
 
 	// ---------------------------------------------------------------- chunk assembly
 
