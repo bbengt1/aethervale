@@ -105,7 +105,7 @@ Each row in `docs/PERF-BASELINE-M19.md` must record:
 
 - [ ] **Presets:** Low / Medium / High / Epic are selectable, and **Custom** is in scope (Spec Clarification 6): changing any individual graphics setting switches the preset label to **Custom** and persists those values, and picking a named preset overwrites them. **Custom covers every rendering setting, including the frame cap, VSync, AA, motion blur, and sharpening** (Architect decision). The FPS overlay toggle is not a graphics quality setting. Each preset applies the ADR-0020 §1 values:
   - **Low:** Lumen off (screen-space GI + reflections), regular shadow maps instead of VSM, foliage density 40%, groundcover cull 25 m, shadow distance 40 m, 50% screen percentage + TSR.
-  - **Medium:** Lumen software GI at reduced quality, screen-space reflections, VSM with 1 directional SMRT ray, foliage density 70%, groundcover cull 35 m, wind stops at 25 m, 67% screen percentage + TSR.
+  - **Medium:** Lumen software GI at reduced quality, screen-space reflections, VSM with 1 directional SMRT ray, foliage density 70%, groundcover cull 35 m, wind stops at 25 m, 75% screen percentage + TSR.
   - **High:** Lumen GI + Lumen reflections at medium quality, VSM 2 rays, foliage 100%, groundcover cull 45 m, 75% screen percentage.
   - **Epic:** today's `client-ue/Config/DefaultEngine.ini` values (Lumen GI + reflections, VSM with 4 directional SMRT rays, Nanite masked foliage).
   - Hardware ray tracing stays **off** on Mac in every preset.

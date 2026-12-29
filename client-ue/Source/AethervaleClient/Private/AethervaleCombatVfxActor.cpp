@@ -2,7 +2,7 @@
 
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "Components/TextRenderComponent.h"
+#include "AethervaleScreenLabelComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -363,12 +363,19 @@ AAethervaleFloatingCombatTextActor::AAethervaleFloatingCombatTextActor()
 	TextRoot = CreateDefaultSubobject<USceneComponent>(TEXT("TextRoot"));
 	SetRootComponent(TextRoot);
 
-	TextComp = CreateDefaultSubobject<UTextRenderComponent>(TEXT("CombatText"));
+	// Screen-space text: drawn after TSR/TAA so rising damage numbers stay crisp.
+	TextComp = CreateDefaultSubobject<UAethervaleScreenLabelComponent>(TEXT("CombatText"));
 	TextComp->SetupAttachment(TextRoot);
-	TextComp->SetHorizontalAlignment(EHTA_Center);
-	TextComp->SetVerticalAlignment(EVRTA_TextCenter);
-	TextComp->SetWorldSize(28.0f);
 	TextComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+}
+
+namespace
+{
+	int32 CombatFontPx(float BasePx, float SizeFactor)
+	{
+		const float UiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
+		return FMath::Max(12, FMath::RoundToInt(BasePx * UiScale * SizeFactor));
+	}
 }
 
 void AAethervaleFloatingCombatTextActor::FormatCombatText(
@@ -423,9 +430,8 @@ void AAethervaleFloatingCombatTextActor::InitializeCombatText(
 
 	if (TextComp)
 	{
-		TextComp->SetText(FText::FromString(DisplayText));
-		TextComp->SetTextRenderColor(TextColor);
-		TextComp->SetWorldSize(bTargetIsLocalPlayer ? 30.0f : 28.0f);
+		bLocalTarget = bTargetIsLocalPlayer;
+		TextComp->SetLabel(DisplayText, TextColor, CombatFontPx(bTargetIsLocalPlayer ? 24.0f : 22.0f, 1.0f));
 	}
 
 	ElapsedSeconds = 0.0f;
@@ -450,7 +456,7 @@ void AAethervaleFloatingCombatTextActor::Tick(float DeltaSeconds)
 
 	if (TextComp)
 	{
-		// Upright, non-mirrored billboard facing local player's camera
+		// Screen-space text needs no billboarding; hide it if the anchor goes behind the camera.
 		if (UWorld* World = GetWorld())
 		{
 			if (APlayerController* PC = World->GetFirstPlayerController())
@@ -458,8 +464,7 @@ void AAethervaleFloatingCombatTextActor::Tick(float DeltaSeconds)
 				FVector CamLoc;
 				FRotator CamRot;
 				PC->GetPlayerViewPoint(CamLoc, CamRot);
-				const FRotator LookRot = (CamLoc - TextComp->GetComponentLocation()).Rotation();
-				TextComp->SetWorldRotation(FRotator(0.0, LookRot.Yaw, 0.0));
+				TextComp->SetVisibility(!UAethervaleScreenLabelComponent::IsBehindCamera(CamLoc, CamRot.Vector(), TextComp->GetComponentLocation()));
 			}
 		}
 
@@ -467,10 +472,10 @@ void AAethervaleFloatingCombatTextActor::Tick(float DeltaSeconds)
 		const float SizeFactor = (T < 0.15f)
 			? FMath::Lerp(0.75f, 1.15f, T / 0.15f)
 			: (T > 0.65f ? FMath::Lerp(1.0f, 0.45f, (T - 0.65f) / 0.35f) : 1.0f);
-		TextComp->SetWorldSize(28.0f * SizeFactor);
+		TextComp->SetLabel(DisplayText, TextColor, CombatFontPx(bLocalTarget ? 24.0f : 22.0f, SizeFactor));
 
 		const uint8 Alpha = static_cast<uint8>(FMath::Clamp(1.0f - FMath::Max(0.0f, (T - 0.55f) / 0.45f), 0.0f, 1.0f) * 255.0f);
-		TextComp->SetTextRenderColor(FColor(TextColor.R, TextColor.G, TextColor.B, Alpha));
+		TextComp->SetLabelOpacity(static_cast<float>(Alpha) / 255.0f);
 	}
 
 	if (ElapsedSeconds >= LifetimeSeconds && GetWorld())

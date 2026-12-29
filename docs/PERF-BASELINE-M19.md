@@ -221,7 +221,7 @@ Defined in `client-ue/Source/AethervaleCore/Public/GraphicsPresets.h`. These are
 | Groundcover cull | 25 m | 35 m | 45 m | 45 m |
 | Other cull distances | 60% | 80% | 100% | 100% |
 | Wind cutoff | 15 m | 25 m | 35 m | Pre-M19 (35-45 m) |
-| Screen percentage | 50% | 67% | 75% | Pre-M19 (engine auto) |
+| Screen percentage | 50% | 75% | 75% | Pre-M19 (engine auto) |
 | Dynamic resolution default | On | On | Off | Off |
 | Animation beyond 40 m | 10 Hz | 15 Hz | 20 Hz | Full rate |
 

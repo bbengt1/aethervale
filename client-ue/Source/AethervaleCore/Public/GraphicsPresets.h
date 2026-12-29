@@ -102,7 +102,7 @@ inline FPresetSpec MakeSpec(int level, int shadow_level, int gi_level) {
 	s.shadow_level = ClampLevel(shadow_level);
 	s.gi_level = ClampLevel(gi_level);
 
-	static constexpr float kScreen[4] = {50.0f, 67.0f, 75.0f, 0.0f};
+	static constexpr float kScreen[4] = {50.0f, 75.0f, 75.0f, 0.0f};
 	static constexpr float kDensity[4] = {0.4f, 0.7f, 1.0f, 1.0f};
 	static constexpr float kView[4] = {0.6f, 0.8f, 1.0f, 1.0f};
 	static constexpr int kGround[4] = {2500, 3500, 4500, 4500};
@@ -208,7 +208,7 @@ struct FGraphicsSettings {
 	int base_level = 1;
 	int shadow_level = 1;
 	int gi_level = 1;
-	float screen_percentage = 67.0f;
+	float screen_percentage = 75.0f;
 	float foliage_density = 0.7f;
 	float view_distance_scale = 0.8f;
 
@@ -263,7 +263,7 @@ inline void Sanitize(FGraphicsSettings& g) {
 	} else {
 		g.shadow_level = ClampLevel(g.shadow_level);
 		g.gi_level = ClampLevel(g.gi_level);
-		if (g.screen_percentage != 0.0f) g.screen_percentage = SanitizeRange(g.screen_percentage, 25.0f, 100.0f, 67.0f);
+		if (g.screen_percentage != 0.0f) g.screen_percentage = SanitizeRange(g.screen_percentage, 25.0f, 100.0f, 75.0f);
 		g.foliage_density = SanitizeRange(g.foliage_density, 0.1f, 1.0f, 0.7f);
 		g.view_distance_scale = SanitizeRange(g.view_distance_scale, 0.4f, 1.5f, 0.8f);
 	}
@@ -271,6 +271,19 @@ inline void Sanitize(FGraphicsSettings& g) {
 	g.anti_aliasing = SanitizeAntiAliasing(static_cast<int>(g.anti_aliasing));
 	g.motion_blur = SanitizeRange(g.motion_blur, 0.0f, kMaxMotionBlur, 0.0f);
 	g.sharpen = SanitizeRange(g.sharpen, 0.0f, kMaxSharpen, kDefaultSharpen);
+}
+
+/// Only TSR reconstructs a lower-resolution frame temporally. FXAA, TAA and Off would just
+/// stretch a sub-100% image, so those modes render at full resolution with dynamic resolution off.
+inline bool AntiAliasingUpscales(EAntiAliasing aa) { return aa == EAntiAliasing::Tsr; }
+
+inline bool EffectiveDynamicResolution(const FGraphicsSettings& g) {
+	return g.dynamic_resolution && AntiAliasingUpscales(g.anti_aliasing);
+}
+
+/// Screen percentage actually rendered. Stored preset values are untouched, so returning to TSR restores them.
+inline float EffectiveScreenPercentage(const FGraphicsSettings& g) {
+	return AntiAliasingUpscales(g.anti_aliasing) ? g.screen_percentage : 100.0f;
 }
 
 inline FPresetSpec Resolve(const FGraphicsSettings& g) {

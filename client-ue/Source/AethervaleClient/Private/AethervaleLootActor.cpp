@@ -4,7 +4,7 @@
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
-#include "Components/TextRenderComponent.h"
+#include "AethervaleScreenLabelComponent.h"
 #include "AethervaleCoords.h"
 
 AAethervaleLootActor::AAethervaleLootActor()
@@ -14,12 +14,10 @@ AAethervaleLootActor::AAethervaleLootActor()
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 	SetRootComponent(Root);
 
-	LabelText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("LabelText"));
+	// Screen-space label: drawn after TSR/TAA so it stays crisp (Milestone 19 nameplate fix).
+	LabelText = CreateDefaultSubobject<UAethervaleScreenLabelComponent>(TEXT("LabelText"));
 	LabelText->SetupAttachment(Root);
 	LabelText->SetRelativeLocation(FVector(0.0, 0.0, 90.0));
-	LabelText->SetHorizontalAlignment(EHTA_Center);
-	LabelText->SetWorldSize(22.0f);
-	LabelText->SetTextRenderColor(FColor(245, 208, 72));
 }
 
 void AAethervaleLootActor::InitLootDrop(const FAethervaleLootDropData& InDropData)
@@ -38,7 +36,8 @@ void AAethervaleLootActor::InitLootDrop(const FAethervaleLootDropData& InDropDat
 	}
 	if (LabelText)
 	{
-		LabelText->SetText(FText::FromString(Summary));
+		const float UiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
+		LabelText->SetLabel(Summary, FColor(245, 208, 72), FMath::Max(11, FMath::RoundToInt(14.0f * UiScale)));
 	}
 }
 
@@ -54,14 +53,12 @@ void AAethervaleLootActor::Tick(float DeltaSeconds)
 			{
 				if (const APlayerCameraManager* CamMgr = PC->PlayerCameraManager)
 				{
-					const FVector ToCam = CamMgr->GetCameraLocation() - LabelText->GetComponentLocation();
-					if (!ToCam.IsNearlyZero())
-					{
-						FRotator FaceRot = ToCam.Rotation();
-						FaceRot.Pitch = 0.0f;
-						FaceRot.Roll = 0.0f;
-						LabelText->SetWorldRotation(FaceRot);
-					}
+					// Screen-space label needs no billboarding; hide it behind the camera or behind geometry.
+					const FVector CamLoc = CamMgr->GetCameraLocation();
+					const FVector LabelLoc = LabelText->GetComponentLocation();
+					const bool bHidden = UAethervaleScreenLabelComponent::IsBehindCamera(CamLoc, CamMgr->GetCameraRotation().Vector(), LabelLoc)
+						|| UAethervaleScreenLabelComponent::IsAnchorOccluded(World, CamLoc, LabelLoc, this);
+					LabelText->SetVisibility(!bHidden);
 				}
 			}
 		}
