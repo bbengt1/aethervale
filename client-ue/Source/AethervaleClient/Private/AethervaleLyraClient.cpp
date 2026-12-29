@@ -171,6 +171,11 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 	// and it must still fail the current utterance rather than be dropped as another NPC's chunk.
 	if (Res != aethervale::lyra::EVoiceDecode::Ok)
 	{
+		// A bad chunk that names another NPC is not ours: drop it without failing Lyra's utterance.
+		if (Chunk.npc_entity_id != 0 && Chunk.npc_entity_id != aethervale::lyra::kLyraEntityId)
+		{
+			return;
+		}
 		DiscardUtteranceAudio();
 		return;
 	}
