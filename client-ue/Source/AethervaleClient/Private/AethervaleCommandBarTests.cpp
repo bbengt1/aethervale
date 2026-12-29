@@ -164,7 +164,7 @@ namespace AethervaleCommandBarTest
 			}
 			Net = NewObject<UAethervaleNetSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
 			Net->OnDisconnected.AddLambda([this](const FString&) { ++Disconnects; });
-			return Net->ConnectToServer(TEXT("127.0.0.1"), Listener->GetPort());
+			return Net->ConnectToServer(TEXT("127.0.0.1"), Listener->GetPortNo());
 		}
 
 		~FLoopback()
