@@ -1,9 +1,9 @@
 # ADR-0021: AI-Voiced NPC Pilot — One Server-Side Local LLM NPC with Spoken Voice (Post-Milestone-19 Side Quest)
 
-- **Status:** Proposed (Brent answered the open questions on 2026-12-29; awaiting his final approval. Nothing is built by this ADR.)
+- **Status:** Accepted (Approved by Brent, Dec 29 2026)
 - **Date:** 2026-12-29
 - **Owner:** Aethervale Architect
-- **Protocol / DB:** `protocol_version = 10` (**proposed bump from 9**, for the new `NpcVoice` audio message, §5); SQLite `user_version = 5` (**unchanged**). Conversation memory is in-process only.
+- **Protocol / DB:** `protocol_version = 10` (**bump from 9**, for the new `NpcVoice` audio message, §5); SQLite `user_version = 5` (**unchanged**). Conversation memory is in-process only.
 - **Scope doc:** [SIDEQUEST-AI-NPC.md](SIDEQUEST-AI-NPC.md)
 
 ## Context
@@ -122,27 +122,27 @@ UE 5.9 client ──TCP 7777 (Protocol v10)──▶ aethervale-server (Rust, Ub
   "type": "NpcVoice",
   "npc_entity_id": 1000100,
   "utterance_id": 42,
-  "codec": "pcm_s16le",
+  "codec": "opus",
   "sample_rate": 24000,
   "chunk_index": 0,
   "final": false,
-  "audio_b64": "<base64 16-bit PCM>"
+  "audio_b64": "<base64 Opus packets>"
 }
 ```
 
 - Sent **only to the asking player**, after the text reply.
-- **Codec decision: 16-bit PCM, little-endian, mono (`pcm_s16le`), at Kokoro's native 24,000 Hz.**
-  - No encoder or decoder dependency is added to the MIT server or the UE client. UE can play raw PCM through a procedural sound wave.
-  - Kokoro outputs PCM directly, so the TTS sidecar does no encoding.
-  - PCM is kept for v10. With the small chunks and low-priority pacing below, it does not delay world updates on a LAN.
-  - **Opus (libopus, BSD-3-Clause) is the documented first follow-up `codec` value** if the playtest shows bandwidth or stutter problems. The `codec` field already allows adding it. It would be about 10× smaller, but it needs libopus on both ends and an Opus decoder in UE on Mac, Windows, and Linux.
-- **Chunk size:** each `NpcVoice` chunk carries at most **8 KiB of raw PCM** (8,192 bytes, about 170 ms at 24 kHz mono 16-bit, which is 48,000 bytes/s). After base64 expansion (about 11 KiB) plus JSON overhead, this is far below the frame limit `MAX_FRAME_LEN = 65_536` bytes (`server/src/protocol/mod.rs`). One utterance is capped at **20 s of audio (960,000 bytes, about 118 chunks)**. Anything longer is cut off at the cap.
-- **Low-priority pacing (protects 20 Hz world updates):** uncompressed audio sent in large frames on the single TCP connection could delay world updates behind it. So:
+- **Codec decision: Opus is the primary v10 codec (`codec: "opus"`, the default).**
+  - The **TTS sidecar encodes Opus itself** with libopus ([BSD-3-Clause](https://github.com/xiph/opus/blob/main/COPYING)): mono, 24 kHz, 20 ms frames, about 24 kbps (about 3 KB/s, roughly 16× smaller than PCM).
+  - The **Rust server only forwards the encoded bytes** and has no audio codec dependency.
+  - The UE client decodes Opus with the decoder Unreal Engine already ships, playing chunks as they arrive through a streaming sound wave (confirmed by Client Dev). No new client library.
+  - `codec: "pcm16"` (16-bit PCM, little-endian, mono, 24,000 Hz) stays defined. It is used by the CI fake TTS stub and as a fallback if Opus encoding or decoding is unavailable.
+- **Chunk size:** each `NpcVoice` chunk carries at most **8 KiB (8,192 bytes) of encoded audio**. For Opus at about 24 kbps that is several seconds of speech; for `pcm16` it is about 170 ms (48,000 bytes/s). After base64 expansion (about 11 KiB) plus JSON overhead, this is far below the frame limit `MAX_FRAME_LEN = 65_536` bytes (`server/src/protocol/mod.rs`). One utterance is capped at **20 s of audio**. Anything longer is cut off at the cap.
+- **Low-priority pacing (protects 20 Hz world updates):** audio sent in large frames on the single TCP connection could delay world updates behind it. So:
   - The server sends voice chunks from a **per-connection low-priority queue**. World and state messages always go first.
-  - **At most 1 voice chunk is written per connection per tick.** At 20 Hz that is a ceiling of 160 KiB/s, about 3× real-time playback (48 KB/s), so playback does not starve.
+  - **At most 1 voice chunk is written per connection per tick.** At 20 Hz that is a ceiling of 160 KiB/s, far above Opus at about 3 KB/s and about 3× real-time `pcm16` playback (48 KB/s), so playback does not starve.
   - A voice chunk is **never sent while world updates for that tick are still pending** for that connection.
   - Voice pacing runs outside the simulation step and never blocks the tick loop.
-- **Client playback:** the client starts playback after a small jitter buffer (for example **2 chunks**, about 340 ms) and stitches chunks **in order by `chunk_index`**. Missing or out-of-order chunks are reordered by index; a gap that is never filled ends that utterance's audio, and the text stays.
+- **Client playback:** the client starts playback after a small jitter buffer (for example **2 chunks**, or about 300 ms of audio) and stitches chunks **in order by `chunk_index`**. Missing or out-of-order chunks are reordered by index; a gap that is never filled ends that utterance's audio, and the text stays.
 - **Drop rules:** the audio is dropped, and the text is still shown, if
   - TTS takes longer than the **3 s budget** measured from when the text reply was sent,
   - the TTS sidecar errors or is unavailable,
@@ -303,4 +303,4 @@ Prompt-injection and guard-rail tests stay in the plan and in CI where they alre
 - With `AETHERVALE_AI_NPC_ENABLED=false` (default), behavior is identical to today except that `/talk` near Lyra returns a scripted line. Default CI and E2E runs keep the feature disabled; dedicated E2E scenarios enable it against fake model and fake TTS stubs, never real weights.
 - The playtest depends on the MacBook Pro being awake and on the LAN. Otherwise Lyra answers with scripted lines and no audio.
 - Model output can still be odd, and with no content moderation it may be crude. The no-grant rule means it can never affect game state, and the sanitizer, length caps, and fallback limit technical problems.
-- Follow-ups if the pilot succeeds: a permanent host (possibly the Mac mini), moderation if needed, Bram or other NPCs, the talk-window input, and Opus audio.
+- Follow-ups if the pilot succeeds: a permanent host (possibly the Mac mini), moderation if needed, Bram or other NPCs, and the talk-window input.
