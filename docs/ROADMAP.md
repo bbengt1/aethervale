@@ -4,17 +4,15 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Active / Proposed
 
-### Milestone 18 — Guilds, Whispers & Crafting Foundations
-
-**Status:** Proposed (Draft spec ready for Brent's approval — [ADR-0019](ADR-0019-guilds-whispers-and-crafting.md), [MILESTONE-18.md](MILESTONE-18.md); `protocol_version = 9`, SQLite `user_version = 5`).
-
-**Scope:**
-- **Persistent Social:** Cross-zone private whispers (`/w`, `/r`), persistent Friend Lists with live online/zone status, and persistent Player Guilds (create for 10 g, invite/promote/kick/leave, MOTD, `/g` cross-zone guild chat, `<Guild Name>` nameplate tags) backed by SQLite `user_version = 5`.
-- **Crafting Foundations:** Interactive Alchemy Tables and Blacksmith Forges in Zone 1 & Zone 2 hubs (4 stations, 8 starter recipes) turning Milestone 17's harvested herbs, mushrooms, and iron ore into usable potions, elixirs, and forged gear via a WoW-style Crafting Window.
+_No active milestone. Milestone 19 is the next candidate (below), pending Brent's go-ahead._
 
 ---
 
 ## Recently Completed
+
+### Milestone 18 — Guilds, Whispers & Crafting Foundations
+
+**Status:** Complete (signed off by Brent on December 28, 2026 on `main` @ `8c0076f`; PRs #137–#141; spec in [ADR-0019](ADR-0019-guilds-whispers-and-crafting.md), [MILESTONE-18.md](MILESTONE-18.md), and [QA-MILESTONE-18-CHECKLIST.md](QA-MILESTONE-18-CHECKLIST.md)).
 
 ### Milestone 17 — Living World & Social
 
