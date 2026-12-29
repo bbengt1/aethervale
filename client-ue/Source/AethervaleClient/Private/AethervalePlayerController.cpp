@@ -161,9 +161,13 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 				const int64 StationId = ZoneChatWidget->GetActiveCraftingStationId();
 				if (const TWeakObjectPtr<AAethervaleWorldObjectActor>* Found = WorldObjectActors.Find(StationId))
 				{
-					if (AAethervaleWorldObjectActor* Station = Found->Get())
+					AAethervalePlayerCharacter* CraftChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+					if (AAethervaleWorldObjectActor* Station = Found->Get(); Station && CraftChar)
 					{
-						const FVector Delta = Station->GetWirePosition() - LocalSelfState.WirePosition;
+						// Use the live predicted pawn position (same source as the [F] interact check).
+						// LocalSelfState.WirePosition is only set on enter-world/zone-transfer, so it was stale
+						// and closed the window the same frame it opened.
+						const FVector Delta = Station->GetWirePosition() - CraftChar->GetPredictedWirePosition();
 						const double Dist2D = FMath::Sqrt(Delta.X * Delta.X + Delta.Z * Delta.Z);
 						if (Dist2D > 4.5)
 						{
