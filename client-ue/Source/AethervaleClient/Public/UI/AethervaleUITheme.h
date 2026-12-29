@@ -21,6 +21,8 @@ struct AETHERVALECLIENT_API FAethervaleUITheme
 	static FLinearColor GoldTrimMuted()   { return FLinearColor(0.46f,  0.37f,  0.19f,  0.90f); }
 	static FLinearColor DarkBevel()       { return FLinearColor(0.015f, 0.015f, 0.022f, 0.98f); }
 
+	static FLinearColor QuitButton()      { return FLinearColor(0.62f, 0.10f, 0.09f, 0.98f); }
+
 	// Text hierarchy
 	static FLinearColor TextPrimary()     { return FLinearColor(0.95f,  0.93f,  0.87f,  1.0f); }
 	static FLinearColor TextGold()        { return FLinearColor(0.96f,  0.83f,  0.42f,  1.0f); }

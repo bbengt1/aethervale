@@ -26,6 +26,12 @@ public:
 
 	FAethervaleSettingsSession& GetSession() { return *Session; }
 	void SetOpen(bool bOpen);
+	void SetQuitGameHandler(TFunction<void()> InHandler) { OnQuitGame = MoveTemp(InHandler); }
+	void RequestQuitGame();
+	void CancelQuitGame();
+	void ConfirmQuitGame();
+	bool IsAwaitingQuitGame() const { return bAwaitingQuit; }
+	virtual FReply OnPreviewKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 	bool IsOpen() const { return Session->IsOpen(); }
 	void TickSettings(float DeltaSeconds);
 
@@ -80,6 +86,10 @@ private:
 
 	bool bDragging = false;
 	bool bHasPending = false;
+	bool bAwaitingQuit = false;
+	TFunction<void()> OnQuitGame;
+	TSharedPtr<SBorder> QuitGameDialog;
+	void SetAwaitingQuitGame(bool bAwaiting);
 	FString DragId;
 	float PendingValue = 0.0f;
 	TFunction<void(float)> PendingSet;

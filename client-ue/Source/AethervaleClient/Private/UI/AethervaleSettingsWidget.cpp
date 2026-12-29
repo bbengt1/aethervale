@@ -68,6 +68,27 @@ void SAethervaleSettingsWidget::Construct(const FArguments& InArgs)
 				[
 					Label(TEXT("SETTINGS  (F10)"), 13, true, FAethervaleUITheme::TextGold())
 				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.0f, 0.0f, 6.0f, 0.0f)
+				[
+					SNew(SButton)
+					.HAlign(HAlign_Center)
+					.VAlign(VAlign_Center)
+					.IsFocusable(false)
+					.ContentPadding(FMargin(8.0f, 3.0f))
+					.ButtonColorAndOpacity(FAethervaleUITheme::QuitButton())
+					.OnClicked_Lambda([this]()
+					{
+						Session->PlayClick();
+						RequestQuitGame();
+						return FReply::Handled();
+					})
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(TEXT("Quit Game")))
+						.Font(FAethervaleUITheme::MakeFont(9, true))
+						.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary()))
+					]
+				]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 				[
 					MakeButton(TEXT("Close [Esc]"), [this]() { PressClose(); })
@@ -138,7 +159,7 @@ void SAethervaleSettingsWidget::Construct(const FArguments& InArgs)
 			+ SOverlay::Slot()
 			[
 				SNew(SBox)
-				.IsEnabled_Lambda([this]() { return !Session->IsAwaitingDisplayConfirm() && !Session->IsAwaitingLayoutReset(); })
+				.IsEnabled_Lambda([this]() { return !Session->IsAwaitingDisplayConfirm() && !Session->IsAwaitingLayoutReset() && !bAwaitingQuit; })
 				[
 					FAethervaleUITheme::MakeOrnatePanel(Content, FMargin(12.0f, 10.0f), FAethervaleUITheme::GoldTrim(), Parchment())
 				]
@@ -146,6 +167,40 @@ void SAethervaleSettingsWidget::Construct(const FArguments& InArgs)
 			+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)
 			[
 				BuildConfirmDialogs()
+			]
+			+ SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Fill)
+			[
+				SAssignNew(QuitGameDialog, SBorder)
+				.BorderImage(FAethervaleUITheme::WhiteBrush())
+				.BorderBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.45f))
+				.Visibility(EVisibility::Collapsed)
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SBox)
+					.WidthOverride(380.0f)
+					[
+						FAethervaleUITheme::MakeOrnatePanel(
+							SNew(SVerticalBox)
+							+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.0f, 0.0f, 0.0f, 12.0f)
+							[
+								Label(TEXT("Quit Aethervale?"), 12, true)
+							]
+							+ SVerticalBox::Slot().AutoHeight()
+							[
+								SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 6.0f, 0.0f)
+								[
+									MakeButton(TEXT("Quit"), [this]() { ConfirmQuitGame(); })
+								]
+								+ SHorizontalBox::Slot().FillWidth(1.0f)
+								[
+									MakeButton(TEXT("Cancel"), [this]() { CancelQuitGame(); })
+								]
+							],
+							FMargin(16.0f, 14.0f), FAethervaleUITheme::GoldTrimBright(), FLinearColor(0.06f, 0.045f, 0.03f, 1.0f))
+					]
+				]
 			]
 		]
 	];
@@ -521,8 +576,58 @@ TSharedRef<SWidget> SAethervaleSettingsWidget::BuildConfirmDialogs()
 		];
 }
 
+void SAethervaleSettingsWidget::SetAwaitingQuitGame(bool bAwaiting)
+{
+	bAwaitingQuit = bAwaiting;
+	if (QuitGameDialog.IsValid())
+	{
+		QuitGameDialog->SetVisibility(bAwaiting ? EVisibility::Visible : EVisibility::Collapsed);
+	}
+}
+
+void SAethervaleSettingsWidget::CancelQuitGame()
+{
+	SetAwaitingQuitGame(false);
+}
+
+void SAethervaleSettingsWidget::RequestQuitGame()
+{
+	if (IsOpen() && !Session->IsAwaitingDisplayConfirm() && !Session->IsAwaitingLayoutReset())
+	{
+		SetAwaitingQuitGame(true);
+	}
+}
+
+void SAethervaleSettingsWidget::ConfirmQuitGame()
+{
+	if (!bAwaitingQuit)
+	{
+		return;
+	}
+	SetAwaitingQuitGame(false);
+	// Quitting disconnects, which can destroy this widget.
+	TSharedRef<SWidget> KeepAlive = AsShared();
+	FlushDrag();
+	if (OnQuitGame)
+	{
+		TFunction<void()> Quit = OnQuitGame;
+		Quit();
+	}
+}
+
+FReply SAethervaleSettingsWidget::OnPreviewKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+{
+	if (bAwaitingQuit && InKeyEvent.GetKey() == FAethervaleHotkeys::Back())
+	{
+		CancelQuitGame();
+		return FReply::Handled();
+	}
+	return SCompoundWidget::OnPreviewKeyDown(MyGeometry, InKeyEvent);
+}
+
 void SAethervaleSettingsWidget::SetOpen(bool bOpen)
 {
+	SetAwaitingQuitGame(false);
 	if (bOpen)
 	{
 		if (!Session->IsOpen())

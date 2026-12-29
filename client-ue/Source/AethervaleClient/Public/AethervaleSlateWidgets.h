@@ -13,6 +13,8 @@
 class SBorder;
 class SEditableTextBox;
 class SProgressBar;
+class SButton;
+class SHorizontalBox;
 class SScrollBox;
 class SSlider;
 class STextBlock;
@@ -58,6 +60,7 @@ public:
 	{}
 		SLATE_EVENT(FAethervaleLoginSubmit, OnLoginSubmitted)
 		SLATE_EVENT(FAethervaleLoginSubmit, OnRegisterSubmitted)
+		SLATE_EVENT(FAethervaleSimpleAction, OnQuitGame)
 		/** Pre-filled connection details (e.g. restored after a disconnect). Password is never pre-filled. */
 		SLATE_ARGUMENT(FString, InitialHost)
 		SLATE_ARGUMENT(int32, InitialPort)
@@ -85,6 +88,8 @@ public:
 	void SetServerNameText(const FString& Name);
 	void SetPortText(const FString& Text);
 	void Submit(bool bRegister) { HandleSubmit(bRegister); }
+	/** Login screen: there is no character to save, so quitting needs no confirmation. */
+	void PressQuitGame() { OnQuitGame.ExecuteIfBound(); }
 
 	bool SaveCurrentServer();
 	bool SelectSavedServer(int32 Index);
@@ -104,6 +109,8 @@ private:
 
 	FAethervaleLoginSubmit OnLoginSubmitted;
 	FAethervaleLoginSubmit OnRegisterSubmitted;
+	FAethervaleSimpleAction OnQuitGame;
+	TSharedPtr<SButton> QuitGameButton;
 
 	TSharedPtr<SEditableTextBox> HostBox;
 	TSharedPtr<SEditableTextBox> PortBox;
@@ -163,7 +170,6 @@ public:
 		SLATE_EVENT(FAethervaleQuestNpcAction, OnQuestTurnInClicked)
 		SLATE_EVENT(FAethervaleVendorBuyAction, OnVendorBuyClicked)
 		SLATE_EVENT(FAethervaleVendorSellAction, OnVendorSellClicked)
-		SLATE_EVENT(FAethervaleSimpleAction, OnMuteToggleClicked)
 		SLATE_EVENT(FAethervaleFloatAction, OnMouseSensitivityChanged)
 		SLATE_EVENT(FAethervaleInt64Action, OnPartyMemberClicked)
 		SLATE_EVENT(FAethervaleInt64Action, OnPartyKickClicked)
@@ -207,16 +213,13 @@ public:
 	void CancelSpellCast();
 	bool IsSpellCasting() const;
 	void ResetHudLayout();
+	TSharedPtr<SHorizontalBox> GetCommandBar() const { return CommandBar; }
 	void UpdateMapState(FVector2D PlayerWireXZ, float PlayerYawDeg, const TArray<FAethervaleMapBlip>& Blips);
 	void SetZoneId(int32 InZoneId);
-	/** Phase 14C: updates the compact HUD mute toggle label. */
-	void SetAudioMuted(bool bMuted);
 	void SetMouseSensitivityScale(float InScale);
 	// Phase 19B (ADR-0020)
 	TSharedPtr<SAethervaleSettingsWidget> GetSettingsWidget() const { return SettingsWidget; }
 	void TickSettings(float DeltaSeconds);
-	/** Opens Settings on the Interface tab and asks to confirm a layout reset. */
-	void RequestLayoutReset();
 	/** Handles F10, F11 and O. Returns false for other keys or while typing. */
 	bool HandlePanelHotkey(const FKey& Key);
 	void SetHudScale(float InScale);
@@ -295,9 +298,7 @@ private:
 	TSharedPtr<SScrollBox> ChatScrollBox;
 	TSharedPtr<SEditableTextBox> ChatInputBox;
 	TSharedPtr<STextBlock> HudStatusBlock;
-	TSharedPtr<STextBlock> AudioMuteLabel;
-	FAethervaleSimpleAction OnMuteToggleClicked;
-	bool bAudioMuted = false;
+	TSharedPtr<SHorizontalBox> CommandBar;
 	FAethervaleFloatAction OnMouseSensitivityChanged;
 	TSharedPtr<SAethervaleSettingsWidget> SettingsWidget;
 	float GetSettingsWindowScale() const;

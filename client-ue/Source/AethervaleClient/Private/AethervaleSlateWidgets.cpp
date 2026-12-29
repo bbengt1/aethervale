@@ -35,6 +35,7 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 {
 	OnLoginSubmitted = InArgs._OnLoginSubmitted;
 	OnRegisterSubmitted = InArgs._OnRegisterSubmitted;
+	OnQuitGame = InArgs._OnQuitGame;
 	LoginStore = InArgs._LoginStore;
 
 	ChildSlot
@@ -164,6 +165,27 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 										.Font(FAethervaleUITheme::MakeFont(10, false))
 										.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary()))
 									]
+								]
+							]
+							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 0.0f)
+							[
+								SAssignNew(QuitGameButton, SButton)
+								.HAlign(HAlign_Center)
+								.VAlign(VAlign_Center)
+								.IsFocusable(false)
+								.ContentPadding(FMargin(8.0f, 3.0f))
+								.ButtonColorAndOpacity(FAethervaleUITheme::QuitButton())
+								.OnClicked_Lambda([this]()
+								{
+									TSharedRef<SWidget> KeepAlive = AsShared();
+									PressQuitGame();
+									return FReply::Handled();
+								})
+								[
+									SNew(STextBlock)
+									.Text(FText::FromString(TEXT("Quit Game")))
+									.Font(FAethervaleUITheme::MakeFont(9, true))
+									.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary()))
 								]
 							]
 							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 0.0f)
@@ -494,7 +516,6 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 	OnQuestTurnInClicked = InArgs._OnQuestTurnInClicked;
 	OnVendorBuyClicked = InArgs._OnVendorBuyClicked;
 	OnVendorSellClicked = InArgs._OnVendorSellClicked;
-	OnMuteToggleClicked = InArgs._OnMuteToggleClicked;
 	OnMouseSensitivityChanged = InArgs._OnMouseSensitivityChanged;
 	OnPartyMemberClicked = InArgs._OnPartyMemberClicked;
 	OnPartyKickClicked = InArgs._OnPartyKickClicked;
@@ -547,7 +568,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 			.Padding(0.0f, 0.0f, 0.0f, 6.0f)
 			[
 				FAethervaleUITheme::MakeOrnatePanel(
-					SNew(SHorizontalBox)
+					SAssignNew(CommandBar, SHorizontalBox)
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.0f, 0.0f, 10.0f, 0.0f)
 					[
 						SAssignNew(HudStatusBlock, STextBlock)
@@ -580,24 +601,9 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					[
 						SNew(SButton)
 						.ContentPadding(FMargin(6.0f, 2.0f))
-						.ToolTipText(FText::FromString(TEXT("Toggle sound (/mute, /volume <bus> <0-100>)")))
-						.OnClicked_Lambda([this]() { OnMuteToggleClicked.ExecuteIfBound(); return FReply::Handled(); })
-						[ SAssignNew(AudioMuteLabel, STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Sound: On"))) ]
-					]
-					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
-					[
-						SNew(SButton)
-						.ContentPadding(FMargin(6.0f, 2.0f))
 						.ToolTipText(FText::FromString(TEXT("Settings [F10 / Esc]")))
 						.OnClicked_Lambda([this]() { ToggleSettingsPanel(); return FReply::Handled(); })
 						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Settings"))) ]
-					]
-					+ SHorizontalBox::Slot().AutoWidth().Padding(0.0f, 0.0f, 5.0f, 0.0f)
-					[
-						SNew(SButton)
-						.ContentPadding(FMargin(6.0f, 2.0f))
-						.OnClicked_Lambda([this]() { RequestLayoutReset(); return FReply::Handled(); })
-						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Reset UI"))) ]
 					]
 					+ SHorizontalBox::Slot().AutoWidth()
 					[
@@ -1373,16 +1379,6 @@ void SAethervaleZoneChatWidget::TickSettings(float DeltaSeconds)
 	}
 }
 
-void SAethervaleZoneChatWidget::RequestLayoutReset()
-{
-	if (SettingsWidget.IsValid())
-	{
-		SetSettingsPanelOpen(true);
-		SettingsWidget->SetActiveTab(EAethervaleSettingsTab::Interface);
-		SettingsWidget->GetSession().RequestLayoutReset();
-	}
-}
-
 bool SAethervaleZoneChatWidget::HandlePanelHotkey(const FKey& Key)
 {
 	if (IsChatInputFocused())
@@ -1932,19 +1928,6 @@ void SAethervaleZoneChatWidget::UpdateMapState(
 	if (WorldMapWidget.IsValid())
 	{
 		WorldMapWidget->UpdateMapState(PlayerWireXZ, PlayerYawDeg, Blips);
-	}
-}
-
-void SAethervaleZoneChatWidget::SetAudioMuted(bool bMuted)
-{
-	if (bAudioMuted == bMuted)
-	{
-		return;
-	}
-	bAudioMuted = bMuted;
-	if (AudioMuteLabel.IsValid())
-	{
-		AudioMuteLabel->SetText(FText::FromString(bMuted ? TEXT("Sound: Muted") : TEXT("Sound: On")));
 	}
 }
 
