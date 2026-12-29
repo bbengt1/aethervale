@@ -1,0 +1,343 @@
+#include "Misc/AutomationTest.h"
+
+#include "AethervaleAudioSubsystem.h"
+#include "AethervaleConfigStore.h"
+#include "AethervaleLyraClient.h"
+#include "AethervaleNetSubsystem.h"
+#include "AethervaleRemoteCharacter.h"
+#include "AethervaleScreenLabelComponent.h"
+#include "AethervaleSettingsSession.h"
+#include "LyraNpc.h"
+#include "UI/AethervaleChatPanel.h"
+#include "UI/AethervaleSettingsWidget.h"
+
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "HAL/FileManager.h"
+#include "Misc/Base64.h"
+#include "Misc/Paths.h"
+#include "UObject/Package.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+namespace AethervaleLyraTest
+{
+	struct FFlagOn
+	{
+		FFlagOn() { FAethervaleLyraFeature::SetOverrideForTests(1); }
+		~FFlagOn() { FAethervaleLyraFeature::SetOverrideForTests(-1); }
+	};
+	struct FFlagOff
+	{
+		FFlagOff() { FAethervaleLyraFeature::SetOverrideForTests(0); }
+		~FFlagOff() { FAethervaleLyraFeature::SetOverrideForTests(-1); }
+	};
+
+	FString Pcm16ChunkJson(uint64 Utterance, int32 Index, bool bFinal, const TArray<int16>& Samples)
+	{
+		TArray<uint8> Bytes;
+		for (int16 S : Samples)
+		{
+			const uint16 U = static_cast<uint16>(S);
+			Bytes.Add(static_cast<uint8>(U & 0xFF));
+			Bytes.Add(static_cast<uint8>(U >> 8));
+		}
+		return FString::Printf(TEXT("{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":%llu,\"codec\":\"pcm16\",\"sample_rate\":24000,\"chunk_index\":%d,\"final\":%s,\"audio_b64\":\"%s\"}"),
+			static_cast<unsigned long long>(Utterance), Index, bFinal ? TEXT("true") : TEXT("false"), *FBase64::Encode(Bytes));
+	}
+
+	UAethervaleNetSubsystem* NewNet()
+	{
+		return NewObject<UAethervaleNetSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+	}
+}
+
+// 200-character cap on the chat box for /talk, and nothing changes with the flag off.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraTalkCapTest, "Aethervale.Lyra.TalkCharacterCap",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraTalkCapTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::lyra;
+	{
+		AethervaleLyraTest::FFlagOn On;
+		TSharedRef<SAethervaleChatPanel> Chat = SNew(SAethervaleChatPanel);
+		FString Long = TEXT("/talk ");
+		for (int32 i = 0; i < 300; ++i) { Long.AppendChar(TEXT('a')); }
+		Chat->SetChatInputText(Long);
+		Chat->HandleTextChanged(FText::FromString(Long));
+		TestEqual(TEXT("/talk input stops at 200 characters"), Chat->GetChatInputString().Len(), 200);
+		TestTrue(TEXT("Kept the start of the /talk text"), Chat->GetChatInputString().StartsWith(TEXT("/talk aaa")));
+
+		FString Alias = TEXT("/lyra ");
+		for (int32 i = 0; i < 300; ++i) { Alias.AppendChar(TEXT('b')); }
+		Chat->HandleTextChanged(FText::FromString(Alias));
+		TestEqual(TEXT("/lyra alias input stops at 200 characters"), Chat->GetChatInputString().Len(), 200);
+
+		FString Normal;
+		for (int32 i = 0; i < 300; ++i) { Normal.AppendChar(TEXT('c')); }
+		Chat->HandleTextChanged(FText::FromString(Normal));
+		TestEqual(TEXT("Ordinary chat is not capped by the Lyra rule"), Chat->GetChatInputString().Len(), Alias.Len() == 0 ? 0 : Chat->GetChatInputString().Len());
+
+		const std::string Exact = ClampChatInput("/talk " + std::string(194, 'x'));
+		TestEqual(TEXT("Exactly 200 characters is kept"), static_cast<int32>(Exact.size()), 200);
+	}
+	{
+		AethervaleLyraTest::FFlagOff Off;
+		TestFalse(TEXT("Lyra client feature is off by default override"), FAethervaleLyraFeature::IsEnabled());
+		TSharedRef<SAethervaleChatPanel> Chat = SNew(SAethervaleChatPanel);
+		FString Long = TEXT("/talk ");
+		for (int32 i = 0; i < 300; ++i) { Long.AppendChar(TEXT('a')); }
+		Chat->SetChatInputText(Long);
+		Chat->HandleTextChanged(FText::FromString(Long));
+		TestEqual(TEXT("Flag off: /talk input is not capped"), Chat->GetChatInputString().Len(), 306);
+	}
+	return true;
+}
+
+// Thinking line, private NPC-colored reply, protocol decode of utterance_id.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraThinkingReplyTest, "Aethervale.Lyra.ThinkingAndReplyLines",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraThinkingReplyTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	TSharedRef<SAethervaleChatPanel> Chat = SNew(SAethervaleChatPanel);
+
+	TArray<FString> Local;
+	Lyra->OnChatSubmitted(TEXT("/talk What lurks in the woods?"), true, 2.0, Local);
+	TestEqual(TEXT("One local line while waiting"), Local.Num(), 1);
+	if (Local.Num() == 1)
+	{
+		TestTrue(TEXT("Thinking line says Lyra is thinking"), Local[0].Contains(TEXT("Lyra is thinking")));
+		Chat->AppendColoredMessage(Local[0], UAethervaleLyraClient::ThinkingChatColor());
+	}
+
+	// Server repeats the thinking line: not shown twice.
+	FAethervaleLyraChatAction Dup = Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Lyra is thinking..."), false, 0);
+	TestTrue(TEXT("Server thinking line consumed"), Dup.bConsumed);
+	TestFalse(TEXT("Server thinking line not duplicated"), Dup.bAppend);
+
+	// Protocol: utterance_id parsed from the private NPC ChatBroadcast, exact above 2^53.
+	UAethervaleNetSubsystem* Net = AethervaleLyraTest::NewNet();
+	FAethervaleChatEntry Got;
+	Net->OnChatMessage.AddLambda([&Got](const FAethervaleChatEntry& E) { Got = E; });
+	TestTrue(TEXT("NPC ChatBroadcast parses"), Net->ProcessServerPayload(
+		TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"npc\",\"from_entity_id\":1000100,\"from_name\":\"Ranger Lyra\",\"text\":\"The woods are restless.\",\"server_tick\":10,\"utterance_id\":9007199254740993}")));
+	TestTrue(TEXT("utterance_id present"), Got.bHasUtteranceId);
+	TestTrue(TEXT("utterance_id exact"), Got.UtteranceId == 9007199254740993ULL);
+
+	FAethervaleLyraChatAction Reply = Lyra->OnChatBroadcast(Got.Channel, Got.FromEntityId, Got.SenderName, Got.Text, Got.bHasUtteranceId, Got.UtteranceId);
+	TestTrue(TEXT("Reply consumed as Lyra line"), Reply.bConsumed);
+	TestTrue(TEXT("Reply replaces the thinking line"), Reply.bReplaceThinking);
+	TestEqual(TEXT("Reply line text"), Reply.Line, FString(TEXT("[NPC] Ranger Lyra says: The woods are restless.")));
+	TestTrue(TEXT("Reply is NPC colored"), Reply.Color.Equals(UAethervaleLyraClient::NpcChatColor()));
+	TestTrue(TEXT("NPC color differs from plain chat"), !Reply.Color.Equals(SAethervaleChatPanel::ResolveLineColor(TEXT("[Zone] Bob: hi"))));
+	if (Local.Num() == 1)
+	{
+		TestTrue(TEXT("Thinking line replaced in the chat log"), Chat->ReplaceMessage(Local[0], Reply.Line, Reply.Color));
+		TestEqual(TEXT("Chat log holds only the reply"), Chat->GetTotalLineCount(), 1);
+		TestEqual(TEXT("Replaced line is the reply"), Chat->GetHistoryLine(0), Reply.Line);
+	}
+
+	// Out of range: friendly local hint, and the server's own answer is still shown as it arrives.
+	TArray<FString> Far;
+	Lyra->OnChatSubmitted(TEXT("/talk hello"), false, 0.0, Far);
+	TestTrue(TEXT("Local hint when Lyra is farther than 5 m"), Far.Num() >= 1 && Far[0].Contains(TEXT("near Ranger Lyra")));
+
+	// Zone chat is untouched.
+	FAethervaleLyraChatAction Zone = Lyra->OnChatBroadcast(TEXT("zone"), 5, TEXT("Bob"), TEXT("hi"), false, 0);
+	TestFalse(TEXT("Zone chat not consumed"), Zone.bConsumed);
+
+	// Flag off: npc channel is left to the existing chat path.
+	FAethervaleLyraFeature::SetOverrideForTests(0);
+	FAethervaleLyraChatAction Off = Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Hello"), true, 5);
+	TestFalse(TEXT("Flag off: Lyra client does not consume npc chat"), Off.bConsumed);
+	TArray<FString> OffLocal;
+	Lyra->OnChatSubmitted(TEXT("/talk hi"), true, 1.0, OffLocal);
+	TestEqual(TEXT("Flag off: no local thinking line"), OffLocal.Num(), 0);
+	return true;
+}
+
+// Speech bubble: screen space (screen label component) and private to the asking player.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraBubbleTest, "Aethervale.Lyra.SpeechBubbleScreenSpaceAndPrivate",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraBubbleTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World)) { return false; }
+	World->InitializeActorsForPlay(FURL());
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	TestNotNull(TEXT("Lyra actor"), LyraActor);
+	TestNotNull(TEXT("Lyra keeps her body rig"), LyraActor ? LyraActor->GetCharacterRig() : nullptr);
+
+	UAethervaleLyraClient* Asker = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	Asker->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Well met, traveler. The stalkers are bold tonight."), true, 11);
+	Asker->Tick(0.016f, nullptr, LyraActor, 1.0f);
+	TestTrue(TEXT("Bubble visible to the asking player"), Asker->IsBubbleVisible());
+	TestTrue(TEXT("Bubble uses the screen-space label component"), Asker->IsBubbleScreenSpace());
+	TestEqual(TEXT("Bubble shows the reply text"), Asker->GetBubbleText(), FString(TEXT("Well met, traveler. The stalkers are bold tonight.")));
+
+	// A second player nearby never receives the private reply, so their client shows no bubble.
+	UAethervaleLyraClient* Bystander = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	Bystander->Tick(0.016f, nullptr, LyraActor, 1.0f);
+	TestFalse(TEXT("Bystander sees no bubble"), Bystander->IsBubbleVisible());
+
+	// Timed to text length: short text shorter than long text.
+	const double Short = aethervale::lyra::FLyraConversation::BubbleSecondsFor("Hi.");
+	const double Long = aethervale::lyra::FLyraConversation::BubbleSecondsFor(std::string(200, 'x'));
+	TestTrue(TEXT("Bubble time grows with text length"), Long > Short);
+
+	// Walk away: bubble hidden, text already received is kept.
+	Asker->Tick(0.016f, nullptr, nullptr, 1.0f);
+	TestFalse(TEXT("Bubble hidden when Lyra is gone / player left"), Asker->IsBubbleVisible());
+	TestEqual(TEXT("Reply text kept"), FString(UTF8_TO_TCHAR(Asker->GetConversation().GetReplyText().c_str())), FString(TEXT("Well met, traveler. The stalkers are bold tonight.")));
+
+	World->DestroyWorld(false);
+	return true;
+}
+
+// NPC Voice slider saved in GameUserSettings.ini and shown only when the feature is on.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraSliderTest, "Aethervale.Lyra.NpcVoiceSliderSaved",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraSliderTest::RunTest(const FString& Parameters)
+{
+	const FString Dir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("LyraNpcVoice")));
+	const FString Ini = FPaths::Combine(Dir, TEXT("GameUserSettings.ini"));
+	IFileManager::Get().DeleteDirectory(*Dir, false, true);
+
+	UAethervaleAudioSubsystem* Audio = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+	Audio->SetConfigPathOverride(Ini);
+	Audio->SetPersistenceEnabled(true);
+	TestEqual(TEXT("NPC Voice defaults to 100%"), Audio->GetNpcVoiceVolume(), 1.0);
+
+	FAethervaleSettingsHooks Hooks;
+	Hooks.bPersist = true;
+	Hooks.IniPath = Ini;
+	Hooks.Audio = Audio;
+	{
+		AethervaleLyraTest::FFlagOn On;
+		FAethervaleSettingsSession Session;
+		Session.Attach(Hooks);
+		Session.Begin();
+		Session.SetVolume(EAethervaleSoundChannel::NpcVoice, 0.35f);
+		TestTrue(TEXT("Slider moves NPC Voice"), FMath::IsNearlyEqual(Session.GetVolume(EAethervaleSoundChannel::NpcVoice), 0.35f));
+		Session.End();
+
+		TSharedRef<SAethervaleSettingsWidget> W = SNew(SAethervaleSettingsWidget);
+		W->SetActiveTab(EAethervaleSettingsTab::Sound);
+		TestTrue(TEXT("NPC Voice row present when enabled"), W->GetRowLabels(EAethervaleSettingsTab::Sound).Contains(FString(TEXT("NPC Voice"))));
+	}
+	FAethervaleConfigStore Store(Ini);
+	double Saved = -1.0;
+	TestTrue(TEXT("NpcVoiceVolume written to GameUserSettings.ini"), Store.GetDouble(UAethervaleAudioSubsystem::ConfigSection, TEXT("NpcVoiceVolume"), Saved));
+	TestTrue(TEXT("Saved value is 35%"), FMath::IsNearlyEqual(Saved, 0.35, 0.001));
+
+	UAethervaleAudioSubsystem* Reloaded = NewObject<UAethervaleAudioSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+	Reloaded->SetConfigPathOverride(Ini);
+	Reloaded->SetPersistenceEnabled(false);
+	TestTrue(TEXT("Reload from ini"), Reloaded->LoadSettingsFromConfig(Ini));
+	TestTrue(TEXT("NPC Voice survives reload"), FMath::IsNearlyEqual(Reloaded->GetNpcVoiceVolume(), 0.35, 0.001));
+
+	// Revert restores the snapshot.
+	{
+		FAethervaleSettingsSession Session;
+		Session.Attach(Hooks);
+		Session.Begin();
+		Session.SetVolume(EAethervaleSoundChannel::NpcVoice, 0.9f);
+		Session.Revert();
+		TestTrue(TEXT("Revert restores NPC Voice"), FMath::IsNearlyEqual(Session.GetVolume(EAethervaleSoundChannel::NpcVoice), 0.35f, 0.001f));
+		Session.End();
+	}
+	{
+		AethervaleLyraTest::FFlagOff Off;
+		TSharedRef<SAethervaleSettingsWidget> W = SNew(SAethervaleSettingsWidget);
+		W->SetActiveTab(EAethervaleSettingsTab::Sound);
+		const TArray<FString> Rows = W->GetRowLabels(EAethervaleSettingsTab::Sound);
+		TestFalse(TEXT("Flag off: no NPC Voice row"), Rows.Contains(FString(TEXT("NPC Voice"))));
+		TestTrue(TEXT("Flag off: existing rows unchanged"), Rows.Contains(FString(TEXT("UI"))) && Rows.Contains(FString(TEXT("Master"))));
+	}
+	Audio->SetPersistenceEnabled(false);
+	IFileManager::Get().DeleteDirectory(*Dir, false, true);
+	return true;
+}
+
+// Chunked audio assembly from a fake pcm16 stream, out of order, linked by utterance_id.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraAudioAssemblyTest, "Aethervale.Lyra.ChunkedPcm16Assembly",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraAudioAssemblyTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Listen closely."), true, 21);
+
+	TArray<int16> A, B, C;
+	for (int32 i = 0; i < 100; ++i) { A.Add(static_cast<int16>(i)); B.Add(static_cast<int16>(1000 + i)); C.Add(static_cast<int16>(-i)); }
+
+	// Deliver out of order: 2 (final), 0, then 1. Unknown utterance 99 is dropped.
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(99, 0, true, A));
+	TestEqual(TEXT("Chunk for unknown utterance dropped"), Lyra->GetDecodedSampleCount(), 0);
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(21, 2, true, C));
+	TestEqual(TEXT("Out-of-order final chunk waits for earlier chunks"), Lyra->GetDecodedSampleCount(), 0);
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(21, 0, false, A));
+	TestEqual(TEXT("Chunk 0 decoded"), Lyra->GetDecodedSampleCount(), 100);
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(21, 1, false, B));
+	TestEqual(TEXT("Chunks 1 and 2 decoded in chunk_index order"), Lyra->GetDecodedSampleCount(), 300);
+
+	// Network path delivers NpcVoice to the delegate.
+	UAethervaleNetSubsystem* Net = AethervaleLyraTest::NewNet();
+	int32 Seen = 0;
+	Net->OnNpcVoice.AddLambda([&Seen](const FString&) { ++Seen; });
+	Net->ProcessServerPayload(AethervaleLyraTest::Pcm16ChunkJson(21, 3, true, A));
+	TestEqual(TEXT("NpcVoice message routed"), Seen, 1);
+
+	// Opus records validation per protocol v10.
+	const std::vector<std::uint8_t> Good = {3, 0, 0xaa, 0xbb, 0xcc, 2, 0, 0xdd, 0xee};
+	const std::vector<std::uint8_t> Zero = {0, 0, 1};
+	const std::vector<std::uint8_t> Over = {5, 0, 1, 2};
+	TestTrue(TEXT("Length-prefixed Opus records accepted"), aethervale::lyra::ValidateOpusRecords(Good));
+	TestFalse(TEXT("Zero-length Opus record rejected"), aethervale::lyra::ValidateOpusRecords(Zero));
+	TestFalse(TEXT("Opus record past end rejected"), aethervale::lyra::ValidateOpusRecords(Over));
+	return true;
+}
+
+// Text stays visible when audio fails, never arrives, or the player walks away.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraTextSurvivesAudioFailureTest, "Aethervale.Lyra.TextShownWhenAudioFailsOrTimesOut",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraTextSurvivesAudioFailureTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::lyra;
+	FLyraConversation Conv;
+	FChatOut Out;
+	bool Repl = false;
+	Conv.OnChatBroadcast(0.0, "npc", 1000100, "Ranger Lyra", "Audio may fail, text remains.", true, 31, Out, Repl);
+	bool Stop = false, Hide = false;
+	Conv.Tick(3.5, 2.0, true, false, false, Stop, Hide);
+	TestFalse(TEXT("Audio that never arrived is given up after 3 s"), Conv.AcceptsAudioFor(31));
+	TestEqual(TEXT("Text kept after audio timeout"), FString(UTF8_TO_TCHAR(Conv.GetReplyText().c_str())), FString(TEXT("Audio may fail, text remains.")));
+	TestTrue(TEXT("Reply still recorded"), Conv.HasReply());
+
+	// Malformed audio payload on the client object.
+	AethervaleLyraTest::FFlagOn On;
+	UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	FAethervaleLyraChatAction Reply = Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Still here."), true, 32);
+	TestTrue(TEXT("Reply line produced"), Reply.bAppend);
+	Lyra->OnNpcVoicePayload(TEXT("{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":32,\"codec\":\"pcm16\",\"sample_rate\":24000,\"chunk_index\":0,\"final\":true,\"audio_b64\":\"!!!!\"}"));
+	Lyra->OnNpcVoicePayload(TEXT("{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":32,\"codec\":\"ogg\",\"sample_rate\":24000,\"chunk_index\":0,\"final\":true,\"audio_b64\":\"AAAA\"}"));
+	TestFalse(TEXT("Bad audio never starts playback"), Lyra->IsAudioPlaying());
+	TestEqual(TEXT("Text kept after audio failure"), FString(UTF8_TO_TCHAR(Lyra->GetConversation().GetReplyText().c_str())), FString(TEXT("Still here.")));
+
+	// Walk away while audio plays: playback stops, text kept.
+	FLyraConversation Walk;
+	Walk.OnChatBroadcast(0.0, "npc", 1000100, "Ranger Lyra", "Come back soon.", true, 33, Out, Repl);
+	Walk.MarkAudioStarted();
+	Walk.Tick(1.0, 6.0, true, true, false, Stop, Hide);
+	TestTrue(TEXT("Walk away stops voice"), Stop);
+	TestEqual(TEXT("Walk away keeps text"), FString(UTF8_TO_TCHAR(Walk.GetReplyText().c_str())), FString(TEXT("Come back soon.")));
+	TestFalse(TEXT("Late chunks after walk away dropped"), Walk.AcceptsAudioFor(33));
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS

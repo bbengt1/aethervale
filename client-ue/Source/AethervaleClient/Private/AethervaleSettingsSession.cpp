@@ -42,7 +42,7 @@ namespace AethervaleSettingsImpl
 
 	bool SameSound(const FAethervaleSoundSettings& A, const FAethervaleSoundSettings& B)
 	{
-		return A.Buses == B.Buses && A.UiVolume == B.UiVolume && A.bMuteInBackground == B.bMuteInBackground;
+		return A.Buses == B.Buses && A.UiVolume == B.UiVolume && A.bMuteInBackground == B.bMuteInBackground && A.NpcVoiceVolume == B.NpcVoiceVolume;
 	}
 }
 
@@ -419,6 +419,7 @@ FAethervaleSoundSettings FAethervaleSettingsSession::GetSound() const
 		S.Buses = Audio->GetSettings();
 		S.UiVolume = Audio->GetUiVolume();
 		S.bMuteInBackground = Audio->GetMuteInBackground();
+		S.NpcVoiceVolume = Audio->GetNpcVoiceVolume();
 		return S;
 	}
 	return LocalSound;
@@ -429,6 +430,7 @@ void FAethervaleSettingsSession::PushSound(const FAethervaleSoundSettings& S)
 	if (UAethervaleAudioSubsystem* Audio = Hooks.Audio.Get())
 	{
 		Audio->SetAllSettings(S.Buses, S.UiVolume, S.bMuteInBackground);
+		Audio->SetNpcVoiceVolume(S.NpcVoiceVolume);
 	}
 	else
 	{
@@ -439,6 +441,10 @@ void FAethervaleSettingsSession::PushSound(const FAethervaleSoundSettings& S)
 float FAethervaleSettingsSession::GetVolume(EAethervaleSoundChannel Channel) const
 {
 	const FAethervaleSoundSettings S = GetSound();
+	if (Channel == EAethervaleSoundChannel::NpcVoice)
+	{
+		return static_cast<float>(S.NpcVoiceVolume);
+	}
 	return static_cast<float>(Channel == EAethervaleSoundChannel::Ui ? S.UiVolume : S.Buses.GetBus(AethervaleSettingsImpl::ToBus(Channel)));
 }
 
@@ -449,6 +455,10 @@ void FAethervaleSettingsSession::SetVolume(EAethervaleSoundChannel Channel, floa
 	if (Channel == EAethervaleSoundChannel::Ui)
 	{
 		S.UiVolume = V;
+	}
+	else if (Channel == EAethervaleSoundChannel::NpcVoice)
+	{
+		S.NpcVoiceVolume = V;
 	}
 	else
 	{

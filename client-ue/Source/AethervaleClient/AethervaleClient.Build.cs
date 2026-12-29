@@ -22,7 +22,8 @@ public class AethervaleClient : ModuleRules
 			"UMG",
 			"Slate",
 			"SlateCore",
-			"AethervaleCore"
+			"AethervaleCore",
+			"Voice"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]
