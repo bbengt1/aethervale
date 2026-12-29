@@ -15,7 +15,10 @@
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
+#include "Dom/JsonObject.h"
 #include "Misc/Base64.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
 #include "Sound/SoundAttenuation.h"
@@ -666,6 +669,64 @@ bool FAethervaleLyraWalkAwayZTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Walking away along Z hides the bubble"), Lyra->GetConversation().IsBubbleVisible());
 	TestEqual(TEXT("Text kept after walking away"), FString(UTF8_TO_TCHAR(Lyra->GetConversation().GetReplyText().c_str())), FString(TEXT("Stay a while.")));
 	World->DestroyWorld(false);
+	return true;
+}
+
+
+// Real Kokoro output (scripts/fixtures/lyra_opus_kokoro_real.json, from PR #170): 26 Opus chunks,
+// 24 kHz mono, [u16 LE len][packet] records. A missing file fails this test; it is never skipped.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraKokoroRealTest, "Aethervale.Lyra.KokoroRealOpusDecodes",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraKokoroRealTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("../scripts/fixtures/lyra_opus_kokoro_real.json")));
+	FString Text;
+	if (!FFileHelper::LoadFileToString(Text, *Path))
+	{
+		AddError(FString::Printf(TEXT("Missing fixture %s (lands with PR #170)"), *Path));
+		return false;
+	}
+	TSharedPtr<FJsonObject> Root;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
+	if (!TestTrue(TEXT("Fixture parses as JSON"), FJsonSerializer::Deserialize(Reader, Root) && Root.IsValid())) { return false; }
+	TestEqual(TEXT("Fixture codec is opus"), Root->GetStringField(TEXT("codec")), FString(TEXT("opus")));
+	TestEqual(TEXT("Fixture sample rate is 24000"), static_cast<int32>(Root->GetNumberField(TEXT("sample_rate"))), 24000);
+	const TArray<TSharedPtr<FJsonValue>>* Chunks = nullptr;
+	if (!TestTrue(TEXT("Fixture has chunks"), Root->TryGetArrayField(TEXT("chunks"), Chunks) && Chunks != nullptr)) { return false; }
+	TestEqual(TEXT("Fixture has 26 chunks"), Chunks->Num(), 26);
+
+	TMap<int32, TArray<uint8>> ByIndex;
+	for (const TSharedPtr<FJsonValue>& V : *Chunks)
+	{
+		const TSharedPtr<FJsonObject> Obj = V->AsObject();
+		if (!Obj.IsValid()) { AddError(TEXT("Chunk entry is not an object")); return false; }
+		const int32 Index = static_cast<int32>(Obj->GetNumberField(TEXT("chunk_index")));
+		TArray<uint8> Bytes;
+		if (!FBase64::Decode(Obj->GetStringField(TEXT("audio_b64")), Bytes)) { AddError(FString::Printf(TEXT("chunk %d: bad base64"), Index)); return false; }
+		ByIndex.Add(Index, MoveTemp(Bytes));
+	}
+
+	// One client, so the libopus decoder state carries across chunks as it does during playback.
+	UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	std::vector<std::int16_t> Pcm;
+	for (int32 Index = 0; Index < Chunks->Num(); ++Index)
+	{
+		const TArray<uint8>* Bytes = ByIndex.Find(Index);
+		if (Bytes == nullptr) { AddError(FString::Printf(TEXT("Missing chunk_index %d"), Index)); return false; }
+		std::vector<std::uint8_t> Records(Bytes->GetData(), Bytes->GetData() + Bytes->Num());
+		TestTrue(FString::Printf(TEXT("chunk %d: valid length-prefixed Opus records"), Index), aethervale::lyra::ValidateOpusRecords(Records));
+		if (!Lyra->DecodeOpusChunkForTest(Records, Pcm))
+		{
+			AddError(FString::Printf(TEXT("chunk %d: libopus decode failed"), Index));
+			return false;
+		}
+	}
+	TestEqual(TEXT("All 26 Kokoro chunks decode to exactly 185,760 samples"), static_cast<int32>(Pcm.size()), 185760);
+	double SumSq = 0.0;
+	for (std::int16_t S : Pcm) { SumSq += static_cast<double>(S) * S; }
+	const double Rms = Pcm.empty() ? 0.0 : FMath::Sqrt(SumSq / Pcm.size());
+	TestTrue(FString::Printf(TEXT("Decoded Kokoro audio is not silent (RMS %.1f)"), Rms), Rms > 500.0);
 	return true;
 }
 
