@@ -30,7 +30,7 @@ private:
 	bool bIsShown = false;
 };
 
-/** Compact graphics controls inside the F10 Settings panel; emits "/gfx" commands. */
+/** Legacy 19A compact graphics controls; emits "/gfx" commands. Replaced in the HUD by SAethervaleSettingsWidget. */
 class AETHERVALECLIENT_API SAethervaleGraphicsQuickSettings : public SCompoundWidget
 {
 public:

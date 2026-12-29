@@ -16,8 +16,12 @@ public:
 	static constexpr const TCHAR* DefaultConfigSection = TEXT("/Script/AethervaleClient.AethervaleGraphicsSettings");
 
 	/** Returns false when nothing has been saved yet (first launch). */
-	static bool Load(aethervale::gfx::FGraphicsSettings& OutSettings, const TCHAR* Section = DefaultConfigSection);
-	static void Save(const aethervale::gfx::FGraphicsSettings& Settings, const TCHAR* Section = DefaultConfigSection);
+	/** An empty IniPath means GameUserSettings.ini; tests pass a temporary file. */
+	static bool Load(aethervale::gfx::FGraphicsSettings& OutSettings, const TCHAR* Section = DefaultConfigSection, const FString& IniPath = FString());
+	static void Save(const aethervale::gfx::FGraphicsSettings& Settings, const TCHAR* Section = DefaultConfigSection, const FString& IniPath = FString());
+	/** Preset chosen by the first-launch benchmark. Returns false when it was never recorded. */
+	static bool GetFirstLaunchPreset(aethervale::gfx::EPreset& OutPreset, const FString& IniPath = FString());
+	static void RecordFirstLaunchPreset(aethervale::gfx::EPreset Preset, const FString& IniPath = FString());
 	static void ClearSaved(const TCHAR* Section = DefaultConfigSection);
 
 	/** Runs the one-time hardware benchmark and clamps it (Medium ceiling on macOS). */

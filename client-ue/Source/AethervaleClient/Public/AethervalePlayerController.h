@@ -80,6 +80,7 @@ private:
 	void HandleMuteToggle();
 	void HandleMouseSensitivityChanged(float NewScale);
 	void HandleGraphicsCommand(const FString& Command);
+	void AttachSettings();
 	void SyncFpsOverlay();
 	void ReportFrameCapture();
 	void SelectTargetById(int64 NewTargetId);

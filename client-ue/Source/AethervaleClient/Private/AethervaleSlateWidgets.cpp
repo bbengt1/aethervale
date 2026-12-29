@@ -14,6 +14,8 @@
 #include "UI/AethervaleBagGrid.h"
 #include "UI/AethervaleChatPanel.h"
 #include "UI/AethervaleItemTooltip.h"
+#include "UI/AethervaleSettingsWidget.h"
+#include "Widgets/Layout/SDPIScaler.h"
 #include "ItemCatalog.h"
 #include <string>
 
@@ -506,7 +508,8 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 	OnGuildDisbandClicked = InArgs._OnGuildDisbandClicked;
 	OnCraftClicked = InArgs._OnCraftClicked;
 
-	FAethervaleHudLayoutStore::LoadFromFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
+	LayoutFilePath = InArgs._LayoutFilePath.IsEmpty() ? FAethervaleHudLayoutStore::GetDefaultLayoutFilePath() : InArgs._LayoutFilePath;
+	FAethervaleHudLayoutStore::LoadFromFile(LayoutFilePath, SavedLayoutOffsets);
 	auto GetSavedOffset = [this](const TCHAR* Id) -> FVector2D
 	{
 		if (const FVector2D* Found = SavedLayoutOffsets.Find(FString(Id)))
@@ -518,6 +521,14 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 
 	ChildSlot
 	[
+	  SNew(SOverlay)
+	  .Visibility(EVisibility::SelfHitTestInvisible)
+	  + SOverlay::Slot()
+	  [
+	   SNew(SDPIScaler)
+	   .Visibility(EVisibility::SelfHitTestInvisible)
+	   .DPIScale_Lambda([this]() { return HudScale; })
+	   [
 		SNew(SOverlay)
 		// Top-left Status Bar + Ornate Draggable Player Unit Frame (ADR-0014 Phase 13A)
 		+ SOverlay::Slot()
@@ -572,7 +583,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					[
 						SNew(SButton)
 						.ContentPadding(FMargin(6.0f, 2.0f))
-						.ToolTipText(FText::FromString(TEXT("Settings & Mouse Sensitivity [O / F10 / Esc]")))
+						.ToolTipText(FText::FromString(TEXT("Settings [F10 / Esc]")))
 						.OnClicked_Lambda([this]() { ToggleSettingsPanel(); return FReply::Handled(); })
 						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Settings"))) ]
 					]
@@ -580,7 +591,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					[
 						SNew(SButton)
 						.ContentPadding(FMargin(6.0f, 2.0f))
-						.OnClicked_Lambda([this]() { ResetHudLayout(); return FReply::Handled(); })
+						.OnClicked_Lambda([this]() { RequestLayoutReset(); return FReply::Handled(); })
 						[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(8, true)).Text(FText::FromString(TEXT("Reset UI"))) ]
 					]
 					+ SHorizontalBox::Slot().AutoWidth()
@@ -612,10 +623,16 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 			.HAlign(HAlign_Left)
 			.Padding(0.0f, 8.0f, 0.0f, 0.0f)
 			[
-				SAssignNew(PartyFrameWidget, SAethervalePartyFrame)
-				.OnMemberClicked_Lambda([this](int64 EntityId) { OnPartyMemberClicked.ExecuteIfBound(EntityId); })
-				.OnKickClicked_Lambda([this](int64 CharId) { OnPartyKickClicked.ExecuteIfBound(CharId); })
-				.OnLeaveClicked_Lambda([this]() { OnPartyLeaveClicked.ExecuteIfBound(); })
+				SAssignNew(PartyDragFrame, SAethervaleDraggableFrame)
+				.FrameId(TEXT("party_frame"))
+				.InitialOffset(GetSavedOffset(TEXT("party_frame")))
+				.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
+				[
+					SAssignNew(PartyFrameWidget, SAethervalePartyFrame)
+					.OnMemberClicked_Lambda([this](int64 EntityId) { OnPartyMemberClicked.ExecuteIfBound(EntityId); })
+					.OnKickClicked_Lambda([this](int64 CharId) { OnPartyKickClicked.ExecuteIfBound(CharId); })
+					.OnLeaveClicked_Lambda([this]() { OnPartyLeaveClicked.ExecuteIfBound(); })
+				]
 			]
 		]
 		// Top-center Ornate Draggable Target Unit Frame
@@ -961,110 +978,6 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 				]
 			]
 		]
-		// Centered Settings Panel (Mouse Sensitivity, persisted in GameUserSettings.ini)
-		+ SOverlay::Slot()
-		.HAlign(HAlign_Center)
-		.VAlign(VAlign_Center)
-		[
-			SAssignNew(SettingsContainer, SBorder)
-			.Visibility(EVisibility::Collapsed)
-			.BorderImage(FAethervaleUITheme::WhiteBrush())
-			.BorderBackgroundColor(FAethervaleUITheme::GoldTrimMuted())
-			.Padding(FMargin(1.5f))
-			[
-				SNew(SBorder)
-				.BorderImage(FAethervaleUITheme::WhiteBrush())
-				.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
-				.Padding(FMargin(16.0f))
-				[
-					SNew(SBox)
-					.WidthOverride(360.0f)
-					[
-						SNew(SVerticalBox)
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 10.0f)
-						[
-							SNew(SHorizontalBox)
-							+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
-							[
-								SNew(STextBlock)
-								.Text(FText::FromString(TEXT("SETTINGS")))
-								.Font(FAethervaleUITheme::MakeFont(12, true))
-								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
-							]
-							+ SHorizontalBox::Slot().AutoWidth()
-							[
-								SNew(SButton)
-								.ContentPadding(FMargin(8.0f, 2.0f))
-								.OnClicked_Lambda([this]() { SetSettingsPanelOpen(false); return FReply::Handled(); })
-								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, true)).Text(FText::FromString(TEXT("Close [Esc]"))) ]
-							]
-						]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 4.0f)
-						[
-							SNew(SHorizontalBox)
-							+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
-							[
-								SNew(STextBlock)
-								.Text(FText::FromString(TEXT("Mouse Camera & Turn Sensitivity")))
-								.Font(FAethervaleUITheme::MakeFont(10, true))
-							]
-							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-							[
-								SAssignNew(MouseSensitivityValueText, STextBlock)
-								.Text(FText::FromString(TEXT("1.00x")))
-								.Font(FAethervaleUITheme::MakeFont(10, true))
-								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
-							]
-						]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 10.0f)
-						[
-							SAssignNew(MouseSensitivitySlider, SSlider)
-							.MinValue(0.25f)
-							.MaxValue(3.0f)
-							.StepSize(0.05f)
-							.Value_Lambda([this]() { return MouseSensitivityScale; })
-							.OnValueChanged_Lambda([this](float NewVal)
-							{
-								SetMouseSensitivityScale(NewVal);
-								OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale);
-							})
-						]
-						+ SVerticalBox::Slot().AutoHeight()
-						[
-							SNew(SHorizontalBox)
-							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)
-							[
-								SNew(SButton).HAlign(HAlign_Center)
-								.OnClicked_Lambda([this]() { SetMouseSensitivityScale(0.5f); OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale); return FReply::Handled(); })
-								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, false)).Text(FText::FromString(TEXT("0.5x"))) ]
-							]
-							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)
-							[
-								SNew(SButton).HAlign(HAlign_Center)
-								.OnClicked_Lambda([this]() { SetMouseSensitivityScale(1.0f); OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale); return FReply::Handled(); })
-								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, true)).Text(FText::FromString(TEXT("1.0x"))) ]
-							]
-							+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(0.0f, 0.0f, 4.0f, 0.0f)
-							[
-								SNew(SButton).HAlign(HAlign_Center)
-								.OnClicked_Lambda([this]() { SetMouseSensitivityScale(1.5f); OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale); return FReply::Handled(); })
-								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, false)).Text(FText::FromString(TEXT("1.5x"))) ]
-							]
-							+ SHorizontalBox::Slot().FillWidth(1.0f)
-							[
-								SNew(SButton).HAlign(HAlign_Center)
-								.OnClicked_Lambda([this]() { SetMouseSensitivityScale(2.0f); OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale); return FReply::Handled(); })
-								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, false)).Text(FText::FromString(TEXT("2.0x"))) ]
-							]
-						]
-						+ SVerticalBox::Slot().AutoHeight()
-						[
-							SAssignNew(GraphicsQuickSettings, SAethervaleGraphicsQuickSettings)
-						]
-					]
-				]
-			]
-		]
 		// Right-side Toggleable Inventory & Equipment Drawer
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Right)
@@ -1170,8 +1083,15 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 		.VAlign(VAlign_Bottom)
 		.Padding(FMargin(16.0f))
 		[
-			SAssignNew(ChatPanelWidget, SAethervaleChatPanel)
-			.OnChatSubmitted_Lambda([this](const FString& Msg) { OnChatSubmitted.ExecuteIfBound(Msg); })
+			SAssignNew(ChatDragFrame, SAethervaleDraggableFrame)
+			.FrameId(TEXT("chat_panel"))
+			.InitialOffset(GetSavedOffset(TEXT("chat_panel")))
+			.OnOffsetCommitted(this, &SAethervaleZoneChatWidget::HandleFrameOffsetCommitted)
+			[
+				SAssignNew(ChatPanelWidget, SAethervaleChatPanel)
+				.bAllowDrag(true)
+				.OnChatSubmitted_Lambda([this](const FString& Msg) { OnChatSubmitted.ExecuteIfBound(Msg); })
+			]
 		]
 		// Center-left Draggable Character Sheet [C] (ADR-0014 Phase 13C)
 		+ SOverlay::Slot()
@@ -1206,7 +1126,38 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 				.OnSellSlot_Lambda([this](int32 SlotIdx) { OnVendorSellClicked.ExecuteIfBound(CachedVendorCatalog.NpcEntityId, SlotIdx, 1); })
 			]
 		]
+	   ]
+	  ]
+	  // Tabbed Settings window [F10] (ADR-0020 Phase 19B), above every HUD frame.
+	  + SOverlay::Slot()
+	  [
+		SNew(SDPIScaler)
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		.DPIScale_Lambda([this]() { return GetSettingsWindowScale(); })
+		[
+			SNew(SBox)
+			.Visibility(EVisibility::SelfHitTestInvisible)
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			[
+				SAssignNew(SettingsWidget, SAethervaleSettingsWidget)
+				.OnCloseRequested_Lambda([this]() { SetSettingsPanelOpen(false); })
+			]
+		]
+	  ]
 	];
+	{
+		// Inert until the player controller attaches the live game.
+		FAethervaleSettingsHooks Hooks;
+		Hooks.OnMouseSensitivity = [this](float Scale)
+		{
+			MouseSensitivityScale = Scale;
+			OnMouseSensitivityChanged.ExecuteIfBound(Scale);
+		};
+		Hooks.OnUiScale = [this](float Scale) { SetHudScale(Scale); };
+		Hooks.OnResetLayout = [this]() { ResetHudLayout(); };
+		SettingsWidget->GetSession().Attach(Hooks);
+	}
 	if (TargetUnitFrame.IsValid())
 	{
 		TargetUnitFrame->SetVisibility(EVisibility::Collapsed);
@@ -1341,21 +1292,121 @@ bool SAethervaleZoneChatWidget::IsSpellCasting() const
 void SAethervaleZoneChatWidget::ResetHudLayout()
 {
 	SavedLayoutOffsets.Reset();
-	if (PlayerDragFrame.IsValid()) { PlayerDragFrame->ResetOffset(); }
-	if (TargetDragFrame.IsValid()) { TargetDragFrame->ResetOffset(); }
-	if (CastBarDragFrame.IsValid()) { CastBarDragFrame->ResetOffset(); }
-	if (ActionBarDragFrame.IsValid()) { ActionBarDragFrame->ResetOffset(); }
-	if (MinimapDragFrame.IsValid()) { MinimapDragFrame->ResetOffset(); }
-	if (QuestTrackerDragFrame.IsValid()) { QuestTrackerDragFrame->ResetOffset(); }
-	if (CharacterSheetDragFrame.IsValid()) { CharacterSheetDragFrame->ResetOffset(); }
-	if (BagGridDragFrame.IsValid()) { BagGridDragFrame->ResetOffset(); }
-	FAethervaleHudLayoutStore::SaveToFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
+	for (const TSharedPtr<SAethervaleDraggableFrame>& Frame : GetDraggableFrames())
+	{
+		Frame->ResetOffset();
+	}
+	FAethervaleHudLayoutStore::SaveToFile(LayoutFilePath, SavedLayoutOffsets);
+}
+
+TArray<TSharedPtr<SAethervaleDraggableFrame>> SAethervaleZoneChatWidget::GetDraggableFrames() const
+{
+	TArray<TSharedPtr<SAethervaleDraggableFrame>> All = {PlayerDragFrame, TargetDragFrame, PartyDragFrame, CastBarDragFrame,
+		ActionBarDragFrame, MinimapDragFrame, QuestTrackerDragFrame, ChatDragFrame, CharacterSheetDragFrame, BagGridDragFrame};
+	All.RemoveAll([](const TSharedPtr<SAethervaleDraggableFrame>& Frame) { return !Frame.IsValid(); });
+	return All;
+}
+
+TArray<FString> SAethervaleZoneChatWidget::GetDraggableFrameIds() const
+{
+	TArray<FString> Ids;
+	for (const TSharedPtr<SAethervaleDraggableFrame>& Frame : GetDraggableFrames())
+	{
+		Ids.Add(Frame->GetFrameId());
+	}
+	return Ids;
+}
+
+FVector2D SAethervaleZoneChatWidget::GetFrameOffset(const FString& FrameId) const
+{
+	for (const TSharedPtr<SAethervaleDraggableFrame>& Frame : GetDraggableFrames())
+	{
+		if (Frame->GetFrameId() == FrameId)
+		{
+			return Frame->GetFrameOffset();
+		}
+	}
+	return FVector2D::ZeroVector;
+}
+
+void SAethervaleZoneChatWidget::MoveFrame(const FString& FrameId, FVector2D NewOffset)
+{
+	for (const TSharedPtr<SAethervaleDraggableFrame>& Frame : GetDraggableFrames())
+	{
+		if (Frame->GetFrameId() == FrameId)
+		{
+			Frame->SetFrameOffset(NewOffset);
+			HandleFrameOffsetCommitted(FrameId, NewOffset);
+			return;
+		}
+	}
+}
+
+void SAethervaleZoneChatWidget::SetHudScale(float InScale)
+{
+	HudScale = FAethervaleUserSettings::ClampUiScale(InScale);
+}
+
+float SAethervaleZoneChatWidget::GetSettingsWindowScale() const
+{
+	// Follow the HUD scale, but never let the Settings window outgrow the viewport.
+	const FVector2D Size = GetTickSpaceGeometry().GetLocalSize();
+	if (Size.X <= 1.0 || Size.Y <= 1.0)
+	{
+		return HudScale;
+	}
+	const float Fit = static_cast<float>(FMath::Min(Size.X / (SAethervaleSettingsWidget::WindowWidth + 16.0f),
+		Size.Y / (SAethervaleSettingsWidget::WindowHeight + 16.0f)));
+	return FMath::Max(0.5f, FMath::Min(HudScale, Fit));
+}
+
+void SAethervaleZoneChatWidget::TickSettings(float DeltaSeconds)
+{
+	if (SettingsWidget.IsValid())
+	{
+		SettingsWidget->TickSettings(DeltaSeconds);
+	}
+}
+
+void SAethervaleZoneChatWidget::RequestLayoutReset()
+{
+	if (SettingsWidget.IsValid())
+	{
+		SetSettingsPanelOpen(true);
+		SettingsWidget->SetActiveTab(EAethervaleSettingsTab::Interface);
+		SettingsWidget->GetSession().RequestLayoutReset();
+	}
+}
+
+bool SAethervaleZoneChatWidget::HandlePanelHotkey(const FKey& Key)
+{
+	if (IsChatInputFocused())
+	{
+		return false;
+	}
+	if (Key == FAethervaleHotkeys::Social())
+	{
+		ToggleSocialPanel();
+		return true;
+	}
+	if (Key == FAethervaleHotkeys::Settings())
+	{
+		ToggleSettingsPanel();
+		return true;
+	}
+	if (Key == FAethervaleHotkeys::FpsOverlay() && SettingsWidget.IsValid())
+	{
+		FAethervaleSettingsSession& Session = SettingsWidget->GetSession();
+		Session.SetShowFps(!Session.GetShowFps());
+		return true;
+	}
+	return false;
 }
 
 void SAethervaleZoneChatWidget::HandleFrameOffsetCommitted(const FString& FrameId, FVector2D NewOffset)
 {
 	SavedLayoutOffsets.Add(FrameId, NewOffset);
-	FAethervaleHudLayoutStore::SaveToFile(FAethervaleHudLayoutStore::GetDefaultLayoutFilePath(), SavedLayoutOffsets);
+	FAethervaleHudLayoutStore::SaveToFile(LayoutFilePath, SavedLayoutOffsets);
 }
 
 void SAethervaleZoneChatWidget::SetNearbyLoot(bool bHasLoot, const FString& LootSummary)
@@ -1895,9 +1946,9 @@ void SAethervaleZoneChatWidget::SetAudioMuted(bool bMuted)
 void SAethervaleZoneChatWidget::SetMouseSensitivityScale(float InScale)
 {
 	MouseSensitivityScale = FMath::Clamp(InScale, 0.25f, 3.0f);
-	if (MouseSensitivityValueText.IsValid())
+	if (SettingsWidget.IsValid())
 	{
-		MouseSensitivityValueText->SetText(FText::FromString(FString::Printf(TEXT("%.2fx"), MouseSensitivityScale)));
+		SettingsWidget->GetSession().AdoptMouseSensitivity(MouseSensitivityScale);
 	}
 }
 
@@ -1909,9 +1960,9 @@ void SAethervaleZoneChatWidget::ToggleSettingsPanel()
 void SAethervaleZoneChatWidget::SetSettingsPanelOpen(bool bOpen)
 {
 	bSettingsPanelOpen = bOpen;
-	if (SettingsContainer.IsValid())
+	if (SettingsWidget.IsValid())
 	{
-		SettingsContainer->SetVisibility(bSettingsPanelOpen ? EVisibility::Visible : EVisibility::Collapsed);
+		SettingsWidget->SetOpen(bSettingsPanelOpen);
 	}
 }
 

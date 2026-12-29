@@ -40,6 +40,7 @@ bool SAethervaleChatPanel::LineMatchesTab(const FString& Line, EAethervaleChatTa
 void SAethervaleChatPanel::Construct(const FArguments& InArgs)
 {
 	OnChatSubmitted = InArgs._OnChatSubmitted;
+	bAllowDrag = InArgs._bAllowDrag;
 
 	auto MakeTabButton = [this](const FString& Label, EAethervaleChatTab Tab, TSharedPtr<SBorder>& OutBorder) -> TSharedRef<SWidget>
 	{
@@ -90,6 +91,23 @@ void SAethervaleChatPanel::Construct(const FArguments& InArgs)
 				+ SHorizontalBox::Slot().AutoWidth()
 				[
 					MakeTabButton(TEXT("System"), EAethervaleChatTab::System, TabBorderSystem)
+				]
+				+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(3.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(SBorder)
+					.Visibility(bAllowDrag ? EVisibility::Visible : EVisibility::Collapsed)
+					.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+					.BorderBackgroundColor(FLinearColor(0.04f, 0.05f, 0.08f, 0.80f))
+					.HAlign(HAlign_Right)
+					.VAlign(VAlign_Center)
+					.Padding(FMargin(6.0f, 2.0f))
+					.ToolTipText(FText::FromString(TEXT("Drag to move the chat window")))
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(TEXT(":: drag ::")))
+						.Font(FAethervaleUITheme::MakeFont(8, false))
+						.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextMuted()))
+					]
 				]
 			]
 			// Chat body
@@ -213,6 +231,10 @@ int32 SAethervaleChatPanel::GetVisibleLineCount() const
 
 FReply SAethervaleChatPanel::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
+	if (bAllowDrag && MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
+	{
+		return FReply::Unhandled();
+	}
 	return FReply::Handled();
 }
 

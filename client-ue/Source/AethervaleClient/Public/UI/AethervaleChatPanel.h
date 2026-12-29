@@ -21,7 +21,11 @@ enum class EAethervaleChatTab : uint8
 class AETHERVALECLIENT_API SAethervaleChatPanel : public SCompoundWidget
 {
 public:
-	SLATE_BEGIN_ARGS(SAethervaleChatPanel) {}
+	SLATE_BEGIN_ARGS(SAethervaleChatPanel)
+		: _bAllowDrag(false)
+	{}
+		/** Lets left-clicks bubble to a parent SAethervaleDraggableFrame and shows a drag handle. */
+		SLATE_ARGUMENT(bool, bAllowDrag)
 		SLATE_EVENT(FAethervaleChatPanelSubmit, OnChatSubmitted)
 	SLATE_END_ARGS()
 
@@ -57,6 +61,7 @@ private:
 	static constexpr int32 MaxHistoryLines = 200;
 
 	FAethervaleChatPanelSubmit OnChatSubmitted;
+	bool bAllowDrag = false;
 	EAethervaleChatTab ActiveTab = EAethervaleChatTab::All;
 	TArray<FChatEntry> History;
 

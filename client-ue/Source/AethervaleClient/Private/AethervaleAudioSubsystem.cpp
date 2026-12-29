@@ -1,11 +1,13 @@
 #include "AethervaleAudioSubsystem.h"
 
+#include "AethervaleConfigStore.h"
 #include "Components/AudioComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Sound/SoundBase.h"
@@ -40,7 +42,15 @@ void UAethervaleAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 	Voices.SetNum(4);
-	LoadSettingsFromFile(GetSettingsFilePath());
+	// Phase 19B: GameUserSettings.ini is authoritative; a pre-19B JSON file is migrated once.
+	if (!LoadSettingsFromConfig() && LoadSettingsFromFile(GetSettingsFilePath()))
+	{
+		UiVolume = Settings.sfx;
+		SaveSettingsToConfig();
+	}
+	PreviousUnfocusedVolume = FApp::GetUnfocusedVolumeMultiplier();
+	bOwnsUnfocusedVolume = true;
+	ApplyBackgroundMute();
 	bPlaybackAvailable = HasAudioDevice();
 	UE_LOG(LogAethervaleAudio, Log, TEXT("Aethervale audio subsystem initialized (playback %s)."),
 		bPlaybackAvailable ? TEXT("available") : TEXT("unavailable - null-safe no-op"));
@@ -60,6 +70,11 @@ void UAethervaleAudioSubsystem::Deinitialize()
 		}
 	}
 	ActiveSfxVoices.Reset();
+	if (bOwnsUnfocusedVolume)
+	{
+		FApp::SetUnfocusedVolumeMultiplier(PreviousUnfocusedVolume);
+		bOwnsUnfocusedVolume = false;
+	}
 	Super::Deinitialize();
 }
 
@@ -116,8 +131,97 @@ void UAethervaleAudioSubsystem::PersistIfEnabled()
 {
 	if (bPersistenceEnabled)
 	{
-		SaveSettingsToFile(GetSettingsFilePath());
+		SaveSettingsToConfig(ConfigPathOverride);
 	}
+}
+
+void UAethervaleAudioSubsystem::ApplyBackgroundMute()
+{
+	// The engine silences unfocused apps through this multiplier (default 0), so the toggle drives it.
+	if (bOwnsUnfocusedVolume)
+	{
+		FApp::SetUnfocusedVolumeMultiplier(bMuteInBackground ? 0.0f : 1.0f);
+	}
+}
+
+void UAethervaleAudioSubsystem::SetUiVolume(double Value01)
+{
+	UiVolume = FMath::IsFinite(Value01) ? FMath::Clamp(Value01, 0.0, 1.0) : DefaultUiVolume;
+	PersistIfEnabled();
+}
+
+float UAethervaleAudioSubsystem::GetUiEffectiveGain() const
+{
+	return GetEffectiveGain(aethervale::audio::EAudioBus::Master) * static_cast<float>(UiVolume);
+}
+
+bool UAethervaleAudioSubsystem::IsUiSound(aethervale::audio::EAudioSfx Sfx)
+{
+	using aethervale::audio::EAudioSfx;
+	return Sfx == EAudioSfx::UiClick || Sfx == EAudioSfx::QuestAccept || Sfx == EAudioSfx::VendorBuy || Sfx == EAudioSfx::VendorSell;
+}
+
+float UAethervaleAudioSubsystem::GetSfxGain(aethervale::audio::EAudioSfx Sfx) const
+{
+	return IsUiSound(Sfx) ? GetUiEffectiveGain() : GetEffectiveGain(aethervale::audio::EAudioBus::Sfx);
+}
+
+void UAethervaleAudioSubsystem::SetMuteInBackground(bool bMute)
+{
+	bMuteInBackground = bMute;
+	ApplyBackgroundMute();
+	PersistIfEnabled();
+}
+
+void UAethervaleAudioSubsystem::SetAllSettings(const aethervale::audio::FAudioSettings& InSettings, double InUiVolume, bool bInMuteInBackground)
+{
+	Settings = InSettings;
+	Settings.Sanitize();
+	UiVolume = FMath::IsFinite(InUiVolume) ? FMath::Clamp(InUiVolume, 0.0, 1.0) : DefaultUiVolume;
+	bMuteInBackground = bInMuteInBackground;
+	ApplyBackgroundMute();
+	ApplyAllVolumes();
+	PersistIfEnabled();
+}
+
+bool UAethervaleAudioSubsystem::LoadSettingsFromConfig(const FString& IniPath)
+{
+	FAethervaleConfigStore Store(IniPath);
+	int32 Version = 0;
+	if (!Store.GetInt(ConfigSection, TEXT("Version"), Version) || Version < 1)
+	{
+		return false;
+	}
+	aethervale::audio::FAudioSettings Loaded;
+	Store.GetDouble(ConfigSection, TEXT("MasterVolume"), Loaded.master);
+	Store.GetDouble(ConfigSection, TEXT("MusicVolume"), Loaded.music);
+	Store.GetDouble(ConfigSection, TEXT("EffectsVolume"), Loaded.sfx);
+	Store.GetDouble(ConfigSection, TEXT("AmbientVolume"), Loaded.ambient);
+	Store.GetBool(ConfigSection, TEXT("Muted"), Loaded.muted);
+	Loaded.Sanitize();
+	Settings = Loaded;
+	double LoadedUi = DefaultUiVolume;
+	Store.GetDouble(ConfigSection, TEXT("UiVolume"), LoadedUi);
+	UiVolume = FMath::IsFinite(LoadedUi) ? FMath::Clamp(LoadedUi, 0.0, 1.0) : DefaultUiVolume;
+	bMuteInBackground = true;
+	Store.GetBool(ConfigSection, TEXT("MuteInBackground"), bMuteInBackground);
+	ApplyBackgroundMute();
+	ApplyAllVolumes();
+	return true;
+}
+
+void UAethervaleAudioSubsystem::SaveSettingsToConfig(const FString& IniPath) const
+{
+	FAethervaleConfigStore Store(IniPath);
+	Store.SetInt(ConfigSection, TEXT("Version"), 1);
+	Store.SetDouble(ConfigSection, TEXT("MasterVolume"), Settings.master);
+	Store.SetDouble(ConfigSection, TEXT("MusicVolume"), Settings.music);
+	Store.SetDouble(ConfigSection, TEXT("EffectsVolume"), Settings.sfx);
+	Store.SetDouble(ConfigSection, TEXT("AmbientVolume"), Settings.ambient);
+	Store.SetDouble(ConfigSection, TEXT("UiVolume"), UiVolume);
+	Store.SetBool(ConfigSection, TEXT("Muted"), Settings.muted);
+	Store.SetBool(ConfigSection, TEXT("MuteInBackground"), bMuteInBackground);
+	Store.Flush();
 }
 
 void UAethervaleAudioSubsystem::SetBusVolume(aethervale::audio::EAudioBus Bus, double Value01)
@@ -152,6 +256,23 @@ float UAethervaleAudioSubsystem::GetEffectiveGain(aethervale::audio::EAudioBus B
 
 bool UAethervaleAudioSubsystem::HandleChatCommand(const FString& Text, FString& OutReply)
 {
+	// "/volume ui <0-100>" reuses the core parser's validation by parsing it as the SFX bus.
+	TArray<FString> Words;
+	Text.ParseIntoArrayWS(Words);
+	if (Words.Num() == 3 && Words[1].Equals(TEXT("ui"), ESearchCase::IgnoreCase)
+		&& (Words[0].Equals(TEXT("/volume"), ESearchCase::IgnoreCase) || Words[0].Equals(TEXT("/vol"), ESearchCase::IgnoreCase)))
+	{
+		const FString Rewritten = FString(TEXT("/volume sfx ")) + Words[2];
+		const FTCHARToUTF8 RewrittenUtf8(*Rewritten);
+		const aethervale::audio::FAudioCommand UiCmd = aethervale::audio::ParseAudioCommand(std::string_view(RewrittenUtf8.Get(), RewrittenUtf8.Length()));
+		if (UiCmd.kind == aethervale::audio::EAudioCommandKind::SetVolume)
+		{
+			SetUiVolume(UiCmd.value01);
+			OutReply = FString::Printf(TEXT("UI volume set to %d%%.%s"), FMath::RoundToInt(static_cast<float>(UiVolume * 100.0)),
+				Settings.muted ? TEXT(" (Sound is muted; type /mute to unmute.)") : TEXT(""));
+			return true;
+		}
+	}
 	const FTCHARToUTF8 Utf8(*Text);
 	const aethervale::audio::FAudioCommand Cmd = aethervale::audio::ParseAudioCommand(std::string_view(Utf8.Get(), Utf8.Length()));
 	if (Cmd.kind == aethervale::audio::EAudioCommandKind::NotAudioCommand)
@@ -168,6 +289,11 @@ bool UAethervaleAudioSubsystem::HandleChatCommand(const FString& Text, FString& 
 		PersistIfEnabled();
 	}
 	OutReply = FString(UTF8_TO_TCHAR(Reply.c_str()));
+	OutReply = OutReply.Replace(TEXT("sfx|ambient]"), TEXT("sfx|ambient|ui]"));
+	if (Cmd.kind == aethervale::audio::EAudioCommandKind::ShowStatus)
+	{
+		OutReply = FString::Printf(TEXT("UI %d%% | "), FMath::RoundToInt(static_cast<float>(UiVolume * 100.0))) + OutReply;
+	}
 	return true;
 }
 
@@ -619,7 +745,7 @@ void UAethervaleAudioSubsystem::PlaySfx(aethervale::audio::EAudioSfx Sfx, float 
 	{
 		return;
 	}
-	const float Gain = GetEffectiveGain(aethervale::audio::EAudioBus::Sfx) * FMath::Clamp(VolumeScale, 0.0f, 2.0f);
+	const float Gain = GetSfxGain(Sfx) * FMath::Clamp(VolumeScale, 0.0f, 2.0f);
 	if (Gain <= 0.0001f)
 	{
 		return;
