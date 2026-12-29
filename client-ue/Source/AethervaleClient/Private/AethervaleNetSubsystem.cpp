@@ -25,6 +25,11 @@ void UAethervaleNetSubsystem::Deinitialize()
 
 bool UAethervaleNetSubsystem::ConnectToServer(const FString& Host, int32 Port)
 {
+	if (Port < 1 || Port > 65535)
+	{
+		OnDisconnected.Broadcast(TEXT("Port must be a number from 1 to 65535."));
+		return false;
+	}
 	Disconnect();
 
 	ISocketSubsystem* SocketSub = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);

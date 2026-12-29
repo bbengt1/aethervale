@@ -865,13 +865,30 @@ FString AAethervalePlayerController::ResolveEntityDisplayName(int64 EntityId) co
 	return FString::Printf(TEXT("Entity#%lld"), EntityId);
 }
 
+bool AAethervalePlayerController::ValidateLoginPort(int32 Port, SAethervaleLoginWidget* Widget)
+{
+	if (FAethervaleLoginStore::IsValidPort(Port))
+	{
+		return true;
+	}
+	if (Widget)
+	{
+		Widget->SetStatusText(FAethervaleLoginStore::InvalidPortMessage);
+	}
+	return false;
+}
+
 void AAethervalePlayerController::HandleLoginSubmit(const FString& Host, int32 Port, const FString& Email, const FString& Password, bool bRegister)
 {
+	if (!ValidateLoginPort(Port, LoginWidget.Get()))
+	{
+		return;
+	}
 	PendingAuthEmail = Email;
 	PendingAuthPassword = Password;
 	bPendingRegister = bRegister;
 	LastLoginHost = Host.IsEmpty() ? TEXT("127.0.0.1") : Host;
-	LastLoginPort = Port > 0 ? Port : 7777;
+	LastLoginPort = Port;
 	LastLoginEmail = Email;
 	bLoginErrorShown = false;
 

@@ -1,7 +1,12 @@
 #include "Misc/AutomationTest.h"
 
 #include "AethervaleLoginStore.h"
+#include "AethervaleNetSubsystem.h"
+#include "AethervalePlayerController.h"
 #include "AethervaleSlateWidgets.h"
+#include "Engine/GameInstance.h"
+#include "Misc/ConfigCacheIni.h"
+#include "UObject/Package.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
@@ -22,6 +27,27 @@ namespace AethervaleLoginTest
 			File = FPaths::Combine(Dir, TEXT("GameUserSettings.ini"));
 		}
 		~FTempConfig() { IFileManager::Get().DeleteDirectory(*Dir, false, true); }
+	};
+
+	/** Points GGameUserSettingsIni at an isolated ini registered with GConfig for the scope's lifetime. */
+	struct FScopedGConfigRedirect
+	{
+		FString Original;
+		FString File;
+		explicit FScopedGConfigRedirect(const FString& InFile)
+			: Original(GGameUserSettingsIni)
+			, File(InFile)
+		{
+			FPaths::NormalizeFilename(File);
+			FFileHelper::SaveStringToFile(FString(TEXT("[AethervaleTest]\nIsolated=1\n")), *File);
+			GConfig->LoadFile(File);
+			GGameUserSettingsIni = File;
+		}
+		~FScopedGConfigRedirect()
+		{
+			GGameUserSettingsIni = Original;
+			GConfig->UnloadFile(File);
+		}
 	};
 
 	FAethervaleSavedServer Server(const FString& Name, const FString& Host, int32 Port, const FString& Email = FString())
@@ -161,9 +187,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FAethervaleNoPasswordPersistedTest::RunTest(const FString& Parameters)
 {
+	if (!TestTrue(TEXT("GConfig available"), GConfig != nullptr))
+	{
+		return false;
+	}
 	AethervaleLoginTest::FTempConfig Temp;
 	const FString Secret = TEXT("QaM19-Pw-7f3kZ9");
-	TSharedPtr<FAethervaleLoginStore> Store = MakeShared<FAethervaleLoginStore>(Temp.File);
+	const FString RealIni = GGameUserSettingsIni;
+	FString RealBefore;
+	GConfig->GetString(FAethervaleLoginStore::ConfigSection, TEXT("LastEmail"), RealBefore, RealIni);
+	// A distinct base name keeps this clear of the engine's known GameUserSettings branch.
+	AethervaleLoginTest::FScopedGConfigRedirect Redirect(FPaths::Combine(Temp.Dir, TEXT("AethervaleIsolatedUserSettings.ini")));
+	// Default construction takes the production GConfig path.
+	TSharedPtr<FAethervaleLoginStore> Store = MakeShared<FAethervaleLoginStore>();
+	if (!TestFalse(TEXT("Isolated config starts empty"), Store->HasLastLogin()))
+	{
+		return false;
+	}
 	bool bSubmitted = false;
 	// Mirrors the controller: a successful login remembers host, port and email only.
 	TSharedRef<SAethervaleLoginWidget> W = SNew(SAethervaleLoginWidget)
@@ -179,6 +219,19 @@ bool FAethervaleNoPasswordPersistedTest::RunTest(const FString& Parameters)
 	W->HandleFieldCommitted(FText::FromString(Secret), ETextCommit::OnEnter);
 	TestTrue(TEXT("Login submitted with password"), bSubmitted);
 
+	FString Cached;
+	GConfig->GetString(FAethervaleLoginStore::ConfigSection, TEXT("LastEmail"), Cached, Redirect.File);
+	TestEqual(TEXT("Saved through GConfig"), Cached, FString(TEXT("qa@example.com")));
+	GConfig->Flush(false, Redirect.File);
+	FString OnDisk;
+	FFileHelper::LoadFileToString(OnDisk, *Redirect.File);
+	TestTrue(TEXT("GConfig flushed to disk"), OnDisk.Contains(TEXT("LastEmail=qa@example.com")) && OnDisk.Contains(TEXT("Server0Name=Local")));
+	const FAethervaleLoginStore Reloaded;
+	TestEqual(TEXT("Reloads through GConfig"), Reloaded.GetLastEmail(), FString(TEXT("qa@example.com")));
+	FString RealAfter;
+	GConfig->GetString(FAethervaleLoginStore::ConfigSection, TEXT("LastEmail"), RealAfter, RealIni);
+	TestEqual(TEXT("Real config untouched"), RealAfter, RealBefore);
+
 	TArray<FString> Files;
 	IFileManager::Get().FindFilesRecursive(Files, *Temp.Dir, TEXT("*"), true, false);
 	TestTrue(TEXT("Config files written"), Files.Num() > 0);
@@ -192,6 +245,68 @@ bool FAethervaleNoPasswordPersistedTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("No password key on disk"), Raw.Contains(TEXT("password")));
 	}
 	TestTrue(TEXT("Email was persisted"), bSawEmail);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleLoginPortValidationTest,
+	"Aethervale.Phase19C.PortValidation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleLoginPortValidationTest::RunTest(const FString& Parameters)
+{
+	const FString Expected(TEXT("Port must be a number from 1 to 65535."));
+	int32 Parsed = 0;
+	TestTrue(TEXT("Lowest port"), FAethervaleLoginStore::ParsePort(TEXT("1"), Parsed) && Parsed == 1);
+	TestTrue(TEXT("Highest port"), FAethervaleLoginStore::ParsePort(TEXT("65535"), Parsed) && Parsed == 65535);
+	TestTrue(TEXT("Whitespace trimmed"), FAethervaleLoginStore::ParsePort(TEXT(" 8080 "), Parsed) && Parsed == 8080);
+
+	AethervaleLoginTest::FTempConfig Temp;
+	TSharedPtr<FAethervaleLoginStore> Store = MakeShared<FAethervaleLoginStore>(Temp.File);
+	int32 Submits = 0;
+	TSharedRef<SAethervaleLoginWidget> W = SNew(SAethervaleLoginWidget)
+		.LoginStore(Store)
+		.OnLoginSubmitted_Lambda([&Submits](const FString&, int32, const FString&, const FString&) { ++Submits; })
+		.OnRegisterSubmitted_Lambda([&Submits](const FString&, int32, const FString&, const FString&) { ++Submits; });
+	W->SetFields(TEXT("127.0.0.1"), 7777, TEXT("a@b.c"), TEXT("pw"));
+
+	const TCHAR* BadText[] = {TEXT(""), TEXT("0"), TEXT("65536"), TEXT("70000"), TEXT("99999999999"), TEXT("-5"), TEXT("+80"), TEXT("abc"), TEXT("80abc"), TEXT("80.5")};
+	for (const TCHAR* Bad : BadText)
+	{
+		W->SetPortText(Bad);
+		W->SetStatusText(FString());
+		W->HandleFieldCommitted(FText::GetEmpty(), ETextCommit::OnEnter);
+		TestEqual(FString::Printf(TEXT("Login rejects '%s'"), Bad), W->GetStatusText(), Expected);
+		W->SetStatusText(FString());
+		W->Submit(true);
+		TestEqual(FString::Printf(TEXT("Register rejects '%s'"), Bad), W->GetStatusText(), Expected);
+		W->SetStatusText(FString());
+		TestFalse(FString::Printf(TEXT("Save rejects '%s'"), Bad), W->SaveCurrentServer());
+		TestEqual(FString::Printf(TEXT("Save error for '%s'"), Bad), W->GetStatusText(), Expected);
+	}
+	TestEqual(TEXT("No submit with a bad port"), Submits, 0);
+
+	UAethervaleNetSubsystem* Net = NewObject<UAethervaleNetSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+	const int32 BadPorts[] = {-1, 0, 65536, 70000};
+	for (int32 Bad : BadPorts)
+	{
+		FString Error;
+		TestFalse(TEXT("Store refuses bad port"), Store->SaveServer(AethervaleLoginTest::Server(TEXT("Bad"), TEXT("127.0.0.1"), Bad), Error));
+		TestEqual(TEXT("Store error"), Error, Expected);
+		Store->RememberLogin(TEXT("127.0.0.1"), Bad, TEXT("a@b.c"));
+		W->SetStatusText(FString());
+		TestFalse(TEXT("Controller refuses bad port"), AAethervalePlayerController::ValidateLoginPort(Bad, &W.Get()));
+		TestEqual(TEXT("Controller error"), W->GetStatusText(), Expected);
+		TestFalse(TEXT("Connect refuses bad port"), Net->ConnectToServer(TEXT("127.0.0.1"), Bad));
+	}
+	TestEqual(TEXT("Nothing saved"), Store->GetServers().Num(), 0);
+	TestFalse(TEXT("Nothing remembered"), Store->HasLastLogin());
+
+	TestTrue(TEXT("Controller accepts valid port"), AAethervalePlayerController::ValidateLoginPort(65535, nullptr));
+	W->SetPortText(TEXT("65535"));
+	W->Submit(false);
+	TestEqual(TEXT("Valid port submits"), Submits, 1);
+	TestTrue(TEXT("Valid port saves"), W->SaveCurrentServer());
 	return true;
 }
 

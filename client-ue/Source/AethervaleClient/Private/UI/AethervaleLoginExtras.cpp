@@ -88,6 +88,7 @@ FString SAethervaleLoginWidget::GetHostText() const { return AethervaleLoginExtr
 FString SAethervaleLoginWidget::GetPortText() const { return AethervaleLoginExtras::TextOf(PortBox); }
 FString SAethervaleLoginWidget::GetEmailText() const { return AethervaleLoginExtras::TextOf(EmailBox); }
 FString SAethervaleLoginWidget::GetPasswordText() const { return AethervaleLoginExtras::TextOf(PasswordBox); }
+void SAethervaleLoginWidget::SetPortText(const FString& Text) { AethervaleLoginExtras::SetTextOf(PortBox, Text); }
 void SAethervaleLoginWidget::SetServerNameText(const FString& Name) { AethervaleLoginExtras::SetTextOf(ServerNameBox, Name); }
 
 bool SAethervaleLoginWidget::SaveCurrentServer()
@@ -99,7 +100,10 @@ bool SAethervaleLoginWidget::SaveCurrentServer()
 	FAethervaleSavedServer S;
 	S.Name = AethervaleLoginExtras::TextOf(ServerNameBox);
 	S.Host = GetHostText();
-	S.Port = FCString::Atoi(*GetPortText());
+	if (!FAethervaleLoginStore::ParsePort(GetPortText(), S.Port))
+	{
+		S.Port = 0; // SaveServer refuses it with the invalid-port message.
+	}
 	S.Email = GetEmailText();
 	FString Error;
 	if (!LoginStore->SaveServer(S, Error))
@@ -111,8 +115,7 @@ bool SAethervaleLoginWidget::SaveCurrentServer()
 	if (SelectedServer == INDEX_NONE)
 	{
 		// A blank name was replaced by host:port.
-		const int32 Port = (S.Port > 0 && S.Port <= 65535) ? S.Port : 7777;
-		SelectedServer = LoginStore->FindServer(FString::Printf(TEXT("%s:%d"), *S.Host.TrimStartAndEnd(), Port));
+		SelectedServer = LoginStore->FindServer(FString::Printf(TEXT("%s:%d"), *S.Host.TrimStartAndEnd(), S.Port));
 	}
 	if (LoginStore->GetServers().IsValidIndex(SelectedServer))
 	{

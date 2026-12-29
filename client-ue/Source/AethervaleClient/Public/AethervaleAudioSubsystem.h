@@ -100,6 +100,11 @@ public:
 	/** An empty IniPath means GameUserSettings.ini. Returns false (settings untouched) when nothing is saved. */
 	bool LoadSettingsFromConfig(const FString& IniPath = FString());
 	void SaveSettingsToConfig(const FString& IniPath = FString()) const;
+	/**
+	 * Startup load: prefers the ini, otherwise imports the pre-19B JSON once.
+	 * Returns true only when that import happened.
+	 */
+	bool LoadOrMigrateSettings(const FString& IniPath, const FString& LegacyJsonPath);
 	void SetConfigPathOverride(const FString& IniPath) { ConfigPathOverride = IniPath; }
 
 	/** Handles /mute and /volume locally. Returns true if the text was an audio command; OutReply gets the system message. */

@@ -22,6 +22,11 @@ public:
 	static constexpr const TCHAR* ConfigSection = TEXT("/Script/AethervaleClient.AethervaleLoginSettings");
 	static constexpr const TCHAR* FullMessage = TEXT("Saved servers full, delete one first.");
 
+	static constexpr const TCHAR* InvalidPortMessage = TEXT("Port must be a number from 1 to 65535.");
+	static bool IsValidPort(int32 Port) { return Port >= 1 && Port <= 65535; }
+	/** Accepts only decimal digits (surrounding whitespace allowed) in 1-65535. */
+	static bool ParsePort(const FString& Text, int32& OutPort);
+
 	/** Empty path uses the per-machine GameUserSettings.ini; otherwise a standalone ini file (tests). */
 	explicit FAethervaleLoginStore(const FString& InFilePath = FString());
 
