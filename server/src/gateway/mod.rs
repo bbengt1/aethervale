@@ -1063,7 +1063,17 @@ async fn handle_connection<S: SessionStore>(
                             .await;
                     }
                     ClientMessage::ChatSend { channel, text } => {
-                        match validate_chat(&channel, &text) {
+                        let validated = match validate_chat(&channel, &text) {
+                            // An over-long `/talk` gets a scripted line, never an error.
+                            Err(crate::protocol::ChatValidationError::TooLong)
+                                if channel == "zone" =>
+                            {
+                                crate::ai_npc::clamp_overlong_talk(&text)
+                                    .ok_or(crate::protocol::ChatValidationError::TooLong)
+                            }
+                            other => other,
+                        };
+                        match validated {
                             Ok(cleaned) => {
                                 if !chat_limiter.check_and_record(Instant::now()) {
                                     let _ = outbound_tx

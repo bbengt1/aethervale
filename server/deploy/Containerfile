@@ -15,6 +15,7 @@ WORKDIR /build
 COPY protocol/terrain ./protocol/terrain
 COPY server/Cargo.toml server/Cargo.lock ./server/
 COPY server/src ./server/src
+COPY server/lore ./server/lore
 
 WORKDIR /build/server
 RUN cargo build --release --locked

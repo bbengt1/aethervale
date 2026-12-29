@@ -6,6 +6,7 @@
 //! remaining cleanly splittable across Gateway and Zone nodes in future
 //! milestones.
 
+pub mod ai_npc;
 pub mod auth;
 pub mod config;
 pub mod crafting;
@@ -50,11 +51,12 @@ pub async fn start_server(config: ServerConfig) -> std::io::Result<RunningServer
     let sessions = Arc::new(InMemorySessionStore::new(config.max_players));
     let respawn_scale = config.effective_respawn_scale();
     let world_clock = config.effective_world_clock();
-    let (zone_handle, zone_task) = zone::spawn_zone_manager(
+    let (zone_handle, zone_task) = zone::spawn_zone_manager_with_ai(
         respawn_scale,
         world_clock,
         Arc::clone(&characters),
         shutdown_rx.clone(),
+        |sink| ai_npc::AiNpcHandle::start(&config.ai_npc, &config.db_path, sink),
     );
     let cfg = Arc::new(config);
 
