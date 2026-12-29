@@ -517,6 +517,26 @@ bool FAethervaleLyraBadChunkTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Bad first chunk: later valid chunk does not start audio"), Lyra->GetDecodedSampleCount(), 0);
 	}
 
+	// A malformed chunk with no utterance_id / npc_entity_id still fails the current utterance.
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("No ids on this one."), true, 66);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(66, 0, false, Samples));
+		TestEqual(TEXT("First chunk decoded"), Lyra->GetDecodedSampleCount(), 240);
+		Lyra->OnNpcVoicePayload(TEXT("{\"type\":\"NpcVoice\",\"codec\":\"pcm16\",\"sample_rate\":24000,\"chunk_index\":1,\"final\":false,\"audio_b64\":\"!!!!\"}"));
+		TestFalse(TEXT("Malformed chunk without ids fails the current utterance"), Lyra->GetConversation().AcceptsAudioFor(66));
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(66, 1, true, Samples));
+		TestEqual(TEXT("Later valid chunk does not restart it"), Lyra->GetDecodedSampleCount(), 240);
+	}
+	// A malformed chunk that names the utterance but has no npc_entity_id also fails it.
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("No npc id."), true, 67);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(67, 0, false, Samples));
+		Lyra->OnNpcVoicePayload(TEXT("{\"type\":\"NpcVoice\",\"utterance_id\":67,\"codec\":\"pcm16\",\"sample_rate\":24000,\"chunk_index\":1,\"final\":false,\"audio_b64\":\"!!!!\"}"));
+		TestFalse(TEXT("Malformed chunk without npc_entity_id fails the utterance"), Lyra->GetConversation().AcceptsAudioFor(67));
+	}
+
 	// A chunk for another NPC is dropped without failing the utterance.
 	{
 		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
