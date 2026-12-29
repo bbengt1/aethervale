@@ -1,6 +1,6 @@
 # Milestone 19: Performance & Game Feel (Mac-First)
 
-- **Status:** In progress (approved by Brent 2026-12-29; all phases auto-approved, Brent playtests at the end)
+- **Status:** Complete (signed off by Brent Dec 29, 2026 on `main` @ `add4741`; PRs #143–#155)
 - **Prerequisite:** Milestone 18 complete (`main` @ `2d4ad33`)
 - **Architecture:** [ADR-0020](ADR-0020-mac-performance-and-game-feel.md)
 - **Protocol / DB:** `protocol_version = 9` and SQLite `user_version = 5` (**both unchanged**; client-only)
@@ -52,5 +52,36 @@ Make Aethervale run smoothly and look sharp on M-series MacBooks (M5 Pro first),
 2. **"Everywhere" for Low** means the three capture spots (`Z1-HUB`, `Z2-HUB`, `Z2-FOREST`) plus a continuous run from the Zone 1 hub through the portal to the Zone 2 hub, with no hitch over 100 ms after the first load.
 3. **"1080p-class"** means the *window/output* resolution (1920×1080, or Brent's nearest native-scaled mode such as 1728×1117). Render resolution is set by each preset's screen percentage, plus dynamic resolution where it's on.
 4. **High** has a non-gating target of average ≥ 45 FPS in the moving samples, recorded for reference. **Mac-safe ceiling:** on macOS the first-launch benchmark can auto-pick Low or Medium, never High or Epic. Higher presets are only ever chosen manually.
-5. **Saved servers cap:** adding a 6th saved server is refused with a "Saved servers full, delete one first" message. Nothing is ever overwritten silently. Updating an existing entry with the same name is allowed.
+5. **Saved servers cap:** adding a 6th saved server is refused with a "Saved servers full, delete one first." message. Nothing is ever overwritten silently. Updating an existing entry with the same name is allowed.
 6. **Custom preset:** in scope. Changing any individual graphics setting switches the preset label to **Custom** and persists those values. Picking a named preset overwrites them.
+
+## Results & Closeout
+
+Brent signed off on Milestone 19 on Dec 29, 2026 after playtesting, on `main` @ `add4741`. QA also signed off.
+
+The sign-off was based on playtest feel. The formal performance captures and Epic parity screenshots in [PERF-BASELINE-M19.md](PERF-BASELINE-M19.md) were not recorded and are optional/deferred.
+
+Protocol stays at `protocol_version = 9` and SQLite stays at `user_version = 5` (both unchanged).
+
+### Merged PRs
+
+| PR | Change |
+|---|---|
+| [#143](https://github.com/bbengt1/aethervale/pull/143) | Milestone spec and ADR-0020 proposal. |
+| [#144](https://github.com/bbengt1/aethervale/pull/144) | QA verification checklist. |
+| [#146](https://github.com/bbengt1/aethervale/pull/146) | ADR-0020 accepted, plus spec clarifications. |
+| [#145](https://github.com/bbengt1/aethervale/pull/145) | Phase 19A: Mac performance presets and blur fix. |
+| [#147](https://github.com/bbengt1/aethervale/pull/147) | QA checklist updated with spec clarifications. |
+| [#148](https://github.com/bbengt1/aethervale/pull/148) | Phase 19C: login — Enter submits login, remembered login, and saved servers. |
+| [#149](https://github.com/bbengt1/aethervale/pull/149) | Phase 19B: tabbed Settings (Graphics / Sound / Interface) and Reset UI layout. |
+| [#150](https://github.com/bbengt1/aethervale/pull/150) | QA checklist updated with capture conditions, Epic parity scope, and Custom scope. |
+| [#151](https://github.com/bbengt1/aethervale/pull/151) | QA follow-ups for port validation and config tests. |
+
+### Playtest fixes
+
+| PR | Change |
+|---|---|
+| [#152](https://github.com/bbengt1/aethervale/pull/152) | Crafting window auto-close used the stale spawn position; it now uses the live predicted position. |
+| [#153](https://github.com/bbengt1/aethervale/pull/153) | Nameplates, labels, and damage numbers moved to screen space after TSR; non-TSR anti-aliasing renders at 100%; Medium screen percentage raised from 67% to 75%. |
+| [#154](https://github.com/bbengt1/aethervale/pull/154) | Restored the remote character body rig accidentally removed in #153, and added a regression test. |
+| [#155](https://github.com/bbengt1/aethervale/pull/155) | Removed Sound/Reset UI from the top bar; added **Quit Game** to F10 Settings (with confirmation and clean logout) and to the login screen (no confirmation). |

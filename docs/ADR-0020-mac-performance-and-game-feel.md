@@ -24,7 +24,8 @@ Brent's playtests on an M5 Pro MacBook Pro show:
   - **Low:** Lumen off (screen-space GI + reflections), regular shadow maps instead of VSM, foliage density 40%, grass/groundcover cull 25 m, shadow distance 40 m, 50% screen percentage + TSR.
   - **Medium (Mac default):** Lumen software GI at reduced quality (`r.Lumen.*` scene detail / final gather lowered), screen-space reflections, VSM with 1 directional SMRT ray, foliage density 70%, groundcover cull 35 m, wind animation stops at 25 m, 75% screen percentage + TSR.
   - **High:** Lumen GI + Lumen reflections at medium quality, VSM 2 rays, foliage 100%, groundcover cull 45 m, 75% screen percentage.
-  - **Epic:** today's look (current `DefaultEngine.ini` values).
+  - **Epic:** today's look for scene detail.
+    - **Note:** "Epic parity" means scene detail only. Epic keeps motion blur off and sharpening at 0.5.
 - Hardware ray tracing stays **off** on Mac in every preset.
 
 ### 2. Frame pacing
@@ -62,5 +63,5 @@ Tabbed WoW-style Settings window (still `F10`):
 
 ## Consequences
 - No protocol or database changes; the live server stays on `8c0076f`-era code.
-- Epic preset keeps today's look exactly, so nothing is lost visually for anyone with a stronger GPU.
+- Epic preset keeps today's scene detail, so no scene detail is lost for anyone with a stronger GPU. Post-processing differs: motion blur is off and sharpening is 0.5.
 - New UE automation tests cover preset application, settings persistence round-trips, UI layout reset, Enter-to-login, and saved-server persistence.
