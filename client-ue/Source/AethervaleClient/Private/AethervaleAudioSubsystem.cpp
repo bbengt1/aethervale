@@ -42,12 +42,7 @@ void UAethervaleAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 	Voices.SetNum(4);
-	// Phase 19B: GameUserSettings.ini is authoritative; a pre-19B JSON file is migrated once.
-	if (!LoadSettingsFromConfig() && LoadSettingsFromFile(GetSettingsFilePath()))
-	{
-		UiVolume = Settings.sfx;
-		SaveSettingsToConfig();
-	}
+	LoadOrMigrateSettings(FString(), GetSettingsFilePath());
 	PreviousUnfocusedVolume = FApp::GetUnfocusedVolumeMultiplier();
 	bOwnsUnfocusedVolume = true;
 	ApplyBackgroundMute();
@@ -182,6 +177,18 @@ void UAethervaleAudioSubsystem::SetAllSettings(const aethervale::audio::FAudioSe
 	ApplyBackgroundMute();
 	ApplyAllVolumes();
 	PersistIfEnabled();
+}
+
+bool UAethervaleAudioSubsystem::LoadOrMigrateSettings(const FString& IniPath, const FString& LegacyJsonPath)
+{
+	// Phase 19B: GameUserSettings.ini is authoritative; a pre-19B JSON file is migrated once.
+	if (LoadSettingsFromConfig(IniPath) || !LoadSettingsFromFile(LegacyJsonPath))
+	{
+		return false;
+	}
+	UiVolume = Settings.sfx;
+	SaveSettingsToConfig(IniPath);
+	return true;
 }
 
 bool UAethervaleAudioSubsystem::LoadSettingsFromConfig(const FString& IniPath)

@@ -40,6 +40,8 @@ public:
 
 	/** True while the zone chat input box has keyboard focus. */
 	bool IsChatInputFocused() const;
+	/** Rejects an invalid port before any connection attempt, showing the error on Widget when given. */
+	static bool ValidateLoginPort(int32 Port, SAethervaleLoginWidget* Widget);
 	static FString FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos);
 	/** Parses /w, /whisper, /r, /g, /guild social chat commands (ADR-0019 Phase 18B). */
 	static bool ParseSocialChatCommand(

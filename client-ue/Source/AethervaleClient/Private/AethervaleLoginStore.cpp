@@ -12,9 +12,39 @@ namespace AethervaleLoginStoreImpl
 		return Out;
 	}
 
-	int32 CleanPort(int32 Port) { return (Port > 0 && Port <= 65535) ? Port : 7777; }
+	// Only for repairing hand-edited or corrupt saved data; user input is validated instead.
+	int32 CleanPort(int32 Port) { return FAethervaleLoginStore::IsValidPort(Port) ? Port : 7777; }
 
 	FString Key(int32 Index, const TCHAR* Field) { return FString::Printf(TEXT("Server%d%s"), Index, Field); }
+}
+
+bool FAethervaleLoginStore::ParsePort(const FString& Text, int32& OutPort)
+{
+	const FString Digits = Text.TrimStartAndEnd();
+	if (Digits.IsEmpty())
+	{
+		return false;
+	}
+	int32 Value = 0;
+	for (int32 i = 0; i < Digits.Len(); ++i)
+	{
+		const TCHAR Ch = Digits[i];
+		if (Ch < TEXT('0') || Ch > TEXT('9'))
+		{
+			return false;
+		}
+		Value = Value * 10 + (Ch - TEXT('0'));
+		if (Value > 65535)
+		{
+			return false;
+		}
+	}
+	if (!IsValidPort(Value))
+	{
+		return false;
+	}
+	OutPort = Value;
+	return true;
 }
 
 FAethervaleLoginStore::FAethervaleLoginStore(const FString& InFilePath)
@@ -112,12 +142,16 @@ void FAethervaleLoginStore::Persist() const
 void FAethervaleLoginStore::RememberLogin(const FString& Host, int32 Port, const FString& Email)
 {
 	using namespace AethervaleLoginStoreImpl;
+	if (!IsValidPort(Port))
+	{
+		return;
+	}
 	LastHost = Clean(Host);
 	if (LastHost.IsEmpty())
 	{
 		LastHost = TEXT("127.0.0.1");
 	}
-	LastPort = CleanPort(Port);
+	LastPort = Port;
 	LastEmail = Clean(Email);
 	Persist();
 }
@@ -134,12 +168,17 @@ bool FAethervaleLoginStore::SaveServer(const FAethervaleSavedServer& Server, FSt
 	OutError.Reset();
 	FAethervaleSavedServer S;
 	S.Host = Clean(Server.Host);
-	S.Port = CleanPort(Server.Port);
+	S.Port = Server.Port;
 	S.Email = Clean(Server.Email);
 	S.Name = Clean(Server.Name);
 	if (S.Host.IsEmpty())
 	{
 		OutError = TEXT("Enter a server host first.");
+		return false;
+	}
+	if (!IsValidPort(S.Port))
+	{
+		OutError = InvalidPortMessage;
 		return false;
 	}
 	if (S.Name.IsEmpty())

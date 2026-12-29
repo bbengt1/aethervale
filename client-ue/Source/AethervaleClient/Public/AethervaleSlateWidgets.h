@@ -83,6 +83,8 @@ public:
 	FString GetEmailText() const;
 	FString GetPasswordText() const;
 	void SetServerNameText(const FString& Name);
+	void SetPortText(const FString& Text);
+	void Submit(bool bRegister) { HandleSubmit(bRegister); }
 
 	bool SaveCurrentServer();
 	bool SelectSavedServer(int32 Index);

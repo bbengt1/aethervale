@@ -10,6 +10,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "UI/AethervaleDraggableFrame.h"
 #include "UI/AethervalePerfWidgets.h"
@@ -407,6 +408,52 @@ bool FAethervale19BKeysTest::RunTest(const FString& Parameters)
 	Hud->HandlePanelHotkey(EKeys::F11);
 	TestTrue(TEXT("F11 toggles only FPS"), S.GetShowFps() && !Hud->IsSettingsPanelOpen() && !Hud->IsSocialPanelOpen());
 	TestFalse(TEXT("F is not a panel key"), Hud->HandlePanelHotkey(EKeys::F));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervale19BAudioMigrationTest, "Aethervale.Phase19B.AudioSettingsMigration",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervale19BAudioMigrationTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::audio;
+	AethervaleSettingsTest::FFixture F(TEXT("Phase19BMigration"));
+	const FString Json = FPaths::Combine(F.Dir, TEXT("AethervaleAudioSettings.json"));
+
+	// Missing JSON: defaults, nothing written.
+	TestFalse(TEXT("Missing JSON is not migrated"), F.Audio->LoadOrMigrateSettings(F.Ini, Json));
+	TestTrue(TEXT("Missing JSON keeps defaults"), F.Audio->GetSettings() == FAudioSettings{});
+	TestFalse(TEXT("Missing JSON writes no ini"), FPaths::FileExists(F.Ini));
+
+	// Corrupt JSON: defaults, nothing written.
+	IFileManager::Get().MakeDirectory(*F.Dir, true);
+	TestTrue(TEXT("Corrupt JSON written"), FFileHelper::SaveStringToFile(FString(TEXT("{ nope")), *Json));
+	TestFalse(TEXT("Corrupt JSON is not migrated"), F.Audio->LoadOrMigrateSettings(F.Ini, Json));
+	TestTrue(TEXT("Corrupt JSON keeps defaults"), F.Audio->GetSettings() == FAudioSettings{});
+	TestFalse(TEXT("Corrupt JSON writes no ini"), FPaths::FileExists(F.Ini));
+
+	// Valid JSON carries over.
+	FAudioSettings Legacy;
+	Legacy.master = 0.5;
+	Legacy.music = 0.25;
+	Legacy.sfx = 0.75;
+	Legacy.ambient = 0.125;
+	Legacy.muted = true;
+	FFileHelper::SaveStringToFile(UAethervaleAudioSubsystem::SerializeSettingsJson(Legacy), *Json);
+	TestTrue(TEXT("Legacy JSON migrated"), F.Audio->LoadOrMigrateSettings(F.Ini, Json));
+	TestTrue(TEXT("Volumes and mute carried over"), F.Audio->GetSettings() == Legacy);
+	TestTrue(TEXT("UI volume starts at the old SFX volume"), F.Audio->GetUiVolume() == Legacy.sfx);
+
+	// Later launches read the ini and ignore the JSON.
+	F.Audio->SetBusVolume(EAudioBus::Music, 0.625);
+	F.Audio->SetMuted(false);
+	FAudioSettings Stale = Legacy;
+	Stale.master = 0.1;
+	FFileHelper::SaveStringToFile(UAethervaleAudioSubsystem::SerializeSettingsJson(Stale), *Json);
+	UAethervaleAudioSubsystem* Next = F.NewAudio();
+	Next->SetPersistenceEnabled(false);
+	TestFalse(TEXT("Migration runs only once"), Next->LoadOrMigrateSettings(F.Ini, Json));
+	TestTrue(TEXT("Newer ini values win"), Next->GetSettings() == F.Audio->GetSettings());
+	TestFalse(TEXT("Unmute kept"), Next->IsMuted());
 	return true;
 }
 

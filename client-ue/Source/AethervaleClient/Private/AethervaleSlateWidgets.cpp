@@ -213,17 +213,22 @@ FString SAethervaleLoginWidget::GetStatusText() const
 FReply SAethervaleLoginWidget::HandleSubmit(bool bRegister)
 {
 	const FString Host = HostBox.IsValid() ? HostBox->GetText().ToString().TrimStartAndEnd() : TEXT("127.0.0.1");
-	const int32 Port = PortBox.IsValid() ? FCString::Atoi(*PortBox->GetText().ToString()) : 7777;
+	int32 Port = 0;
+	if (!FAethervaleLoginStore::ParsePort(GetPortText(), Port))
+	{
+		SetStatusText(FAethervaleLoginStore::InvalidPortMessage);
+		return FReply::Handled();
+	}
 	const FString Email = EmailBox.IsValid() ? EmailBox->GetText().ToString().TrimStartAndEnd() : FString();
 	const FString Password = PasswordBox.IsValid() ? PasswordBox->GetText().ToString() : FString();
 
 	if (bRegister)
 	{
-		OnRegisterSubmitted.ExecuteIfBound(Host, Port > 0 ? Port : 7777, Email, Password);
+		OnRegisterSubmitted.ExecuteIfBound(Host, Port, Email, Password);
 	}
 	else
 	{
-		OnLoginSubmitted.ExecuteIfBound(Host, Port > 0 ? Port : 7777, Email, Password);
+		OnLoginSubmitted.ExecuteIfBound(Host, Port, Email, Password);
 	}
 	return FReply::Handled();
 }
