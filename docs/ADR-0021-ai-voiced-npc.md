@@ -144,7 +144,8 @@ UE 5.9 client ──TCP 7777 (Protocol v10)──▶ aethervale-server (Rust, Ub
   - Voice pacing runs outside the simulation step and never blocks the tick loop.
 - **Client playback:** the client starts playback after a small jitter buffer (for example **2 chunks**, or about 300 ms of audio) and stitches chunks **in order by `chunk_index`**. Missing or out-of-order chunks are reordered by index; a gap that is never filled ends that utterance's audio, and the text stays.
 - **Drop rules:** the audio is dropped, and the text is still shown, if
-  - TTS takes longer than the **3 s budget** measured from when the text reply was sent,
+  - the **first** audio chunk is not ready within the **3 s TTS budget** (`NPC_VOICE_TTS_BUDGET_SECS`), measured from when the text reply was sent until the first audio chunk is ready,
+  - once streaming, the next chunk is not ready within **1.0 s** (`NPC_VOICE_STALL_SECS`) of the previous one (stall rule): the server stops the utterance, sends no `final` chunk, and the text stays,
   - the TTS sidecar errors or is unavailable,
   - the player has walked more than 5 m from Lyra, changed zone, or logged out **after the text reply was sent** (only voice chunks not yet sent are dropped; the text stays), or
   - the client receives chunks for an `utterance_id` it has no text reply for, or a newer utterance has started.
@@ -247,7 +248,8 @@ Memory on the playtest host: Qwen3-4B Q4_K_M needs roughly 3 GB and Kokoro-82M a
 - **Flow:**
   1. The sanitized text reply is sent first as the private `ChatBroadcast` (`channel: "npc"`, with `utterance_id`).
   2. The server then asks the TTS sidecar to synthesize that exact sanitized text.
-  3. Audio is sent only to the asking player as `NpcVoice` chunks (§5), within the 3 s TTS budget. Otherwise the audio is dropped and the text stays.
+  3. Audio is sent only to the asking player as `NpcVoice` chunks (§5). The **3 s TTS budget** is the time from when the text reply was sent until the **first** audio chunk is ready; if the first chunk is not ready in time, no audio is sent and the text stays.
+  4. **Stall rule:** once streaming, if the next chunk is not ready within **1.0 s** (`NPC_VOICE_STALL_SECS`) of the previous one, the server stops the utterance (no `final` chunk), and the text stays.
 - **Licenses (verified 2026-12-29):**
   - Kokoro-82M weights: **Apache-2.0** ([Hugging Face](https://huggingface.co/hexgrad/Kokoro-82M)). The voice files ship in the same repository (`voices/*.pt`), under the same license.
   - `kokoro` Python package 0.9.4: **Apache-2.0**; `misaki` 0.9.4 (G2P): **Apache-2.0** (PyPI classifiers and GitHub).

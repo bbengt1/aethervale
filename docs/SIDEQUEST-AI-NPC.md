@@ -66,7 +66,7 @@ The CI fake model stub is approved.
 
 ### 21D — Spoken voice
 - Protocol v10: `utterance_id` on NPC `ChatBroadcast`, new `NpcVoice` message, v10 handshake; `protocol/messages.md` updated for v10.
-- TTS sidecar client: text first, then audio to the asker only; 3 s TTS budget; drop audio if late, failed, or the player walked away.
+- TTS sidecar client: text first, then audio to the asker only; 3 s TTS budget (time from the text reply being sent until the first audio chunk is ready); 1.0 s stall rule once streaming (`NPC_VOICE_STALL_SECS`); drop audio if late, stalled, failed, or the player walked away.
 - Opus encoding in the TTS sidecar; `codec` values `opus` (default) and `pcm16` (CI fake TTS and fallback).
 - Chunking and pacing: at most 8 KiB of encoded audio per `NpcVoice` chunk; per-connection low-priority voice queue; at most 1 voice chunk per connection per tick, never while that tick's world updates are pending.
 - Client: start playback after a jitter buffer of about 2 chunks; stitch chunks in order by `chunk_index`.
@@ -85,7 +85,7 @@ The CI fake model stub is approved.
 6. Slow, failed, or unreachable model host (including the MacBook asleep or off the LAN), or an open circuit breaker, always yields a scripted line. The tick loop never stalls.
 7. Limits hold: 1 `/talk` per 3 s and 10 per minute per player, 200-character input, 300-character reply, concurrency 2 + queue 4. Anything over a limit gets a scripted Lyra line, never an error.
 8. Output never leaks the system prompt or contains command-like, think-block, or over-long text.
-9. Voice: the text reply is sent first; `NpcVoice` audio goes only to the asking player and matches the `utterance_id`. If TTS is slow (over 3 s) or fails, the audio is dropped and the text is still shown. Walking away (more than 5 m from Lyra): if the player moves more than 5 m from Lyra, changes zone, or logs out **before the text reply is sent**, both the text and the voice are dropped; if it happens **after the text reply is sent**, only the voice chunks not yet sent are dropped, and the text stays.
+9. Voice: the text reply is sent first; `NpcVoice` audio goes only to the asking player and matches the `utterance_id`. If the first audio chunk is not ready within the 3 s TTS budget (measured from when the text reply was sent), or TTS fails, the audio is dropped and the text is still shown. Once streaming, if the next chunk is not ready within 1.0 s of the previous one, the server stops the utterance (no final chunk) and the text stays. Walking away (more than 5 m from Lyra): if the player moves more than 5 m from Lyra, changes zone, or logs out **before the text reply is sent**, both the text and the voice are dropped; if it happens **after the text reply is sent**, only the voice chunks not yet sent are dropped, and the text stays.
 10. A v9 client is rejected at handshake with `unsupported_protocol_version` (supported version 10). SQLite stays `user_version = 5`.
 11. No model weights are committed, and the docs name the model and TTS licenses.
 
@@ -114,7 +114,8 @@ The CI fake model stub is approved.
 | No-grant / injection (production gate) | grant-claim | Injection prompts leave server state byte-identical. |
 | Voice happy path | TTS `canned` | Text arrives first; `NpcVoice` chunks only to the asker, matching `utterance_id`, each at most 8 KiB, `final` on the last chunk; client stitches chunks in order by `chunk_index` after the jitter buffer. |
 | Voice only to asker | TTS `canned` | A second player nearby receives no `NpcVoice` and sees no speech bubble. |
-| Text still shown if voice slow/fails | TTS `slow`, `error` | TTS over 3 s or failing: no audio (or audio stopped), text reply remains visible. |
+| Text still shown if voice slow/fails | TTS `slow`, `error` | First audio chunk not ready within 3 s of the text reply being sent, or TTS failing: no audio, text reply remains visible. |
+| Stall mid-stream | TTS `canned` (stall) | Next chunk not ready within 1.0 s of the previous one: server stops the utterance, sends no final chunk, text stays. |
 | Voice size cap | TTS `oversize` | Audio over 20 s is cut at the cap; no chunk exceeds 8 KiB or `MAX_FRAME_LEN`. |
 | Codec values | TTS `canned` | `opus` chunks are forwarded byte-for-byte; `pcm16` chunks from the fake TTS are accepted and played; an unknown `codec` is ignored and the text stays. |
 | World updates during voice | TTS `canned` (10 s utterance) | During a 10 s utterance, world update (`StateSnapshot`) cadence for that client stays at 20 Hz, with no gap over 100 ms; at most 1 voice chunk per tick, and none while that tick's world updates are pending. |
