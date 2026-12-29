@@ -146,7 +146,7 @@ UE 5.9 client ──TCP 7777 (Protocol v10)──▶ aethervale-server (Rust, Ub
 - **Drop rules:** the audio is dropped, and the text is still shown, if
   - the **first** audio chunk is not ready within the **3 s TTS budget** (`NPC_VOICE_TTS_BUDGET_SECS`), measured from when the text reply was sent until the first audio chunk is ready,
   - once streaming, the next chunk is not ready within **1.0 s** (`NPC_VOICE_STALL_SECS`) of the previous one (stall rule): the server stops the utterance, sends no `final` chunk, and the text stays,
-  - the TTS sidecar errors or is unavailable,
+  - the TTS sidecar errors or is unavailable before any audio is ready; if it errors or sends a bad frame mid-stream, the valid chunks already queued are still sent and the last one is marked `final` (if none are queued, the stream just ends), unlike a stall,
   - the player has walked more than 5 m from Lyra, changed zone, or logged out **after the text reply was sent** (only voice chunks not yet sent are dropped; the text stays), or
   - the client receives chunks for an `utterance_id` it has no text reply for, or a newer utterance has started.
 - **Handshake:** `Hello` must carry `protocol_version = 10`. A v9 client gets `HelloReject { reason: "unsupported_protocol_version", supported_version: 10 }`.

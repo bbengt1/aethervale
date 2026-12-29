@@ -122,40 +122,81 @@ pub fn validate_and_cap(
     }
 }
 
+/// Most bytes [`FrameParser`] ever buffers: one maximal frame.
+pub const MAX_PARSER_BUFFER: usize = TTS_FRAME_HEADER_LEN + NPC_VOICE_MAX_CHUNK_BYTES;
+
 /// Incremental parser for the sidecar's framed response body.
 #[derive(Default)]
 pub struct FrameParser {
     buf: Vec<u8>,
     pub done: bool,
+    broken: Option<TtsError>,
 }
 
 impl FrameParser {
+    /// Bytes currently held for an incomplete frame.
+    pub fn buffered(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// Consumes input one frame at a time, so the buffer never exceeds
+    /// [`MAX_PARSER_BUFFER`]. After an error the parser stays failed.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<TtsChunk>, TtsError> {
-        self.buf.extend_from_slice(bytes);
         let mut out = Vec::new();
-        let mut pos = 0;
-        while !self.done && self.buf.len() - pos >= TTS_FRAME_HEADER_LEN {
-            let flags = self.buf[pos];
-            let len = usize::from(u16::from_le_bytes([self.buf[pos + 1], self.buf[pos + 2]]));
-            if flags & !TTS_FLAG_FINAL != 0 {
-                return Err(failed("unknown frame flags"));
-            }
-            if len == 0 || len > NPC_VOICE_MAX_CHUNK_BYTES {
-                return Err(failed("bad frame length"));
-            }
-            let start = pos + TTS_FRAME_HEADER_LEN;
-            let Some(body) = self.buf.get(start..start + len) else {
-                break;
-            };
-            self.done = flags & TTS_FLAG_FINAL != 0;
-            out.push(TtsChunk {
-                audio: body.to_vec(),
-                is_final: self.done,
-            });
-            pos = start + len;
-        }
-        self.buf.drain(..pos);
+        self.feed_into(bytes, &mut out)?;
         Ok(out)
+    }
+
+    /// Like [`Self::feed`], but frames completed before an error stay in `out`.
+    fn feed_into(&mut self, mut bytes: &[u8], out: &mut Vec<TtsChunk>) -> Result<(), TtsError> {
+        if let Some(e) = &self.broken {
+            return Err(e.clone());
+        }
+        while !self.done && !bytes.is_empty() {
+            let mut want = TTS_FRAME_HEADER_LEN;
+            if self.buf.len() >= TTS_FRAME_HEADER_LEN {
+                want += self.declared_len()?;
+            }
+            let take = (want - self.buf.len()).min(bytes.len());
+            if self.buf.len() + take > MAX_PARSER_BUFFER {
+                return Err(self.fail("frame buffer overflow"));
+            }
+            self.buf.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.buf.len() < TTS_FRAME_HEADER_LEN {
+                break;
+            }
+            // Reject a bad header before buffering any of its payload.
+            let len = self.declared_len()?;
+            if self.buf.len() == TTS_FRAME_HEADER_LEN + len {
+                self.done = self.buf[0] & TTS_FLAG_FINAL != 0;
+                out.push(TtsChunk {
+                    audio: self.buf.split_off(TTS_FRAME_HEADER_LEN),
+                    is_final: self.done,
+                });
+                self.buf.clear();
+            }
+        }
+        Ok(())
+    }
+
+    fn declared_len(&mut self) -> Result<usize, TtsError> {
+        let flags = self.buf[0];
+        let len = usize::from(u16::from_le_bytes([self.buf[1], self.buf[2]]));
+        if flags & !TTS_FLAG_FINAL != 0 {
+            return Err(self.fail("unknown frame flags"));
+        }
+        if len == 0 || len > NPC_VOICE_MAX_CHUNK_BYTES {
+            return Err(self.fail("bad frame length"));
+        }
+        Ok(len)
+    }
+
+    fn fail(&mut self, msg: &str) -> TtsError {
+        self.buf = Vec::new();
+        let e = failed(msg);
+        self.broken = Some(e.clone());
+        e
     }
 }
 
@@ -266,10 +307,16 @@ impl HttpTtsClient {
             .await
             .map_err(|e| TtsError::Failed(e.without_url().to_string()))?
         {
-            for chunk in parser.feed(&bytes)? {
-                if out.send(chunk).await.is_err() {
-                    return Ok(());
+            // Bounded slices keep the number of parsed frames per call small.
+            for slice in bytes.chunks(MAX_PARSER_BUFFER) {
+                let mut chunks = Vec::new();
+                let parsed = parser.feed_into(slice, &mut chunks);
+                for chunk in chunks {
+                    if out.send(chunk).await.is_err() {
+                        return Ok(());
+                    }
                 }
+                parsed?;
             }
             if parser.done {
                 return Ok(());
@@ -343,6 +390,37 @@ mod tests {
         for bad in [&[2u8, 2, 0][..], &[0, 0, 0], &[0, 0x01, 0x20]] {
             assert!(FrameParser::default().feed(bad).is_err());
         }
+    }
+
+    #[test]
+    fn parser_buffer_is_bounded() {
+        let frame = encode_tts_frame(&vec![7u8; NPC_VOICE_MAX_CHUNK_BYTES], false);
+        assert_eq!(frame.len(), MAX_PARSER_BUFFER);
+        let mut p = FrameParser::default();
+        assert!(p.feed(&frame[..frame.len() - 1]).unwrap().is_empty());
+        assert_eq!(p.buffered(), MAX_PARSER_BUFFER - 1);
+        let mut rest = frame[frame.len() - 1..].to_vec();
+        rest.extend(frame.repeat(8));
+        rest.extend_from_slice(&frame[..10]);
+        assert_eq!(p.feed(&rest).unwrap().len(), 9);
+        assert_eq!(p.buffered(), 10);
+
+        for len in [8193u16, u16::MAX] {
+            let mut p = FrameParser::default();
+            let mut bad = vec![0];
+            bad.extend_from_slice(&len.to_le_bytes());
+            bad.resize(100_000, 0);
+            assert!(p.feed(&bad).is_err());
+            assert_eq!(p.buffered(), 0);
+            assert!(p.feed(&frame).is_err(), "parser must stay failed");
+        }
+
+        // Input after the final frame is not buffered.
+        let mut p = FrameParser::default();
+        let mut s = encode_tts_frame(&[1, 2], true);
+        s.resize(100_000, 0);
+        assert_eq!(p.feed(&s).unwrap().len(), 1);
+        assert_eq!(p.buffered(), 0);
     }
 
     #[test]

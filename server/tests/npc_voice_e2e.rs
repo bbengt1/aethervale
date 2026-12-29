@@ -77,6 +77,18 @@ async fn fake_model(delay_ms: u64) -> String {
     url
 }
 
+/// What the fake sidecar does after sending `chunks` valid frames.
+#[derive(Clone, Default)]
+enum Tail {
+    /// The last valid frame is final.
+    #[default]
+    Final,
+    /// Send these raw bytes, then hold the connection open.
+    Raw(Vec<u8>),
+    /// Hold the connection open without sending anything.
+    Silent,
+}
+
 /// What the fake TTS sidecar does for each request.
 #[derive(Clone)]
 struct Plan {
@@ -87,6 +99,7 @@ struct Plan {
     gap_ms: u64,
     chunks: usize,
     chunk: Vec<u8>,
+    tail: Tail,
 }
 
 impl Plan {
@@ -98,6 +111,7 @@ impl Plan {
             gap_ms: 0,
             chunks,
             chunk: (0..8192u32).map(|i| (i % 251) as u8).collect(),
+            tail: Tail::Final,
         }
     }
 }
@@ -107,6 +121,7 @@ struct Tts {
     url: String,
     plan: Arc<Mutex<Plan>>,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
+    closed: Arc<Mutex<usize>>,
 }
 
 impl Tts {
@@ -116,6 +131,7 @@ impl Tts {
             url: format!("http://{}", l.local_addr().unwrap()),
             plan: Arc::new(Mutex::new(plan)),
             requests: Default::default(),
+            closed: Default::default(),
         };
         let s = t.clone();
         tokio::spawn(async move {
@@ -154,13 +170,27 @@ impl Tts {
             if i > 0 && p.gap_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(p.gap_ms)).await;
             }
-            if c.write_all(&encode_tts_frame(&p.chunk, i + 1 == p.chunks))
+            let last = i + 1 == p.chunks && matches!(p.tail, Tail::Final);
+            if c.write_all(&encode_tts_frame(&p.chunk, last))
                 .await
                 .is_err()
             {
                 return;
             }
         }
+        if matches!(p.tail, Tail::Final) {
+            return;
+        }
+        if let Tail::Raw(raw) = &p.tail {
+            if p.chunks > 0 {
+                tokio::time::sleep(Duration::from_millis(p.gap_ms)).await;
+            }
+            let _ = c.write_all(raw).await;
+        }
+        // Wait for the server to give up and close the connection.
+        let mut tmp = [0u8; 64];
+        while c.read(&mut tmp).await.unwrap_or(0) > 0 {}
+        *self.closed.lock().unwrap() += 1;
     }
 }
 
@@ -729,6 +759,97 @@ async fn leaving_world_drops_voice() {
         ServerMessage::ReturnedToCharacterSelect { .. }
     ) {}
     assert_eq!(env.logs(1).await[0]["tts_reason"], "left");
+    env.stop().await;
+}
+
+async fn wait_closed(tts: &Tts, n: usize) {
+    for _ in 0..300 {
+        if *tts.closed.lock().unwrap() >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("server did not close the TTS connection");
+}
+
+#[tokio::test]
+async fn bad_sidecar_frames_drop_voice_only() {
+    let oversized = [vec![0, 0x01, 0x20], vec![0; 8193]].concat();
+    let cases = [
+        oversized.clone(),
+        vec![0, 0xff, 0xff],
+        vec![0x80, 2, 0, 0, 0],             // unknown flags
+        vec![1, 0, 0],                      // empty frame
+        encode_tts_frame(&[0, 0, 0], true), // odd pcm16 length
+    ];
+    let tts = Tts::start(Plan::canned(1)).await;
+    let env = voiced("badframe", &tts.url, |c| c.ai_npc.breaker_threshold = 100).await;
+    let mut a = env.near("Alda").await;
+    let mut n = 0;
+    for raw in cases {
+        // Stay under the chat limit of 5 per 5 s by using a fresh player midway.
+        if n == 3 {
+            a = env.near("Bryn").await;
+        }
+        n += 1;
+        tts.set(Plan {
+            tail: Tail::Raw(raw),
+            ..Plan::canned(0)
+        });
+        assert_eq!(a.ask("hello").await.0, CANNED);
+        let logs = env.logs(n).await;
+        assert_eq!(logs[n - 1]["tts_reason"], "error");
+        wait_closed(&tts, n).await;
+        assert!(a.listen(150).await.is_empty());
+    }
+
+    // Mid-stream: valid queued chunks still go out and the last is final.
+    // Sent in one write so the parser sees good and bad frames together.
+    let burst = [encode_tts_frame(&[1; 960], false).repeat(4), oversized].concat();
+    tts.set(Plan {
+        tail: Tail::Raw(burst),
+        ..Plan::canned(0)
+    });
+    let (text, id) = a.ask("again").await;
+    assert_eq!(text, CANNED);
+    assert_eq!(a.utterance(id).await.len(), 4);
+    assert_eq!(env.logs(n + 1).await[n]["tts_reason"], "error");
+    wait_closed(&tts, n + 1).await;
+
+    // The connection and the voice service still work.
+    tts.set(Plan::canned(2));
+    let (_, id) = a.ask("once more").await;
+    assert_eq!(a.utterance(id).await.len(), 2);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn silent_sidecar_mid_stream_stalls() {
+    let tts = Tts::start(Plan {
+        gap_ms: 100,
+        tail: Tail::Silent,
+        ..Plan::canned(2)
+    })
+    .await;
+    let env = voiced("silent", &tts.url, |_| {}).await;
+    let mut a = env.near("Alda").await;
+    let (text, id) = a.ask("hello").await;
+    assert_eq!(text, CANNED);
+    a.wait_chunks(2).await;
+    let t = Instant::now();
+    wait_closed(&tts, 1).await;
+    assert!(
+        t.elapsed() >= Duration::from_millis(600),
+        "{:?}",
+        t.elapsed()
+    );
+    let l = &env.logs(1).await[0];
+    assert_eq!(l["tts_reason"], "stalled");
+    let got = a.listen(200).await;
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|c| c.id == id && !c.is_final));
+    a.chat("still here").await;
+    assert_eq!(a.next_chat().await.1, "still here");
     env.stop().await;
 }
 

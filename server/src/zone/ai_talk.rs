@@ -163,7 +163,11 @@ fn deliver_reply(
         }
         return;
     }
-    s.voice = voice.speak(&p.outbound, id, text, sent, log);
+    s.voice = if fallback.is_some() {
+        voice.speak_scripted(&p.outbound, id, text, sent, log)
+    } else {
+        voice.speak(&p.outbound, id, text, sent, log)
+    };
 }
 
 impl WorldState {
