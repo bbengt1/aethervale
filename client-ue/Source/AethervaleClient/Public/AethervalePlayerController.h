@@ -42,6 +42,8 @@ public:
 	bool IsChatInputFocused() const;
 	/** Rejects an invalid port before any connection attempt, showing the error on Widget when given. */
 	static bool ValidateLoginPort(int32 Port, SAethervaleLoginWidget* Widget);
+	/** True when the player is more than 4.5 m from the crafting station on the wire X/Z plane (Y-up meters). */
+	static bool ShouldAutoCloseCrafting(const FVector& StationWirePos, const FVector& PlayerWirePos);
 	static FString FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos);
 	/** Parses /w, /whisper, /r, /g, /guild social chat commands (ADR-0019 Phase 18B). */
 	static bool ParseSocialChatCommand(

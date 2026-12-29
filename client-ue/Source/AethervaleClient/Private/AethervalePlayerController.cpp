@@ -123,6 +123,15 @@ void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReas
 	Super::EndPlay(EndPlayReason);
 }
 
+bool AAethervalePlayerController::ShouldAutoCloseCrafting(const FVector& StationWirePos, const FVector& PlayerWirePos)
+{
+	// Wire coordinates are Y-up meters. The ground plane is X/Z, as in FindNearestWorldObject.
+	// FVector::Dist2D measures X/Y and would ignore the forward Z axis.
+	const FVector Delta = StationWirePos - PlayerWirePos;
+	const double Dist2D = FMath::Sqrt(Delta.X * Delta.X + Delta.Z * Delta.Z);
+	return Dist2D > 4.5;
+}
+
 void AAethervalePlayerController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);
@@ -161,11 +170,13 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 				const int64 StationId = ZoneChatWidget->GetActiveCraftingStationId();
 				if (const TWeakObjectPtr<AAethervaleWorldObjectActor>* Found = WorldObjectActors.Find(StationId))
 				{
-					if (AAethervaleWorldObjectActor* Station = Found->Get())
+					AAethervalePlayerCharacter* CraftChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+					if (AAethervaleWorldObjectActor* Station = Found->Get(); Station && CraftChar)
 					{
-						const FVector Delta = Station->GetWirePosition() - LocalSelfState.WirePosition;
-						const double Dist2D = FMath::Sqrt(Delta.X * Delta.X + Delta.Z * Delta.Z);
-						if (Dist2D > 4.5)
+						// Use the live predicted pawn position (same source as the [F] interact check).
+						// LocalSelfState.WirePosition is only set on enter-world/zone-transfer, so it was stale
+						// and closed the window the same frame it opened.
+						if (ShouldAutoCloseCrafting(Station->GetWirePosition(), CraftChar->GetPredictedWirePosition()))
 						{
 							ZoneChatWidget->CloseCraftingStation();
 						}

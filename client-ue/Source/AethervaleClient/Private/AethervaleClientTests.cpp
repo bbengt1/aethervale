@@ -4156,6 +4156,57 @@ bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+#if WITH_DEV_AUTOMATION_TESTS
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase18CraftingWindowStaysOpenTest,
+	"Aethervale.Phase18.CraftingWindowStaysOpen",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase18CraftingWindowStaysOpenTest::RunTest(const FString& Parameters)
+{
+	const FVector Station(0.0, 0.0, 0.0);
+	FAethervaleEntityState StoredSelfState;
+	StoredSelfState.WirePosition = FVector(20.0, 0.0, 0.0);
+
+	FVector Player(2.0, 0.0, 0.0);
+	TestFalse(TEXT("Crafting stays open 2 m from the station, away from spawn"),
+		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
+	TestTrue(TEXT("Regression: the stale stored spawn position would have closed crafting"),
+		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, StoredSelfState.WirePosition));
+
+	Player = FVector(3.9, 0.0, 0.0);
+	TestFalse(TEXT("Crafting stays open 3.9 m from the station"),
+		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
+
+	Player = FVector(4.5, 0.0, 0.0);
+	TestFalse(TEXT("Crafting stays open at exactly 4.5 m"),
+		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
+
+	Player = FVector(5.0, 0.0, 0.0);
+	TestTrue(TEXT("Crafting closes 5 m from the station along X"),
+		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
+
+	Player = FVector(0.0, 0.0, 5.0);
+	TestTrue(TEXT("Crafting closes 5 m from the station along wire Z"),
+		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
+
+	Player = FVector(0.0, 0.0, 3.9);
+	TestFalse(TEXT("Crafting stays open 3.9 m from the station along wire Z"),
+		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
+
+	Player = FVector(2.0, 10.0, 0.0);
+	TestFalse(TEXT("Wire Y is height and does not affect the planar crafting distance"),
+		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
+
+	Player = FVector(3.0, 0.0, 4.0);
+	TestTrue(TEXT("Crafting closes when combined X/Z distance is 5 m"),
+		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
+
+	return true;
+}
+
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FAethervaleScreenSpaceNameplateTest,
