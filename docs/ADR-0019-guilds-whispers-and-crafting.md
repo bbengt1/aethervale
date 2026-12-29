@@ -1,6 +1,6 @@
 # ADR-0019: Guilds, Whispers, Friends & Crafting Foundations (Milestone 18)
 
-- **Status:** Proposed (Draft for Brent's approval — 2026-12-28)
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-28
 - **Owner:** Aethervale Architect
 - **Protocol / DB:** `protocol_version = 9` (bumped from `8`); SQLite `user_version = 5` (migrated idempotently from `4`)

@@ -1,6 +1,6 @@
 # Milestone 18: Guilds, Whispers & Crafting Foundations
 
-- **Status:** Proposed (Draft for Brent's approval — 2026-12-28)
+- **Status:** Complete (signed off by Brent on 2026-12-28 on `main` @ `8c0076f`; PRs #137–#141; live server deploy run #25)
 - **Prerequisite:** Milestone 17 complete (`main` @ `3d9f036`)
 - **Architecture:** [ADR-0019](ADR-0019-guilds-whispers-and-crafting.md)
 - **Protocol / DB:** `protocol_version = 9` (bumped from `8`); SQLite `user_version = 5` (migrated idempotently from `4`)
