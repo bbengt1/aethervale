@@ -33,9 +33,11 @@ Pin each spot once, during the baseline capture, and reuse it for every later ca
 7. **Repeat.** Take each sample **twice**. If the two runs differ by more than about 10%, take a third and record all runs.
 8. **Reference screenshots.** During the baseline, take a screenshot at each spot with the stat overlays off.
 9. **After.** Repeat steps 3-7 on the M19 build for Epic, Medium, Low, and High (`/gfx epic`, `/gfx medium`, `/gfx low`, `/gfx high`). `F11` toggles the FPS overlay, which also shows the current screen percentage.
+   - **Pass/fail captures (Medium and Low) run with the frame cap on Unlimited and VSync off.** After selecting the preset, type `/gfx cap unlimited` and `/gfx vsync off`. Leave dynamic resolution at the preset's default; with no cap it still targets the 60 FPS frame budget. Re-apply both commands after every preset change.
    - For the Epic comparison, match the baseline's frame cap, VSync, and dynamic resolution. The pre-M19 engine defaults were no cap and VSync off: `/gfx cap unlimited`, `/gfx vsync off`, `/gfx dynres off`.
-   - Selecting a preset resets every individual graphics setting to its default, so choose the preset first. Changing a single setting afterwards relabels it Custom; in that case record the base preset and what was changed (for example "Epic, uncapped").
-10. **Low traversal run.** After both zones have been loaded once, go back to `Z1-HUB` on Low, type `/gfx capture run`, run through the portal at (58, -52) to `Z2-HUB` without stopping, then type `/gfx capture stop`. Do this twice.
+   - Selecting a preset resets every individual graphics setting to its default, so choose the preset first. Changing a single setting afterwards relabels it Custom; in that case record the base preset and what was changed (for example "Medium, uncapped" or "Epic, uncapped").
+10. **Low traversal run.** After both zones have been loaded once, go back to `Z1-HUB` on Low with the frame cap on Unlimited and VSync off, type `/gfx capture run`, run through the portal at (58, -52) to `Z2-HUB` without stopping, then type `/gfx capture stop`. Do this twice.
+11. **Back to normal play.** Normal play keeps the default 60 FPS cap. When the captures are done, select your usual preset again (for example `/gfx medium`), which restores the 60 FPS cap and VSync on.
 
 | Session detail | Value |
 |---|---|
@@ -182,6 +184,7 @@ Record the window/output resolution and the screen percentage actually rendered.
 These follow the *Spec Clarifications* in [MILESTONE-19](MILESTONE-19.md) and take precedence over the earlier defaults in the QA checklist.
 
 - **Steady 60 FPS:** in each 30 s sample, stationary and moving, average >= 60 FPS **and** 1% low >= 50 FPS (p99 frame time <= 20 ms).
+- **Uncapped measurement, no tolerance:** pass/fail captures are taken with the frame cap on Unlimited and VSync off. The thresholds above apply exactly as written, with no tolerance added, so an average of 59.8 FPS fails.
 - **1080p-class:** a 1920x1080 window/output resolution, or the nearest native-scaled mode. Each preset's screen percentage sets the render resolution, plus dynamic resolution where it is on.
 - **Medium:** passes only if every stationary and moving sample at all three spots meets steady 60 FPS. Report the change from baseline as well.
 - **Low:** passes only if it meets steady 60 FPS "everywhere": all three spots plus a continuous run from the Zone 1 hub through the portal to the Zone 2 hub, with no hitch over 100 ms after the first load.
@@ -226,4 +229,4 @@ Defaults shared by all presets: 60 FPS cap, VSync on, TSR, motion blur off, shar
 
 ## Controls
 
-Use the Graphics section of the `F10` Settings panel, or type `/gfx` in chat for the command list. Settings are saved in `GameUserSettings.ini`.
+Use the Graphics tab of the `F10` Settings window, or type `/gfx` in chat for the command list. Settings are saved in `GameUserSettings.ini`.
