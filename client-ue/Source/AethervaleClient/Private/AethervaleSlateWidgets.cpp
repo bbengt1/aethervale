@@ -33,6 +33,7 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 {
 	OnLoginSubmitted = InArgs._OnLoginSubmitted;
 	OnRegisterSubmitted = InArgs._OnRegisterSubmitted;
+	LoginStore = InArgs._LoginStore;
 
 	ChildSlot
 	[
@@ -91,6 +92,10 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 						+ SVerticalBox::Slot().AutoHeight().Padding(24.0f, 18.0f, 24.0f, 20.0f)
 						[
 							SNew(SVerticalBox)
+							+ SVerticalBox::Slot().AutoHeight()
+							[
+								BuildSavedServersPanel()
+							]
 							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f)
 							[
 								SNew(SHorizontalBox)
@@ -99,12 +104,16 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 									SAssignNew(HostBox, SEditableTextBox)
 									.Text(FText::FromString(InArgs._InitialHost.IsEmpty() ? TEXT("127.0.0.1") : InArgs._InitialHost))
 									.HintText(FText::FromString(TEXT("Server Host")))
+									.OnTextCommitted(this, &SAethervaleLoginWidget::HandleFieldCommitted)
+									.ClearKeyboardFocusOnCommit(false)
 								]
 								+ SHorizontalBox::Slot().FillWidth(0.28f)
 								[
 									SAssignNew(PortBox, SEditableTextBox)
 									.Text(FText::FromString(FString::FromInt(InArgs._InitialPort > 0 ? InArgs._InitialPort : 7777)))
 									.HintText(FText::FromString(TEXT("Port")))
+									.OnTextCommitted(this, &SAethervaleLoginWidget::HandleFieldCommitted)
+									.ClearKeyboardFocusOnCommit(false)
 								]
 							]
 							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
@@ -112,12 +121,16 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 								SAssignNew(EmailBox, SEditableTextBox)
 								.Text(FText::FromString(InArgs._InitialEmail))
 								.HintText(FText::FromString(TEXT("Email")))
+								.OnTextCommitted(this, &SAethervaleLoginWidget::HandleFieldCommitted)
+								.ClearKeyboardFocusOnCommit(false)
 							]
 							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)
 							[
 								SAssignNew(PasswordBox, SEditableTextBox)
 								.HintText(FText::FromString(TEXT("Password")))
 								.IsPassword(true)
+								.OnTextCommitted(this, &SAethervaleLoginWidget::HandleFieldCommitted)
+								.ClearKeyboardFocusOnCommit(false)
 							]
 							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 16.0f, 0.0f, 6.0f)
 							[
@@ -165,6 +178,21 @@ void SAethervaleLoginWidget::Construct(const FArguments& InArgs)
 			]
 		]
 	];
+
+	if (LoginStore.IsValid())
+	{
+		const TArray<FAethervaleSavedServer>& Servers = LoginStore->GetServers();
+		for (int32 i = 0; i < Servers.Num(); ++i)
+		{
+			if (Servers[i].Host == GetHostText() && FString::FromInt(Servers[i].Port) == GetPortText())
+			{
+				SelectedServer = i;
+				SetServerNameText(Servers[i].Name);
+				break;
+			}
+		}
+		RebuildServerList();
+	}
 }
 
 void SAethervaleLoginWidget::SetStatusText(const FString& Status)
