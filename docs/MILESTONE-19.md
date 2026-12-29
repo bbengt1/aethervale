@@ -1,0 +1,46 @@
+# Milestone 19: Performance & Game Feel (Mac-First)
+
+- **Status:** Proposed (Draft for Brent's approval — 2026-12-29)
+- **Prerequisite:** Milestone 18 complete (`main` @ `2d4ad33`)
+- **Architecture:** [ADR-0020](ADR-0020-mac-performance-and-game-feel.md)
+- **Protocol / DB:** `protocol_version = 9` and SQLite `user_version = 5` (**both unchanged**; client-only)
+
+## Overview & Goals
+Make Aethervale run smoothly and look sharp on M-series MacBooks (M5 Pro first), stop the blur while moving, expand Settings into Graphics / Sound / Interface tabs with UI reset, and smooth out login (Enter to submit, saved server connections).
+
+## Phased Delivery Plan
+
+### Phase 19A — Measure & Fix Frame Rate (`client-ue/`)
+- Capture a baseline: `stat fps`, `stat unit`, `stat gpu` at fixed camera spots in the Zone 1 sanctuary hub, the Zone 2 outpost hub, and the densest Zone 2 forest. Record in `docs/PERF-BASELINE-M19.md`.
+- Implement Low / Medium / High / Epic scalability presets from ADR-0020, Mac first-launch default of Medium via clamped hardware benchmark, frame rate cap (30/60/120/Unlimited), VSync, dynamic resolution, and the FPS overlay (`F11`).
+- Per-preset foliage density, cull distances, wind cutoff, shadow distance, Lumen/VSM quality; animation update-rate optimization for far characters/wildlife; PSO pre-warm on first zone load.
+- **Blur fix:** motion blur off by default, AA method choice (TSR/TAA/FXAA/Off), sharpening.
+- Re-capture the same spots and record the after numbers next to the baseline.
+
+### Phase 19B — Settings Panel Expansion (`client-ue/`)
+- Tabbed Settings window (`F10`): **Graphics**, **Sound** (Master/Music/Ambient/Effects/UI + mute in background), **Interface** (mouse sensitivity, UI scale, **Reset UI layout** with confirm).
+- Apply / Revert, 15-second keep-settings confirm for display changes, persistence in `GameUserSettings.ini`.
+
+### Phase 19C — Login Quality of Life (`client-ue/`)
+- Enter submits login from the email/password fields; Tab order fixed.
+- Remember last host/port/email; saved servers dropdown (up to 5, name/host/port, Save/Delete). Passwords are never written to disk.
+- Brent's MacBook Pro playtest and sign-off.
+
+## Explicit Non-Goals
+- Server, protocol, or database changes.
+- Saving passwords or auto-login (a Keychain session-token approach can be a later decision).
+- Removing any Epic-level visuals; Epic stays today's look.
+- Windows/Linux-specific tuning (presets must still work there, but tuning targets the Mac).
+
+## Acceptance Criteria
+1. **Frame rate:** On Brent's M5 Pro, Medium holds a steady 60 FPS (frame time ≤ 16.7 ms) in both hubs and the Zone 2 forest at 1080p-class render resolution; Low holds 60 FPS everywhere. Before/after numbers are recorded in `docs/PERF-BASELINE-M19.md`.
+2. **No blur while moving:** Running and turning the camera on Medium looks sharp, with motion blur off by default and no visible TSR smearing.
+3. **Settings:** Graphics, Sound, and Interface tabs work, persist across restarts, and Reset UI layout puts every frame back to its default spot.
+4. **Login:** Enter submits login, and the last host/port/email plus saved servers come back after relaunch; no password is stored on disk.
+5. **CI & playtest:** All 5 CI checks pass and Brent signs off on his MacBook Pro.
+
+## Work Breakdown by Role
+- **Aethervale Architect:** ADR-0020, this spec, preset numbers review, PR reviews & merges.
+- **Aethervale Client Dev:** Phases 19A–19C.
+- **Aethervale QA:** `docs/QA-MILESTONE-19-CHECKLIST.md`, perf capture procedure, UE automation for settings persistence/UI reset/login, and making sure the M17/M18 E2E suites stay green.
+- **Aethervale Server Dev:** No server work planned; on call if a "game feel" issue turns out to be server tick/movement related.
