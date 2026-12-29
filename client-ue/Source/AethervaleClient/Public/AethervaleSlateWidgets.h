@@ -5,6 +5,8 @@
 #include "UI/AethervalePerfWidgets.h"
 #include "Widgets/SCompoundWidget.h"
 #include "AethervaleClientTypes.h"
+#include "AethervaleLoginStore.h"
+#include "Types/SlateEnums.h"
 #include "UI/AethervaleActionBar.h"
 #include "UI/AethervaleMinimap.h"
 
@@ -60,14 +62,43 @@ public:
 		SLATE_ARGUMENT(FString, InitialHost)
 		SLATE_ARGUMENT(int32, InitialPort)
 		SLATE_ARGUMENT(FString, InitialEmail)
+		/** Optional store for saved servers; the saved-server controls are hidden without one. */
+		SLATE_ARGUMENT(TSharedPtr<FAethervaleLoginStore>, LoginStore)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
 	void SetStatusText(const FString& Status);
 	FString GetStatusText() const;
 
+	virtual FReply OnPreviewKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+
+	/** Enter in any login field submits login (never Register). */
+	void HandleFieldCommitted(const FText& Text, ETextCommit::Type CommitType);
+	/** Index of the field Tab moves to: Host(0) -> Port(1) -> Email(2) -> Password(3). */
+	static int32 NextTabIndex(int32 Current, bool bBackward);
+
+	void SetFields(const FString& Host, int32 Port, const FString& Email, const FString& Password);
+	FString GetHostText() const;
+	FString GetPortText() const;
+	FString GetEmailText() const;
+	FString GetPasswordText() const;
+	void SetServerNameText(const FString& Name);
+
+	bool SaveCurrentServer();
+	bool SelectSavedServer(int32 Index);
+	bool DeleteSelectedServer();
+	int32 GetSelectedServer() const { return SelectedServer; }
+
 private:
 	FReply HandleSubmit(bool bRegister);
+	TSharedRef<SWidget> BuildSavedServersPanel();
+	void RebuildServerList();
+
+	TSharedPtr<FAethervaleLoginStore> LoginStore;
+	TSharedPtr<SEditableTextBox> ServerNameBox;
+	TSharedPtr<SVerticalBox> ServerListBox;
+	int32 SelectedServer = INDEX_NONE;
+	bool bServerListOpen = false;
 
 	FAethervaleLoginSubmit OnLoginSubmitted;
 	FAethervaleLoginSubmit OnRegisterSubmitted;

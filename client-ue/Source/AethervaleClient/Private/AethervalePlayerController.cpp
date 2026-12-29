@@ -22,6 +22,7 @@
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "AethervaleSlateWidgets.h"
+#include "AethervaleLoginStore.h"
 #include "UI/AethervaleMinimap.h"
 #include "UI/AethervaleUITheme.h"
 #include "UI/AethervalePerfWidgets.h"
@@ -62,6 +63,16 @@ void AAethervalePlayerController::BeginPlay()
 	Super::BeginPlay();
 
 	TryLoadHeightmap();
+
+	{
+		const FAethervaleLoginStore SavedLogin;
+		if (SavedLogin.HasLastLogin())
+		{
+			LastLoginHost = SavedLogin.GetLastHost();
+			LastLoginPort = SavedLogin.GetLastPort();
+			LastLoginEmail = SavedLogin.GetLastEmail();
+		}
+	}
 
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
@@ -358,6 +369,7 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			.InitialHost(LastLoginHost)
 			.InitialPort(LastLoginPort)
 			.InitialEmail(LastLoginEmail)
+			.LoginStore(MakeShared<FAethervaleLoginStore>())
 			.OnLoginSubmitted_Lambda([this](const FString& Host, int32 Port, const FString& Email, const FString& Pass) {
 				HandleLoginSubmit(Host, Port, Email, Pass, false);
 			})
@@ -1686,6 +1698,7 @@ void AAethervalePlayerController::OnNetWelcome(int32 ProtocolVersion, const FStr
 
 void AAethervalePlayerController::OnNetAuthOk(int64 AccountId, const FString& Email)
 {
+	FAethervaleLoginStore().RememberLogin(LastLoginHost, LastLoginPort, LastLoginEmail);
 	ShowPhaseWidget(EAethervaleClientPhase::CharacterSelect);
 	if (CharSelectWidget.IsValid())
 	{
