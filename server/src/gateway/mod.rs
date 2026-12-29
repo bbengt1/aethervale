@@ -25,7 +25,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
@@ -138,8 +138,44 @@ async fn read_raw_frame(reader: &mut OwnedReadHalf) -> Result<Option<Vec<u8>>, F
 }
 
 /// Writes outbound `ServerMessage`s until the channel closes, then shuts down the socket.
-async fn run_writer(mut writer: OwnedWriteHalf, mut rx: mpsc::Receiver<ServerMessage>) {
-    while let Some(msg) = rx.recv().await {
+/// Voice chunks from `voice` are written only when no other message is pending.
+async fn run_writer<W: tokio::io::AsyncWrite + Unpin>(
+    mut writer: W,
+    mut rx: mpsc::Receiver<ServerMessage>,
+    voice: Option<Arc<crate::ai_npc::voice::VoiceLane>>,
+) {
+    let mut voice_due = false;
+    loop {
+        let msg = if voice_due {
+            match rx.try_recv() {
+                Ok(m) => m,
+                Err(mpsc::error::TryRecvError::Disconnected) => break,
+                Err(mpsc::error::TryRecvError::Empty) => {
+                    voice_due = false;
+                    match voice.as_ref().and_then(|v| v.take_for_tick()) {
+                        Some(m) => m,
+                        None => continue,
+                    }
+                }
+            }
+        } else if let Some(v) = &voice {
+            tokio::select! {
+                biased;
+                m = rx.recv() => match m {
+                    Some(m) => m,
+                    None => break,
+                },
+                _ = v.woken() => {
+                    voice_due = true;
+                    continue;
+                }
+            }
+        } else {
+            match rx.recv().await {
+                Some(m) => m,
+                None => break,
+            }
+        };
         match encode_frame(&msg) {
             Ok(frame) => {
                 if writer.write_all(&frame).await.is_err() {
@@ -150,6 +186,9 @@ async fn run_writer(mut writer: OwnedWriteHalf, mut rx: mpsc::Receiver<ServerMes
                 warn!("failed to encode outbound ServerMessage: {e}");
             }
         }
+    }
+    if let Some(v) = voice {
+        v.clear("left");
     }
     let _ = writer.shutdown().await;
 }
@@ -223,7 +262,8 @@ async fn handle_connection<S: SessionStore>(
 
     let (mut reader, writer) = stream.into_split();
     let (outbound_tx, outbound_rx) = mpsc::channel::<ServerMessage>(128);
-    let writer_handle = tokio::spawn(run_writer(writer, outbound_rx));
+    let voice = zone.voice_lane(&outbound_tx);
+    let writer_handle = tokio::spawn(run_writer(writer, outbound_rx, voice));
 
     let mut state = ConnectionState::Connected;
     let mut chat_limiter = ChatRateLimiter::new();
@@ -1206,5 +1246,49 @@ mod tests {
         assert!(limiter.check_and_record(ip2, t0 + Duration::from_secs(2)));
         // Window expires after 60s.
         assert!(limiter.check_and_record(ip1, t0 + Duration::from_secs(61)));
+    }
+
+    #[tokio::test]
+    async fn writer_puts_world_first_and_one_voice_chunk_per_tick() {
+        let (tx, rx) = mpsc::channel(8);
+        let lane = Arc::new(crate::ai_npc::voice::VoiceLane::default());
+        lane.fill_for_test(3);
+        let snap = |t| ServerMessage::WorldSnapshot {
+            server_tick: t,
+            last_processed_seq: 0,
+            entities: Vec::new(),
+        };
+        // The credit is granted before the writer starts; queued world
+        // messages must still go first.
+        lane.grant_tick();
+        tx.send(snap(1)).await.unwrap();
+        tx.send(ServerMessage::AuthLoggedOut).await.unwrap();
+        let (w, mut r) = tokio::io::duplex(4096);
+        let task = tokio::spawn(run_writer(w, rx, Some(Arc::clone(&lane))));
+        async fn read(r: &mut tokio::io::DuplexStream) -> ServerMessage {
+            let n = r.read_u32().await.unwrap();
+            let mut b = vec![0; n as usize];
+            r.read_exact(&mut b).await.unwrap();
+            crate::protocol::decode_server_payload(&b).unwrap()
+        }
+        assert_eq!(read(&mut r).await, snap(1));
+        assert_eq!(read(&mut r).await, ServerMessage::AuthLoggedOut);
+        assert!(matches!(
+            read(&mut r).await,
+            ServerMessage::NpcVoice { chunk_index: 0, .. }
+        ));
+        assert!(tokio::time::timeout(Duration::from_millis(50), r.read_u8())
+            .await
+            .is_err());
+        tx.send(snap(2)).await.unwrap();
+        lane.grant_tick();
+        assert_eq!(read(&mut r).await, snap(2));
+        assert!(matches!(
+            read(&mut r).await,
+            ServerMessage::NpcVoice { chunk_index: 1, .. }
+        ));
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(lane.current(), None);
     }
 }

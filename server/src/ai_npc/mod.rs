@@ -1,4 +1,4 @@
-//! AI NPC service for Ranger Lyra (ADR-0021, Phase 21B).
+//! AI NPC service for Ranger Lyra (ADR-0021, Phases 21B and 21D).
 //!
 //! The service runs in its own tokio task. It receives read-only snapshots and
 //! returns plain text. It has no handle to game state, so model output can
@@ -11,13 +11,15 @@ pub mod log;
 pub mod memory;
 pub mod prompt;
 pub mod sanitize;
+pub mod tts;
+pub mod voice;
 
 use crate::config::AiNpcConfig;
 use crate::protocol::NPC_ENTITY_ID_BASE;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use limits::{CircuitBreaker, Ticket};
 use llm::{HttpLlmClient, LlmBackend, LlmError};
-use log::{LogEntry, PlaytestLog};
+use log::{LogEntry, PendingLog, PlaytestLog};
 use memory::ConversationMemory;
 use prompt::PlayerSnapshot;
 use std::collections::{HashMap, VecDeque};
@@ -27,6 +29,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
 use tracing::{debug, info, warn};
+use tts::HttpTtsClient;
+use voice::VoiceService;
 
 pub const LYRA_ENTITY_ID: u64 = NPC_ENTITY_ID_BASE + 100;
 pub const LYRA_NAME: &str = "Ranger Lyra";
@@ -112,6 +116,8 @@ pub struct TalkReply {
     pub entity_id: u64,
     pub text: String,
     pub fallback: Option<FallbackReason>,
+    /// Log entry waiting for the TTS outcome, when voice is on.
+    pub log: Option<PendingLog>,
 }
 
 /// Delivers a reply back to the zone. Called only from the service task.
@@ -139,6 +145,7 @@ struct Inner {
     cfg: AiNpcConfig,
     log: PlaytestLog,
     service: Option<(mpsc::UnboundedSender<Msg>, Arc<Mutex<Shared>>)>,
+    voice: Option<VoiceService>,
 }
 
 /// Non-blocking handle used by the zone loop.
@@ -179,6 +186,7 @@ impl AiNpcHandle {
                 cfg: cfg.normalized(),
                 log,
                 service: None,
+                voice: None,
             }),
         }
     }
@@ -186,9 +194,23 @@ impl AiNpcHandle {
     /// Starts the service from config. A bad or missing URL degrades to fallback.
     pub fn start(cfg: &AiNpcConfig, db_path: &str, sink: ReplySink) -> Self {
         let cfg = cfg.normalized();
-        if cfg.tts_enabled {
-            warn!("AI NPC voice is not implemented yet; sending text only");
-        }
+        let voice = if !cfg.tts_enabled {
+            None
+        } else if !cfg.enabled {
+            warn!("AI NPC voice needs AETHERVALE_AI_NPC_ENABLED; sending text only");
+            None
+        } else {
+            match HttpTtsClient::new(&cfg) {
+                Ok(client) => {
+                    info!(voice = %cfg.tts_voice, codec = cfg.tts_codec.as_str(), "AI NPC voice enabled");
+                    Some(VoiceService::new(&cfg, Arc::new(client)))
+                }
+                Err(e) => {
+                    warn!("AI NPC voice enabled but unusable ({e}); sending text only");
+                    None
+                }
+            }
+        };
         let write = cfg.enabled || cfg.log_dir.is_some();
         let log = match log_dir(&cfg, db_path) {
             Some(dir) => PlaytestLog::start(dir, cfg.log_retention_days, cfg.log_text, write),
@@ -200,12 +222,27 @@ impl AiNpcHandle {
         match HttpLlmClient::new(&cfg) {
             Ok(client) => {
                 info!(model = %cfg.model, max_concurrent = cfg.max_concurrent, "AI NPC service enabled");
-                Self::with_backend(cfg, Arc::new(client), log, sink)
+                Self::with_backends(cfg, Arc::new(client), voice, log, sink)
             }
             Err(e) => {
                 warn!("AI NPC enabled but unusable ({e}); using scripted lines");
-                Self::disabled(cfg, log)
+                Self::disabled_with_voice(cfg, log, voice)
             }
+        }
+    }
+
+    fn disabled_with_voice(
+        cfg: AiNpcConfig,
+        log: PlaytestLog,
+        voice: Option<VoiceService>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                cfg: cfg.normalized(),
+                log,
+                service: None,
+                voice,
+            }),
         }
     }
 
@@ -213,6 +250,17 @@ impl AiNpcHandle {
     pub fn with_backend(
         cfg: AiNpcConfig,
         backend: Arc<dyn LlmBackend>,
+        log: PlaytestLog,
+        sink: ReplySink,
+    ) -> Self {
+        Self::with_backends(cfg, backend, None, log, sink)
+    }
+
+    /// Like [`Self::with_backend`], with an optional voice service.
+    pub fn with_backends(
+        cfg: AiNpcConfig,
+        backend: Arc<dyn LlmBackend>,
+        voice: Option<VoiceService>,
         log: PlaytestLog,
         sink: ReplySink,
     ) -> Self {
@@ -230,6 +278,7 @@ impl AiNpcHandle {
             cfg: cfg.clone(),
             backend,
             log: log.clone(),
+            defer_log: voice.is_some(),
             sink,
             shared: Arc::clone(&shared),
             memory: ConversationMemory::default(),
@@ -245,8 +294,13 @@ impl AiNpcHandle {
                 cfg,
                 log,
                 service: Some((tx, shared)),
+                voice,
             }),
         }
+    }
+
+    pub fn voice(&self) -> Option<&VoiceService> {
+        self.inner.voice.as_ref()
     }
 
     pub fn config(&self) -> &AiNpcConfig {
@@ -304,35 +358,41 @@ impl AiNpcHandle {
     }
 
     /// Produces and logs an immediate scripted reply.
-    pub fn immediate_fallback(&self, req: &TalkRequest, reason: FallbackReason) -> String {
+    pub fn immediate_fallback(
+        &self,
+        req: &TalkRequest,
+        reason: FallbackReason,
+    ) -> (String, Option<PendingLog>) {
         let text = fallback::fallback_line(
             reason,
             &req.player,
             req.fallback_seed,
             self.inner.cfg.max_reply_chars,
         );
-        write_log(
+        let log = write_log(
             &self.inner.log,
+            self.inner.voice.is_some(),
             req,
             &text,
             None,
             Duration::ZERO,
             Some(reason),
         );
-        text
+        (text, log)
     }
 }
 
 fn write_log(
     log: &PlaytestLog,
+    defer: bool,
     req: &TalkRequest,
     reply: &str,
     first: Option<Duration>,
     total: Duration,
     fallback: Option<FallbackReason>,
-) {
+) -> Option<PendingLog> {
     if !log.is_active() {
-        return;
+        return None;
     }
     let mut e = LogEntry {
         ts: String::new(),
@@ -348,9 +408,18 @@ fn write_log(
         fell_back: fallback.is_some(),
         fallback_reason: fallback.map(FallbackReason::as_str),
         tts_result: "disabled",
+        utterance_id: None,
+        tts_reason: None,
+        tts_first_chunk_ms: None,
+        tts_ms: None,
+        tts_audio_ms: None,
     };
     e.stamp(chrono::Utc::now());
+    if defer {
+        return Some(PendingLog::new(log.clone(), e));
+    }
     log.write(e);
+    None
 }
 
 struct Outcome {
@@ -369,6 +438,7 @@ struct Service {
     cfg: AiNpcConfig,
     backend: Arc<dyn LlmBackend>,
     log: PlaytestLog,
+    defer_log: bool,
     sink: ReplySink,
     shared: Arc<Mutex<Shared>>,
     memory: ConversationMemory,
@@ -563,8 +633,9 @@ impl Service {
                 Some(reason),
             ),
         };
-        write_log(
+        let log = write_log(
             &self.log,
+            self.defer_log,
             &job.req,
             &text,
             first,
@@ -577,6 +648,7 @@ impl Service {
             entity_id: job.req.entity_id,
             text,
             fallback,
+            log,
         })
         .await;
     }

@@ -30,9 +30,91 @@ pub struct LogEntry {
     pub total_ms: u64,
     pub fell_back: bool,
     pub fallback_reason: Option<&'static str>,
-    /// Voice arrives in Phase 21D.
+    /// `disabled`, `sent` or `dropped`.
     pub tts_result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub utterance_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tts_reason: Option<&'static str>,
+    /// Time from sending the text until the first audio chunk was ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tts_first_chunk_ms: Option<u64>,
+    /// Time from sending the text until synthesis ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tts_ms: Option<u64>,
+    /// Audio delivered to the client, in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tts_audio_ms: Option<u64>,
 }
+
+/// TTS outcome recorded on a deferred log entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TtsOutcome {
+    pub utterance_id: Option<u64>,
+    /// `None` means the whole utterance was sent.
+    pub dropped: Option<&'static str>,
+    pub first_chunk_ms: Option<u64>,
+    pub synth_ms: Option<u64>,
+    pub audio_ms: Option<u64>,
+}
+
+struct PendingInner(std::sync::Mutex<Option<(PlaytestLog, LogEntry)>>);
+
+impl PendingInner {
+    fn finish(&self, o: TtsOutcome) {
+        let taken = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((log, mut e)) = taken {
+            e.tts_result = if o.dropped.is_some() {
+                "dropped"
+            } else {
+                "sent"
+            };
+            e.utterance_id = o.utterance_id;
+            e.tts_reason = o.dropped;
+            e.tts_first_chunk_ms = o.first_chunk_ms;
+            e.tts_ms = o.synth_ms;
+            e.tts_audio_ms = o.audio_ms;
+            log.write(e);
+        }
+    }
+}
+
+impl Drop for PendingInner {
+    fn drop(&mut self) {
+        self.finish(TtsOutcome {
+            dropped: Some("not_delivered"),
+            ..TtsOutcome::default()
+        });
+    }
+}
+
+/// A log entry held back until its TTS outcome is known. Written exactly once;
+/// if every holder goes away first it is written as `not_delivered`.
+#[derive(Clone)]
+pub struct PendingLog(std::sync::Arc<PendingInner>);
+
+impl PendingLog {
+    pub fn new(log: PlaytestLog, entry: LogEntry) -> Self {
+        Self(std::sync::Arc::new(PendingInner(std::sync::Mutex::new(
+            Some((log, entry)),
+        ))))
+    }
+    pub fn finish(&self, outcome: TtsOutcome) {
+        self.0.finish(outcome);
+    }
+}
+
+impl std::fmt::Debug for PendingLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PendingLog")
+    }
+}
+impl PartialEq for PendingLog {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for PendingLog {}
 
 impl LogEntry {
     pub fn stamp(&mut self, now: DateTime<Utc>) {
@@ -201,6 +283,11 @@ mod tests {
             fell_back: false,
             fallback_reason: None,
             tts_result: "disabled",
+            utterance_id: None,
+            tts_reason: None,
+            tts_first_chunk_ms: None,
+            tts_ms: None,
+            tts_audio_ms: None,
         };
         e.stamp(now);
         e

@@ -7,8 +7,21 @@
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Locked v0.9 protocol version (Milestone 18: Guilds, Whispers, Friends & Crafting).
-pub const PROTOCOL_VERSION: u32 = 9;
+/// Locked v0.10 protocol version (Side Quest 21: AI-voiced NPC, ADR-0021).
+pub const PROTOCOL_VERSION: u32 = 10;
+
+/// Maximum decoded `audio_b64` length of one `NpcVoice` chunk.
+pub const NPC_VOICE_MAX_CHUNK_BYTES: usize = 8192;
+/// Default time from sending the text reply until the first audio chunk is ready.
+pub const NPC_VOICE_TTS_BUDGET_SECS: f64 = 3.0;
+/// Maximum time between one audio chunk being ready and the next.
+pub const NPC_VOICE_STALL_SECS: f64 = 1.0;
+/// Maximum audio duration of one utterance.
+pub const NPC_VOICE_MAX_UTTERANCE_SECS: f64 = 20.0;
+/// Maximum voice chunks written per connection per tick.
+pub const NPC_VOICE_MAX_CHUNKS_PER_TICK: usize = 1;
+pub const NPC_VOICE_SAMPLE_RATE: u32 = 24000;
+pub const NPC_VOICE_OPUS_FRAME_MS: u32 = 20;
 
 /// Maximum interaction range for crafting stations (meters, `ADR-0019`).
 pub const CRAFT_INTERACT_RANGE: f32 = 4.0;
@@ -1166,6 +1179,20 @@ pub enum ServerMessage {
         from_name: String,
         text: String,
         server_tick: u64,
+        /// Present only on AI NPC replies (v10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        utterance_id: Option<u64>,
+    },
+    /// One chunk of synthesized speech for an AI NPC reply (v10, ADR-0021).
+    NpcVoice {
+        npc_entity_id: u64,
+        utterance_id: u64,
+        codec: String,
+        sample_rate: u32,
+        chunk_index: u32,
+        #[serde(rename = "final")]
+        is_final: bool,
+        audio_b64: String,
     },
     WorldObjectSync {
         zone_id: u32,
@@ -1873,7 +1900,7 @@ mod tests {
 
     #[test]
     fn protocol_v9_social_and_crafting_round_trip_and_validators() {
-        assert_eq!(PROTOCOL_VERSION, 9);
+        assert_eq!(PROTOCOL_VERSION, 10);
         assert_eq!(
             validate_chat("guild", "  For the Vale!  ").unwrap(),
             "For the Vale!"
@@ -1916,5 +1943,44 @@ mod tests {
         };
         let sframe = encode_frame(&sm).unwrap();
         assert_eq!(decode_server_payload(&sframe[4..]).unwrap(), sm);
+    }
+
+    #[test]
+    fn protocol_v10_npc_voice_wire_format() {
+        assert_eq!(PROTOCOL_VERSION, 10);
+        let voice = r#"{"type":"NpcVoice","npc_entity_id":1000100,"utterance_id":42,"codec":"opus","sample_rate":24000,"chunk_index":0,"final":true,"audio_b64":"AwCqu8w="}"#;
+        let m: ServerMessage = serde_json::from_str(voice).unwrap();
+        assert!(matches!(
+            &m,
+            ServerMessage::NpcVoice {
+                utterance_id: 42,
+                is_final: true,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&m).unwrap(), voice);
+
+        let chat = r#"{"type":"ChatBroadcast","channel":"zone","from_entity_id":42,"from_name":"A","text":"hi","server_tick":7}"#;
+        let m: ServerMessage = serde_json::from_str(chat).unwrap();
+        assert!(matches!(
+            &m,
+            ServerMessage::ChatBroadcast {
+                utterance_id: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&m).unwrap(), chat);
+        let npc = chat
+            .replace(r#""zone""#, r#""npc""#)
+            .replace('}', r#","utterance_id":42}"#);
+        let m: ServerMessage = serde_json::from_str(&npc).unwrap();
+        assert!(matches!(
+            &m,
+            ServerMessage::ChatBroadcast {
+                utterance_id: Some(42),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&m).unwrap(), npc);
     }
 }

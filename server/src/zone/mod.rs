@@ -231,11 +231,20 @@ pub struct ZoneHandle {
     zone_id: u32,
     tx: mpsc::Sender<ZoneCommand>,
     current_tick: Arc<AtomicU64>,
+    voice: Option<crate::ai_npc::voice::VoiceService>,
 }
 
 impl ZoneHandle {
     pub fn zone_id(&self) -> u32 {
         self.zone_id
+    }
+
+    /// Creates the low-priority voice lane for a connection, if voice is on.
+    pub fn voice_lane(
+        &self,
+        outbound: &mpsc::Sender<ServerMessage>,
+    ) -> Option<Arc<crate::ai_npc::voice::VoiceLane>> {
+        self.voice.as_ref().map(|v| v.register(outbound))
     }
 
     pub fn current_tick(&self) -> u64 {
@@ -4846,6 +4855,7 @@ impl WorldState {
             from_name: sender.name.clone(),
             text,
             server_tick: self.tick,
+            utterance_id: None,
         };
         self.broadcast(&broadcast);
     }
@@ -5289,6 +5299,8 @@ impl WorldState {
             }
         }
 
+        self.step_ai_voice();
+
         // 4. Broadcast WorldSnapshot to every connected player.
         if self.players.is_empty() {
             return;
@@ -5481,6 +5493,7 @@ pub fn spawn_zone(
         zone_id,
         tx,
         current_tick,
+        voice: None,
     };
 
     let task = tokio::spawn(async move {
@@ -6108,6 +6121,7 @@ impl ZoneManager {
             from_name: sender.name.clone(),
             text,
             server_tick: self.tick,
+            utterance_id: None,
         };
         for &cid in &party.members {
             if let Some((_, member)) = self.find_player_by_character_id(cid) {
@@ -6944,6 +6958,7 @@ impl ZoneManager {
             from_name: sender.name.clone(),
             text,
             server_tick: self.tick,
+            utterance_id: None,
         };
         for zone in self.zones.values() {
             for p in zone.players.values() {
@@ -7345,6 +7360,10 @@ impl ZoneManager {
                 zone.broadcast(&sync);
             }
         }
+
+        if let Some(z2) = self.zones.get(&ZONE_2_ID) {
+            z2.pace_ai_voice();
+        }
     }
 
     async fn flush_all_on_shutdown(&mut self) {
@@ -7383,6 +7402,7 @@ pub fn spawn_zone_manager_with_ai(
         zone_id: STARTER_ZONE_ID,
         tx,
         current_tick,
+        voice: ai_handle.voice().cloned(),
     };
 
     let task = tokio::spawn(async move {

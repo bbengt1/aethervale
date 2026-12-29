@@ -399,3 +399,123 @@ async fn injection_and_grant_claims_leave_state_identical() {
         assert_eq!(snap(&r.world), before);
     }
 }
+
+struct FakeTts(Mutex<Vec<String>>);
+
+impl crate::ai_npc::tts::TtsBackend for FakeTts {
+    fn synthesize(
+        &self,
+        text: String,
+        out: mpsc::Sender<crate::ai_npc::tts::TtsChunk>,
+    ) -> BoxFuture<'_, Result<(), crate::ai_npc::tts::TtsError>> {
+        self.0.lock().unwrap().push(text);
+        Box::pin(async move {
+            for i in 0..5 {
+                let chunk = crate::ai_npc::tts::TtsChunk {
+                    audio: vec![0; 960],
+                    is_final: i == 4,
+                };
+                let _ = out.send(chunk).await;
+            }
+            Ok(())
+        })
+    }
+}
+
+fn voice_rig(players: u64) -> (Rig, Arc<FakeTts>, Vec<Arc<VoiceLane>>) {
+    let mut r = rig(cfg(), players);
+    let c = AiNpcConfig {
+        tts_codec: crate::config::TtsCodec::Pcm16,
+        thinking_delay_ms: 20,
+        ..cfg()
+    };
+    let tts = Arc::new(FakeTts(Mutex::new(Vec::new())));
+    let voice = crate::ai_npc::voice::VoiceService::new(&c, tts.clone());
+    let (tx, replies) = mpsc::unbounded_channel();
+    let sink: ReplySink = Arc::new(move |r| {
+        let _ = tx.send(r);
+        Box::pin(async {})
+    });
+    r.replies = replies;
+    r.world.ai_talk = AiTalkState::new(AiNpcHandle::with_backends(
+        c,
+        r.fake.clone(),
+        Some(voice.clone()),
+        PlaytestLog::default(),
+        sink,
+    ));
+    let lanes = (1..=players)
+        .map(|id| voice.register(&r.world.players[&id].outbound))
+        .collect();
+    (r, tts, lanes)
+}
+
+fn ids(msgs: Vec<ServerMessage>) -> Vec<Option<u64>> {
+    msgs.into_iter()
+        .filter_map(|m| match m {
+            ServerMessage::ChatBroadcast { utterance_id, .. } => Some(utterance_id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn voice_follows_text_and_speaks_exact_text() {
+    let (mut r, tts, lanes) = voice_rig(2);
+    r.fake.set(Mode::Slow(100));
+    r.talk(1, "hello");
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    r.world.step_ai_talk();
+    let reply = r.next().await;
+    let got = ids(r.drain(1));
+    assert_eq!(got[0], None);
+    let id = got[1].unwrap();
+    assert_eq!(lanes[0].current(), Some(id));
+    assert_eq!(lanes[1].current(), None);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(*tts.0.lock().unwrap(), vec![reply.text]);
+    assert!(lanes[0].take_for_tick().is_none());
+    r.world.pace_ai_voice();
+    assert!(lanes[0].take_for_tick().is_some());
+    assert!(lanes[0].take_for_tick().is_none());
+
+    // A newer reply supersedes the older audio.
+    r.fake.set(Mode::Reply("Again.".into()));
+    r.talk(1, "more");
+    r.next().await;
+    let newer = ids(r.drain(1))[0].unwrap();
+    assert_ne!(newer, id);
+    assert_eq!(lanes[0].current(), Some(newer));
+}
+
+#[tokio::test]
+async fn voice_dropped_on_range_transfer_and_leave() {
+    let (mut r, tts, lanes) = voice_rig(3);
+    // Leaving range before the text: no text and no synthesis.
+    r.talk(1, "hello");
+    let home = r.world.players[&1].position;
+    r.world.players.get_mut(&1).unwrap().position = Vec3::new(20.0, 0.0, 20.0);
+    r.next().await;
+    assert!(ids(r.drain(1)).is_empty());
+    assert!(tts.0.lock().unwrap().is_empty());
+    r.world.players.get_mut(&1).unwrap().position = home;
+
+    for id in 1..=3 {
+        r.talk(id, "hello");
+        r.next().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(lanes.iter().all(|l| l.current().is_some()));
+    r.world.step_tick();
+    assert!(lanes.iter().all(|l| l.current().is_some()));
+
+    r.world.players.get_mut(&1).unwrap().position = Vec3::new(20.0, 0.0, 20.0);
+    r.world.step_tick();
+    assert_eq!(lanes[0].current(), None);
+    r.world.take_player_for_transfer(2).unwrap();
+    assert_eq!(lanes[1].current(), None);
+    r.world
+        .handle_leave(3, DespawnReason::ReturnedToCharacterSelect, false);
+    assert_eq!(lanes[2].current(), None);
+    assert!(lanes.iter().all(|l| l.pop().is_none()));
+}

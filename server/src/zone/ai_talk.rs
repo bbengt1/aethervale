@@ -6,7 +6,9 @@ mod tests;
 
 use super::{WorldState, ZoneCommand, ZonePlayer};
 use crate::ai_npc::limits::RateLimiter;
+use crate::ai_npc::log::{PendingLog, TtsOutcome};
 use crate::ai_npc::prompt::{location_hint, time_phase, PlayerSnapshot};
+use crate::ai_npc::voice::{next_utterance_id, VoiceLane};
 use crate::ai_npc::{
     AiNpcHandle, FallbackReason, ReplySink, TalkReply, TalkRequest, HINT_TOO_FAR, HINT_USAGE,
     LYRA_ENTITY_ID, LYRA_NAME, NPC_CHANNEL, SYSTEM_CHANNEL, THINKING_LINE,
@@ -26,6 +28,15 @@ struct Pending {
 struct Session {
     id: u64,
     pending: Option<Pending>,
+    voice: Option<Arc<VoiceLane>>,
+}
+
+impl Session {
+    fn drop_voice(&mut self, reason: &'static str) {
+        if let Some(lane) = self.voice.take() {
+            lane.clear(reason);
+        }
+    }
 }
 
 pub(super) struct AiTalkState {
@@ -76,22 +87,83 @@ pub(super) fn ai_reply_sink(tx: mpsc::WeakSender<ZoneCommand>) -> ReplySink {
     })
 }
 
-fn send_private(p: &ZonePlayer, channel: &str, from: u64, name: &str, text: String, tick: u64) {
-    let _ = p.outbound.try_send(ServerMessage::ChatBroadcast {
-        channel: channel.to_string(),
-        from_entity_id: from,
-        from_name: name.to_string(),
-        text,
-        server_tick: tick,
-    });
+fn send_private(
+    p: &ZonePlayer,
+    (channel, from, name): (&str, u64, &str),
+    text: String,
+    tick: u64,
+    utterance_id: Option<u64>,
+) -> bool {
+    p.outbound
+        .try_send(ServerMessage::ChatBroadcast {
+            channel: channel.to_string(),
+            from_entity_id: from,
+            from_name: name.to_string(),
+            text,
+            server_tick: tick,
+            utterance_id,
+        })
+        .is_ok()
 }
 
-fn send_lyra(p: &ZonePlayer, text: String, tick: u64) {
-    send_private(p, NPC_CHANNEL, LYRA_ENTITY_ID, LYRA_NAME, text, tick);
+fn send_lyra(p: &ZonePlayer, text: String, tick: u64, utterance_id: Option<u64>) -> bool {
+    send_private(
+        p,
+        (NPC_CHANNEL, LYRA_ENTITY_ID, LYRA_NAME),
+        text,
+        tick,
+        utterance_id,
+    )
 }
 
 fn send_hint(p: &ZonePlayer, text: &str, tick: u64) {
-    send_private(p, SYSTEM_CHANNEL, 0, "System", text.to_string(), tick);
+    send_private(
+        p,
+        (SYSTEM_CHANNEL, 0, "System"),
+        text.to_string(),
+        tick,
+        None,
+    );
+}
+
+/// Sends a Lyra reply, then starts its voice. Any newer reply supersedes the
+/// player's older audio. Replies caused by per-player limits are not voiced.
+fn deliver_reply(
+    st: &mut AiTalkState,
+    entity_id: u64,
+    p: &ZonePlayer,
+    text: String,
+    fallback: Option<FallbackReason>,
+    log: Option<PendingLog>,
+    tick: u64,
+) {
+    let Some(s) = st.sessions.get_mut(&entity_id) else {
+        return;
+    };
+    s.drop_voice("superseded");
+    let id = next_utterance_id();
+    let Some(voice) = st.handle.voice() else {
+        send_lyra(p, text, tick, Some(id));
+        return;
+    };
+    if !send_lyra(p, text.clone(), tick, Some(id)) {
+        return;
+    }
+    let sent = Instant::now();
+    if matches!(
+        fallback,
+        Some(FallbackReason::RateLimited | FallbackReason::InFlight)
+    ) {
+        if let Some(log) = log {
+            log.finish(TtsOutcome {
+                utterance_id: Some(id),
+                dropped: Some("skipped"),
+                ..TtsOutcome::default()
+            });
+        }
+        return;
+    }
+    s.voice = voice.speak(&p.outbound, id, text, sent, log);
 }
 
 impl WorldState {
@@ -124,7 +196,14 @@ impl WorldState {
             Some(s) => s.id,
             None => {
                 let id = st.next_id();
-                st.sessions.insert(entity_id, Session { id, pending: None });
+                st.sessions.insert(
+                    entity_id,
+                    Session {
+                        id,
+                        pending: None,
+                        voice: None,
+                    },
+                );
                 id
             }
         };
@@ -180,8 +259,8 @@ impl WorldState {
                 }
             }
             Err(reason) => {
-                let line = st.handle.immediate_fallback(&req, reason);
-                send_lyra(p, line, tick);
+                let (line, log) = st.handle.immediate_fallback(&req, reason);
+                deliver_reply(st, entity_id, p, line, Some(reason), log, tick);
             }
         }
     }
@@ -200,22 +279,72 @@ impl WorldState {
             s.pending = None;
         }
         // Walk-away rule: if the player is out of range before the text goes
-        // out, the whole reply is dropped. In 21D, voice must only be queued
-        // after this point, and leaving range later drops only queued voice.
-        // TODO(21D): the TTS budget runs from sending this text until the first
-        // audio chunk is ready. After that, if the next chunk is not ready within
-        // NPC_VOICE_STALL_SECS (1.0) of the previous one, stop the utterance
-        // without a final chunk. The text stays.
+        // out, the whole reply is dropped. Leaving range later drops only
+        // unsent voice (see `step_ai_voice`).
         if let Some(p) = self.players.get(&reply.entity_id) {
             if self.can_talk_to_lyra(p) {
-                send_lyra(p, reply.text, self.tick);
+                deliver_reply(
+                    &mut self.ai_talk,
+                    reply.entity_id,
+                    p,
+                    reply.text,
+                    reply.fallback,
+                    reply.log,
+                    self.tick,
+                );
             }
         }
     }
 
+    /// Called when the player leaves the zone for any reason.
     pub(super) fn forget_ai_talk(&mut self, entity_id: u64) {
-        if let Some(s) = self.ai_talk.sessions.remove(&entity_id) {
+        if let Some(mut s) = self.ai_talk.sessions.remove(&entity_id) {
+            s.drop_voice("left");
             self.ai_talk.handle.forget(s.id);
+        }
+    }
+
+    /// Releases one voice chunk per connection. Called after all of this
+    /// tick's world updates have been queued.
+    pub(super) fn pace_ai_voice(&self) {
+        for lane in self
+            .ai_talk
+            .sessions
+            .values()
+            .filter_map(|s| s.voice.as_ref())
+        {
+            lane.grant_tick();
+        }
+    }
+
+    /// Drops unsent voice for players who left range. Runs after movement and
+    /// before this tick's snapshots.
+    pub(super) fn step_ai_voice(&mut self) {
+        if self.ai_talk.handle.voice().is_none() {
+            return;
+        }
+        let gone: Vec<u64> = self
+            .ai_talk
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.voice.is_some())
+            .filter(|(eid, _)| {
+                !self
+                    .players
+                    .get(eid)
+                    .is_some_and(|p| self.can_talk_to_lyra(p))
+            })
+            .map(|(eid, _)| *eid)
+            .collect();
+        for eid in gone {
+            if let Some(s) = self.ai_talk.sessions.get_mut(&eid) {
+                s.drop_voice("out_of_range");
+            }
+        }
+        for s in self.ai_talk.sessions.values_mut() {
+            if s.voice.as_ref().is_some_and(|l| l.current().is_none()) {
+                s.voice = None;
+            }
         }
     }
 
@@ -244,7 +373,7 @@ impl WorldState {
         for eid in due {
             if let Some(p) = self.players.get(&eid) {
                 if self.can_talk_to_lyra(p) {
-                    send_lyra(p, THINKING_LINE.to_string(), self.tick);
+                    send_lyra(p, THINKING_LINE.to_string(), self.tick, None);
                 }
             }
         }

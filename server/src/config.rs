@@ -168,7 +168,27 @@ pub const FALLBACK_AI_NPC_MODEL: &str = "qwen3:1.7b";
 pub const AI_NPC_MAX_INPUT_CHARS: usize = 200;
 pub const AI_NPC_MAX_REPLY_CHARS: usize = 300;
 
-/// API key for the LLM sidecar. `Debug` never prints the value.
+/// Default Kokoro voice for Ranger Lyra (ADR-0021 §10).
+pub const DEFAULT_AI_NPC_TTS_VOICE: &str = "af_heart";
+
+/// Codec requested from the TTS sidecar and sent in `NpcVoice`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum TtsCodec {
+    #[default]
+    Opus,
+    Pcm16,
+}
+
+impl TtsCodec {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opus => "opus",
+            Self::Pcm16 => "pcm16",
+        }
+    }
+}
+
+/// API key for the LLM and TTS sidecars. `Debug` never prints the value.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey(pub String);
 
@@ -185,7 +205,7 @@ impl std::fmt::Debug for ApiKey {
     }
 }
 
-/// Configuration for the AI-voiced NPC pilot (ADR-0021, Phase 21B).
+/// Configuration for the AI-voiced NPC pilot (ADR-0021, Phases 21B and 21D).
 #[derive(Debug, Clone, Args)]
 pub struct AiNpcConfig {
     /// Enable model-written replies from Ranger Lyra. When off, `/talk` gets scripted lines.
@@ -208,7 +228,7 @@ pub struct AiNpcConfig {
         value_parser = BoolishValueParser::new())]
     pub disable_thinking: Option<bool>,
 
-    /// Optional bearer token for the LLM sidecar.
+    /// Optional bearer token for the LLM and TTS sidecars.
     #[arg(
         id = "ai_npc_api_key",
         long = "ai-npc-api-key",
@@ -314,12 +334,12 @@ pub struct AiNpcConfig {
     )]
     pub breaker_cooldown_ms: u64,
 
-    /// Reserved for Phase 21D voice. Has no effect yet.
+    /// Enable spoken voice for Ranger Lyra. Requires `AETHERVALE_AI_NPC_ENABLED`.
     #[arg(id = "ai_npc_tts_enabled", long = "ai-npc-tts-enabled", env = "AETHERVALE_AI_NPC_TTS_ENABLED",
         default_value_t = false, action = clap::ArgAction::Set, value_parser = BoolishValueParser::new())]
     pub tts_enabled: bool,
 
-    /// Reserved for Phase 21D: TTS sidecar URL.
+    /// Base URL of the TTS sidecar, e.g. http://<tts-host>:<port>.
     #[arg(
         id = "ai_npc_tts_url",
         long = "ai-npc-tts-url",
@@ -327,7 +347,7 @@ pub struct AiNpcConfig {
     )]
     pub tts_url: Option<String>,
 
-    /// Reserved for Phase 21D: TTS budget in milliseconds.
+    /// Milliseconds from sending the text reply until the first audio chunk must be ready.
     #[arg(
         id = "ai_npc_tts_budget_ms",
         long = "ai-npc-tts-budget-ms",
@@ -335,6 +355,25 @@ pub struct AiNpcConfig {
         default_value_t = 3000
     )]
     pub tts_budget_ms: u64,
+
+    /// Voice name sent to the TTS sidecar.
+    #[arg(
+        id = "ai_npc_tts_voice",
+        long = "ai-npc-tts-voice",
+        env = "AETHERVALE_AI_NPC_TTS_VOICE",
+        default_value = DEFAULT_AI_NPC_TTS_VOICE
+    )]
+    pub tts_voice: String,
+
+    /// Codec requested from the TTS sidecar.
+    #[arg(
+        id = "ai_npc_tts_codec",
+        long = "ai-npc-tts-codec",
+        env = "AETHERVALE_AI_NPC_TTS_CODEC",
+        value_enum,
+        default_value_t = TtsCodec::Opus
+    )]
+    pub tts_codec: TtsCodec,
 
     /// Include full question and reply text in the playtest log.
     #[arg(id = "ai_npc_log_text", long = "ai-npc-log-text", env = "AETHERVALE_AI_NPC_LOG_TEXT",
@@ -382,6 +421,8 @@ impl Default for AiNpcConfig {
             tts_enabled: false,
             tts_url: None,
             tts_budget_ms: 3000,
+            tts_voice: DEFAULT_AI_NPC_TTS_VOICE.to_string(),
+            tts_codec: TtsCodec::Opus,
             log_text: true,
             log_dir: None,
             log_retention_days: 7,
@@ -402,6 +443,15 @@ impl AiNpcConfig {
         c.max_reply_chars = c.max_reply_chars.clamp(40, AI_NPC_MAX_REPLY_CHARS);
         c.breaker_threshold = c.breaker_threshold.max(1);
         c.breaker_cooldown_ms = c.breaker_cooldown_ms.min(3_600_000);
+        c.tts_budget_ms = c.tts_budget_ms.clamp(1, 60_000);
+        c.tts_url = c
+            .tts_url
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty());
+        c.tts_voice = c.tts_voice.trim().to_string();
+        if c.tts_voice.is_empty() {
+            c.tts_voice = DEFAULT_AI_NPC_TTS_VOICE.to_string();
+        }
         c.log_retention_days = c.log_retention_days.clamp(1, 365);
         c.url = c
             .url
@@ -551,6 +601,19 @@ mod tests {
             (3000, 10)
         );
         assert!(!d.should_disable_thinking());
+        assert_eq!(d.tts_budget_ms, 3000);
+        assert_eq!(d.tts_voice, "af_heart");
+        assert_eq!(d.tts_codec, TtsCodec::Opus);
+        let parsed = ServerConfig::try_parse_from([
+            "aethervale-server",
+            "--ai-npc-tts-codec",
+            "pcm16",
+            "--ai-npc-tts-voice",
+            "bf_emma",
+        ])
+        .unwrap();
+        assert_eq!(parsed.ai_npc.tts_codec, TtsCodec::Pcm16);
+        assert_eq!(parsed.ai_npc.tts_voice, "bf_emma");
     }
 
     #[test]
