@@ -541,7 +541,9 @@ static void TestLyraNpcCore() {
 	Expect(!IsTalkCommand("hello /talk"), "lyra: /talk must lead");
 
 	const std::string Body200(200, 'a');
-	Expect(ClampChatInput("/talk " + std::string(300, 'b')).size() == 200, "lyra: /talk input clamped to 200 chars");
+	Expect(ClampChatInput("/talk " + std::string(300, 'b')).size() == 206, "lyra: /talk text clamped to 200 chars, prefix kept");
+	Expect(ClampChatInput("/lyra " + std::string(300, 'b')).size() == 206, "lyra: /lyra alias text clamped to 200 chars");
+	Expect(ClampChatInput("/talk " + std::string(200, 'b')).size() == 206, "lyra: 200-char /talk text kept");
 	Expect(ClampChatInput(std::string(300, 'c')) == std::string(300, 'c'), "lyra: normal chat is not clamped");
 	Expect(!ParseTalk("/talk " + Body200).bTooLong && ParseTalk("/talk " + Body200 + "x").bTooLong, "lyra: message over 200 chars flagged; client still lets the server answer");
 	Expect(!ParseTalk("/talk hello").bTooLong && ParseTalk("/talk hello").Message == "hello", "lyra: parse message");
@@ -588,10 +590,10 @@ static void TestLyraNpcCore() {
 	FLyraConversation Conv;
 	std::vector<FChatOut> Lines;
 	Conv.OnTalkSent(0.0, false, Lines);
-	Expect(Lines.size() == 1 && Lines[0].Kind == EChatKind::Thinking, "lyra: thinking line shown while waiting");
+	Expect(Lines.empty(), "lyra: no local thinking line; server sends its own");
 	FChatOut Out;
 	bool Repl = false;
-	Expect(Conv.OnChatBroadcast(0.5, "npc", 1000100, "Ranger Lyra", "Lyra is thinking\u2026", false, 0, Out, Repl) && Out.Line.empty(), "lyra: duplicate server thinking line suppressed");
+	Expect(Conv.OnChatBroadcast(0.5, "npc", 1000100, "Ranger Lyra", "Lyra is thinking\u2026", false, 0, Out, Repl) && !Out.Line.empty() && Out.Kind == EChatKind::Thinking, "lyra: server thinking line shown as NPC line");
 	Expect(Conv.OnChatBroadcast(1.5, "npc", 1000100, "Ranger Lyra", "Well met, ranger.", true, 7, Out, Repl), "lyra: reply consumed");
 	Expect(Repl, "lyra: reply replaces thinking line");
 	Expect(Out.Line == "[NPC] Ranger Lyra says: Well met, ranger.", "lyra: NPC reply line format");
@@ -607,7 +609,7 @@ static void TestLyraNpcCore() {
 	FLyraConversation Far;
 	Lines.clear();
 	Far.OnTalkSent(0.0, true, Lines);
-	Expect(Lines.size() == 2 && Lines[0].Kind == EChatKind::Hint, "lyra: local hint when farther than 5 m");
+	Expect(Lines.size() == 1 && Lines[0].Kind == EChatKind::Hint, "lyra: local hint when farther than 5 m");
 
 	FLyraConversation Walk;
 	Walk.OnChatBroadcast(0.0, "npc", 1000100, "Ranger Lyra", "Stay close.", true, 9, Out, Repl);

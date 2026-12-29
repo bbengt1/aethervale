@@ -66,21 +66,23 @@ bool FAethervaleLyraTalkCapTest::RunTest(const FString& Parameters)
 		for (int32 i = 0; i < 300; ++i) { Long.AppendChar(TEXT('a')); }
 		Chat->SetChatInputText(Long);
 		Chat->HandleTextChanged(FText::FromString(Long));
-		TestEqual(TEXT("/talk input stops at 200 characters"), Chat->GetChatInputString().Len(), 200);
+		TestEqual(TEXT("/talk text stops at 200 characters (command prefix kept)"), Chat->GetChatInputString().Len(), 206);
 		TestTrue(TEXT("Kept the start of the /talk text"), Chat->GetChatInputString().StartsWith(TEXT("/talk aaa")));
 
 		FString Alias = TEXT("/lyra ");
 		for (int32 i = 0; i < 300; ++i) { Alias.AppendChar(TEXT('b')); }
 		Chat->HandleTextChanged(FText::FromString(Alias));
-		TestEqual(TEXT("/lyra alias input stops at 200 characters"), Chat->GetChatInputString().Len(), 200);
+		TestEqual(TEXT("/lyra alias text stops at 200 characters"), Chat->GetChatInputString().Len(), 206);
 
 		FString Normal;
 		for (int32 i = 0; i < 300; ++i) { Normal.AppendChar(TEXT('c')); }
 		Chat->HandleTextChanged(FText::FromString(Normal));
 		TestEqual(TEXT("Ordinary chat is not capped by the Lyra rule"), Chat->GetChatInputString().Len(), Alias.Len() == 0 ? 0 : Chat->GetChatInputString().Len());
 
-		const std::string Exact = ClampChatInput("/talk " + std::string(194, 'x'));
-		TestEqual(TEXT("Exactly 200 characters is kept"), static_cast<int32>(Exact.size()), 200);
+		const std::string Exact = ClampChatInput("/talk " + std::string(200, 'x'));
+		TestEqual(TEXT("A 200-character /talk text is kept in full"), static_cast<int32>(Exact.size()), 206);
+		const std::string AliasExact = ClampChatInput("/LYRA " + std::string(250, 'y'));
+		TestEqual(TEXT("/lyra alias capped to 200 characters of text"), static_cast<int32>(AliasExact.size()), 206);
 	}
 	{
 		AethervaleLyraTest::FFlagOff Off;
@@ -106,17 +108,21 @@ bool FAethervaleLyraThinkingReplyTest::RunTest(const FString& Parameters)
 
 	TArray<FString> Local;
 	Lyra->OnChatSubmitted(TEXT("/talk What lurks in the woods?"), true, 2.0, Local);
-	TestEqual(TEXT("One local line while waiting"), Local.Num(), 1);
-	if (Local.Num() == 1)
-	{
-		TestTrue(TEXT("Thinking line says Lyra is thinking"), Local[0].Contains(TEXT("Lyra is thinking")));
-		Chat->AppendColoredMessage(Local[0], UAethervaleLyraClient::ThinkingChatColor());
-	}
+	TestEqual(TEXT("No local thinking line; the server sends its own after 1 s"), Local.Num(), 0);
 
-	// Server repeats the thinking line: not shown twice.
+	// 21B server: ChatBroadcast { channel: "npc", from_entity_id: 1000100, from_name: "Ranger Lyra", text: "Lyra is thinking\u2026" }
+	FAethervaleLyraChatAction Think = Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Lyra is thinking..."), false, 0);
+	TestTrue(TEXT("Server thinking line consumed"), Think.bConsumed);
+	TestTrue(TEXT("Server thinking line shown"), Think.bAppend);
+	TestTrue(TEXT("Thinking line styled as an NPC line"), Think.Color.Equals(UAethervaleLyraClient::ThinkingChatColor()));
+	const FString ThinkingLine = Think.Line;
+	if (Think.bAppend)
+	{
+		Chat->AppendColoredMessage(Think.Line, Think.Color);
+	}
 	FAethervaleLyraChatAction Dup = Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Lyra is thinking..."), false, 0);
-	TestTrue(TEXT("Server thinking line consumed"), Dup.bConsumed);
-	TestFalse(TEXT("Server thinking line not duplicated"), Dup.bAppend);
+	TestTrue(TEXT("Repeated server thinking line consumed"), Dup.bConsumed);
+	TestFalse(TEXT("Repeated server thinking line not duplicated"), Dup.bAppend);
 
 	// Protocol: utterance_id parsed from the private NPC ChatBroadcast, exact above 2^53.
 	UAethervaleNetSubsystem* Net = AethervaleLyraTest::NewNet();
@@ -133,9 +139,9 @@ bool FAethervaleLyraThinkingReplyTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Reply line text"), Reply.Line, FString(TEXT("[NPC] Ranger Lyra says: The woods are restless.")));
 	TestTrue(TEXT("Reply is NPC colored"), Reply.Color.Equals(UAethervaleLyraClient::NpcChatColor()));
 	TestTrue(TEXT("NPC color differs from plain chat"), !Reply.Color.Equals(SAethervaleChatPanel::ResolveLineColor(TEXT("[Zone] Bob: hi"))));
-	if (Local.Num() == 1)
+	if (Think.bAppend)
 	{
-		TestTrue(TEXT("Thinking line replaced in the chat log"), Chat->ReplaceMessage(Local[0], Reply.Line, Reply.Color));
+		TestTrue(TEXT("Thinking line replaced in the chat log"), Chat->ReplaceMessage(ThinkingLine, Reply.Line, Reply.Color));
 		TestEqual(TEXT("Chat log holds only the reply"), Chat->GetTotalLineCount(), 1);
 		TestEqual(TEXT("Replaced line is the reply"), Chat->GetHistoryLine(0), Reply.Line);
 	}
@@ -144,6 +150,14 @@ bool FAethervaleLyraThinkingReplyTest::RunTest(const FString& Parameters)
 	TArray<FString> Far;
 	Lyra->OnChatSubmitted(TEXT("/talk hello"), false, 0.0, Far);
 	TestTrue(TEXT("Local hint when Lyra is farther than 5 m"), Far.Num() >= 1 && Far[0].Contains(TEXT("near Ranger Lyra")));
+
+	// v9 (21B server): NPC reply without utterance_id is shown, with no voice linkage.
+	FAethervaleLyraChatAction V9 = Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Scripted line from v9."), false, 0);
+	TestTrue(TEXT("v9 reply without utterance_id shown"), V9.bConsumed && V9.bAppend);
+	TestEqual(TEXT("v9 reply text"), V9.Line, FString(TEXT("[NPC] Ranger Lyra says: Scripted line from v9.")));
+	TestFalse(TEXT("v9 reply has no voice linkage"), Lyra->GetConversation().AcceptsAudioFor(0));
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(0, 0, true, TArray<int16>{1, 2, 3}));
+	TestEqual(TEXT("No audio decoded for a reply without utterance_id"), Lyra->GetDecodedSampleCount(), 0);
 
 	// Zone chat is untouched.
 	FAethervaleLyraChatAction Zone = Lyra->OnChatBroadcast(TEXT("zone"), 5, TEXT("Bob"), TEXT("hi"), false, 0);

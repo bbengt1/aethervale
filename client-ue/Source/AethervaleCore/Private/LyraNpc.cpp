@@ -85,15 +85,24 @@ namespace aethervale::lyra
 
 	std::string ClampChatInput(const std::string& Text)
 	{
-		if (!IsTalkCommand(Text))
+		// The 200-character cap applies to the /talk (or /lyra) text itself, counted in
+		// Unicode characters like the server (question.chars().count()). Normal chat keeps its own limit.
+		std::size_t B = 0;
+		while (B < Text.size() && std::isspace(static_cast<unsigned char>(Text[B]))) { ++B; }
+		std::size_t W = B;
+		while (W < Text.size() && !std::isspace(static_cast<unsigned char>(Text[W]))) { ++W; }
+		if (!IsCommandWord(Text.substr(B, W - B)))
 		{
 			return Text;
 		}
-		if (CountCodePoints(Text) <= kTalkMaxChars)
+		std::size_t M = W;
+		while (M < Text.size() && std::isspace(static_cast<unsigned char>(Text[M]))) { ++M; }
+		const std::string Msg = Text.substr(M);
+		if (CountCodePoints(Msg) <= kTalkMaxChars)
 		{
 			return Text;
 		}
-		return Text.substr(0, OffsetAfterCodePoints(Text, kTalkMaxChars));
+		return Text.substr(0, M + OffsetAfterCodePoints(Msg, kTalkMaxChars));
 	}
 
 	// ------------------------------------------------------------ JSON
@@ -460,11 +469,7 @@ namespace aethervale::lyra
 		}
 		bWaiting = true;
 		TalkTime = Now;
-		if (!bThinkingShown)
-		{
-			bThinkingShown = true;
-			Out.push_back({EChatKind::Thinking, FormatThinkingLine()});
-		}
+		// No local thinking line: the server sends its own after 1 s (21B).
 	}
 
 	bool FLyraConversation::OnChatBroadcast(double Now, const std::string& Channel, std::int64_t FromEntityId, const std::string& FromName,
