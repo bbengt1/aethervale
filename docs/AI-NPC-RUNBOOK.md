@@ -81,6 +81,7 @@ python scripts/tts_sidecar.py --host <tts-host> --port <port>
 - `--workers` (default `2`) sets how many syntheses run at once, matching the 2 model slots. Each worker loads its own `KPipeline` and model, so memory grows with the count. Keep it equal to `AETHERVALE_AI_NPC_MAX_CONCURRENT`. The real Kokoro numbers were measured with 1 worker; two concurrent syntheses have not been measured on the Mac.
 - Scripted lines live in `server/lore/lyra_scripted_lines.json`, which both the server and the sidecar read. The sidecar renders each voiced line once at startup for `--voice` and caches it by text, voice and codec. Cached lines are served at once and never wait for a worker. Set `--voice` to the same value as `AETHERVALE_AI_NPC_TTS_VOICE`. If the sidecar runs outside the repo, copy that file and pass `--scripted-lines <file>`; a JSON list of strings also works. Restart the sidecar after changing the lines.
 - `python3 scripts/test_tts_sidecar.py` tests the workers and the cache with a stand-in engine.
+- Loudness: before Opus or pcm16 encoding, the sidecar scales every clip, including the cached scripted lines, to -16 LUFS integrated loudness (ITU-R BS.1770-4, K-weighted and gated), and limits the sample peak to -1 dBFS (about 0.891). `--target-lufs <LUFS>` changes the target (above -70 and at most -1); `--target-lufs off` turns normalization off. Clips shorter than 0.4 s, or quieter than -70 LUFS, are only peak-limited, so silence is never amplified. If reaching the target would push the peak over -1 dBFS, the clip is left a little quieter than the target.
 - Allow only the game server to reach the port.
 
 Licenses: Kokoro-82M weights and the `kokoro` package are Apache-2.0; libopus is BSD-3-Clause. Kokoro's English path pulls in espeak-ng and phonemizer-fork (GPL-3.0), so it stays in this separate process, reached only over HTTP. Nothing GPL is linked into the server or committed here. Distributing an image that bundles those components would require their GPL notices and source.
@@ -101,7 +102,7 @@ AETHERVALE_AI_NPC_TTS_URL=http://<tts-host>:<port>
 | `AETHERVALE_AI_NPC_TTS_ENABLED` | `false` | Speak replies. Also requires `AETHERVALE_AI_NPC_ENABLED=true`. |
 | `AETHERVALE_AI_NPC_TTS_URL` | unset | Sidecar base URL. If unset or invalid, replies are text only. |
 | `AETHERVALE_AI_NPC_TTS_BUDGET_MS` | `3000` | Time from sending the text until the first chunk must be ready. |
-| `AETHERVALE_AI_NPC_TTS_VOICE` | `af_heart` | Kokoro voice name. |
+| `AETHERVALE_AI_NPC_TTS_VOICE` | `am_michael` | Kokoro voice name. |
 | `AETHERVALE_AI_NPC_TTS_CODEC` | `opus` | `opus`, or `pcm16` for the fake sidecar or if Opus is unavailable. |
 
 Voice has its own concurrency limit, queue and circuit breaker, using the same `MAX_CONCURRENT`, `MAX_QUEUE` and `BREAKER_*` values as the model.
@@ -121,7 +122,7 @@ Voice has its own concurrency limit, queue and circuit breaker, using the same `
 Request: `POST /v1/tts` with `Content-Type: application/json` and, if configured, `Authorization: Bearer <key>`.
 
 ```json
-{"text": "Keep to the path, traveler.", "voice": "af_heart", "codec": "opus", "sample_rate": 24000}
+{"text": "Keep to the path, traveler.", "voice": "am_michael", "codec": "opus", "sample_rate": 24000}
 ```
 
 Response: `200` with these headers, which must match the request:

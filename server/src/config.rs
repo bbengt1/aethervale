@@ -169,7 +169,7 @@ pub const AI_NPC_MAX_INPUT_CHARS: usize = 200;
 pub const AI_NPC_MAX_REPLY_CHARS: usize = 300;
 
 /// Default Kokoro voice for Ranger Lyra (ADR-0021 §10).
-pub const DEFAULT_AI_NPC_TTS_VOICE: &str = "af_heart";
+pub const DEFAULT_AI_NPC_TTS_VOICE: &str = "am_michael";
 
 /// Codec requested from the TTS sidecar and sent in `NpcVoice`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -602,7 +602,7 @@ mod tests {
         );
         assert!(!d.should_disable_thinking());
         assert_eq!(d.tts_budget_ms, 3000);
-        assert_eq!(d.tts_voice, "af_heart");
+        assert_eq!(d.tts_voice, "am_michael");
         assert_eq!(d.tts_codec, TtsCodec::Opus);
         let parsed = ServerConfig::try_parse_from([
             "aethervale-server",
