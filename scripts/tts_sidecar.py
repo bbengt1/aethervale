@@ -17,6 +17,7 @@ import ctypes.util
 import hmac
 import json
 import os
+import queue
 import re
 import struct
 import sys
@@ -33,6 +34,9 @@ OPUS_PACKETS_PER_CHUNK = 15  # 300 ms
 PCM_CHUNK_BYTES = 8192
 OPUS_BITRATE = 24000
 VOICE_RE = re.compile(r"^[ab][fm]_[a-z]+$")
+DEFAULT_WORKERS = 2
+SCRIPTED_LINES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "..", "server", "lore", "lyra_scripted_lines.json")
 
 
 def frame(audio: bytes, final: bool) -> bytes:
@@ -100,30 +104,90 @@ class Kokoro:
         from kokoro import KPipeline
 
         self._cls = KPipeline
-        self._pipes = {}
-        self._lock = threading.Lock()
+        self._pipes = {}  # one Kokoro instance per worker, never shared
         self.synth("Warm up.", voice)
 
     def synth(self, text: str, voice: str) -> bytes:
         import numpy as np
 
-        with self._lock:  # one synthesis at a time keeps the model state safe
-            lang = voice[0]
-            if lang not in self._pipes:
-                self._pipes[lang] = self._cls(lang_code=lang, repo_id="hexgrad/Kokoro-82M")
-            parts, total = [], 0
-            for _, _, audio in self._pipes[lang](text, voice=voice):
-                if audio is None:
-                    continue
-                a = audio.detach().cpu().numpy() if hasattr(audio, "detach") else np.asarray(audio)
-                parts.append(a)
-                total += len(a)
-                if total >= RATE * MAX_SECONDS:
-                    break
+        lang = voice[0]
+        if lang not in self._pipes:
+            self._pipes[lang] = self._cls(lang_code=lang, repo_id="hexgrad/Kokoro-82M")
+        parts, total = [], 0
+        for _, _, audio in self._pipes[lang](text, voice=voice):
+            if audio is None:
+                continue
+            a = audio.detach().cpu().numpy() if hasattr(audio, "detach") else np.asarray(audio)
+            parts.append(a)
+            total += len(a)
+            if total >= RATE * MAX_SECONDS:
+                break
         if not parts:
             return b""
         a = np.clip(np.concatenate(parts), -1.0, 1.0)
         return (a * 32767).astype("<i2").tobytes()
+
+
+class Pool:
+    """Runs at most one synthesis per engine; further callers wait their turn."""
+
+    def __init__(self, engines):
+        self.size = len(engines)
+        self._free = queue.Queue()
+        for e in engines:
+            self._free.put(e)
+
+    def synth(self, text: str, voice: str) -> bytes:
+        engine = self._free.get()
+        try:
+            return engine.synth(text, voice)[:RATE * MAX_SECONDS * 2]
+        finally:
+            self._free.put(engine)
+
+
+def load_scripted_lines(path) -> list:
+    """Reads the shared scripted-line file, or a JSON list of strings."""
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    if isinstance(doc, list):
+        lines = doc
+    else:
+        # "busy" lines answer per-player limits and are never voiced.
+        lines = list(doc["greetings"]) + [doc["too_long"], doc["all_done"]]
+        for q in doc["quests"]:
+            def fill(t, p=0):
+                return (t.replace("{title}", q["title"]).replace("{progress}", str(p))
+                        .replace("{required}", str(q["required"])))
+            lines += [fill(doc["quest_ready"]), fill(doc["quest_available"])]
+            lines += [fill(doc["quest_in_progress"], p) for p in range(q["required"])]
+    if not all(isinstance(t, str) and 0 < len(t.strip()) <= MAX_TEXT for t in lines):
+        raise ValueError("invalid scripted line")
+    return list(dict.fromkeys(lines))
+
+
+def encode(pcm: bytes, codec: str, opus) -> bytes:
+    chunks = encode_opus(opus, pcm) if codec == "opus" else split_pcm(pcm)
+    return b"".join(frame(c, i == len(chunks) - 1) for i, c in enumerate(chunks))
+
+
+def prerender(engine, lines, voice: str, opus) -> dict:
+    """Synthesizes each line once. Returns {(text, voice, codec): body}."""
+    cache = {}
+    codecs = ["pcm16"] + (["opus"] if opus is not None else [])
+
+    def one(text):
+        try:
+            pcm = engine.synth(text, voice)[:RATE * MAX_SECONDS * 2]
+            if pcm:
+                for c in codecs:
+                    cache[(text, voice, c)] = encode(pcm, c, opus)
+        except Exception as e:  # noqa: BLE001
+            print(f"pre-render failed: {type(e).__name__}", file=sys.stderr, flush=True)
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=getattr(engine, "size", 1)) as ex:
+        list(ex.map(one, lines))
+    return cache
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -169,17 +233,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._plain(406, b"unsupported format")
         if codec == "opus" and self.server.opus is None:
             return self._plain(406, b"libopus not available")
-        try:
-            # The whole reply is synthesized before the first frame, so a slow
-            # later segment cannot trip the server's 1 s stall rule.
-            pcm = self.server.engine.synth(text, voice)[:RATE * MAX_SECONDS * 2]
-            chunks = encode_opus(self.server.opus, pcm) if codec == "opus" else split_pcm(pcm)
-        except Exception as e:  # noqa: BLE001
-            print(f"synthesis failed: {type(e).__name__}", file=sys.stderr, flush=True)
-            return self._plain(500, b"synthesis failed")
-        if not chunks:
+        # Cached scripted lines never wait for a synthesis worker.
+        body = self.server.cache.get((text, voice, codec))
+        if body is None:
+            try:
+                # The whole reply is synthesized before the first frame, so a
+                # slow later segment cannot trip the server's 1 s stall rule.
+                pcm = self.server.engine.synth(text, voice)[:RATE * MAX_SECONDS * 2]
+                body = encode(pcm, codec, self.server.opus)
+            except Exception as e:  # noqa: BLE001
+                print(f"synthesis failed: {type(e).__name__}", file=sys.stderr, flush=True)
+                return self._plain(500, b"synthesis failed")
+        if not body:
             return self._plain(500, b"no audio")
-        body = b"".join(frame(c, i == len(chunks) - 1) for i, c in enumerate(chunks))
         self.close_connection = True
         try:
             self.send_response(200)
@@ -194,10 +260,11 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
 
-def make_server(host, port, engine, opus, api_key=""):
+def make_server(host, port, engine, opus, api_key="", cache=None):
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     srv.engine, srv.opus, srv.api_key = engine, opus, api_key
+    srv.cache = cache or {}
     return srv
 
 
@@ -205,16 +272,34 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8880)
-    ap.add_argument("--voice", default="af_heart", help="voice to warm up")
+    ap.add_argument("--voice", default="af_heart", help="voice to warm up and pre-render")
+    ap.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
+                    help="concurrent syntheses, each with its own model (default 2)")
+    ap.add_argument("--scripted-lines", default=None,
+                    help="scripted lines to pre-render (default: the shared file in server/lore)")
     a = ap.parse_args()
     if not VOICE_RE.match(a.voice):
         ap.error("unsupported voice")
+    if not 1 <= a.workers <= 8:
+        ap.error("--workers must be between 1 and 8")
+    lines = []
+    if a.scripted_lines or os.path.exists(SCRIPTED_LINES):
+        try:
+            lines = load_scripted_lines(a.scripted_lines or SCRIPTED_LINES)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            ap.error(f"cannot load scripted lines: {e}")
+    else:
+        print("warning: no scripted lines found; pass --scripted-lines", file=sys.stderr)
     opus = load_opus()
     if opus is None:
         print("warning: libopus not found; only pcm16 is available", file=sys.stderr)
-    engine = Kokoro(a.voice)
-    srv = make_server(a.host, a.port, engine, opus, os.environ.get("AETHERVALE_AI_NPC_API_KEY", ""))
-    print(f"TTS sidecar listening on port {a.port}", flush=True)
+    engine = Pool([Kokoro(a.voice) for _ in range(a.workers)])
+    cache = prerender(engine, lines, a.voice, opus)
+    srv = make_server(a.host, a.port, engine, opus,
+                      os.environ.get("AETHERVALE_AI_NPC_API_KEY", ""), cache)
+    cached = sum(1 for k in cache if k[2] == "pcm16")
+    print(f"TTS sidecar listening on port {a.port} "
+          f"({a.workers} workers, {cached} scripted lines cached)", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

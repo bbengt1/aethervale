@@ -1,0 +1,27 @@
+{
+  "greetings": [
+    "Well met, traveler. Keep your wits about you in these woods.",
+    "The Hollow is restless today. Stay close to the sanctuary if you tire.",
+    "If you need supplies, Bram keeps his stall just across the sanctuary.",
+    "I have one eye on the treeline. Speak with me again in a little while."
+  ],
+  "busy": [
+    "One moment, traveler. I can only follow one voice at a time.",
+    "Patience. Let me listen to the woods a moment."
+  ],
+  "too_long": "Fewer words, traveler. The woods do not wait for long speeches.",
+  "all_done": "Ashenwood owes you a debt, friend. Rest while you can.",
+  "quest_ready": "You have done what \"{title}\" asked. Speak with me and turn it in.",
+  "quest_in_progress": "\"{title}\" still waits on you: {progress} of {required} so far.",
+  "quest_available": "I have need of help with \"{title}\". Look over my tasks when you are ready.",
+  "quests": [
+    {
+      "title": "Shadows of Ashenwood",
+      "required": 3
+    },
+    {
+      "title": "Heart of the Basalt",
+      "required": 1
+    }
+  ]
+}

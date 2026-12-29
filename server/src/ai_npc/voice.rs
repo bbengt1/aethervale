@@ -202,9 +202,45 @@ impl Drop for VoiceLane {
     }
 }
 
+/// Scripted lines fetched at once outside the synthesis queue.
+const MAX_SCRIPTED_IN_FLIGHT: usize = 4;
+
 struct Limits {
     breaker: CircuitBreaker,
     admitted: usize,
+    /// Admitted jobs still waiting for a slot.
+    waiting: usize,
+    /// Start time of each running synthesis.
+    running: Vec<(u64, Instant)>,
+    /// Moving average of the time to the first chunk.
+    estimate: Option<Duration>,
+    scripted: usize,
+}
+
+impl Limits {
+    /// Whether a job due by `deadline` that must queue is expected to miss it.
+    fn will_miss(&self, now: Instant, deadline: Instant, ahead: usize, slots: usize) -> bool {
+        let Some(est) = self.estimate else {
+            return false;
+        };
+        // Admitted jobs that have not started yet will take a slot now.
+        let mut free: Vec<Instant> = self
+            .running
+            .iter()
+            .map(|(_, start)| (*start + est).max(now))
+            .collect();
+        free.resize(slots.max(free.len()), now + est);
+        free.sort();
+        let start = free[ahead % free.len()] + est * (ahead / free.len()) as u32;
+        start + est > deadline
+    }
+
+    fn observe(&mut self, took: Duration) {
+        self.estimate = Some(match self.estimate {
+            Some(e) => (e * 3 + took) / 4,
+            None => took,
+        });
+    }
 }
 
 type Lanes = Vec<(mpsc::WeakSender<ServerMessage>, Arc<VoiceLane>)>;
@@ -214,6 +250,7 @@ struct Inner {
     codec: TtsCodec,
     budget: Duration,
     capacity: usize,
+    max_running: usize,
     slots: Semaphore,
     limits: Mutex<Limits>,
     lanes: Mutex<Lanes>,
@@ -230,12 +267,46 @@ struct Admission {
     inner: Arc<Inner>,
     ticket: Ticket,
     verdict: Option<bool>,
+    id: u64,
+    queued: bool,
+    waiting: bool,
+    /// Scripted line served outside the synthesis queue.
+    scripted: bool,
+}
+
+impl Admission {
+    fn stop_waiting(&mut self) {
+        if std::mem::take(&mut self.waiting) {
+            let mut l = lock(&self.inner.limits);
+            l.waiting = l.waiting.saturating_sub(1);
+        }
+    }
+
+    fn started(&mut self, now: Instant) {
+        self.stop_waiting();
+        if !self.scripted {
+            lock(&self.inner.limits).running.push((self.id, now));
+        }
+    }
 }
 
 impl Drop for Admission {
     fn drop(&mut self) {
         let mut l = lock(&self.inner.limits);
-        l.admitted = l.admitted.saturating_sub(1);
+        if self.scripted {
+            l.scripted = l.scripted.saturating_sub(1);
+            // A cached hit says nothing about synthesis health, unless it is
+            // the probe that has to settle the breaker.
+            if self.verdict == Some(true) && !self.ticket.probe {
+                return;
+            }
+        } else {
+            l.admitted = l.admitted.saturating_sub(1);
+            l.running.retain(|(id, _)| *id != self.id);
+            if self.waiting {
+                l.waiting = l.waiting.saturating_sub(1);
+            }
+        }
         match self.verdict {
             Some(true) => l.breaker.success(self.ticket),
             Some(false) => l.breaker.failure(self.ticket, Instant::now()),
@@ -253,6 +324,7 @@ impl VoiceService {
                 codec: cfg.tts_codec,
                 budget: Duration::from_millis(cfg.tts_budget_ms),
                 capacity: cfg.max_concurrent + cfg.max_queue,
+                max_running: cfg.max_concurrent,
                 slots: Semaphore::new(cfg.max_concurrent),
                 limits: Mutex::new(Limits {
                     breaker: CircuitBreaker::new(
@@ -260,6 +332,10 @@ impl VoiceService {
                         Duration::from_millis(cfg.breaker_cooldown_ms),
                     ),
                     admitted: 0,
+                    waiting: 0,
+                    running: Vec::new(),
+                    estimate: None,
+                    scripted: 0,
                 }),
                 lanes: Mutex::new(Vec::new()),
             }),
@@ -296,21 +372,47 @@ impl VoiceService {
             .map(|(_, l)| Arc::clone(l))
     }
 
-    fn admit(&self, now: Instant) -> Result<Admission, &'static str> {
+    fn admit(
+        &self,
+        id: u64,
+        now: Instant,
+        deadline: Instant,
+        scripted: bool,
+    ) -> Result<Admission, &'static str> {
         let mut l = lock(&self.inner.limits);
         if !l.breaker.allows(now) {
             return Err("circuit_open");
         }
-        if l.admitted >= self.inner.capacity {
-            return Err("queue_overflow");
-        }
-        let ticket = l.breaker.admit(now).ok_or("circuit_open")?;
-        l.admitted += 1;
-        Ok(Admission {
+        let make = |ticket, queued, scripted| Admission {
             inner: Arc::clone(&self.inner),
             ticket,
             verdict: None,
-        })
+            id,
+            queued,
+            waiting: queued,
+            scripted,
+        };
+        if scripted {
+            if l.scripted >= MAX_SCRIPTED_IN_FLIGHT {
+                return Err("queue_overflow");
+            }
+            let ticket = l.breaker.admit(now).ok_or("circuit_open")?;
+            l.scripted += 1;
+            return Ok(make(ticket, false, true));
+        }
+        if l.admitted >= self.inner.capacity {
+            return Err("queue_overflow");
+        }
+        let queued = l.admitted >= self.inner.max_running;
+        if queued && l.will_miss(now, deadline, l.waiting, self.inner.max_running) {
+            return Err("queue_timeout");
+        }
+        let ticket = l.breaker.admit(now).ok_or("circuit_open")?;
+        l.admitted += 1;
+        if queued {
+            l.waiting += 1;
+        }
+        Ok(make(ticket, queued, false))
     }
 
     /// Starts synthesizing `text`, which was sent at `sent`. Returns the lane
@@ -323,10 +425,36 @@ impl VoiceService {
         sent: Instant,
         log: Option<PendingLog>,
     ) -> Option<Arc<VoiceLane>> {
+        self.start(outbound, id, text, sent, log, false)
+    }
+
+    /// Like [`Self::speak`] for a scripted line. The sidecar pre-renders these,
+    /// so the request bypasses the synthesis slots and queue.
+    pub fn speak_scripted(
+        &self,
+        outbound: &mpsc::Sender<ServerMessage>,
+        id: u64,
+        text: String,
+        sent: Instant,
+        log: Option<PendingLog>,
+    ) -> Option<Arc<VoiceLane>> {
+        self.start(outbound, id, text, sent, log, true)
+    }
+
+    fn start(
+        &self,
+        outbound: &mpsc::Sender<ServerMessage>,
+        id: u64,
+        text: String,
+        sent: Instant,
+        log: Option<PendingLog>,
+        scripted: bool,
+    ) -> Option<Arc<VoiceLane>> {
+        let deadline = sent + self.inner.budget;
         let admitted = self
             .lane_for(outbound)
             .ok_or("not_delivered")
-            .and_then(|lane| Ok((lane, self.admit(Instant::now())?)));
+            .and_then(|lane| Ok((lane, self.admit(id, Instant::now(), deadline, scripted)?)));
         let (lane, admission) = match admitted {
             Ok(v) => v,
             Err(reason) => {
@@ -395,18 +523,33 @@ impl Job {
         let mut deadline = self.sent + self.inner.budget;
         let stall = Duration::from_secs_f64(NPC_VOICE_STALL_SECS);
 
-        let _slot = match self.inner.slots.try_acquire() {
-            Ok(p) => p,
-            Err(_) => {
-                match tokio::time::timeout_at(deadline.into(), self.inner.slots.acquire()).await {
-                    Ok(Ok(p)) => p,
-                    _ => return self.fail(adm, "queue_timeout", None),
+        let estimate = || lock(&self.inner.limits).estimate.unwrap_or_default();
+        let _slot = if adm.scripted {
+            None
+        } else {
+            let slot = match self.inner.slots.try_acquire() {
+                Ok(p) => p,
+                Err(_) => {
+                    adm.queued = true;
+                    let latest = deadline.checked_sub(estimate()).unwrap_or(deadline);
+                    match tokio::time::timeout_at(latest.into(), self.inner.slots.acquire()).await {
+                        Ok(Ok(p)) => p,
+                        _ => return self.fail(adm, "queue_timeout", None),
+                    }
                 }
+            };
+            // The estimate may have grown while waiting.
+            if adm.queued && Instant::now() + estimate() > deadline {
+                drop(slot);
+                return self.fail(adm, "queue_timeout", None);
             }
+            Some(slot)
         };
         if !lock(&self.inner.limits).breaker.is_current(adm.ticket) {
             return self.fail(adm, "circuit_open", None);
         }
+        let started = Instant::now();
+        adm.started(started);
 
         let (tx, mut rx) = mpsc::channel::<TtsChunk>(4);
         let fut = self.inner.backend.synthesize(text, tx);
@@ -423,7 +566,11 @@ impl Job {
             let chunk = tokio::select! {
                 biased;
                 _ = tokio::time::sleep_until(deadline.into()) => {
-                    return self.fail(adm, late, Some(false));
+                    // A miss after waiting in the queue is a budget miss and
+                    // does not count. A job that started at once and got
+                    // nothing in the whole budget, or a stall, is a timeout.
+                    let verdict = (index > 0 || !adm.queued).then_some(false);
+                    return self.fail(adm, late, verdict);
                 }
                 c = rx.recv() => c,
                 r = &mut fut, if ended.is_none() => {
@@ -461,6 +608,9 @@ impl Job {
                 }
             };
             total += samples;
+            if index == 0 && !adm.scripted {
+                lock(&self.inner.limits).observe(ready.saturating_duration_since(started));
+            }
             let is_final = chunk.is_final || total >= MAX_UTTERANCE_SAMPLES;
             let msg = ServerMessage::NpcVoice {
                 npc_entity_id: LYRA_ENTITY_ID,
@@ -690,6 +840,116 @@ mod tests {
         assert!(s.lane_for(&tx2).is_some());
         drop(g2);
         assert!(lock(&s.inner.lanes).is_empty());
+    }
+
+    fn breaker_closed(s: &VoiceService) -> bool {
+        lock(&s.inner.limits).breaker.allows(Instant::now())
+    }
+
+    async fn idle(s: &VoiceService) {
+        for _ in 0..500 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let l = lock(&s.inner.limits);
+            if l.admitted == 0 && l.scripted == 0 {
+                assert!(l.waiting == 0 && l.running.is_empty());
+                return;
+            }
+        }
+        panic!("voice jobs did not end");
+    }
+
+    #[tokio::test]
+    async fn burst_of_four_voices_second_and_keeps_breaker_closed() {
+        // Scaled from the 1.74 s synthesis in a 3 s budget.
+        let (s, fake) = setup(TtsCodec::Pcm16, 900);
+        *fake.steps.lock().unwrap() = vec![(520, Some(vec![0; 960]), true)];
+        let conns: Vec<_> = (0..4).map(|_| conn(&s)).collect();
+        let burst = |base: u64| -> Vec<Option<Arc<VoiceLane>>> {
+            conns
+                .iter()
+                .enumerate()
+                .map(|(i, (tx, _))| s.speak(tx, base + i as u64, "hi".into(), Instant::now(), None))
+                .collect()
+        };
+        // No estimate yet: the queued pair misses after waiting.
+        let lanes = burst(1);
+        idle(&s).await;
+        for l in &lanes[..2] {
+            assert_eq!(drain(l.as_ref().unwrap()).len(), 1);
+        }
+        for l in &lanes[2..] {
+            assert!(drain(l.as_ref().unwrap()).is_empty());
+        }
+        assert!(breaker_closed(&s));
+        // With an estimate the queued pair fails fast.
+        for round in 1..3 {
+            let lanes = burst(10 * round);
+            assert!(lanes[2].is_none() && lanes[3].is_none());
+            idle(&s).await;
+            assert_eq!(drain(lanes[1].as_ref().unwrap()).len(), 1);
+        }
+        assert!(breaker_closed(&s));
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn queued_job_that_misses_does_not_charge_breaker() {
+        let (s, fake) = setup(TtsCodec::Pcm16, 700);
+        let conns: Vec<_> = (0..5).map(|_| conn(&s)).collect();
+        *fake.steps.lock().unwrap() = vec![(450, Some(vec![0; 960]), true)];
+        // An optimistic estimate lets the queued jobs start late.
+        lock(&s.inner.limits).estimate = Some(Duration::from_millis(1));
+        let lanes: Vec<_> = conns
+            .iter()
+            .enumerate()
+            .map(|(i, (tx, _))| {
+                s.speak(tx, i as u64 + 1, "hi".into(), Instant::now(), None)
+                    .unwrap()
+            })
+            .collect();
+        idle(&s).await;
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 4);
+        assert!(drain(&lanes[2]).is_empty());
+        assert!(breaker_closed(&s));
+    }
+
+    #[tokio::test]
+    async fn real_timeouts_still_open_breaker() {
+        let (s, fake) = setup(TtsCodec::Pcm16, 50);
+        let (tx, _rx) = conn(&s);
+        *fake.steps.lock().unwrap() = vec![(5000, Some(vec![0; 960]), true)];
+        for id in 1..=3 {
+            s.speak(&tx, id, "hi".into(), Instant::now(), None).unwrap();
+            idle(&s).await;
+        }
+        assert!(!breaker_closed(&s));
+    }
+
+    #[tokio::test]
+    async fn scripted_lines_bypass_the_synthesis_queue() {
+        let (s, fake) = setup(TtsCodec::Pcm16, 5000);
+        *fake.steps.lock().unwrap() = vec![(60_000, Some(vec![0; 960]), true)];
+        let conns: Vec<_> = (0..7).map(|_| conn(&s)).collect();
+        let busy: Vec<_> = conns[..6]
+            .iter()
+            .enumerate()
+            .map(|(i, (tx, _))| {
+                s.speak(tx, i as u64 + 1, "hi".into(), Instant::now(), None)
+                    .unwrap()
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        *fake.steps.lock().unwrap() = vec![(0, Some(vec![0; 960]), true)];
+        let lane = s
+            .speak_scripted(&conns[6].0, 100, "line".into(), Instant::now(), None)
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(drain(&lane).len(), 1);
+        assert_eq!(lock(&s.inner.limits).estimate, None);
+        for l in busy {
+            l.clear("left");
+        }
+        idle(&s).await;
     }
 
     #[tokio::test]

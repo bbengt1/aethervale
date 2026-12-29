@@ -77,7 +77,10 @@ python scripts/tts_sidecar.py --host <tts-host> --port <port>
 
 - Use Python 3.12 and keep `torch==2.8.0`. Newer PyTorch (2.16) breaks spaCy's `curated_transformers`, which Kokoro's English pronunciation needs.
 - Activate the venv so misaki can install the spaCy model on first use. Kokoro downloads its weights into the Hugging Face cache on first start. Keep weights out of the repo.
-- The sidecar warms up before it listens. `GET /health` returns `ok`.
+- The sidecar warms up and pre-renders the scripted lines before it listens. `GET /health` returns `ok`.
+- `--workers` (default `2`) sets how many syntheses run at once, matching the 2 model slots. Each worker loads its own `KPipeline` and model, so memory grows with the count. Keep it equal to `AETHERVALE_AI_NPC_MAX_CONCURRENT`. The real Kokoro numbers were measured with 1 worker; two concurrent syntheses have not been measured on the Mac.
+- Scripted lines live in `server/lore/lyra_scripted_lines.json`, which both the server and the sidecar read. The sidecar renders each voiced line once at startup for `--voice` and caches it by text, voice and codec. Cached lines are served at once and never wait for a worker. Set `--voice` to the same value as `AETHERVALE_AI_NPC_TTS_VOICE`. If the sidecar runs outside the repo, copy that file and pass `--scripted-lines <file>`; a JSON list of strings also works. Restart the sidecar after changing the lines.
+- `python3 scripts/test_tts_sidecar.py` tests the workers and the cache with a stand-in engine.
 - Allow only the game server to reach the port.
 
 Licenses: Kokoro-82M weights and the `kokoro` package are Apache-2.0; libopus is BSD-3-Clause. Kokoro's English path pulls in espeak-ng and phonemizer-fork (GPL-3.0), so it stays in this separate process, reached only over HTTP. Nothing GPL is linked into the server or committed here. Distributing an image that bundles those components would require their GPL notices and source.
@@ -105,11 +108,13 @@ Voice has its own concurrency limit, queue and circuit breaker, using the same `
 
 - Text goes first. Audio goes only to the asker, at most one chunk per tick, after that tick's world updates.
 - If the first chunk misses the budget, no audio is sent. After that, a gap over 1.0 s between chunks stops the utterance.
+- Before a queued voice job starts, the server checks the wait plus the expected synthesis time (a moving average of time to first chunk). If that would exceed the budget, the voice is dropped as `queue_timeout` and the text stays.
+- Only sidecar errors and timeouts count toward the voice breaker. A timeout is a stall, or a job that started without waiting and produced nothing within the full budget. Budget misses after waiting in the queue do not count.
 - A mid-stream sidecar error or bad frame still delivers the valid chunks already queued, with the last marked final. If none are queued, the stream just ends. The log still says `dropped` with reason `error`.
 - A stall discards unsent chunks and sends no final chunk. In every case the text and the connection are unaffected.
 - Audio is cut at 20 s and the last chunk is marked final.
 - Walking more than 5 m away, dying, changing zone, leaving the world or disconnecting drops unsent audio. So does a newer reply to the same player.
-- Scripted fallback lines are voiced too, except those caused by the per-player limits (`rate_limited`, `in_flight`).
+- Scripted fallback lines are voiced too, except those caused by the per-player limits (`rate_limited`, `in_flight`). They bypass the server's synthesis queue so the sidecar can answer from its cache. At most 4 are fetched at once. A line the sidecar has not cached, such as one cut by a lowered reply length, is synthesized normally.
 
 ## TTS sidecar HTTP contract
 
