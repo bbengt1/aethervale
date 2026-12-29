@@ -303,6 +303,14 @@ impl AiNpcHandle {
         self.inner.voice.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn admitted(&self) -> usize {
+        self.inner
+            .service
+            .as_ref()
+            .map_or(0, |(_, s)| lock(s).admitted)
+    }
+
     pub fn config(&self) -> &AiNpcConfig {
         &self.inner.cfg
     }
@@ -481,11 +489,10 @@ impl Service {
                     Some(Msg::Forget(session)) => self.forget(session),
                     None => return,
                 },
-                Some(done) = self.tasks.join_next(), if !self.tasks.is_empty() => {
-                    if let Ok(outcome) = done {
-                        self.complete(outcome).await;
-                    }
-                }
+                Some(done) = self.tasks.join_next(), if !self.tasks.is_empty() => match done {
+                    Ok(outcome) => self.complete(outcome).await,
+                    Err(e) => self.task_lost(e).await,
+                },
                 _ = expiry => {}
                 _ = sweep.tick() => {
                     self.memory.expire(Instant::now());
@@ -591,6 +598,23 @@ impl Service {
             }
         });
         self.running.insert(id, Running { job, abort });
+    }
+
+    /// Settles a task that panicked or was aborted, so its slot and breaker
+    /// ticket are always released. Tasks aborted by `forget` are already gone.
+    async fn task_lost(&mut self, e: tokio::task::JoinError) {
+        let id = self
+            .running
+            .iter()
+            .find(|(_, r)| r.abort.id() == e.id())
+            .map(|(id, _)| *id);
+        let Some(r) = id.and_then(|id| self.running.remove(&id)) else {
+            return;
+        };
+        warn!("AI NPC reply task ended unexpectedly: {e}");
+        let verdict = e.is_panic().then_some(false);
+        self.finish(r.job, Err(FallbackReason::Error), None, verdict)
+            .await;
     }
 
     async fn complete(&mut self, o: Outcome) {

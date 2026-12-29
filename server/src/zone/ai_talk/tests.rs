@@ -18,6 +18,7 @@ enum Mode {
     Hang,
     Stall,
     Fail,
+    Panic,
 }
 
 #[derive(Default)]
@@ -75,6 +76,7 @@ impl LlmBackend for Fake {
                     std::future::pending().await
                 }
                 Mode::Fail => Err(LlmError::Failed("boom".into())),
+                Mode::Panic => panic!("backend crashed"),
             }
         })
     }
@@ -518,4 +520,30 @@ async fn voice_dropped_on_range_transfer_and_leave() {
         .handle_leave(3, DespawnReason::ReturnedToCharacterSelect, false);
     assert_eq!(lanes[2].current(), None);
     assert!(lanes.iter().all(|l| l.pop().is_none()));
+}
+
+#[tokio::test]
+async fn panicking_task_frees_slot_and_breaker() {
+    let mut r = rig(
+        AiNpcConfig {
+            max_concurrent: 1,
+            max_queue: 0,
+            breaker_threshold: 1,
+            breaker_cooldown_ms: 100,
+            ..cfg()
+        },
+        1,
+    );
+    r.fake.set(Mode::Panic);
+    // The first panic opens the breaker; the second is the half-open probe.
+    for _ in 0..2 {
+        r.talk(1, "hello");
+        assert_eq!(r.next().await.fallback, Some(FallbackReason::Error));
+        assert_eq!(r.world.ai_talk.handle.admitted(), 0);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(r.world.ai_talk.handle.unavailable(), None);
+    }
+    r.fake.set(Mode::Reply("Recovered.".into()));
+    r.talk(1, "hello");
+    assert_eq!(r.next().await.text, "Recovered.");
 }
