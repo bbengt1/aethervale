@@ -117,7 +117,6 @@ private:
 	bool bAudioFailed = false;
 	bool bStreamEnded = false;
 	bool bBubblePending = false;
-	bool bFirstChunkReceived = false;
 	double LastChunkTime = 0.0;
 	FString PendingBubbleText;
 	double PlaybackStartTime = 0.0;

@@ -235,7 +235,6 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 	{
 		LastChunkTime = Now();
 	}
-	bFirstChunkReceived = true;
 	Conversation.MarkFirstChunkReceived();
 	if (Assembler.IsComplete())
 	{
