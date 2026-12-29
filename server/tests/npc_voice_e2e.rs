@@ -575,7 +575,7 @@ async fn voice_after_text_only_to_asker_paced() {
         assert!(head.contains("authorization: bearer testkey"));
         assert_eq!(
             body,
-            &json!({"text": CANNED, "voice": "af_heart", "codec": "pcm16", "sample_rate": 24000})
+            &json!({"text": CANNED, "voice": "am_michael", "codec": "pcm16", "sample_rate": 24000})
         );
     }
     a.chat("marker").await;

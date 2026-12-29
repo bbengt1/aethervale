@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the TTS sidecar's worker pool and scripted-line cache."""
+"""Tests for the TTS sidecar's worker pool, scripted-line cache and loudness."""
 
 import json
 import os
@@ -107,6 +107,96 @@ class SidecarTest(unittest.TestCase):
         for t in ts:
             t.join()
         self.assertLess(done[1], 1.4)
+
+
+class LoudnessTest(unittest.TestCase):
+    rate = 24000
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("numpy not installed")
+
+    def tone(self, seconds, amp, freq=440.0):
+        import numpy as np
+        t = np.arange(int(seconds * self.rate)) / self.rate
+        return amp * np.sin(2 * np.pi * freq * t)
+
+    def lufs(self, x):
+        return sc.integrated_loudness(x, self.rate)
+
+    def peak(self, x):
+        import numpy as np
+        return float(np.max(np.abs(x))) if len(x) else 0.0
+
+    def test_tones_reach_target(self):
+        import numpy as np
+        for amp, freq in ((0.02, 440.0), (0.5, 220.0), (0.05, 1000.0)):
+            out = sc.normalize_loudness(self.tone(2.0, amp, freq), -16.0, self.rate)
+            self.assertAlmostEqual(self.lufs(out), -16.0, delta=1.0)
+            self.assertLessEqual(self.peak(out), 0.891)
+        # Other targets work too.
+        out = sc.normalize_loudness(self.tone(2.0, 0.3), -20.0, self.rate)
+        self.assertAlmostEqual(self.lufs(out), -20.0, delta=1.0)
+
+    def test_speech_like_clip_with_pauses(self):
+        import numpy as np
+        rng = np.random.default_rng(1)
+        voiced = 0.08 * rng.normal(size=self.rate) * (1 + np.sin(2 * np.pi * 3 * np.arange(self.rate) / self.rate))
+        clip = np.concatenate([voiced, np.zeros(self.rate // 2), voiced * 0.5, np.zeros(self.rate // 4)])
+        out = sc.normalize_loudness(clip, -16.0, self.rate)
+        self.assertAlmostEqual(self.lufs(out), -16.0, delta=1.0)
+        self.assertLessEqual(self.peak(out), 0.891)
+
+    def test_peak_ceiling(self):
+        import numpy as np
+        # Sparse clicks: loudness gain would push peaks far past full scale.
+        x = np.zeros(self.rate * 2)
+        x[::2400] = 0.3
+        x[1::2400] = -0.3
+        out = sc.normalize_loudness(x, -16.0, self.rate)
+        self.assertLessEqual(self.peak(out), 0.891)
+        self.assertLessEqual(self.lufs(out), -16.0 + 1.0)
+        # A short clip over the ceiling is scaled down, not up.
+        short = np.array([0.0, 0.99, -0.95])
+        self.assertLessEqual(self.peak(sc.normalize_loudness(short, -16.0, self.rate)), 0.891)
+
+    def test_silence_and_quiet_not_amplified(self):
+        import numpy as np
+        silence = np.zeros(self.rate * 2)
+        self.assertTrue(np.array_equal(sc.normalize_loudness(silence, -16.0, self.rate), silence))
+        quiet = self.tone(2.0, 1e-5)  # far below -70 LUFS
+        self.assertLess(self.lufs(quiet), -70.0)
+        self.assertTrue(np.allclose(sc.normalize_loudness(quiet, -16.0, self.rate), quiet))
+        short = self.tone(0.2, 0.01)  # under one 400 ms gating block
+        self.assertTrue(np.allclose(sc.normalize_loudness(short, -16.0, self.rate), short))
+
+    def test_off_leaves_audio_unchanged(self):
+        import numpy as np
+        x = self.tone(1.0, 0.99)
+        self.assertTrue(np.array_equal(sc.normalize_loudness(x, None, self.rate), x))
+
+    def test_int16_output_within_tolerance(self):
+        import numpy as np
+        out = sc.normalize_loudness(self.tone(3.0, 0.03), -16.0, self.rate)
+        pcm = np.frombuffer((np.clip(out, -1, 1) * 32767).astype("<i2").tobytes(), dtype="<i2")
+        pcm = pcm.astype(np.float64) / 32767
+        self.assertAlmostEqual(self.lufs(pcm), -16.0, delta=1.0)
+        self.assertLessEqual(self.peak(pcm), 0.891)
+
+    def test_target_flag_parsing(self):
+        import argparse
+        self.assertEqual(sc.parse_target_lufs("-16"), -16.0)
+        self.assertEqual(sc.parse_target_lufs("-20.5"), -20.5)
+        self.assertIsNone(sc.parse_target_lufs("off"))
+        self.assertIsNone(sc.parse_target_lufs("OFF"))
+        for bad in ("0", "loud", "-80", "nan", "3"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                sc.parse_target_lufs(bad)
+        self.assertEqual(sc.DEFAULT_TARGET_LUFS, -16.0)
+        self.assertEqual(sc.DEFAULT_VOICE, "am_michael")
 
 
 if __name__ == "__main__":

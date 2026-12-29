@@ -16,6 +16,7 @@ import ctypes
 import ctypes.util
 import hmac
 import json
+import math
 import os
 import queue
 import re
@@ -99,12 +100,107 @@ def split_pcm(pcm: bytes) -> list:
     return [pcm[i:i + PCM_CHUNK_BYTES] for i in range(0, len(pcm), PCM_CHUNK_BYTES)]
 
 
+# Loudness normalization (ITU-R BS.1770-4).
+
+DEFAULT_VOICE = "am_michael"
+DEFAULT_TARGET_LUFS = -16.0
+PEAK_CEILING_DBFS = -1.0
+PEAK_CEILING = 0.891  # -1 dBFS is 0.89125; rounded down so the peak stays at or below 0.891
+MIN_LOUDNESS_LUFS = -70.0  # BS.1770 absolute gate; quieter clips are not amplified
+MIN_LOUDNESS_SECONDS = 0.4  # one gating block
+
+
+def _k_weighting_coeffs(rate):
+    """K-weighting biquads (De Man's samplerate-independent design)."""
+    # Stage 1: high shelf.
+    fc, g, q = 1681.9744509555319, 3.99984385397, 0.7071752369554193
+    k = math.tan(math.pi * fc / rate)
+    vh = 10 ** (g / 20)
+    vb = vh ** 0.499666774155
+    a0 = 1 + k / q + k * k
+    shelf = ((vh + vb * k / q + k * k) / a0, 2 * (k * k - vh) / a0,
+             (vh - vb * k / q + k * k) / a0, 2 * (k * k - 1) / a0,
+             (1 - k / q + k * k) / a0)
+    # Stage 2: RLB high-pass.
+    fc, q = 38.13547087613982, 0.5003270373253953
+    k = math.tan(math.pi * fc / rate)
+    d = 1 + k / q + k * k
+    hp = (1.0, -2.0, 1.0, 2 * (k * k - 1) / d, (1 - k / q + k * k) / d)
+    return shelf, hp
+
+
+def _biquad(x, c):
+    import numpy as np
+
+    b0, b1, b2, a1, a2 = c
+    y = np.empty_like(x)
+    x1 = x2 = y1 = y2 = 0.0
+    for i in range(len(x)):
+        xi = x[i]
+        yi = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        y[i] = yi
+        x2, x1, y2, y1 = x1, xi, y1, yi
+    return y
+
+
+def integrated_loudness(samples, rate=RATE):
+    """Gated integrated loudness in LUFS (BS.1770-4), or -inf for silence."""
+    import numpy as np
+
+    x = np.asarray(samples, dtype=np.float64)
+    block = int(round(0.4 * rate))
+    step = int(round(0.1 * rate))
+    if len(x) < block or not np.any(x):
+        return float("-inf")
+    for c in _k_weighting_coeffs(rate):
+        x = _biquad(x, c)
+    starts = range(0, len(x) - block + 1, step)
+    cs = np.concatenate(([0.0], np.cumsum(x * x)))
+    z = np.array([(cs[s + block] - cs[s]) / block for s in starts])
+    with np.errstate(divide="ignore"):
+        loud = -0.691 + 10 * np.log10(z)
+    absolute = z[loud > MIN_LOUDNESS_LUFS]
+    if not len(absolute):
+        return float("-inf")
+    relative = -0.691 + 10 * math.log10(absolute.mean()) - 10
+    gated = z[(loud > MIN_LOUDNESS_LUFS) & (loud > relative)]
+    if not len(gated):
+        return float("-inf")
+    return -0.691 + 10 * math.log10(gated.mean())
+
+
+def _peak_limit(x):
+    import numpy as np
+
+    peak = float(np.max(np.abs(x))) if len(x) else 0.0
+    if peak > PEAK_CEILING:
+        x = x * (PEAK_CEILING / peak)
+    return x
+
+
+def normalize_loudness(samples, target_lufs=DEFAULT_TARGET_LUFS, rate=RATE):
+    """Scales float PCM to target_lufs, keeping the sample peak at or below
+    -1 dBFS. target_lufs None leaves the audio unchanged. Clips shorter than
+    0.4 s or quieter than -70 LUFS are only peak-limited."""
+    import numpy as np
+
+    x = np.asarray(samples, dtype=np.float64)
+    if target_lufs is None or not len(x):
+        return x
+    if len(x) >= MIN_LOUDNESS_SECONDS * rate:
+        loud = integrated_loudness(x, rate)
+        if math.isfinite(loud) and loud > MIN_LOUDNESS_LUFS:
+            x = x * 10 ** ((target_lufs - loud) / 20)
+    return _peak_limit(x)
+
+
 class Kokoro:
-    def __init__(self, voice: str):
+    def __init__(self, voice: str, target_lufs=DEFAULT_TARGET_LUFS):
         from kokoro import KPipeline
 
         self._cls = KPipeline
         self._pipes = {}  # one Kokoro instance per worker, never shared
+        self.target_lufs = target_lufs
         self.synth("Warm up.", voice)
 
     def synth(self, text: str, voice: str) -> bytes:
@@ -124,7 +220,9 @@ class Kokoro:
                 break
         if not parts:
             return b""
-        a = np.clip(np.concatenate(parts), -1.0, 1.0)
+        # Loudness is normalized on the float audio, before Opus or pcm16 encoding.
+        a = normalize_loudness(np.concatenate(parts), self.target_lufs, RATE)
+        a = np.clip(a, -1.0, 1.0)
         return (a * 32767).astype("<i2").tobytes()
 
 
@@ -222,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < n <= MAX_BODY:
                 return self._plain(413)
             req = json.loads(self.rfile.read(n))
-            text, voice = req["text"], req.get("voice", "af_heart")
+            text, voice = req["text"], req.get("voice", DEFAULT_VOICE)
             codec, rate = req.get("codec", "opus"), req.get("sample_rate", RATE)
             if not (isinstance(text, str) and 0 < len(text.strip()) <= MAX_TEXT
                     and isinstance(voice, str) and VOICE_RE.match(voice)):
@@ -268,11 +366,28 @@ def make_server(host, port, engine, opus, api_key="", cache=None):
     return srv
 
 
+def parse_target_lufs(value: str):
+    """Parses --target-lufs: a number such as -16, or 'off' (None)."""
+    if value.strip().lower() == "off":
+        return None
+    try:
+        v = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a number or 'off'") from None
+    if not math.isfinite(v) or not -70.0 < v <= PEAK_CEILING_DBFS:
+        raise argparse.ArgumentTypeError("must be above -70 and at most -1, or 'off'")
+    return v
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8880)
-    ap.add_argument("--voice", default="af_heart", help="voice to warm up and pre-render")
+    ap.add_argument("--voice", default=DEFAULT_VOICE,
+                    help=f"voice to warm up and pre-render (default {DEFAULT_VOICE})")
+    ap.add_argument("--target-lufs", type=parse_target_lufs, default=DEFAULT_TARGET_LUFS,
+                    help="integrated loudness for every clip, scripted lines included "
+                         "(default -16; 'off' disables normalization)")
     ap.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
                     help="concurrent syntheses, each with its own model (default 2)")
     ap.add_argument("--scripted-lines", default=None,
@@ -293,7 +408,7 @@ def main() -> int:
     opus = load_opus()
     if opus is None:
         print("warning: libopus not found; only pcm16 is available", file=sys.stderr)
-    engine = Pool([Kokoro(a.voice) for _ in range(a.workers)])
+    engine = Pool([Kokoro(a.voice, a.target_lufs) for _ in range(a.workers)])
     cache = prerender(engine, lines, a.voice, opus)
     srv = make_server(a.host, a.port, engine, opus,
                       os.environ.get("AETHERVALE_AI_NPC_API_KEY", ""), cache)
