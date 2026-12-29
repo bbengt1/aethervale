@@ -34,7 +34,7 @@ Mapped 1:1 to [docs/MILESTONE-14.md](MILESTONE-14.md) Acceptance Criteria (#1–
 - [ ] **AC #10 — Audio, Music & SFX (`UAethervaleAudioSubsystem`):**
   - Zone- and time-of-day-aware music/ambient tracks crossfade smoothly (`1.5–2.0 s`) across Zone 1 <-> Zone 2 transfers and dawn/dusk transitions.
   - Core SFX play cleanly on macOS for footsteps, melee/spell combat, level-up, loot pickup, quest accept/turn-in, vendor buy/sell, portal activation, and UI clicks.
-  - Master, Music, SFX, and Ambient volume buses, `/mute`, `/volume <bus> <0-100>`, and the HUD mute toggle persist across restarts in `FPaths::ProjectSavedDir() / "Config" / "AethervaleAudioSettings.json"`.
+  - Master, Music, SFX, and Ambient volume buses, `/mute`, `/volume <bus> <0-100>`, and F10 → Sound → **Mute All Sound** persist across restarts in `FPaths::ProjectSavedDir() / "Config" / "AethervaleAudioSettings.json"`.
 - [ ] **AC #11 — Headless Automation & E2E Tests:**
   - Rust server unit & integration tests pass for `ZoneManager`, Zone 2 portals/isolation/respawn, and `WorldTimeSync`.
   - Rust QA harness (`qa/`) v0.7 unit tests and live E2E scenarios pass for bidirectional portal travel, rejection error codes (`invalid_portal`/`out_of_range`/`on_cooldown`/`dead`), strict zone broadcast isolation, Zone 2 quests/vendor/combat, `zone_id = 2` relogin persistence, and `WorldTimeSync`.
@@ -79,5 +79,5 @@ cargo test --manifest-path qa/Cargo.toml
 
 - [ ] **Phase 14A Gate (Protocol v0.7, Multi-Zone Rust Server, Zone 2 Terrain/Content & QA E2E):** `protocol_version = 7`, `protocol/terrain/zone_2.*`, `ZoneManager` strict zone isolation, bidirectional portals (`(-9.0, y, 9.0)` / `(54.0, y, -48.0)`), Zone 2 NPCs/quests/vendor/mobs, zone-local respawn, `WorldTimeSync` (`--day-length-secs` / `--start-time-hours`), and v0.7 QA E2E suite verified green (5/5 CI).
 - [ ] **Phase 14B Gate (UE 5.9 Multi-Zone Swap, Runestone Portals & Day/Night Cycle):** Client v0.7 protocol, atomic `ZoneTransfer` runtime swap with zero ghost actors, glowing Runestone Portals with `[E]` interact, 24-hour `AAethervaleAtmosphereActor` + per-zone tints + nighttime practical lights, minimap `HH:MM` + phase badge, and headless UE 5.9 automation tests verified green (5/5 CI).
-- [ ] **Phase 14C Gate (Audio, Music & SFX):** `UAethervaleAudioSubsystem`, 4 volume buses + `AethervaleAudioSettings.json` + `/mute`/`/volume` + HUD toggle, zone/time crossfades, core SFX, CC0/MIT/CC-BY 4.0 `assets-audio-v1` license audit, and null-safe headless UE 5.9 automation tests verified green (5/5 CI).
+- [ ] **Phase 14C Gate (Audio, Music & SFX):** `UAethervaleAudioSubsystem`, 4 volume buses + `AethervaleAudioSettings.json` + `/mute`/`/volume` + F10 → Sound → **Mute All Sound**, zone/time crossfades, core SFX, CC0/MIT/CC-BY 4.0 `assets-audio-v1` license audit, and null-safe headless UE 5.9 automation tests verified green (5/5 CI).
 - [ ] **Final Milestone 14 Sign-Off:** All 14 acceptance criteria checked off, M-series macOS Metal `>= 60 FPS` across Zone 1 & Zone 2 (day + night + audio), and Brent's live end-to-end playtest confirmed green.

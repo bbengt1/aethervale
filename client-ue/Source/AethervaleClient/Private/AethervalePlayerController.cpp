@@ -4,6 +4,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "InputCoreTypes.h"
 #include "Misc/Paths.h"
 
@@ -386,7 +387,8 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			})
 			.OnRegisterSubmitted_Lambda([this](const FString& Host, int32 Port, const FString& Email, const FString& Pass) {
 				HandleLoginSubmit(Host, Port, Email, Pass, true);
-			});
+			})
+			.OnQuitGame_Lambda([this]() { HandleLoginQuitGame(); });
 		ActiveViewportWidget = LoginWidget;
 		SetInputMode(FInputModeUIOnly());
 	}
@@ -404,7 +406,6 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 	{
 		SAssignNew(ZoneChatWidget, SAethervaleZoneChatWidget)
 			.OnChatSubmitted_UObject(this, &AAethervalePlayerController::HandleChatSubmit)
-			.OnMuteToggleClicked_UObject(this, &AAethervalePlayerController::HandleMuteToggle)
 			.OnMouseSensitivityChanged_UObject(this, &AAethervalePlayerController::HandleMouseSensitivityChanged)
 			.OnPartyMemberClicked_UObject(this, &AAethervalePlayerController::HandlePartyMemberClicked)
 			.OnPartyKickClicked_UObject(this, &AAethervalePlayerController::HandlePartyKickClicked)
@@ -525,7 +526,12 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	if (WasInputKeyJustPressed(EKeys::Tab)) { HandleCycleTarget(); }
 	if (WasInputKeyJustPressed(FAethervaleHotkeys::Back()))
 	{
-		if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsCraftingOpen())
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetSettingsWidget().IsValid()
+			&& ZoneChatWidget->GetSettingsWidget()->IsAwaitingQuitGame())
+		{
+			ZoneChatWidget->GetSettingsWidget()->CancelQuitGame();
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsCraftingOpen())
 		{
 			ZoneChatWidget->CloseCraftingStation();
 		}
@@ -636,11 +642,6 @@ void AAethervalePlayerController::RefreshInWorldHud()
 	}
 
 	ZoneChatWidget->SetPlayerVitals(LocalSelfState);
-	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
-	{
-		ZoneChatWidget->SetAudioMuted(Audio->IsMuted());
-	}
-
 	// Target Unit Frame (ADR-0014 Phase 13A)
 	AAethervaleRemoteCharacter* ActiveTarget = nullptr;
 	if (CurrentTargetId > 0)
@@ -960,14 +961,50 @@ void AAethervalePlayerController::HandleLogout()
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
-			Net->SendAuthLogout();
-			Net->Disconnect();
+			DisconnectForLogout(Net);
 		}
 	}
 	ClearRemoteEntities();
 	ClearLootActors();
 	ClearWorldObjectActors();
 	ShowPhaseWidget(EAethervaleClientPhase::Login);
+}
+
+void AAethervalePlayerController::DisconnectForLogout(UAethervaleNetSubsystem* Net)
+{
+	if (Net && Net->IsConnected())
+	{
+		Net->SendAuthLogout();
+		// Closing the connection makes the server save and despawn the character immediately.
+		Net->Disconnect();
+	}
+}
+
+void AAethervalePlayerController::HandleQuitGame()
+{
+	// Flush pending settings and drop any unconfirmed display change before leaving.
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsSettingsPanelOpen())
+	{
+		ZoneChatWidget->SetSettingsPanelOpen(false);
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			if (Net->IsConnected())
+			{
+				// Same logout path as the Character Select screen.
+				HandleLogout();
+			}
+		}
+	}
+	// Graceful quit; in Play In Editor this only ends the play session.
+	UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+}
+
+void AAethervalePlayerController::HandleLoginQuitGame()
+{
+	UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
 }
 
 void AAethervalePlayerController::HandleReturnToCharSelect()
@@ -1066,7 +1103,6 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 			if (ZoneChatWidget.IsValid())
 			{
 				ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] %s"), *AudioReply));
-				ZoneChatWidget->SetAudioMuted(Audio->IsMuted());
 			}
 			return;
 		}
@@ -1303,6 +1339,13 @@ void AAethervalePlayerController::AttachSettings()
 		if (AAethervalePlayerController* Self = WeakThis.Get()) { PlayUiClickSound(Self); }
 	};
 	Settings->GetSession().Attach(Hooks);
+	Settings->SetQuitGameHandler([WeakThis]()
+	{
+		if (AAethervalePlayerController* Self = WeakThis.Get())
+		{
+			Self->HandleQuitGame();
+		}
+	});
 }
 
 void AAethervalePlayerController::HandleGraphicsCommand(const FString& Command)
@@ -1345,23 +1388,6 @@ void AAethervalePlayerController::HandleMouseSensitivityChanged(float NewScale)
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
 		LocalChar->SetMouseSensitivityScale(Clamped, false);
-	}
-}
-
-void AAethervalePlayerController::HandleMuteToggle()
-{
-	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
-	{
-		const bool bMuted = Audio->ToggleMute();
-		if (!bMuted)
-		{
-			Audio->PlayUiClick();
-		}
-		if (ZoneChatWidget.IsValid())
-		{
-			ZoneChatWidget->SetAudioMuted(bMuted);
-			ZoneChatWidget->AppendChatMessage(bMuted ? TEXT("[System] Sound muted.") : TEXT("[System] Sound unmuted."));
-		}
 	}
 }
 

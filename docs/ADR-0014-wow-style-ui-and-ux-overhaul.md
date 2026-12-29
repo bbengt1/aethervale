@@ -35,7 +35,7 @@ Split the monolithic HUD into focused, testable widgets under `client-ue/Source/
 ### 2.3 Movable Frame Layout Persistence
 - Store user-adjusted frame offsets in a local JSON file (`FPaths::ProjectSavedDir() / "Config" / "AethervaleHudLayout.json"`).
 - Clamp every restored frame position into the current viewport bounds on load and viewport resize so no window can disappear off-screen across display resolutions (e.g., MacBook display vs external monitor).
-- Provide a `/resetui` chat command (and HUD button) to restore default WoW-style anchor positions immediately.
+- Provide a `/resetui` chat command to restore default WoW-style anchor positions immediately. **Reset UI Layout** (with confirmation) is also available in F10 → Interface; the former top-bar reset button was removed.
 
 ### 2.4 Zero Protocol or Server Changes
 - `protocol_version = 6` and SQLite `user_version = 4` remain unchanged.

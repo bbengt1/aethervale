@@ -363,7 +363,9 @@ bool FAethervale19BLayoutTest::RunTest(const FString& Parameters)
 	FAethervaleSettingsSession& S = Hud->GetSettingsWidget()->GetSession();
 	S.ConfirmLayoutReset();
 	TestTrue(TEXT("No reset without a request"), Hud->GetFrameOffset(Ids[0]).Equals(Offset, 0.01));
-	Hud->RequestLayoutReset();
+	Hud->SetSettingsPanelOpen(true);
+	Hud->GetSettingsWidget()->SetActiveTab(EAethervaleSettingsTab::Interface);
+	S.RequestLayoutReset();
 	TestTrue(TEXT("Reset asks first"), Hud->IsSettingsPanelOpen() && S.IsAwaitingLayoutReset());
 	S.CancelLayoutReset();
 	for (const FString& Id : Ids)

@@ -53,6 +53,9 @@ public:
 		FString& OutTarget,
 		FString& OutMessage);
 
+	/** Logs out and disconnects the given connection; the server saves and despawns the character. */
+	static void DisconnectForLogout(UAethervaleNetSubsystem* Net);
+
 private:
 	void BindNetEvents(UAethervaleNetSubsystem* Net);
 	void ShowPhaseWidget(EAethervaleClientPhase NewPhase);
@@ -80,8 +83,9 @@ private:
 	void HandleDeleteCharacter(int64 CharacterId);
 	void HandleLogout();
 	void HandleReturnToCharSelect();
+	void HandleQuitGame();
+	void HandleLoginQuitGame();
 	void HandleChatSubmit(const FString& Text);
-	void HandleMuteToggle();
 	void HandleMouseSensitivityChanged(float NewScale);
 	void HandleGraphicsCommand(const FString& Command);
 	void AttachSettings();

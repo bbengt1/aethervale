@@ -32,7 +32,7 @@ Mapped 1:1 to [docs/MILESTONE-13.md](MILESTONE-13.md) Acceptance Criteria (#1–
 - [x] **AC #8 — Movable Frames & Layout Persistence (`AethervaleHudLayout.json` & `/resetui`):**
   - Core HUD frames wrapped in `SAethervaleDraggableFrame` can be dragged smoothly with z-order focus on click.
   - Every restored frame position clamps safely inside the current viewport bounds on load and on viewport resize (including MacBook display vs external monitor resolution changes).
-  - Frame offsets persist across client restarts in `FPaths::ProjectSavedDir() / "Config" / "AethervaleHudLayout.json"`, and `/resetui` (plus the HUD reset button) restores default WoW-style anchor positions immediately.
+  - Frame offsets persist across client restarts in `FPaths::ProjectSavedDir() / "Config" / "AethervaleHudLayout.json"`, and `/resetui` restores default WoW-style anchor positions immediately (also available with confirmation in F10 → Interface → **Reset UI Layout**).
 - [x] **AC #9 — Input Isolation:**
   - Clicking, hovering, or dragging any HUD frame, button, or dialog never leaks clicks into 3D camera rotation or world targeting.
   - While chat input is focused (`IsChatInputFocused()`), movement keys (`WASD`/arrows/Space) and UI/ability hotkeys (`C`, `B`, `M`, `E`, `1`–`5`) never fire.

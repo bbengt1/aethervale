@@ -19,6 +19,7 @@ Make Aethervale run smoothly and look sharp on M-series MacBooks (M5 Pro first),
 
 ### Phase 19B — Settings Panel Expansion (`client-ue/`)
 - Tabbed Settings window (`F10`): **Graphics**, **Sound** (Master/Music/Ambient/Effects/UI + mute in background), **Interface** (mouse sensitivity, UI scale, **Reset UI layout** with confirm).
+- Red **Quit Game** button to the left of **Close [Esc]** in Settings, with a **Quit Aethervale?** confirmation (**Quit** / **Cancel**; Esc cancels). Confirming logs out and disconnects before quitting.
 - Apply / Revert, 15-second keep-settings confirm for display changes, persistence in `GameUserSettings.ini`.
 
 ### Phase 19C — Login Quality of Life (`client-ue/`)

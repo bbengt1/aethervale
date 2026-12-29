@@ -29,7 +29,7 @@ Expand Aethervale from a single static-twilight starter valley into a multi-zone
 - Add headless UE 5.9 automation tests for Zone 2 heightmap sampling, `ZoneTransfer` state cleanup, 24-hour `EvaluateTimeOfDayPreset` curve continuity, nighttime light curve math, and minimap clock formatting.
 
 ### Phase 14C — Audio, Music & SFX (`UAethervaleAudioSubsystem`)
-- Build `UAethervaleAudioSubsystem` with Master / Music / SFX / Ambient volume buses, `AethervaleAudioSettings.json` persistence, `/mute` and `/volume` commands, and a compact HUD mute toggle.
+- Build `UAethervaleAudioSubsystem` with Master / Music / SFX / Ambient volume buses, `AethervaleAudioSettings.json` persistence, `/mute` and `/volume` commands, and muting in F10 → Sound → **Mute All Sound** (replacing the former compact HUD mute toggle).
 - Implement zone-aware & dawn/dusk music/ambient crossfades (1.5–2.0 s) and SFX hooks for footsteps, melee/spell combat, level-up, loot pickup, quest accept/turn-in, vendor buy/sell, portal activation, and UI clicks.
 - Source and package open-license (**CC0 / MIT / CC-BY 4.0**) audio assets into an external GitHub Release archive (`assets-audio-v1` in `client-ue/Content/asset_manifest.json`, documented in `THIRD_PARTY_LICENSES.md`), with graceful no-op fallback when assets aren't downloaded on headless CI.
 - Add headless UE 5.9 automation tests covering audio settings JSON round-trip, bus volume clamping/mute state, zone/time track selection, and null-safe headless playback.
