@@ -4283,3 +4283,118 @@ bool FAethervaleScreenSpaceNameplateTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Guild detail line"), Detail, FString(TEXT("[Lv 5] 100 / 100")));
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleRemoteCharacterMeshVisibleTest,
+	"Aethervale.M19.RemoteCharacterMeshVisible",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleRemoteCharacterMeshVisibleTest::RunTest(const FString& Parameters)
+{
+	// Regression for PR #153: the screen-space nameplate rewrite dropped the CharacterRig default
+	// subobject, so remote NPCs, mobs and players showed nameplates with no body underneath.
+	const AAethervaleRemoteCharacter* RemoteCdo = GetDefault<AAethervaleRemoteCharacter>();
+	TestNotNull(TEXT("Remote character CDO has its body rig"), RemoteCdo ? RemoteCdo->GetCharacterRig() : nullptr);
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World))
+	{
+		return false;
+	}
+	World->InitializeActorsForPlay(FURL());
+
+	struct FCase
+	{
+		const TCHAR* Name;
+		const TCHAR* Kind;
+		const TCHAR* Archetype;
+		const TCHAR* ClassId;
+	};
+	const FCase Cases[] = {
+		{ TEXT("Ranger Lyra"), TEXT("npc"), TEXT("quest_giver"), TEXT("") },
+		{ TEXT("Quartermaster Bram"), TEXT("npc"), TEXT("vendor"), TEXT("") },
+		{ TEXT("Ashen Stalker"), TEXT("mob"), TEXT("wolf"), TEXT("") },
+		{ TEXT("Other Player"), TEXT("player"), TEXT(""), TEXT("warrior") },
+	};
+
+	int64 NextId = 900001;
+	for (const FCase& C : Cases)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AAethervaleRemoteCharacter* Remote = World->SpawnActor<AAethervaleRemoteCharacter>(
+			AAethervaleRemoteCharacter::StaticClass(), FVector(800.0f, 0.0f, 100.0f), FRotator::ZeroRotator, Params);
+		if (!TestNotNull(FString::Printf(TEXT("%s spawned"), C.Name), Remote))
+		{
+			continue;
+		}
+
+		FAethervaleEntityState State;
+		State.EntityId = NextId++;
+		State.Name = C.Name;
+		State.EntityKind = C.Kind;
+		State.Archetype = C.Archetype;
+		State.ClassId = C.ClassId;
+		State.Hp = 100;
+		State.MaxHp = 100;
+		Remote->InitEntity(State);
+
+		if (Remote->IsQuestGiver())
+		{
+			FAethervaleQuestEntry Quest;
+			Quest.QuestId = TEXT("q_test");
+			Quest.Status = TEXT("available");
+			Remote->UpdateQuestMarker({ Quest });
+		}
+
+		// Run the per-frame nameplate path, including the line-of-sight label check when a camera exists.
+		Remote->Tick(1.0f / 60.0f);
+		if (Remote->GetNameplateWidget())
+		{
+			const FVector Anchor = Remote->GetNameplateWidget()->GetComponentLocation();
+			const bool bOccluded = UAethervaleScreenLabelComponent::IsAnchorOccluded(
+				World, Anchor - FVector(800.0f, 0.0f, 0.0f), Anchor, Remote);
+			Remote->GetNameplateWidget()->SetVisibility(!bOccluded, false);
+		}
+		Remote->Tick(1.0f / 60.0f);
+
+		TestFalse(FString::Printf(TEXT("%s actor is not hidden"), C.Name), Remote->IsHidden());
+
+		UAethervaleCharacterRigComponent* Rig = Remote->GetCharacterRig();
+		if (!TestNotNull(FString::Printf(TEXT("%s has a body rig after nameplate setup"), C.Name), Rig))
+		{
+			continue;
+		}
+		TestTrue(FString::Printf(TEXT("%s rig is visible"), C.Name), Rig->IsVisible());
+		TestFalse(FString::Printf(TEXT("%s rig is not hidden in game"), C.Name), Rig->bHiddenInGame);
+		TestTrue(FString::Printf(TEXT("%s rig is attached to the character"), C.Name), Rig->GetAttachParent() == Remote->GetRootComponent());
+
+		int32 VisibleBodyMeshes = 0;
+		if (Rig->IsUsingSkeletalMesh())
+		{
+			USkeletalMeshComponent* Skel = Rig->GetOptionalSkeletalMeshComponent();
+			if (Skel && Skel->GetSkeletalMeshAsset() && Skel->IsVisible() && !Skel->bHiddenInGame && !Skel->bOwnerNoSee)
+			{
+				++VisibleBodyMeshes;
+			}
+		}
+		TArray<UStaticMeshComponent*> StaticMeshes;
+		Remote->GetComponents(StaticMeshes);
+		for (const UStaticMeshComponent* Mesh : StaticMeshes)
+		{
+			if (Mesh && Mesh->GetStaticMesh() && Mesh->IsVisible() && !Mesh->bHiddenInGame && !Mesh->bOwnerNoSee
+				&& Mesh->GetAttachParent() && (Mesh->GetAttachParent() == Rig || Mesh->GetAttachParent()->IsAttachedTo(Rig)))
+			{
+				++VisibleBodyMeshes;
+			}
+		}
+		TestTrue(FString::Printf(TEXT("%s has a visible body mesh (skeletal or procedural fallback), found %d"), C.Name, VisibleBodyMeshes),
+			VisibleBodyMeshes > 0);
+
+		TestTrue(FString::Printf(TEXT("%s nameplate stays screen space"), C.Name),
+			Remote->GetNameplateWidget() && Remote->GetNameplateWidget()->IsScreenSpace());
+	}
+
+	World->DestroyWorld(false);
+	return true;
+}
