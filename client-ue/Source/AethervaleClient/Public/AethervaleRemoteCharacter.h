@@ -7,10 +7,7 @@
 #include "AethervaleRemoteCharacter.generated.h"
 
 class UAethervaleCharacterRigComponent;
-class UStaticMeshComponent;
-class UWidgetComponent;
-class STextBlock;
-class UTextRenderComponent;
+class UAethervaleScreenLabelComponent;
 
 /**
  * Remote player or NPC actor smoothly interpolated from authoritative server snapshots,
@@ -55,14 +52,17 @@ public:
 	/** Formats the multi-line overhead nameplate (with optional <Guild Name> line, ADR-0019). */
 	static FString FormatNameplateLabel(const FString& InDisplayName, const FString& InGuildName, int32 InLevel, int32 InHp, int32 InMaxHp, bool bInTargeted, bool bInAlive);
 
-	UStaticMeshComponent* GetNameplateBackplate() const { return NameplateBackplate; }
-	UWidgetComponent* GetNameplateWidget() const { return NameplateWidget; }
+	UAethervaleScreenLabelComponent* GetNameplateWidget() const { return NameplateWidget; }
+	UAethervaleScreenLabelComponent* GetQuestMarkerWidget() const { return QuestMarkerWidget; }
 
 	/**
-	 * Relative rotation that turns /Engine/BasicShapes/Plane (normal +Z) to face +X,
-	 * the facing direction of UTextRenderComponent, so the plate sits squarely behind the label.
+	 * Fixed screen-space pixel font sizes (scaled by the Interface UI scale) for the overhead nameplate.
+	 * Shrinks slightly with distance but never below the legible minimum.
 	 */
-	static FRotator GetNameplateBackplateRelativeRotation();
+	static void ComputeScreenNameplateFont(float DistCm, float UiScale, int32& OutNamePx, int32& OutDetailPx, float& OutOpacity);
+
+	/** Splits FormatNameplateLabel output into name, optional <Guild Name> and detail lines. */
+	static void SplitNameplateLabel(const FString& Label, FString& OutNameLine, FString& OutGuildLine, FString& OutDetailLine);
 
 	int64 GetEntityId() const { return EntityId; }
 	const FString& GetDisplayName() const { return DisplayName; }
@@ -83,30 +83,22 @@ public:
 	bool IsHostileNpc() const { return (EntityKind == TEXT("npc") || EntityKind == TEXT("mob")) && !IsFriendlyNpc(); }
 
 protected:
+	/** Screen-space Slate nameplate drawn after TSR/TAA, so it stays crisp while moving. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
-	TObjectPtr<UTextRenderComponent> NameplateText;
+	TObjectPtr<UAethervaleScreenLabelComponent> NameplateWidget;
 
-	UPROPERTY(VisibleAnywhere, Category = "Aethervale")
-	TObjectPtr<UTextRenderComponent> NameplateShadowText;
-
-	UPROPERTY(VisibleAnywhere, Category = "Aethervale")
-	TObjectPtr<UStaticMeshComponent> NameplateBackplate;
-
-	/** Unlit Slate label drawn in world space so night lighting cannot dim the nameplate text. */
-	UPROPERTY(VisibleAnywhere, Category = "Aethervale")
-	TObjectPtr<UWidgetComponent> NameplateWidget;
-
-	TSharedPtr<STextBlock> NameplateSlateText;
-
+	/** Screen-space quest marker (! / ?) above the nameplate. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
-	TObjectPtr<UTextRenderComponent> QuestMarkerText;
+	TObjectPtr<UAethervaleScreenLabelComponent> QuestMarkerWidget;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Visual")
 	TObjectPtr<UAethervaleCharacterRigComponent> CharacterRig;
 
 private:
 	void RefreshNameplate();
-	void SyncNameplateAttachments();
+
+	/** Last quest state asked for a visible marker; Tick hides it together with the nameplate. */
+	bool bQuestMarkerActive = false;
 
 	int64 EntityId = 0;
 	FString DisplayName;

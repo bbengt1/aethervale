@@ -22,7 +22,7 @@ Brent's playtests on an M5 Pro MacBook Pro show:
 - **First-launch default on macOS is Medium**, not Epic, chosen via a one-time hardware benchmark (`RunHardwareBenchmark`) clamped to a Mac-safe ceiling. Brent can raise it manually.
 - Preset contents (targets, tuned against `stat unit` / `stat gpu` captures in both hubs):
   - **Low:** Lumen off (screen-space GI + reflections), regular shadow maps instead of VSM, foliage density 40%, grass/groundcover cull 25 m, shadow distance 40 m, 50% screen percentage + TSR.
-  - **Medium (Mac default):** Lumen software GI at reduced quality (`r.Lumen.*` scene detail / final gather lowered), screen-space reflections, VSM with 1 directional SMRT ray, foliage density 70%, groundcover cull 35 m, wind animation stops at 25 m, 67% screen percentage + TSR.
+  - **Medium (Mac default):** Lumen software GI at reduced quality (`r.Lumen.*` scene detail / final gather lowered), screen-space reflections, VSM with 1 directional SMRT ray, foliage density 70%, groundcover cull 35 m, wind animation stops at 25 m, 75% screen percentage + TSR.
   - **High:** Lumen GI + Lumen reflections at medium quality, VSM 2 rays, foliage 100%, groundcover cull 45 m, 75% screen percentage.
   - **Epic:** today's look (current `DefaultEngine.ini` values).
 - Hardware ray tracing stays **off** on Mac in every preset.

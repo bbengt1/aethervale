@@ -8,7 +8,7 @@
 class USceneComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
-class UTextRenderComponent;
+class UAethervaleScreenLabelComponent;
 class UMaterialInterface;
 
 /**
@@ -58,11 +58,21 @@ protected:
 	TObjectPtr<USceneComponent> DoorPivot;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
-	TObjectPtr<UTextRenderComponent> LabelText;
+	TObjectPtr<UAethervaleScreenLabelComponent> LabelText;
+
+public:
+	UAethervaleScreenLabelComponent* GetLabelWidget() const { return LabelText; }
+
+protected:
 
 private:
 	void BuildVisualsForEntry();
 	void RefreshStateVisuals();
+	void SetWorldObjectLabelText(const FString& Text);
+	void SetWorldObjectLabelColor(const FColor& Color);
+	void ApplyWorldObjectLabel();
+	FString LabelString;
+	FColor LabelColor = FColor(232, 240, 255);
 	UStaticMeshComponent* AddPart(
 		USceneComponent* ParentComp,
 		const FName& PartName,

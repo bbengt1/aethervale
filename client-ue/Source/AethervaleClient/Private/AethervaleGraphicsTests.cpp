@@ -351,4 +351,67 @@ bool FAethervalePhase19CustomTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleM19NonTsrFullResolutionTest,
+	"Aethervale.M19.NonTsrFullResolution",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleM19NonTsrFullResolutionTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::gfx;
+	FAethervaleGraphics::Shutdown();
+
+	// Medium stores 75% + dynamic resolution; FXAA, TAA and Off must render it at 100% without dynamic resolution.
+	FGraphicsSettings Medium = DefaultsFor(EPreset::Medium);
+	TestNearlyEqual(TEXT("Medium stores 75% screen percentage"), static_cast<double>(Medium.screen_percentage), 75.0, 0.001);
+	TestTrue(TEXT("Medium defaults to dynamic resolution"), Medium.dynamic_resolution);
+	FAethervaleGraphics::Apply(Medium, nullptr, false);
+	TestNearlyEqual(TEXT("Medium + TSR keeps the stored 75%"), static_cast<double>(AethervaleGfxTest::CVar(TEXT("r.ScreenPercentage"))), 75.0, 0.01);
+
+	const EAntiAliasing NonTsr[] = {EAntiAliasing::Fxaa, EAntiAliasing::Taa, EAntiAliasing::Off};
+	for (EAntiAliasing Aa : NonTsr)
+	{
+		FGraphicsSettings G = Medium;
+		G.anti_aliasing = Aa;
+		FAethervaleGraphics::Apply(G, nullptr, false);
+		const FString Mode(UTF8_TO_TCHAR(AntiAliasingName(Aa)));
+		TestNearlyEqual(*FString::Printf(TEXT("%s renders at 100%% screen percentage"), *Mode),
+			static_cast<double>(AethervaleGfxTest::CVar(TEXT("r.ScreenPercentage"))), 100.0, 0.01);
+		TestNearlyEqual(*FString::Printf(TEXT("%s reports 100%% effective screen percentage"), *Mode),
+			static_cast<double>(FAethervaleGraphics::GetCurrentScreenPercentage()), 100.0, 0.01);
+		TestFalse(*FString::Printf(TEXT("%s turns dynamic resolution off"), *Mode), EffectiveDynamicResolution(G));
+		TestNearlyEqual(*FString::Printf(TEXT("%s leaves the stored screen percentage alone"), *Mode),
+			static_cast<double>(FAethervaleGraphics::Get().screen_percentage), 75.0, 0.01);
+		TestTrue(*FString::Printf(TEXT("%s leaves the stored dynamic resolution setting alone"), *Mode), FAethervaleGraphics::Get().dynamic_resolution);
+
+		// Dynamic resolution must not pull the percentage back down while a non-TSR mode is active.
+		for (int32 i = 0; i < 120; ++i)
+		{
+			FAethervaleGraphics::TickDynamicResolution(0.016f);
+		}
+		TestNearlyEqual(*FString::Printf(TEXT("%s stays at 100%% after dynamic resolution ticks"), *Mode),
+			static_cast<double>(AethervaleGfxTest::CVar(TEXT("r.ScreenPercentage"))), 100.0, 0.01);
+
+		G.anti_aliasing = EAntiAliasing::Tsr;
+		FAethervaleGraphics::Apply(G, nullptr, false);
+		TestNearlyEqual(*FString::Printf(TEXT("Switching back from %s to TSR restores 75%%"), *Mode),
+			static_cast<double>(AethervaleGfxTest::CVar(TEXT("r.ScreenPercentage"))), 75.0, 0.01);
+	}
+
+	// Custom stored value is preserved too.
+	FGraphicsSettings Custom = DefaultsFor(EPreset::Medium);
+	Custom.preset = EPreset::Custom;
+	Custom.screen_percentage = 60.0f;
+	Custom.dynamic_resolution = false;
+	Custom.anti_aliasing = EAntiAliasing::Fxaa;
+	FAethervaleGraphics::Apply(Custom, nullptr, false);
+	TestNearlyEqual(TEXT("Custom + FXAA renders at 100%"), static_cast<double>(AethervaleGfxTest::CVar(TEXT("r.ScreenPercentage"))), 100.0, 0.01);
+	Custom.anti_aliasing = EAntiAliasing::Tsr;
+	FAethervaleGraphics::Apply(Custom, nullptr, false);
+	TestNearlyEqual(TEXT("Custom + TSR restores the stored 60%"), static_cast<double>(AethervaleGfxTest::CVar(TEXT("r.ScreenPercentage"))), 60.0, 0.01);
+
+	FAethervaleGraphics::Shutdown();
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

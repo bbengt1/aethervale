@@ -49,6 +49,9 @@
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/WidgetComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "AethervaleScreenLabelComponent.h"
+#include "AethervaleLootActor.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Dom/JsonObject.h"
 #include "HeightmapSampler.h"
@@ -2804,16 +2807,19 @@ bool FAethervalePhase14BPolishHudAndNameplatesTest::RunTest(const FString& Param
 	TestTrue(TEXT("Targeted nameplate is bright gold"), TargetCol.R >= 245 && TargetCol.G >= 225);
 
 	const AAethervaleRemoteCharacter* DefaultRemote = GetDefault<AAethervaleRemoteCharacter>();
-	TestNotNull(TEXT("Remote character has dark nameplate backing plate"), DefaultRemote ? DefaultRemote->GetNameplateBackplate() : nullptr);
-	if (DefaultRemote && DefaultRemote->GetNameplateBackplate())
-	{
-		const UStaticMeshComponent* Plate = DefaultRemote->GetNameplateBackplate();
-		const FVector PlateNormal = AAethervaleRemoteCharacter::GetNameplateBackplateRelativeRotation().RotateVector(FVector::UpVector);
-		TestTrue(TEXT("Nameplate backplate plane normal faces +X, squarely behind the label"), PlateNormal.X > 0.99f);
-		TestTrue(TEXT("Nameplate backplate has no collision"), Plate->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
-		TestFalse(TEXT("Nameplate backplate casts no shadow"), Plate->CastShadow);
-	}
 	TestNotNull(TEXT("Remote character has an unlit Slate nameplate widget"), DefaultRemote ? DefaultRemote->GetNameplateWidget() : nullptr);
+	if (DefaultRemote && DefaultRemote->GetNameplateWidget())
+	{
+		TestTrue(TEXT("Nameplate widget draws in screen space (after TSR/TAA)"), DefaultRemote->GetNameplateWidget()->GetWidgetSpace() == EWidgetSpace::Screen);
+		TestTrue(TEXT("Nameplate widget has no collision"), DefaultRemote->GetNameplateWidget()->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+	}
+	TestNotNull(TEXT("Remote character has a quest marker widget"), DefaultRemote ? DefaultRemote->GetQuestMarkerWidget() : nullptr);
+	if (DefaultRemote && DefaultRemote->GetQuestMarkerWidget())
+	{
+		TestTrue(TEXT("Quest marker draws in screen space"), DefaultRemote->GetQuestMarkerWidget()->GetWidgetSpace() == EWidgetSpace::Screen);
+	}
+	TestEqual(TEXT("Remote character has no world-space text render components left"),
+		DefaultRemote ? DefaultRemote->GetComponentsByClass(UTextRenderComponent::StaticClass()).Num() : -1, 0);
 
 	// Minimap water rectangle clipping (Mossy Creek pokes past the left border before clamping).
 	const FVector2D Canvas(180.0, 180.0);
@@ -4143,5 +4149,82 @@ bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
 		TestWorld->DestroyWorld(false);
 	}
 
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleScreenSpaceNameplateTest,
+	"Aethervale.M19.ScreenSpaceNameplates",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleScreenSpaceNameplateTest::RunTest(const FString& Parameters)
+{
+	const AAethervaleRemoteCharacter* Remote = GetDefault<AAethervaleRemoteCharacter>();
+	TestNotNull(TEXT("Remote CDO"), Remote);
+	if (Remote)
+	{
+		TestTrue(TEXT("Nameplate is screen space"), Remote->GetNameplateWidget() && Remote->GetNameplateWidget()->IsScreenSpace());
+		TestTrue(TEXT("Quest marker is screen space"), Remote->GetQuestMarkerWidget() && Remote->GetQuestMarkerWidget()->IsScreenSpace());
+		TArray<UTextRenderComponent*> TextRenders;
+		Remote->GetComponents(TextRenders);
+		TestEqual(TEXT("No 3D TextRender nameplate/shadow/quest components"), TextRenders.Num(), 0);
+		TArray<UStaticMeshComponent*> Meshes;
+		Remote->GetComponents(Meshes);
+		bool bBackplate = false;
+		for (const UStaticMeshComponent* M : Meshes)
+		{
+			bBackplate |= M && M->GetFName() == FName(TEXT("NameplateBackplate"));
+		}
+		TestFalse(TEXT("3D nameplate backplate retired"), bBackplate);
+	}
+
+	const AAethervaleLootActor* Loot = GetDefault<AAethervaleLootActor>();
+	TestTrue(TEXT("Loot label is screen space"), Loot && Loot->GetLabelWidget() && Loot->GetLabelWidget()->IsScreenSpace());
+	const AAethervaleWorldObjectActor* WorldObject = GetDefault<AAethervaleWorldObjectActor>();
+	TestTrue(TEXT("World-object label is screen space"), WorldObject && WorldObject->GetLabelWidget() && WorldObject->GetLabelWidget()->IsScreenSpace());
+	const AAethervaleFloatingCombatTextActor* Fct = GetDefault<AAethervaleFloatingCombatTextActor>();
+	TestTrue(TEXT("Floating combat text is screen space"), Fct && Fct->GetTextWidget() && Fct->GetTextWidget()->IsScreenSpace());
+
+	// Fixed, readable pixel sizes that follow the Interface UI scale and never drop below the legible minimum.
+	int32 NamePx = 0, DetailPx = 0;
+	float Opacity = 0.0f;
+	AAethervaleRemoteCharacter::ComputeScreenNameplateFont(500.0f, 1.0f, NamePx, DetailPx, Opacity);
+	TestTrue(TEXT("Name is 12-14 px at UI scale 100%"), NamePx >= 12 && NamePx <= 14);
+	TestTrue(TEXT("Level/hp line is 11-12 px at UI scale 100%"), DetailPx >= 11 && DetailPx <= 12);
+	TestNearlyEqual(TEXT("Near nameplate fully opaque"), Opacity, 1.0f, 0.001f);
+	int32 FarNamePx = 0, FarDetailPx = 0;
+	float FarOpacity = 0.0f;
+	AAethervaleRemoteCharacter::ComputeScreenNameplateFont(4400.0f, 1.0f, FarNamePx, FarDetailPx, FarOpacity);
+	TestTrue(TEXT("Distant nameplate shrinks only slightly"), FarNamePx <= NamePx && FarNamePx >= 11);
+	TestTrue(TEXT("Distant level/hp line stays legible"), FarDetailPx >= 10);
+	TestTrue(TEXT("Distant nameplate fades only slightly"), FarOpacity >= 0.7f && FarOpacity <= 1.0f);
+	int32 BigNamePx = 0, BigDetailPx = 0;
+	float Unused = 0.0f;
+	AAethervaleRemoteCharacter::ComputeScreenNameplateFont(500.0f, 1.5f, BigNamePx, BigDetailPx, Unused);
+	TestTrue(TEXT("UI scale 150% enlarges the nameplate"), BigNamePx > NamePx);
+	int32 SmallNamePx = 0, SmallDetailPx = 0;
+	AAethervaleRemoteCharacter::ComputeScreenNameplateFont(4400.0f, 0.75f, SmallNamePx, SmallDetailPx, Unused);
+	TestTrue(TEXT("UI scale 75% at distance stays at the legible minimum"), SmallNamePx >= 11 && SmallDetailPx >= 10);
+
+	// Existing distance cutoff and behind-camera hiding still apply.
+	bool bVisible = true;
+	float WorldSize = 0.0f;
+	AAethervaleRemoteCharacter::ComputeNameplateDisplay(FVector::ZeroVector, FVector(1, 0, 0), FVector(4600, 0, 0), bVisible, WorldSize);
+	TestFalse(TEXT("Nameplate beyond 45 m stays hidden"), bVisible);
+	AAethervaleRemoteCharacter::ComputeNameplateDisplay(FVector::ZeroVector, FVector(1, 0, 0), FVector(-300, 0, 0), bVisible, WorldSize);
+	TestFalse(TEXT("Nameplate behind the camera stays hidden"), bVisible);
+
+	FString Name, Guild, Detail;
+	AAethervaleRemoteCharacter::SplitNameplateLabel(
+		AAethervaleRemoteCharacter::FormatNameplateLabel(TEXT("Outpost Scout Hael"), TEXT(""), 4, 80, 100, false, true), Name, Guild, Detail);
+	TestEqual(TEXT("Name line"), Name, FString(TEXT("Outpost Scout Hael")));
+	TestTrue(TEXT("No guild line without a guild"), Guild.IsEmpty());
+	TestEqual(TEXT("Detail line"), Detail, FString(TEXT("[Lv 4] 80 / 100")));
+	AAethervaleRemoteCharacter::SplitNameplateLabel(
+		AAethervaleRemoteCharacter::FormatNameplateLabel(TEXT("LeaderA"), TEXT("Silver Order"), 5, 100, 100, true, true), Name, Guild, Detail);
+	TestEqual(TEXT("Targeted name line"), Name, FString(TEXT("> LeaderA <")));
+	TestEqual(TEXT("Guild line keeps <Guild Name>"), Guild, FString(TEXT("<Silver Order>")));
+	TestEqual(TEXT("Guild detail line"), Detail, FString(TEXT("[Lv 5] 100 / 100")));
 	return true;
 }

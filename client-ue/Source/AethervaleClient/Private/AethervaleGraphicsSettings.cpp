@@ -355,7 +355,8 @@ void FAethervaleGraphics::Apply(const aethervale::gfx::FGraphicsSettings& Settin
 	Sanitize(G);
 	const FPresetSpec Spec = Resolve(G);
 	const bool bResetDynRes = !S.bActive || S.Settings.screen_percentage != G.screen_percentage
-		|| S.Settings.frame_cap != G.frame_cap || S.Settings.dynamic_resolution != G.dynamic_resolution;
+		|| S.Settings.frame_cap != G.frame_cap || S.Settings.dynamic_resolution != G.dynamic_resolution
+		|| S.Settings.anti_aliasing != G.anti_aliasing;
 	S.Settings = G;
 	S.bActive = true;
 
@@ -402,9 +403,9 @@ void FAethervaleGraphics::Apply(const aethervale::gfx::FGraphicsSettings& Settin
 
 	if (bResetDynRes)
 	{
-		S.DynRes.Reset(Spec.screen_percentage, G.frame_cap);
+		S.DynRes.Reset(EffectiveScreenPercentage(G), G.frame_cap);
 	}
-	ApplyScreenPercentage(G.dynamic_resolution ? S.DynRes.current_pct : Spec.screen_percentage);
+	ApplyScreenPercentage(EffectiveDynamicResolution(G) ? S.DynRes.current_pct : EffectiveScreenPercentage(G));
 
 	if (World)
 	{
@@ -468,7 +469,7 @@ float FAethervaleGraphics::GetGpuFrameMs()
 void FAethervaleGraphics::TickDynamicResolution(float DeltaSeconds)
 {
 	AethervaleGfxRuntime::FState& S = AethervaleGfxRuntime::State();
-	if (S.bActive && S.Settings.dynamic_resolution && S.DynRes.Update(DeltaSeconds, GetGpuFrameMs()))
+	if (S.bActive && EffectiveDynamicResolution(S.Settings) && S.DynRes.Update(DeltaSeconds, GetGpuFrameMs()))
 	{
 		AethervaleGfxRuntime::ApplyScreenPercentage(S.DynRes.current_pct);
 	}
@@ -477,7 +478,7 @@ void FAethervaleGraphics::TickDynamicResolution(float DeltaSeconds)
 float FAethervaleGraphics::GetCurrentScreenPercentage()
 {
 	const AethervaleGfxRuntime::FState& S = AethervaleGfxRuntime::State();
-	return S.Settings.dynamic_resolution ? S.DynRes.current_pct : S.Settings.screen_percentage;
+	return EffectiveDynamicResolution(S.Settings) ? S.DynRes.current_pct : EffectiveScreenPercentage(S.Settings);
 }
 
 bool FAethervaleGraphics::GetCVarFloat(const TCHAR* Name, float& OutValue)

@@ -4,7 +4,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "Components/TextRenderComponent.h"
+#include "AethervaleScreenLabelComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -24,12 +24,10 @@ AAethervaleWorldObjectActor::AAethervaleWorldObjectActor()
 	DoorPivot = CreateDefaultSubobject<USceneComponent>(TEXT("DoorPivot"));
 	DoorPivot->SetupAttachment(VisualRoot);
 
-	LabelText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("LabelText"));
+	// Screen-space label: drawn after TSR/TAA so it stays crisp (Milestone 19 nameplate fix).
+	LabelText = CreateDefaultSubobject<UAethervaleScreenLabelComponent>(TEXT("LabelText"));
 	LabelText->SetupAttachment(Root);
 	LabelText->SetRelativeLocation(FVector(0.0, 0.0, 145.0));
-	LabelText->SetHorizontalAlignment(EHTA_Center);
-	LabelText->SetWorldSize(20.0f);
-	LabelText->SetTextRenderColor(FColor(232, 240, 255));
 }
 
 void AAethervaleWorldObjectActor::InitWorldObject(const FAethervaleWorldObjectEntry& InEntry)
@@ -377,8 +375,8 @@ void AAethervaleWorldObjectActor::RefreshStateVisuals()
 		if (LabelText)
 		{
 			LabelText->SetVisibility(true);
-			LabelText->SetText(FText::FromString(FString::Printf(TEXT("%s (%s)"), *Entry.Name, bOpen ? TEXT("Open") : TEXT("Closed"))));
-			LabelText->SetTextRenderColor(bOpen ? FColor(160, 235, 180) : FColor(232, 224, 190));
+			SetWorldObjectLabelText(FString::Printf(TEXT("%s (%s)"), *Entry.Name, bOpen ? TEXT("Open") : TEXT("Closed")));
+			SetWorldObjectLabelColor(bOpen ? FColor(160, 235, 180) : FColor(232, 224, 190));
 		}
 	}
 	else if (Entry.Kind == TEXT("harvest_node"))
@@ -391,8 +389,8 @@ void AAethervaleWorldObjectActor::RefreshStateVisuals()
 		if (LabelText)
 		{
 			LabelText->SetVisibility(bReady);
-			LabelText->SetText(FText::FromString(Entry.Name));
-			LabelText->SetTextRenderColor(FColor(140, 245, 195));
+			SetWorldObjectLabelText(Entry.Name);
+			SetWorldObjectLabelColor(FColor(140, 245, 195));
 		}
 	}
 	else if (Entry.Kind == TEXT("seat"))
@@ -403,8 +401,8 @@ void AAethervaleWorldObjectActor::RefreshStateVisuals()
 			const FString Label = (Entry.OccupiedBy != 0)
 				? FString::Printf(TEXT("%s (Occupied)"), *Entry.Name)
 				: Entry.Name;
-			LabelText->SetText(FText::FromString(Label));
-			LabelText->SetTextRenderColor(Entry.OccupiedBy != 0 ? FColor(180, 180, 195) : FColor(235, 225, 185));
+			SetWorldObjectLabelText(Label);
+			SetWorldObjectLabelColor(Entry.OccupiedBy != 0 ? FColor(180, 180, 195) : FColor(235, 225, 185));
 		}
 	}
 	else if (Entry.Kind == TEXT("crafting_station"))
@@ -412,11 +410,32 @@ void AAethervaleWorldObjectActor::RefreshStateVisuals()
 		if (LabelText)
 		{
 			LabelText->SetVisibility(true);
-			LabelText->SetText(FText::FromString(Entry.Name));
-			LabelText->SetTextRenderColor(Entry.StationKind == TEXT("alchemy")
+			SetWorldObjectLabelText(Entry.Name);
+			SetWorldObjectLabelColor(Entry.StationKind == TEXT("alchemy")
 				? FColor(135, 245, 185)
 				: FColor(255, 185, 110));
 		}
+	}
+}
+
+void AAethervaleWorldObjectActor::SetWorldObjectLabelText(const FString& Text)
+{
+	LabelString = Text;
+	ApplyWorldObjectLabel();
+}
+
+void AAethervaleWorldObjectActor::SetWorldObjectLabelColor(const FColor& Color)
+{
+	LabelColor = Color;
+	ApplyWorldObjectLabel();
+}
+
+void AAethervaleWorldObjectActor::ApplyWorldObjectLabel()
+{
+	if (LabelText)
+	{
+		const float UiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
+		LabelText->SetLabel(LabelString, LabelColor, FMath::Max(11, FMath::RoundToInt(13.0f * UiScale)));
 	}
 }
 
@@ -445,15 +464,17 @@ void AAethervaleWorldObjectActor::Tick(float DeltaSeconds)
 			{
 				if (const APlayerCameraManager* CamMgr = PC->PlayerCameraManager)
 				{
-					const FVector ToCam = CamMgr->GetCameraLocation() - LabelText->GetComponentLocation();
-					const bool bWithinLabelRange = ToCam.SizeSquared() <= (800.0 * 800.0);
-					LabelText->SetVisibility(bWithinLabelRange);
-					if (bWithinLabelRange && !ToCam.IsNearlyZero())
+					const FVector CamLoc = CamMgr->GetCameraLocation();
+					const FVector LabelLoc = LabelText->GetComponentLocation();
+					// Keep the 8 m cutoff; screen-space labels also hide behind the camera or behind geometry.
+					const bool bWithinLabelRange = FVector::DistSquared(CamLoc, LabelLoc) <= (800.0 * 800.0);
+					const bool bHidden = !bWithinLabelRange
+						|| UAethervaleScreenLabelComponent::IsBehindCamera(CamLoc, CamMgr->GetCameraRotation().Vector(), LabelLoc)
+						|| UAethervaleScreenLabelComponent::IsAnchorOccluded(World, CamLoc, LabelLoc, this);
+					LabelText->SetVisibility(!bHidden);
+					if (!bHidden)
 					{
-						FRotator FaceRot = ToCam.Rotation();
-						FaceRot.Pitch = 0.0f;
-						FaceRot.Roll = 0.0f;
-						LabelText->SetWorldRotation(FaceRot);
+						ApplyWorldObjectLabel();
 					}
 				}
 			}

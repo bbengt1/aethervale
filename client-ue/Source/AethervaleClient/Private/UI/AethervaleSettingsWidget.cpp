@@ -422,6 +422,14 @@ void SAethervaleSettingsWidget::BuildGraphics()
 			[S, A]() { S->EditGraphics([A](FGfx& G) { G.anti_aliasing = A; }); }});
 	}
 	AddChoices(Tab, TEXT("Anti-Aliasing"), Aa);
+	Pages[static_cast<int32>(Tab)]->AddSlot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
+	[
+		SNew(STextBlock)
+		.AutoWrapText(true)
+		.Text(FText::FromString(TEXT("Only TSR upscales; other modes render at 100%.")))
+		.Font(FAethervaleUITheme::MakeFont(9, false))
+		.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextMuted()))
+	];
 	GfxSlider(TEXT("Motion Blur"), &FGfx::motion_blur, 0.0f, kMaxMotionBlur, 0.05f, TwoPlaces, false);
 	GfxSlider(TEXT("Sharpening"), &FGfx::sharpen, 0.0f, kMaxSharpen, 0.05f, TwoPlaces, false);
 }

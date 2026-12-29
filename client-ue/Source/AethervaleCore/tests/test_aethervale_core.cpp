@@ -51,7 +51,7 @@ void TestGraphicsPresets() {
 	Expect(!low.lumen_gi && !low.virtual_shadows && low.groundcover_cull_cm == 2500, "low spec");
 	ExpectNear(low.shadow_distance_cm, 4000.0, 1e-3, "low shadow distance");
 	Expect(med.lumen_gi && !med.lumen_reflections && med.wind_cutoff_cm == 2500 && med.groundcover_cull_cm == 3500, "medium spec");
-	ExpectNear(med.screen_percentage, 67.0, 1e-3, "medium scale");
+	ExpectNear(med.screen_percentage, 75.0, 1e-3, "medium scale");
 	Expect(high.lumen_reflections && high.groundcover_cull_cm == 4500, "high spec");
 	float v = 0.0f;
 	for (const FCVarRule& r : CVarRules()) {
@@ -67,6 +67,16 @@ void TestGraphicsPresets() {
 	FGraphicsSettings g = DefaultsFor(EPreset::Medium);
 	Expect(g.frame_cap == 60 && g.vsync && g.dynamic_resolution && g.motion_blur == 0.0f, "defaults");
 	Expect(AntiAliasingCVar(g.anti_aliasing) == 4, "TSR default");
+	ExpectNear(g.screen_percentage, 75.0, 1e-3, "medium default stores 75");
+	Expect(EffectiveDynamicResolution(g), "medium TSR keeps dynamic resolution");
+	for (EAntiAliasing aa : {EAntiAliasing::Fxaa, EAntiAliasing::Taa, EAntiAliasing::Off}) {
+		FGraphicsSettings n = g;
+		n.anti_aliasing = aa;
+		ExpectNear(EffectiveScreenPercentage(n), 100.0, 1e-3, "non-TSR renders at 100%");
+		Expect(!EffectiveDynamicResolution(n), "non-TSR disables dynamic resolution");
+		ExpectNear(n.screen_percentage, 75.0, 1e-3, "stored percentage kept");
+	}
+	ExpectNear(EffectiveScreenPercentage(g), 75.0, 1e-3, "TSR uses stored percentage");
 	Expect(ApplyCommand(g, "hello") == ECommandResult::NotHandled, "chat passes through");
 	Expect(ApplyCommand(g, "/gfx") == ECommandResult::Status, "status");
 	Expect(ApplyCommand(g, "/gfx cap unlimited") == ECommandResult::Changed && g.frame_cap == 0, "unlimited");

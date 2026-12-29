@@ -6,7 +6,7 @@
 
 class UPointLightComponent;
 class UStaticMeshComponent;
-class UTextRenderComponent;
+class UAethervaleScreenLabelComponent;
 
 UENUM()
 enum class EAethervaleVfxStyle : uint8
@@ -63,6 +63,7 @@ private:
 	float ElapsedSeconds = 0.0f;
 	float LifetimeSeconds = 0.55f;
 	bool bInitialized = false;
+	bool bLocalTarget = false;
 };
 
 /// Billboarded, upright, rising/fading Floating Combat Text actor anchored above combat targets.
@@ -93,13 +94,14 @@ public:
 	const FString& GetDisplayText() const { return DisplayText; }
 	FColor GetTextColor() const { return TextColor; }
 	bool IsFinished() const { return bInitialized && ElapsedSeconds >= LifetimeSeconds; }
+	UAethervaleScreenLabelComponent* GetTextWidget() const { return TextComp; }
 
 private:
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> TextRoot;
 
 	UPROPERTY(VisibleAnywhere)
-	TObjectPtr<UTextRenderComponent> TextComp;
+	TObjectPtr<UAethervaleScreenLabelComponent> TextComp;
 
 	FString DisplayText;
 	FColor TextColor = FColor::Yellow;
@@ -107,4 +109,5 @@ private:
 	float ElapsedSeconds = 0.0f;
 	float LifetimeSeconds = 1.15f;
 	bool bInitialized = false;
+	bool bLocalTarget = false;
 };

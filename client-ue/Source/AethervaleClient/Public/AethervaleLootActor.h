@@ -6,7 +6,7 @@
 #include "AethervaleLootActor.generated.h"
 
 class USceneComponent;
-class UTextRenderComponent;
+class UAethervaleScreenLabelComponent;
 
 /**
  * World loot bag actor spawned from canonical v0.5 LootSpawn messages.
@@ -32,7 +32,12 @@ protected:
 	TObjectPtr<USceneComponent> Root;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
-	TObjectPtr<UTextRenderComponent> LabelText;
+	TObjectPtr<UAethervaleScreenLabelComponent> LabelText;
+
+public:
+	UAethervaleScreenLabelComponent* GetLabelWidget() const { return LabelText; }
+
+protected:
 
 private:
 	FAethervaleLootDropData DropData;
