@@ -140,7 +140,7 @@ The body is a sequence of frames, which may be streamed:
 
 ## Playtest logs
 
-One JSON object per reply in `ai-npc-logs/ai-npc-YYYY-MM-DD.jsonl` (UTC). Logging is on when the feature is enabled or `AETHERVALE_AI_NPC_LOG_DIR` is set. Expired entries are pruned hourly and at startup.
+One JSON object per reply in `ai-npc-logs/ai-npc-YYYY-MM-DD.jsonl` (UTC). Logging is on when the feature is enabled or `AETHERVALE_AI_NPC_LOG_DIR` is set. Expired entries are pruned hourly and at startup, including when the feature is off.
 
 `tts_result` is `disabled`, `sent` or `dropped`. With voice on, the entry is written when the utterance ends and adds `utterance_id`, `tts_first_chunk_ms`, `tts_ms` (time until synthesis ended), `tts_audio_ms` (audio delivered) and, when dropped, `tts_reason`: `budget_exceeded`, `stalled`, `error`, `host_unavailable`, `circuit_open`, `queue_overflow`, `queue_timeout`, `out_of_range`, `left`, `superseded`, `skipped` or `not_delivered`.
 

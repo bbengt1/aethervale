@@ -130,11 +130,17 @@ pub struct PlaytestLog {
 }
 
 impl PlaytestLog {
-    /// Starts the writer thread. With `write == false` it only prunes old files.
+    /// Starts the writer thread. With `write == false` it only prunes old
+    /// files, at startup and then hourly.
     pub fn start(dir: PathBuf, retention_days: u32, include_text: bool, write: bool) -> Self {
         if !write {
             if dir.is_dir() {
-                std::thread::spawn(move || prune(&dir, retention_days, Utc::now()));
+                let spawned = std::thread::Builder::new()
+                    .name("ai-npc-prune".into())
+                    .spawn(move || prune_forever(&dir, retention_days, PRUNE_EVERY, None));
+                if let Err(e) = spawned {
+                    warn!("failed to start AI NPC prune thread: {e}");
+                }
             }
             return Self::default();
         }
@@ -213,6 +219,19 @@ fn run(dir: PathBuf, retention_days: u32, rx: Receiver<LogEntry>) {
             prune(&dir, retention_days, Utc::now());
             last_prune = Instant::now();
         }
+    }
+}
+
+/// Prunes now and then every `every`. `rounds` bounds the loop in tests.
+fn prune_forever(dir: &Path, retention_days: u32, every: Duration, rounds: Option<usize>) {
+    let mut done = 0;
+    loop {
+        prune(dir, retention_days, Utc::now());
+        done += 1;
+        if rounds.is_some_and(|r| done >= r) {
+            return;
+        }
+        std::thread::sleep(every);
     }
 }
 
@@ -326,6 +345,26 @@ mod tests {
         assert!(edge.contains(&edge_new.timestamp().to_string()));
         assert!(file_for(&d, now.date_naive()).exists());
         assert!(d.join("other.txt").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn pruning_repeats_when_logging_is_off() {
+        let d = tmp("repeat");
+        let old = Utc::now() - chrono::Duration::days(9);
+        let path = file_for(&d, old.date_naive());
+        let line = serde_json::to_string(&entry(old)).unwrap();
+        let dir = d.clone();
+        let t =
+            std::thread::spawn(move || prune_forever(&dir, 7, Duration::from_millis(300), Some(2)));
+        // Appears after the first round, so only a later round can remove it.
+        std::thread::sleep(Duration::from_millis(100));
+        fs::write(&path, line).unwrap();
+        t.join().unwrap();
+        assert!(!path.exists());
+
+        let log = PlaytestLog::start(d.clone(), 7, true, false);
+        assert!(!log.is_active());
         fs::remove_dir_all(&d).unwrap();
     }
 
