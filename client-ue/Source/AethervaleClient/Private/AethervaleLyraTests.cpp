@@ -383,18 +383,150 @@ bool FAethervaleLyraStallTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("No stall immediately"), Lyra->GetConversation().AcceptsAudioFor(41));
 
 	const double Start = FPlatformTime::Seconds();
-	while (FPlatformTime::Seconds() - Start < 1.8)
+	while (FPlatformTime::Seconds() - Start < 1.7)
 	{
 		FPlatformProcess::Sleep(0.05f);
 	}
 	Lyra->Tick(0.016f, nullptr, LyraActor, 1.0f);
-	TestFalse(TEXT("Stalled utterance freed after 1.5 s with no final"), Lyra->GetConversation().AcceptsAudioFor(41));
+	TestTrue(TEXT("Not ended before kVoiceEndTimeoutSec (2.0 s) from the last chunk"), Lyra->GetConversation().AcceptsAudioFor(41));
+	while (FPlatformTime::Seconds() - Start < 2.3)
+	{
+		FPlatformProcess::Sleep(0.05f);
+	}
+	Lyra->Tick(0.016f, nullptr, LyraActor, 1.0f);
+	TestFalse(TEXT("Utterance ended 2.0 s after the last received chunk with no final"), Lyra->GetConversation().AcceptsAudioFor(41));
 	TestFalse(TEXT("Playback not left running"), Lyra->IsAudioPlaying());
 	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(41, 2, true, Samples));
 	TestEqual(TEXT("Late chunk for the freed utterance dropped"), Lyra->GetDecodedSampleCount(), 480);
 	TestEqual(TEXT("Text kept after stall"), FString(UTF8_TO_TCHAR(Lyra->GetConversation().GetReplyText().c_str())), FString(TEXT("The stallers never finish.")));
 	TestTrue(TEXT("Reply still recorded"), Lyra->GetConversation().HasReply());
 	World->DestroyWorld(false);
+	return true;
+}
+
+
+namespace AethervaleLyraTest
+{
+	void WaitSeconds(double Secs)
+	{
+		const double Start = FPlatformTime::Seconds();
+		while (FPlatformTime::Seconds() - Start < Secs) { FPlatformProcess::Sleep(0.05f); }
+	}
+
+	FString RawChunkJson(uint64 Utterance, int32 Index, bool bFinal, const TCHAR* Codec, int32 SampleRate, const TCHAR* B64, int64 Npc = 1000100)
+	{
+		return FString::Printf(TEXT("{\"type\":\"NpcVoice\",\"npc_entity_id\":%lld,\"utterance_id\":%llu,\"codec\":\"%s\",\"sample_rate\":%d,\"chunk_index\":%d,\"final\":%s,\"audio_b64\":\"%s\"}"),
+			static_cast<long long>(Npc), static_cast<unsigned long long>(Utterance), Codec, SampleRate, Index, bFinal ? TEXT("true") : TEXT("false"), B64);
+	}
+}
+
+// Unfilled chunk_index gap: later chunks must not keep the utterance alive.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraGapTest, "Aethervale.Lyra.UnfilledGapEndsUtterance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraGapTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Mind the gap."), true, 51);
+	TArray<int16> Samples;
+	for (int32 i = 0; i < 240; ++i) { Samples.Add(static_cast<int16>(i)); }
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(51, 0, false, Samples));
+	TestEqual(TEXT("Chunk 0 decoded"), Lyra->GetDecodedSampleCount(), 240);
+	const double Start = FPlatformTime::Seconds();
+	// Chunk 1 never arrives; chunks 2 and 3 keep arriving behind the gap.
+	for (int32 k = 0; k < 3; ++k)
+	{
+		AethervaleLyraTest::WaitSeconds(0.7);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(51, 2 + k, k == 2, Samples));
+		// A duplicate of chunk 0 must not refresh the timer either.
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(51, 0, false, Samples));
+		Lyra->Tick(0.016f, nullptr, nullptr, 1.0f);
+	}
+	TestTrue(TEXT("Later chunks arrived past 2 s"), FPlatformTime::Seconds() - Start > 2.0);
+	TestFalse(TEXT("Unfilled gap ends the utterance 2.0 s after chunk 0"), Lyra->GetConversation().AcceptsAudioFor(51));
+	TestEqual(TEXT("Chunks behind the gap never decoded"), Lyra->GetDecodedSampleCount(), 240);
+	TestEqual(TEXT("Text kept after gap"), FString(UTF8_TO_TCHAR(Lyra->GetConversation().GetReplyText().c_str())), FString(TEXT("Mind the gap.")));
+	return true;
+}
+
+// A bad chunk fails the utterance; a later valid chunk must not restart it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraBadChunkTest, "Aethervale.Lyra.BadChunkFailsUtterance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraBadChunkTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	TArray<int16> Samples;
+	for (int32 i = 0; i < 240; ++i) { Samples.Add(static_cast<int16>(i)); }
+	TArray<uint8> Big;
+	Big.SetNumZeroed(8194);
+	const FString BigB64 = FBase64::Encode(Big);
+
+	struct FCase { const TCHAR* Name; FString Bad; };
+	TArray<FCase> Cases;
+	Cases.Add({TEXT("malformed base64"), AethervaleLyraTest::RawChunkJson(61, 1, false, TEXT("pcm16"), 24000, TEXT("!!!!"))});
+	Cases.Add({TEXT("unknown codec"), AethervaleLyraTest::RawChunkJson(61, 1, false, TEXT("mp3"), 24000, TEXT("AAAA"))});
+	Cases.Add({TEXT("sample_rate 48000"), AethervaleLyraTest::RawChunkJson(61, 1, false, TEXT("pcm16"), 48000, TEXT("AAAA"))});
+	Cases.Add({TEXT("over 8 KiB"), AethervaleLyraTest::RawChunkJson(61, 1, false, TEXT("pcm16"), 24000, *BigB64)});
+	Cases.Add({TEXT("codec change to opus"), AethervaleLyraTest::RawChunkJson(61, 1, false, TEXT("opus"), 24000, TEXT("AgABcg=="))});
+
+	for (const FCase& C : Cases)
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Bad audio, good text."), true, 61);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(61, 0, false, Samples));
+		TestEqual(FString::Printf(TEXT("%s: first chunk decoded"), C.Name), Lyra->GetDecodedSampleCount(), 240);
+		Lyra->OnNpcVoicePayload(C.Bad);
+		TestFalse(FString::Printf(TEXT("%s: utterance failed"), C.Name), Lyra->GetConversation().AcceptsAudioFor(61));
+		TestTrue(FString::Printf(TEXT("%s: audio marked failed"), C.Name), Lyra->DidAudioFail());
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(61, 1, false, Samples));
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(61, 2, true, Samples));
+		TestEqual(FString::Printf(TEXT("%s: later valid chunks dropped, no restart"), C.Name), Lyra->GetDecodedSampleCount(), 240);
+		TestFalse(FString::Printf(TEXT("%s: playback not restarted"), C.Name), Lyra->IsAudioPlaying());
+		TestEqual(FString::Printf(TEXT("%s: text kept"), C.Name), FString(UTF8_TO_TCHAR(Lyra->GetConversation().GetReplyText().c_str())), FString(TEXT("Bad audio, good text.")));
+	}
+
+	// Bad first chunk, before any audio started: still fails the utterance.
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("First chunk bad."), true, 62);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::RawChunkJson(62, 0, false, TEXT("pcm16"), 16000, TEXT("AAAA")));
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(62, 0, true, Samples));
+		TestEqual(TEXT("Bad first chunk: later valid chunk does not start audio"), Lyra->GetDecodedSampleCount(), 0);
+	}
+
+	// A chunk for another NPC is dropped without failing the utterance.
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Only Lyra speaks."), true, 63);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::RawChunkJson(63, 0, false, TEXT("pcm16"), 24000, TEXT("AAAA"), 1000101));
+		TestEqual(TEXT("Other npc_entity_id dropped"), Lyra->GetDecodedSampleCount(), 0);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(63, 0, true, Samples));
+		TestEqual(TEXT("Lyra chunk after foreign chunk still decoded"), Lyra->GetDecodedSampleCount(), 240);
+	}
+
+	// Jitter start through the client: one non-final chunk does not start playback; the final one does.
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+		World->InitializeActorsForPlay(FURL());
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Short."), true, 64);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(64, 0, false, Samples));
+		Lyra->Tick(0.016f, nullptr, LyraActor, 1.0f);
+		TestFalse(TEXT("Jitter: one chunk does not start playback"), Lyra->IsAudioPlaying());
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(64, 1, false, Samples));
+		Lyra->Tick(0.016f, nullptr, LyraActor, 1.0f);
+		TestTrue(TEXT("Jitter: two chunks start playback"), Lyra->IsAudioPlaying());
+
+		UAethervaleLyraClient* Short = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Short->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Hi."), true, 65);
+		Short->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(65, 0, true, Samples));
+		Short->Tick(0.016f, nullptr, LyraActor, 1.0f);
+		TestTrue(TEXT("Jitter: single final chunk starts playback"), Short->IsAudioPlaying());
+		World->DestroyWorld(false);
+	}
 	return true;
 }
 

@@ -97,7 +97,10 @@ namespace aethervale::lyra
 		}
 		std::size_t M = W;
 		while (M < Text.size() && std::isspace(static_cast<unsigned char>(Text[M]))) { ++M; }
-		const std::string Msg = Text.substr(M);
+		std::string Msg = Text.substr(M);
+		// The server trims the question before counting (parse_talk trims), so trailing spaces do not count.
+		const std::size_t End = Msg.find_last_not_of(" \t\r\n");
+		Msg = End == std::string::npos ? std::string() : Msg.substr(0, End + 1);
 		if (CountCodePoints(Msg) <= kTalkMaxChars)
 		{
 			return Text;
@@ -335,10 +338,11 @@ namespace aethervale::lyra
 		{
 			if (!DecodeBase64(Audio->second, Out.audio)) { return EVoiceDecode::Malformed; }
 		}
-		if (Out.audio.size() > kMaxChunkBytes) { return EVoiceDecode::TooLarge; }
-		if (Out.sample_rate != kDefaultSampleRate) { Out.codec = EVoiceCodec::Unknown; }
+		if (Out.audio.size() > NPC_VOICE_MAX_CHUNK_BYTES) { return EVoiceDecode::TooLarge; }
+		if (Out.sample_rate != NPC_VOICE_SAMPLE_RATE) { return EVoiceDecode::UnsupportedSampleRate; }
+		if (Out.codec == EVoiceCodec::Unknown) { return EVoiceDecode::UnknownCodec; }
 		if (Out.codec == EVoiceCodec::Pcm16 && (Out.audio.size() % 2) != 0) { return EVoiceDecode::Malformed; }
-		if (Out.codec == EVoiceCodec::Opus && !Out.audio.empty() && !ValidateOpusRecords(Out.audio)) { return EVoiceDecode::Malformed; }
+		if (Out.codec == EVoiceCodec::Opus && !ValidateOpusRecords(Out.audio)) { return EVoiceDecode::Malformed; }
 		return EVoiceDecode::Ok;
 	}
 
@@ -348,7 +352,7 @@ namespace aethervale::lyra
 	{
 		Id = UtteranceId;
 		Codec = InCodec;
-		SampleRate = InSampleRate > 0 ? InSampleRate : kDefaultSampleRate;
+		SampleRate = InSampleRate > 0 ? InSampleRate : NPC_VOICE_SAMPLE_RATE;
 		NextIndex = 0;
 		FinalIndex = -1;
 		bFinalSeen = false;
@@ -360,9 +364,17 @@ namespace aethervale::lyra
 	FVoiceAssembler::EAdd FVoiceAssembler::Add(const FNpcVoiceChunk& Chunk)
 	{
 		if (bFailed || Chunk.utterance_id != Id) { return EAdd::Rejected; }
-		if (Chunk.codec != Codec || Chunk.audio.size() > kMaxChunkBytes) { bFailed = bFailed || Chunk.audio.size() > kMaxChunkBytes; return EAdd::Rejected; }
+		if (Chunk.audio.size() > NPC_VOICE_MAX_CHUNK_BYTES) { bFailed = true; return EAdd::Rejected; }
+		if (Chunk.codec != Codec || Chunk.sample_rate != SampleRate) { bFailed = true; return EAdd::Rejected; }
 		if (Chunk.chunk_index < NextIndex || Chunks.count(Chunk.chunk_index)) { return EAdd::Duplicate; }
 		if (bFinalSeen && Chunk.chunk_index > FinalIndex) { return EAdd::Rejected; }
+		// Memory bound: at most kMaxBufferedAhead chunks buffered ahead of the next index to play.
+		if (Chunk.chunk_index > NextIndex)
+		{
+			int Ahead = 0;
+			for (const auto& KV : Chunks) { if (KV.first > NextIndex) { ++Ahead; } }
+			if (Ahead >= kMaxBufferedAhead) { bFailed = true; return EAdd::Rejected; }
+		}
 		Chunks[Chunk.chunk_index] = Chunk.audio;
 		if (Chunk.final_chunk)
 		{
@@ -404,7 +416,7 @@ namespace aethervale::lyra
 			OutPcm.insert(OutPcm.end(), Pcm.begin(), Pcm.end());
 			Chunks.erase(It);
 			++NextIndex;
-			if (GetDecodedSeconds() > kMaxUtteranceSec + 1.0) { bFailed = true; }
+			if (GetDecodedSeconds() > NPC_VOICE_MAX_UTTERANCE_SECS + 1.0) { bFailed = true; }
 		}
 	}
 
@@ -429,7 +441,7 @@ namespace aethervale::lyra
 		}();
 		if (Contiguous <= 0) { return false; }
 		if (bFinalSeen && FinalIndex < Contiguous) { return true; }
-		return Contiguous >= kJitterChunks;
+		return Contiguous >= NPC_VOICE_JITTER_CHUNKS;
 	}
 
 	bool FVoiceAssembler::IsComplete() const
@@ -528,8 +540,8 @@ namespace aethervale::lyra
 
 		if (bWaiting && Now - TalkTime > kThinkingTimeoutSec)
 		{
+			// Stop waiting, but the thinking line is still in the chat log: a late reply still replaces it.
 			bWaiting = false;
-			bThinkingShown = false;
 		}
 
 		if (bHasReply)
@@ -541,7 +553,7 @@ namespace aethervale::lyra
 					bAudioAllowed = false;
 					bStopAudio = bAudioPlaying || bAudioStarted;
 				}
-				else if (!bAudioStarted && !bAudioPlaying && Now - ReplyTime > kAudioStartTimeoutSec)
+				else if (!bAudioStarted && !bAudioPlaying && Now - ReplyTime > NPC_VOICE_TTS_BUDGET_SECS)
 				{
 					// Audio never arrived (late, failed or TTS off). The text stays.
 					bAudioAllowed = false;
@@ -595,10 +607,9 @@ namespace aethervale::lyra
 
 namespace aethervale::lyra
 {
-	bool IsUtteranceStalled(double Now, double LastChunkTime, double BufferedAudioEndTime, bool bFinalReceived)
+	bool IsVoiceEndTimedOut(double Now, double LastChunkTime, bool bComplete)
 	{
-		if (bFinalReceived) { return false; }
-		const double Since = std::max(LastChunkTime, BufferedAudioEndTime);
-		return Now - Since >= kVoiceStallGraceSec;
+		if (bComplete) { return false; }
+		return Now - LastChunkTime >= kVoiceEndTimeoutSec;
 	}
 }

@@ -25,14 +25,14 @@ namespace aethervale::lyra
 	inline constexpr const char* kLyraName = "Ranger Lyra";
 	inline constexpr int kTalkMaxChars = 200;
 	inline constexpr double kTalkRangeMeters = 5.0;
-	inline constexpr std::size_t kMaxChunkBytes = 8192;
-	inline constexpr int kDefaultSampleRate = 24000;
+	inline constexpr std::size_t NPC_VOICE_MAX_CHUNK_BYTES = 8192;
+	inline constexpr int NPC_VOICE_SAMPLE_RATE = 24000;
 	/** Audio that has not started within this time after the text reply is given up (ADR-0021 TTS budget). */
-	inline constexpr double kAudioStartTimeoutSec = 3.0;
+	inline constexpr double NPC_VOICE_TTS_BUDGET_SECS = 3.0;
 	/** Local "thinking" line is cleared if no reply arrives within this time (answer dropped / lost). */
 	inline constexpr double kThinkingTimeoutSec = 8.0;
-	inline constexpr int kJitterChunks = 2;
-	inline constexpr double kMaxUtteranceSec = 20.0;
+	inline constexpr int NPC_VOICE_JITTER_CHUNKS = 2;
+	inline constexpr double NPC_VOICE_MAX_UTTERANCE_SECS = 20.0;
 
 	inline constexpr const char* kThinkingText = "Lyra is thinking\u2026";
 	inline constexpr const char* kOutOfRangeHint = "You need to be near Ranger Lyra to talk to her.";
@@ -71,7 +71,7 @@ namespace aethervale::lyra
 		std::uint64_t utterance_id = 0;
 		EVoiceCodec codec = EVoiceCodec::Unknown;
 		std::string codec_name;
-		int sample_rate = kDefaultSampleRate;
+		int sample_rate = NPC_VOICE_SAMPLE_RATE;
 		int chunk_index = 0;
 		bool final_chunk = false;
 		std::vector<std::uint8_t> audio;
@@ -94,7 +94,7 @@ namespace aethervale::lyra
 	/** Reads utterance_id from a parsed message. Returns false when absent or malformed. */
 	AETHERVALECORE_API bool ReadUtteranceId(const FJsonFlat& Msg, std::uint64_t& Out);
 
-	enum class EVoiceDecode : std::uint8_t { Ok, NotNpcVoice, Malformed, TooLarge };
+	enum class EVoiceDecode : std::uint8_t { Ok, NotNpcVoice, Malformed, TooLarge, UnknownCodec, UnsupportedSampleRate };
 	/** Decodes a server payload as NpcVoice. */
 	AETHERVALECORE_API EVoiceDecode DecodeNpcVoiceChunk(const std::string& Json, FNpcVoiceChunk& Out);
 	/**
@@ -103,18 +103,16 @@ namespace aethervale::lyra
 	 */
 	AETHERVALECORE_API bool ValidateOpusRecords(const std::vector<std::uint8_t>& Bytes);
 	inline constexpr double kVoiceEndTimeoutSec = 2.0;
+	inline constexpr double NPC_VOICE_END_TIMEOUT_SECS = kVoiceEndTimeoutSec;
 	/** Architect rule: server may stop mid-stream without final (NPC_VOICE_STALL_SECS = 1.0). */
-	inline constexpr double kVoiceStallSecs = 1.0;
-	/** Client grace after the buffered audio runs out with no new chunk and no final. */
-	inline constexpr double kVoiceStallGraceSec = 1.5;
+	inline constexpr double NPC_VOICE_STALL_SECS = 1.0;
 
 	/**
-	 * True when an active utterance that never received `final` should be finished:
-	 * no new chunk for at least kVoiceStallGraceSec after its buffered audio ran out.
-	 * BufferedAudioEndTime is when the decoded audio already handed to playback ends
-	 * (or the last chunk time if nothing is playing).
+	 * Client behavior rule 3 (protocol v10): an utterance that has not completed ends when
+	 * NPC_VOICE_END_TIMEOUT_SECS (2.0 s) pass after the LAST RECEIVED chunk. bComplete is true
+	 * once the final chunk has been received and every chunk up to it decoded.
 	 */
-	AETHERVALECORE_API bool IsUtteranceStalled(double Now, double LastChunkTime, double BufferedAudioEndTime, bool bFinalReceived);
+	AETHERVALECORE_API bool IsVoiceEndTimedOut(double Now, double LastChunkTime, bool bComplete);
 
 	// ---------------------------------------------------------------- chunk assembly
 
@@ -131,7 +129,9 @@ namespace aethervale::lyra
 		EAdd Add(const FNpcVoiceChunk& Chunk);
 		/** Decodes every chunk that is now contiguous from the next expected index. Appends int16 samples to OutPcm. */
 		void DrainReady(std::vector<std::int16_t>& OutPcm);
-		/** True once playback may start: jitter buffer filled (kJitterChunks) or the final chunk is in. */
+		/** Maximum buffered chunks ahead of the next index to play; more fails the utterance. */
+		static constexpr int kMaxBufferedAhead = 16;
+		/** True once playback may start: jitter buffer filled (NPC_VOICE_JITTER_CHUNKS) or the final chunk is in. */
 		bool ShouldStart() const;
 		/** True when the final chunk has been decoded and everything is drained. */
 		bool IsComplete() const;
@@ -153,7 +153,7 @@ namespace aethervale::lyra
 	private:
 		std::uint64_t Id = 0;
 		EVoiceCodec Codec = EVoiceCodec::Unknown;
-		int SampleRate = kDefaultSampleRate;
+		int SampleRate = NPC_VOICE_SAMPLE_RATE;
 		int NextIndex = 0;
 		int FinalIndex = -1;
 		bool bFinalSeen = false;

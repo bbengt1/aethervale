@@ -87,6 +87,8 @@ private:
 	void HideBubble();
 	void StartAudio(AAethervaleRemoteCharacter* Lyra, float Gain);
 	void StopAudio();
+	/** Stops and discards the current utterance's audio and frees it. The text stays. */
+	void DiscardUtteranceAudio();
 	void PumpAudio(AAethervaleRemoteCharacter* Lyra, float Gain);
 	bool DecodeOpusChunk(const std::vector<std::uint8_t>& Bytes, std::vector<std::int16_t>& OutPcm);
 

@@ -145,24 +145,26 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 	{
 		return;
 	}
-	if (Res != aethervale::lyra::EVoiceDecode::Ok)
+	// Client behavior rules 1 and 4. A chunk for an utterance with no current text reply (unknown,
+	// ended, failed, or older than a newer reply) is ignored. A bad chunk for the current utterance
+	// (unknown codec, sample_rate != 24000, malformed, over 8,192 decoded bytes, codec change, too
+	// many buffered chunks) fails that utterance: its audio is stopped and discarded and later chunks
+	// for it are dropped. The text stays and the connection stays open.
+	const bool bCurrent = Chunk.utterance_id != 0
+		? Conversation.AcceptsAudioFor(Chunk.utterance_id)
+		: (Conversation.HasUtteranceId() && Conversation.IsAudioAllowed());
+	if (!bCurrent)
 	{
-		// Malformed or oversized: drop the audio for this utterance, keep the text.
-		if (bAssemblerActive && Chunk.utterance_id == Assembler.GetUtteranceId())
-		{
-			bAudioFailed = true;
-			StopAudio();
-			bAssemblerActive = false;
-		}
 		return;
 	}
-	if (!Conversation.AcceptsAudioFor(Chunk.utterance_id))
+	if (Chunk.npc_entity_id != aethervale::lyra::kLyraEntityId)
 	{
-		return; // unknown, expired or superseded utterance
+		return; // not the NPC whose reply is playing
 	}
-	if (Chunk.codec == aethervale::lyra::EVoiceCodec::Unknown)
+	if (Res != aethervale::lyra::EVoiceDecode::Ok)
 	{
-		return; // unknown codec: ignore audio, text stays
+		DiscardUtteranceAudio();
+		return;
 	}
 	if (!bAssemblerActive)
 	{
@@ -170,9 +172,15 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 		ActiveCodec = Chunk.codec;
 		ActiveSampleRate = Chunk.sample_rate;
 		bAssemblerActive = true;
+		LastChunkTime = Now(); // a gap before chunk 0 also times out from here
 	}
+	const int32 NextBefore = Assembler.GetNextIndex();
 	Assembler.Add(Chunk);
-	LastChunkTime = Now();
+	if (Assembler.HasFailed())
+	{
+		DiscardUtteranceAudio();
+		return;
+	}
 
 	// Decode everything that is now contiguous and in order.
 	if (ActiveCodec == aethervale::lyra::EVoiceCodec::Pcm16)
@@ -190,10 +198,7 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 			std::vector<std::int16_t> Pcm;
 			if (!DecodeOpusChunk(Bytes, Pcm))
 			{
-				bAudioFailed = true;
-				Assembler.MarkFailed();
-				StopAudio();
-				bAssemblerActive = false;
+				DiscardUtteranceAudio();
 				return;
 			}
 			Assembler.NoteDecodedSamples(static_cast<std::int64_t>(Pcm.size()));
@@ -203,7 +208,15 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 	}
 	if (Assembler.HasFailed())
 	{
-		bAudioFailed = true;
+		DiscardUtteranceAudio();
+		return;
+	}
+	// Only a chunk that moves playback forward refreshes the end timer. Chunks behind an unfilled
+	// gap, and duplicates, do not, so an unfilled gap ends the utterance 2.0 s after the last
+	// chunk that advanced it.
+	if (Assembler.GetNextIndex() > NextBefore)
+	{
+		LastChunkTime = Now();
 	}
 	if (Assembler.IsComplete())
 	{
@@ -264,7 +277,7 @@ void UAethervaleLyraClient::ShowBubble(AAethervaleRemoteCharacter* Lyra, const F
 	{
 		return;
 	}
-	if (!Bubble || BubbleOwner.Get() != Lyra)
+	if (!IsValid(Bubble) || BubbleOwner.Get() != Lyra)
 	{
 		HideBubble();
 		Bubble = NewObject<UAethervaleScreenLabelComponent>(Lyra, TEXT("LyraSpeechBubble"));
@@ -281,7 +294,7 @@ void UAethervaleLyraClient::ShowBubble(AAethervaleRemoteCharacter* Lyra, const F
 
 void UAethervaleLyraClient::HideBubble()
 {
-	if (Bubble)
+	if (IsValid(Bubble))
 	{
 		Bubble->SetVisibility(false);
 		Bubble->SetHiddenInGame(true);
@@ -290,17 +303,17 @@ void UAethervaleLyraClient::HideBubble()
 
 bool UAethervaleLyraClient::IsBubbleVisible() const
 {
-	return Bubble && Bubble->IsVisible() && !Bubble->bHiddenInGame && Conversation.IsBubbleVisible();
+	return IsValid(Bubble) && Bubble->IsVisible() && !Bubble->bHiddenInGame && Conversation.IsBubbleVisible();
 }
 
 bool UAethervaleLyraClient::IsBubbleScreenSpace() const
 {
-	return Bubble && Bubble->IsScreenSpace();
+	return IsValid(Bubble) && Bubble->IsScreenSpace();
 }
 
 FString UAethervaleLyraClient::GetBubbleText() const
 {
-	return Bubble ? Bubble->GetLabelString() : FString();
+	return IsValid(Bubble) ? Bubble->GetLabelString() : FString();
 }
 
 void UAethervaleLyraClient::StartAudio(AAethervaleRemoteCharacter* Lyra, float Gain)
@@ -329,9 +342,19 @@ void UAethervaleLyraClient::StartAudio(AAethervaleRemoteCharacter* Lyra, float G
 	Conversation.MarkAudioStarted();
 }
 
+void UAethervaleLyraClient::DiscardUtteranceAudio()
+{
+	StopAudio();
+	bAssemblerActive = false;
+	bStreamEnded = true;
+	bAudioFailed = true;
+	OpusDecoder.Reset();
+	Conversation.StopAudioAllowed(); // later chunks for this utterance are dropped; the text stays
+}
+
 void UAethervaleLyraClient::StopAudio()
 {
-	if (VoiceComponent)
+	if (IsValid(VoiceComponent))
 	{
 		VoiceComponent->Stop();
 		VoiceComponent->DestroyComponent();
@@ -363,7 +386,7 @@ void UAethervaleLyraClient::PumpAudio(AAethervaleRemoteCharacter* Lyra, float Ga
 			return;
 		}
 	}
-	if (VoiceComponent)
+	if (IsValid(VoiceComponent))
 	{
 		VoiceComponent->SetVolumeMultiplier(FMath::Clamp(Gain, 0.0f, 1.0f));
 	}
@@ -418,23 +441,12 @@ void UAethervaleLyraClient::Tick(float DeltaSeconds, AActor* LocalPawn, AAetherv
 		bBubblePending = false;
 	}
 
-	// The server may stop an utterance mid-stream without a final chunk (NPC_VOICE_STALL_SECS).
-	// Once the buffered audio has run out and no new chunk arrived for 1.5 s, end it cleanly.
-	if (bAssemblerActive && !Assembler.IsFinalReceived())
+	// Client behavior rule 3: the server may stop mid-stream without a final chunk. The utterance
+	// ends when no final arrives within kVoiceEndTimeoutSec (2.0 s) of the last chunk that moved playback forward, and likewise when a chunk_index gap is never filled. Buffered audio is discarded,
+	// the utterance is freed, and the text stays.
+	if (bAssemblerActive && aethervale::lyra::IsVoiceEndTimedOut(T, LastChunkTime, Assembler.IsComplete()))
 	{
-		double BufferedEnd = LastChunkTime;
-		if (bAudioPlaying && ActiveSampleRate > 0)
-		{
-			BufferedEnd = PlaybackStartTime + static_cast<double>(TotalDecodedSamples) / ActiveSampleRate;
-		}
-		if (aethervale::lyra::IsUtteranceStalled(T, LastChunkTime, BufferedEnd, false))
-		{
-			StopAudio();
-			bAssemblerActive = false;
-			bStreamEnded = true;
-			OpusDecoder.Reset();
-			Conversation.StopAudioAllowed(); // frees the utterance; later chunks for it are dropped. Text stays.
-		}
+		DiscardUtteranceAudio();
 	}
 
 	PumpAudio(Lyra, NpcVoiceGain);
@@ -447,7 +459,7 @@ void UAethervaleLyraClient::Tick(float DeltaSeconds, AActor* LocalPawn, AAetherv
 		StopAudio();
 		bAssemblerActive = false;
 	}
-	if (bHide || (!Conversation.IsBubbleVisible() && Bubble && Bubble->IsVisible()))
+	if (bHide || (!Conversation.IsBubbleVisible() && IsValid(Bubble) && Bubble->IsVisible()))
 	{
 		HideBubble();
 		bBubblePending = false;
@@ -457,7 +469,7 @@ void UAethervaleLyraClient::Tick(float DeltaSeconds, AActor* LocalPawn, AAetherv
 void UAethervaleLyraClient::ResetPlayback()
 {
 	StopAudio();
-	if (Bubble)
+	if (IsValid(Bubble))
 	{
 		Bubble->DestroyComponent();
 	}
