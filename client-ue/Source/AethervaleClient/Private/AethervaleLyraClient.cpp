@@ -1,5 +1,6 @@
 #include "Modules/ModuleManager.h"
 #include "AethervaleLyraClient.h"
+#include "AethervaleCoords.h"
 
 #include "AethervaleAudioSubsystem.h"
 #include "AethervaleConfigStore.h"
@@ -166,14 +167,21 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 	{
 		return;
 	}
+	// Check the decode result first: a malformed chunk may lack npc_entity_id (it reads as 0),
+	// and it must still fail the current utterance rather than be dropped as another NPC's chunk.
+	if (Res != aethervale::lyra::EVoiceDecode::Ok)
+	{
+		// A bad chunk that names another NPC is not ours: drop it without failing Lyra's utterance.
+		if (Chunk.npc_entity_id != 0 && Chunk.npc_entity_id != aethervale::lyra::kLyraEntityId)
+		{
+			return;
+		}
+		DiscardUtteranceAudio();
+		return;
+	}
 	if (Chunk.npc_entity_id != aethervale::lyra::kLyraEntityId)
 	{
 		return; // not the NPC whose reply is playing
-	}
-	if (Res != aethervale::lyra::EVoiceDecode::Ok)
-	{
-		DiscardUtteranceAudio();
-		return;
 	}
 	if (!bAssemblerActive)
 	{
@@ -232,7 +240,6 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 	{
 		LastChunkTime = Now();
 	}
-	bFirstChunkReceived = true;
 	Conversation.MarkFirstChunkReceived();
 	if (Assembler.IsComplete())
 	{
@@ -364,6 +371,13 @@ void UAethervaleLyraClient::StartAudio(AAethervaleRemoteCharacter* Lyra, float G
 	Conversation.MarkAudioStarted();
 }
 
+void UAethervaleLyraClient::BeginDestroy()
+{
+	// Safety net: free the libopus decoder even if ResetPlayback was never called. Idempotent.
+	DestroyOpusDecoder();
+	Super::BeginDestroy();
+}
+
 void UAethervaleLyraClient::DestroyOpusDecoder()
 {
 	if (OpusDecoder != nullptr)
@@ -462,7 +476,13 @@ void UAethervaleLyraClient::Tick(float DeltaSeconds, AActor* LocalPawn, AAetherv
 		}
 		else if (LocalPawn)
 		{
-			Dist = FVector::Dist(LocalPawn->GetActorLocation(), Lyra->GetActorLocation()) / 100.0;
+			// Actor locations are Unreal coordinates (Z-up, cm). Convert to wire (Y-up, m) and
+			// measure the X/Z ground plane, as in the player-character path.
+			const FVector P = LocalPawn->GetActorLocation();
+			const FVector L = Lyra->GetActorLocation();
+			const aethervale::WireVec3 PW = aethervale::FAethervaleCoords::UnrealToWirePos({P.X, P.Y, P.Z});
+			const aethervale::WireVec3 LW = aethervale::FAethervaleCoords::UnrealToWirePos({L.X, L.Y, L.Z});
+			Dist = aethervale::lyra::PlanarDistanceXZ(PW.x, PW.z, LW.x, LW.z);
 		}
 	}
 

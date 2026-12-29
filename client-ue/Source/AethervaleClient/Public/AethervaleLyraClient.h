@@ -52,6 +52,9 @@ class AETHERVALECLIENT_API UAethervaleLyraClient : public UObject
 	GENERATED_BODY()
 
 public:
+	// UObject: frees the Opus decoder if it is still alive.
+	virtual void BeginDestroy() override;
+
 	static FLinearColor NpcChatColor();
 	static FLinearColor ThinkingChatColor();
 
@@ -114,7 +117,6 @@ private:
 	bool bAudioFailed = false;
 	bool bStreamEnded = false;
 	bool bBubblePending = false;
-	bool bFirstChunkReceived = false;
 	double LastChunkTime = 0.0;
 	FString PendingBubbleText;
 	double PlaybackStartTime = 0.0;
