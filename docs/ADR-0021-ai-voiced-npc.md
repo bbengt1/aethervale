@@ -39,7 +39,7 @@ Constraints:
 - **Model: Llama 3.2 3B Instruct, GGUF `Q4_K_M`** (about 2.0 GB on disk, about 2.5–3 GB RAM with a small context).
 - **Runtime: llama.cpp `llama-server`** in its own container, exposing the OpenAI-compatible `/v1/chat/completions` endpoint with streaming. **Ollama** (which also serves GGUF and has an OpenAI-compatible endpoint) is an accepted alternative with the same HTTP contract.
 - **Not Qwen2.5-3B-Instruct.** It is a capable model, but its license does not fit (§3).
-- Decoding: `temperature ≈ 0.7`, `max_tokens = 96`, stop at the end of the reply. No `tools` / function-calling fields are ever sent.
+- Decoding: `temperature ≈ 0.7`, `max_tokens = 80` (about 300 characters), stop at the end of the reply. No `tools` / function-calling fields are ever sent.
 
 ### 3. Licenses and the MIT repository
 
@@ -68,7 +68,7 @@ UE 5.9 client ──TCP 7777 (Protocol v9)──▶ aethervale-server (Rust)
                                    (internal Docker network only, no published port)
 ```
 
-- The sidecar joins the game server's private Docker network and **publishes no host port**. If it runs on another LAN machine (§8), it binds to the LAN interface behind a firewall rule that allows only the game server, plus an optional API key.
+- When the model runs on the game server VM, the sidecar joins the game server's private Docker network and **publishes no host port**. The preferred host is Brent's Mac mini running Ollama (§9), which is a separate LAN service rather than a container on the game server. If it runs on another LAN machine (§9), it binds to the LAN interface behind a firewall rule that allows only the game server, plus an optional API key.
 - The Rust server is the only caller. Clients never learn the sidecar address.
 - Proposed config (env, same style as `server/src/config.rs`):
   - `AETHERVALE_AI_NPC_ENABLED` (default **`false`**)
@@ -85,7 +85,7 @@ UE 5.9 client ──TCP 7777 (Protocol v9)──▶ aethervale-server (Rust)
 - `/talk` is not handled locally by the client. `AAethervalePlayerController::HandleChatSubmit` sends unrecognized text as `ChatSend { channel: "zone" }`, so the server receives it unchanged.
 - The server intercepts `/talk` in the zone-chat path (`ZoneCommand::Chat` → `handle_chat` in `server/src/zone/mod.rs`) **before** the zone broadcast, so the question is never broadcast to the zone.
 - If the player is not within 5 m of Lyra, is dead, or is in another zone, the server replies privately with a short system line ("You need to be near Ranger Lyra to talk to her.").
-- Input uses the existing `ChatSend` validation: trimmed, 1–256 characters, no control characters.
+- Input limits for `/talk`: trimmed, **1–200 characters**, no control characters. Longer `/talk` text is rejected with a private hint and never sent to the model. The existing `ChatSend` validation (1–256 characters) still applies to normal chat.
 - **Later polish (21C, client-only):** a free-text input at the bottom of Lyra's Quest Dialog that sends the same `/talk` text. Optional speech-bubble text above Lyra.
 
 **Reply (server → that one player only):**
@@ -113,7 +113,7 @@ The prompt is built **only on the server** from data the server already owns:
 4. **Conversation memory:** the last **3 turns** (player + Lyra) for this player and Lyra.
 5. **Current player message:** placed between the delimiters and labeled as untrusted player speech.
 
-**Token budgets (target ≤ 1,200 prompt tokens, ≤ 96 output tokens):**
+**Token budgets (target ≤ 1,200 prompt tokens, ≤ 80 output tokens):**
 
 | Part | Budget |
 | --- | --- |
@@ -121,8 +121,8 @@ The prompt is built **only on the server** from data the server already owns:
 | Zone lore | ≤ 400 tokens |
 | Player state | ≤ 120 tokens |
 | Memory (3 turns) | ≤ 300 tokens |
-| Current message | ≤ 80 tokens (256 chars max) |
-| Output | ≤ 96 tokens |
+| Current message | ≤ 80 tokens (200 chars max) |
+| Output | ≤ 80 tokens |
 
 **Memory limits:**
 - At most 3 turns per player, each stored reply truncated to 240 characters.
@@ -135,7 +135,7 @@ The prompt is built **only on the server** from data the server already owns:
 **The model cannot grant anything.** It has no tools, no function calling, and no path into game state. Its output is a string that is sanitized and then displayed as chat text to one player. Quest acceptance and turn-in, rewards, vendor prices, items, gold, XP, and every other state change stay on the existing scripted, server-validated paths (`QuestAccept`, `QuestTurnIn`, `VendorBuy`, `VendorSell`, and so on). Even if the model writes "Here, take 100 gold", nothing happens.
 
 Output sanitization, applied before sending:
-- Strip control characters and collapse whitespace. Cap at **320 characters**, cutting at a sentence boundary.
+- Strip control characters and collapse whitespace. Cap at **300 characters** (about 80 tokens), cutting at a sentence boundary.
 - Remove anything that looks like a command or markup: leading `/`, JSON/tool-call fragments, `<|...|>` chat-template tokens, URLs.
 - Apply a profanity filter. If the reply is empty or fails a check, use a scripted fallback line.
 - Never echo the system prompt. If the output contains prompt markers or the delimiter, drop it and fall back.
@@ -150,16 +150,19 @@ Scripted fallback lines: a small server-side list of Lyra lines (for example gre
 
 ### 8. Latency, fallback, and load control
 
-- **Off the tick loop.** The zone task snapshots the needed player state and hands the request to a separate async worker (a tokio task with its own HTTP client). The worker returns a result through the zone command channel. The 20 Hz loop never awaits the sidecar.
+- **Dedicated async task outside the 20 Hz zone loop.** The zone task snapshots the needed player state and hands the request to a dedicated AI NPC service task (its own tokio task, with its own HTTP client, queue, rate limiters, and circuit breaker). Results come back through the zone command channel and are applied on a later tick without waiting. The 20 Hz loop never awaits the model, the HTTP client, or the queue. A slow, stalled, or hung model call can only make Lyra answer with a scripted fallback line; it can never delay movement, combat, or any other simulation step.
 - **Timeouts:** hard **4.0 s total** per request, and **2.5 s to first token** when streaming. On either timeout the request is cancelled and the player gets a scripted line.
 - **Circuit breaker:** opens after **3 consecutive** failures or timeouts, stays open for **30 s**, then allows one probe request. While it is open, every `/talk` gets a scripted line immediately.
-- **Per-player rate limit:** **1 request in flight** per player and at most **6 AI replies per minute**. Extra `/talk` messages get a short "Lyra is still thinking" or "give her a moment" line. The existing chat limit (5 messages per 5 s in the gateway) still applies.
-- **Global concurrency:** at most **2** concurrent sidecar requests (`AETHERVALE_AI_NPC_MAX_CONCURRENT`), a queue of at most **4**, and a queued request that would miss its timeout is failed fast to the fallback.
+- **Per-player rate limit:** **1 request in flight** per player, at most **1 `/talk` per 3 s**, and at most **10 `/talk` per minute**. Extra `/talk` messages get a short private "Lyra is still thinking" or "give her a moment" line and never reach the model. The existing chat limit (5 messages per 5 s in the gateway) still applies.
+- **Global concurrency:** at most **2** concurrent model requests (`AETHERVALE_AI_NPC_MAX_CONCURRENT`), a queue of at most **4**, and overflow goes straight to the fallback. A queued request that would miss its timeout is also failed fast to the fallback.
 - **Staleness:** if the player has logged out or moved more than 5 m from Lyra before the answer arrives, the answer is dropped.
 
-### 9. Hardware feasibility
+### 9. Hardware feasibility and hosting
 
-The repo does not record the game server host's CPU or RAM. `server/deploy/Containerfile` only targets Ubuntu 24.04, and the n8n deploy template ([ADR-0002](ADR-0002-n8n-deployment.md)) names "a Ubuntu Linux host" without specs. `docs/UE59-RUNNER-SETUP.md` lists *recommended* specs for the UE CI runner VM (8+ vCPUs, 32 GB RAM), but it does not say whether that is the game host. **Host specs are an open question.**
+**Known hosts (from the team discussion on 2026-12-29):**
+- **Game server:** an Ubuntu VM in VMware Workstation on a Windows machine with 32 GB of RAM. The VM's CPU (model and vCPU count) and the VM's own RAM are **unknown**. `server/deploy/Containerfile` only targets Ubuntu 24.04, and the deploy docs do not list specs.
+- **Brent's Mac mini:** Apple **M4, 16 GB**, always on, already runs **Ollama**. It is the **ArgusAI production machine** (home security vision).
+- **Brent's MacBook Pro:** M-series, used for playtests; a laptop that may sleep or leave the network.
 
 Published reference speeds for 3B-class Q4 models:
 
@@ -171,19 +174,27 @@ Published reference speeds for 3B-class Q4 models:
 | Apple M4 Mac mini, 24 GB | llama.cpp Metal, Llama 3.2 3B Q4_K_M | 46 tok/s | 530 tok/s |
 | Apple M2 Pro | llama.cpp Metal, Llama 3.2 3B fine-tune Q4_K_M | 62 tok/s | n/a |
 
-Sources: [arynwood.com CPU-only Ollama measurements](https://arynwood.com/local-ai-cpu-only.html) and [llamaperf Llama 3.2 community reports](https://llamaperf.com/model/llama-3-2). These are community numbers, not measurements of our host.
+Sources: [arynwood.com CPU-only Ollama measurements](https://arynwood.com/local-ai-cpu-only.html) and [llamaperf Llama 3.2 community reports](https://llamaperf.com/model/llama-3-2). These are community numbers, not measurements of our hosts. The 24 GB M4 figure is a guide for the 16 GB Mac mini; 21A measures the real machine.
 
 Estimated time for one reply with a ~1,000-token prompt (mostly cached system + lore prefix) and ~60 output tokens:
 - **Weak VM CPU (about 3 tok/s generation, slow prefill):** well over 20 s. Not viable.
 - **Modest desktop CPU (about 10–15 tok/s generation, prefill roughly 50–150 tok/s):** about 5–10 s. Borderline for a 4 s timeout, so many replies would fall back.
 - **Apple Silicon with Metal (about 45–60 tok/s generation, about 500 tok/s prefill):** about 2–3 s. Comfortable.
 
-Concurrent players: on CPU, parallel slots share memory bandwidth, so per-request speed drops roughly in proportion to concurrency. A CPU sidecar realistically serves **1–2 simultaneous conversations**. A Metal Mac serves a few more. With the rate limits above, that covers a small playtest group, not 100 players all talking at once. Everyone else still gets scripted lines.
+Concurrent players: parallel slots share memory bandwidth, so per-request speed drops as concurrency rises. A CPU host realistically serves **1–2 simultaneous conversations**; a Metal Mac serves a few more. With the rate limits above, that covers a small playtest group, not 100 players all talking at once. Everyone else still gets scripted lines.
 
-**Recommendation:**
-- **Option A:** sidecar on the Ubuntu Docker host, CPU only. Use it only if the 21A benchmark shows p95 total latency ≤ 4 s for the real prompt size at 2 concurrent requests, with the game server's tick time unaffected.
-- **Option B:** sidecar on another LAN machine, preferably Brent's M-series Mac using Metal (llama.cpp or Ollama), reached over the LAN with the same HTTP contract and the same fallback.
-- **Default proposal: Option B**, unless 21A shows the host passes. It keeps CPU load off the authoritative server and has much more speed headroom. The trade-off is that the NPC falls back to scripted lines whenever the Mac is asleep or off, which is acceptable because fallback is always safe.
+**Options, in preference order:**
+1. **Preferred: Brent's Mac mini (M4, 16 GB), Ollama with Metal, reached over the LAN.** Always on, so Lyra does not fall back just because a laptop sleeps, and fast enough for the 4 s budget. Conditions:
+   - **ArgusAI has priority.** ArgusAI's vision model always comes first for memory and compute.
+   - **Every change on that machine needs Brent's explicit OK**, including installing or pulling a model, changing Ollama settings, opening a LAN port, or running a benchmark.
+   - **21A memory check:** measure ArgusAI's resident model memory and confirm Llama 3.2 3B Q4 (about 2.5 GB, plus a small KV cache) fits alongside it. Rule of thumb: OK if ArgusAI's resident model is **≤ ~8 GB** on the 16 GB machine, leaving room for macOS and ArgusAI's other processes.
+   - **Contention or out-of-memory pushes Lyra to scripted fallback and never degrades ArgusAI.** If Ollama cannot load or serve Lyra's model, or replies miss the timeout because ArgusAI is busy, the game server falls back; ArgusAI is never unloaded, throttled, or reconfigured for Lyra.
+   - **Ollama settings to evaluate (only with Brent's OK):** `keep_alive` for Lyra's model (for example a moderate value so it stays warm during play but unloads when idle), and `OLLAMA_MAX_LOADED_MODELS`. If `OLLAMA_MAX_LOADED_MODELS` is 1, loading Lyra could evict ArgusAI's model, so it must be at least 2, or Lyra must not be loaded, when both share the machine. Lyra requests must never cause ArgusAI's model to be evicted.
+   - Network: Ollama listens on the LAN only behind a firewall rule that allows just the game server, plus an optional API key / reverse proxy if needed.
+2. **Backup: Brent's MacBook Pro (M-series, Metal).** Same HTTP contract and fallback. When it is asleep, off, or away, Lyra uses scripted lines.
+3. **Game server VM, CPU only.** Likely too slow, because it is a virtualized CPU sharing the Windows host. The 21A benchmark confirms it; use it only if p95 total latency ≤ 4 s at 2 concurrent requests and the game server's tick time is unaffected.
+
+**21A benchmark:** run the real prompt shape on each candidate host Brent approves, at 1 and 2 concurrent requests. Record time to first token, total latency p50/p95, memory, and game-server tick time. On the Mac mini, also record ArgusAI's resident memory and confirm ArgusAI's latency is unchanged while Lyra is busy.
 
 ### 10. Voice (TTS) — optional later phase
 
@@ -197,7 +208,7 @@ License note: the original `rhasspy/piper` is **MIT but archived**. Its maintain
 | --- | --- |
 | Local LLM serving through **Ollama** at `http://127.0.0.1:11434` (`src/pantherx_brain/llm.py` `OllamaPlanner`, `src/pantherx_brain/config.py` `LLMConfig`) | The serving pattern and HTTP contract. The Rust client can call Ollama's OpenAI-compatible endpoint or `llama-server`. Panther X's default timeout (15 s) is too long for us; we use 4 s. |
 | Model choice **`qwen2.5:3b`** | Confirms a 3B model is a practical local size on Brent's Mac. We do **not** copy the model choice because of the Qwen Research license (§3). |
-| macOS setup: `scripts/install_macos.sh` installs Ollama and pre-pulls `qwen2.5:3b`; `docs/OPERATOR_RUNBOOK.md` covers offline model setup | Basis for an Option B runbook on Brent's Mac. Swap in the Llama 3.2 3B model. |
+| macOS setup: `scripts/install_macos.sh` installs Ollama and pre-pulls `qwen2.5:3b`; `docs/OPERATOR_RUNBOOK.md` covers offline model setup | Basis for a runbook on Brent's Mac mini (preferred) or MacBook Pro (backup). Swap in the Llama 3.2 3B model, and change nothing on the Mac mini without Brent's OK. |
 | Prompt assembly with persona, live state summary, and recent turns (`build_planner_messages` in `llm.py`) | Template structure for persona + state + memory. Panther X forces tool calls; we explicitly do the opposite and send no tools. |
 | Bounded conversation memory: `ConversationMemory` in `src/pantherx_brain/assistant/conversation.py` (recent-turn window plus a capped overflow summary) and `recent_turns(limit=6)` in `memory.py` | Design reference for the 3-turn window and limits. Reimplemented in Rust and kept in memory only. |
 | Safe offline fallback when Ollama is unreachable (`PlannerError` → deterministic fallback in `brain.py`) | Same principle: model failure always degrades to scripted behavior. |
@@ -212,10 +223,17 @@ Not reusable: Panther X is Python and in-process with its robot loop. The Aether
 - AI-generated assets are allowed only at development time, with license checks for open-source compatibility. **Nothing is generated at runtime.**
 - More than one AI NPC, persistent memory, player-to-NPC voice input, and cloud models.
 
+### 13. Playtest logging and metrics
+
+- For each Lyra reply (model or fallback), log: **account id and character id**, **latency to first token**, **total latency**, and **fallback yes/no plus reason** (for example `disabled`, `timeout_first_token`, `timeout_total`, `error`, `circuit_open`, `rate_limited`, `queue_overflow`, `filtered`, `host_unavailable`).
+- **No full text by default:** the player's message and Lyra's reply are not logged unless Brent opts in (open question).
+- **Retention: 7 days**, then deleted.
+- **Target metric:** **p95 total latency ≤ 4 s** for replies, with the fallback rate reported alongside.
+
 ## Consequences
 
 - Protocol v9 and SQLite `user_version = 5` stay unchanged. Clients that do not know `channel: "npc"` still display the line.
-- With `AETHERVALE_AI_NPC_ENABLED=false` (default), behavior is identical to today except that `/talk` near Lyra returns a scripted line. CI and E2E run with the sidecar disabled.
-- A new optional container and operator-downloaded weights are added to deployment only if Brent enables the feature.
+- With `AETHERVALE_AI_NPC_ENABLED=false` (default), behavior is identical to today except that `/talk` near Lyra returns a scripted line. The default CI and E2E runs keep the feature disabled; dedicated E2E scenarios enable it against the fake model stub (§ scope doc), never real weights.
+- If Brent enables the feature, the model runs on the Mac mini (preferred) or MacBook Pro (backup), with operator-downloaded weights. Nothing changes on the Mac mini without Brent's explicit OK.
 - Model output can still be odd or wrong in lore terms. The sanitizer, length cap, and fallback limit the damage, and the no-grant rule means it can never affect game state.
 - Follow-ups if the pilot succeeds: Bram or other NPCs, the talk-window input, TTS, and possibly a Protocol v10 `NpcTalk` message.
