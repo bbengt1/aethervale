@@ -167,8 +167,10 @@ curl -X POST http://127.0.0.1:18080/tts-mode/stall # canned|slow|error|oversize|
 
 The same process serves fake TTS. Point `AETHERVALE_AI_NPC_TTS_URL` at it and set `AETHERVALE_AI_NPC_TTS_CODEC=pcm16`. `--tts-seconds` and `--tts-delay` adjust length and delay.
 
-The strict 10 s tick check during voice is opt-in, because a hard 100 ms limit on wall-clock gaps can fail on busy shared CI runners:
+The strict 10 s tick checks during voice are manual, because a hard 100 ms limit on wall-clock gaps can fail on busy shared CI runners:
 
 ```bash
+cargo build --manifest-path server/Cargo.toml
+python3 scripts/qa_ai_npc_tick.py --voice
 cargo test --manifest-path server/Cargo.toml --test npc_voice_e2e -- --ignored --nocapture
 ```
