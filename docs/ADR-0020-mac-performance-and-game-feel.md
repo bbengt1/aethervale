@@ -1,6 +1,6 @@
 # ADR-0020: Mac-First Performance, Visual Clarity & Settings (Milestone 19)
 
-- **Status:** Proposed (Draft for Brent's approval — 2026-12-29)
+- **Status:** Accepted (approved by Brent 2026-12-29)
 - **Date:** 2026-12-29
 - **Owner:** Aethervale Architect
 - **Protocol / DB:** `protocol_version = 9` (**unchanged**); SQLite `user_version = 5` (**unchanged**). Client-only milestone.

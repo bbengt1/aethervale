@@ -1,6 +1,6 @@
 # Milestone 19: Performance & Game Feel (Mac-First)
 
-- **Status:** Proposed (Draft for Brent's approval — 2026-12-29)
+- **Status:** In progress (approved by Brent 2026-12-29; all phases auto-approved, Brent playtests at the end)
 - **Prerequisite:** Milestone 18 complete (`main` @ `2d4ad33`)
 - **Architecture:** [ADR-0020](ADR-0020-mac-performance-and-game-feel.md)
 - **Protocol / DB:** `protocol_version = 9` and SQLite `user_version = 5` (**both unchanged**; client-only)
@@ -44,3 +44,11 @@ Make Aethervale run smoothly and look sharp on M-series MacBooks (M5 Pro first),
 - **Aethervale Client Dev:** Phases 19A–19C.
 - **Aethervale QA:** `docs/QA-MILESTONE-19-CHECKLIST.md`, perf capture procedure, UE automation for settings persistence/UI reset/login, and making sure the M17/M18 E2E suites stay green.
 - **Aethervale Server Dev:** No server work planned; on call if a "game feel" issue turns out to be server tick/movement related.
+
+## Spec Clarifications (2026-12-29)
+1. **"Steady 60 FPS"** means, in each 30 s *moving* sample: average ≥ 60 FPS **and** 1% low ≥ 50 FPS (99th-percentile frame time ≤ 20 ms). Stationary samples must also meet this.
+2. **"Everywhere" for Low** means the three capture spots (`Z1-HUB`, `Z2-HUB`, `Z2-FOREST`) plus a continuous run from the Zone 1 hub through the portal to the Zone 2 hub, with no hitch over 100 ms after the first load.
+3. **"1080p-class"** means the *window/output* resolution (1920×1080, or Brent's nearest native-scaled mode such as 1728×1117). Render resolution is set by each preset's screen percentage, plus dynamic resolution where it's on.
+4. **High** has a non-gating target of average ≥ 45 FPS in the moving samples, recorded for reference. **Mac-safe ceiling:** on macOS the first-launch benchmark can auto-pick Low or Medium, never High or Epic. Higher presets are only ever chosen manually.
+5. **Saved servers cap:** adding a 6th saved server is refused with a "Saved servers full, delete one first" message. Nothing is ever overwritten silently. Updating an existing entry with the same name is allowed.
+6. **Custom preset:** in scope. Changing any individual graphics setting switches the preset label to **Custom** and persists those values. Picking a named preset overwrites them.

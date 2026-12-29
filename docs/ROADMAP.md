@@ -6,7 +6,7 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ### Milestone 19 — Performance & Game Feel (Mac-First)
 
-**Status:** Proposed (Draft spec ready for Brent's approval — [ADR-0020](ADR-0020-mac-performance-and-game-feel.md), [MILESTONE-19.md](MILESTONE-19.md); client-only, `protocol_version = 9` and SQLite `user_version = 5` unchanged).
+**Status:** In progress (approved by Brent on December 29, 2026 — [ADR-0020](ADR-0020-mac-performance-and-game-feel.md), [MILESTONE-19.md](MILESTONE-19.md); client-only, `protocol_version = 9` and SQLite `user_version = 5` unchanged).
 
 **Scope:**
 - **Frame rate:** Low/Medium/High/Epic scalability presets tuned for Apple Silicon (Medium default on Mac), frame rate cap, VSync, dynamic resolution, foliage/shadow/Lumen tuning, and an FPS overlay.
