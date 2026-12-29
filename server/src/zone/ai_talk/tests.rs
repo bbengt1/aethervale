@@ -547,3 +547,95 @@ async fn panicking_task_frees_slot_and_breaker() {
     r.talk(1, "hello");
     assert_eq!(r.next().await.text, "Recovered.");
 }
+
+#[tokio::test]
+async fn logout_with_reply_pending_frees_slot() {
+    let mut r = rig(
+        AiNpcConfig {
+            max_concurrent: 1,
+            max_queue: 0,
+            timeout_ms: 5000,
+            first_token_timeout_ms: 5000,
+            ..cfg()
+        },
+        2,
+    );
+    r.fake.set(Mode::Hang);
+    r.talk(1, "hello");
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(r.fake.active.load(Ordering::SeqCst), 1);
+    let s = &r.world.ai_talk.sessions[&1];
+    let late = TalkReply {
+        request_id: s.pending.as_ref().unwrap().request_id,
+        session: s.id,
+        entity_id: 1,
+        text: "Too late.".into(),
+        fallback: None,
+        log: None,
+    };
+
+    r.world
+        .handle_leave(1, DespawnReason::ReturnedToCharacterSelect, false);
+    r.drain(1);
+    for _ in 0..100 {
+        if r.world.ai_talk.handle.admitted() == 0 && r.fake.active.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(r.world.ai_talk.handle.admitted(), 0);
+    assert_eq!(r.fake.active.load(Ordering::SeqCst), 0);
+
+    // A reply that was already on its way is ignored.
+    r.world.handle_ai_reply(late.clone());
+    r.world.step_ai_talk();
+    assert!(r.drain(1).is_empty());
+    assert!(r.replies.try_recv().is_err());
+
+    // The same entity id in a new session does not get the old reply either.
+    let (tx, rx) = mpsc::channel(512);
+    let mut rec = CharacterRecord::new_starter(
+        1,
+        1,
+        "Hero1".into(),
+        CharacterClass::Warrior,
+        CharacterAppearance::default(),
+    );
+    rec.pos_x = -4.0;
+    rec.pos_z = -3.0;
+    r.world.handle_join(1, "Hero1".into(), rec, false, tx);
+    r.out.insert(1, rx);
+    r.drain(1);
+    r.drain(2);
+
+    // The only slot is free again.
+    r.fake.set(Mode::Slow(50));
+    r.talk(1, "back again");
+    r.world.handle_ai_reply(late);
+    assert!(r.drain(1).is_empty());
+    assert_eq!(r.next().await.fallback, None);
+    assert_eq!(r.chat(1).len(), 1);
+}
+
+#[tokio::test]
+async fn one_request_in_flight_per_player() {
+    let mut r = rig(
+        AiNpcConfig {
+            rate_limit_enabled: true,
+            rate_limit_interval_ms: 0,
+            ..cfg()
+        },
+        1,
+    );
+    r.fake.set(Mode::Slow(80));
+    r.talk(1, "first");
+    r.talk(1, "second while in flight");
+    assert_eq!(r.chat(1)[0].0, "npc");
+    assert_eq!(r.next().await.fallback, None);
+    assert_eq!(r.fake.count(), 1);
+    r.drain(1);
+    // With no interval limit, the next request goes through once that one is done.
+    r.talk(1, "third");
+    assert_eq!(r.next().await.fallback, None);
+    assert_eq!(r.fake.count(), 2);
+}
