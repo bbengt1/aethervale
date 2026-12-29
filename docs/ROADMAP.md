@@ -4,7 +4,14 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Active / Proposed
 
-_No active milestone. Milestone 19 is the next candidate (below), pending Brent's go-ahead._
+### Milestone 19 — Performance & Game Feel (Mac-First)
+
+**Status:** Proposed (Draft spec ready for Brent's approval — [ADR-0020](ADR-0020-mac-performance-and-game-feel.md), [MILESTONE-19.md](MILESTONE-19.md); client-only, `protocol_version = 9` and SQLite `user_version = 5` unchanged).
+
+**Scope:**
+- **Frame rate:** Low/Medium/High/Epic scalability presets tuned for Apple Silicon (Medium default on Mac), frame rate cap, VSync, dynamic resolution, foliage/shadow/Lumen tuning, and an FPS overlay.
+- **Visual clarity:** Motion blur off by default, anti-aliasing choice, and sharpening to stop blur while moving.
+- **Settings & login:** Graphics / Sound / Interface settings tabs with Reset UI layout, Enter to submit login, and saved server connections.
 
 ---
 
@@ -42,7 +49,7 @@ _No active milestone. Milestone 19 is the next candidate (below), pending Brent'
 
 ## Planned Future Milestones
 
-### Milestone 19 (Candidate) — Player Economy: Direct Trade, Mail & Auction House
+### Milestone 20 (Candidate) — Player Economy: Direct Trade, Mail & Auction House
 
 **Status:** Candidate (backlog).
 
