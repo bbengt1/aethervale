@@ -2818,8 +2818,12 @@ bool FAethervalePhase14BPolishHudAndNameplatesTest::RunTest(const FString& Param
 	{
 		TestTrue(TEXT("Quest marker draws in screen space"), DefaultRemote->GetQuestMarkerWidget()->GetWidgetSpace() == EWidgetSpace::Screen);
 	}
-	TestEqual(TEXT("Remote character has no world-space text render components left"),
-		DefaultRemote ? DefaultRemote->GetComponentsByClass(UTextRenderComponent::StaticClass()).Num() : -1, 0);
+	TArray<UTextRenderComponent*> DefaultTextRenders;
+	if (DefaultRemote)
+	{
+		DefaultRemote->GetComponents(DefaultTextRenders);
+	}
+	TestEqual(TEXT("Remote character has no world-space text render components left"), DefaultRemote ? DefaultTextRenders.Num() : -1, 0);
 
 	// Minimap water rectangle clipping (Mossy Creek pokes past the left border before clamping).
 	const FVector2D Canvas(180.0, 180.0);
