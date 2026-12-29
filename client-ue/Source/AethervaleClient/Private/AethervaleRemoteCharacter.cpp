@@ -28,6 +28,11 @@ AAethervaleRemoteCharacter::AAethervaleRemoteCharacter()
 	QuestMarkerWidget->SetupAttachment(RootComponent);
 	QuestMarkerWidget->SetRelativeLocation(FVector(0.0f, 0.0f, 158.0f));
 	QuestMarkerWidget->SetVisibility(false);
+
+	// Body rig (skeletal mesh or procedural fallback). PR #153 dropped this while retiring the
+	// world-space nameplate components, which left remote NPCs, mobs and players invisible.
+	CharacterRig = CreateDefaultSubobject<UAethervaleCharacterRigComponent>(TEXT("CharacterRig"));
+	CharacterRig->SetupAttachment(RootComponent);
 }
 
 void AAethervaleRemoteCharacter::BeginPlay()
