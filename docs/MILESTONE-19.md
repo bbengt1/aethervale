@@ -24,6 +24,7 @@ Make Aethervale run smoothly and look sharp on M-series MacBooks (M5 Pro first),
 
 ### Phase 19C — Login Quality of Life (`client-ue/`)
 - Enter submits login from the email/password fields; Tab order fixed.
+- Red **Quit Game** button under **Enter Realm (Login)** on the login screen; quits immediately without confirmation. Enter and Tab behavior are unchanged.
 - Remember last host/port/email; saved servers dropdown (up to 5, name/host/port, Save/Delete). Passwords are never written to disk.
 - Brent's MacBook Pro playtest and sign-off.
 

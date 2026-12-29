@@ -33,6 +33,9 @@ Mapped 1:1 to [docs/MILESTONE-19.md](MILESTONE-19.md) Acceptance Criteria (#1–
   - **[Mac]** Every changed setting persists across a full quit and relaunch (stored in `GameUserSettings.ini`, per machine, never committed; `git status` shows no settings file staged).
   - **[Mac]** After dragging unit, party, quest tracker, minimap, chat, bags, and action bar frames away from their defaults, **Reset UI layout** → confirm puts every frame back at its default spot. Cancel leaves them where they were. The reset survives a relaunch (`client-ue/Saved/Config/AethervaleHudLayout.json`).
   - **[Mac]** Keybind check: `O` still opens the Social window, `F` still interacts/crafts, `F10` opens Settings, and `F11` toggles the FPS overlay. No key does two things, and pressing `F10`/`F11`/`O` while typing in chat does not trigger them.
+  - **[Mac]** The top command bar shows only **Char [C]**, **Bag [B]**, **Map [M]**, **Settings**, and **Char Select**, with no gaps. Sound and Reset UI Layout remain in F10 Settings; /resetui still works.
+  - **[Mac]** Red **Quit Game** is to the left of **Close [Esc]** in F10 Settings. **Cancel** and Esc dismiss **Quit Aethervale?** and keep the connection; **Quit** disconnects, saves the character, and exits (ends only the play session in Play In Editor).
+  - **[Mac]** The login screen's red **Quit Game** button is directly under **Enter Realm (Login)** and quits immediately. Enter still submits login, and Tab / Shift-Tab still cycle the login fields.
 - [ ] **AC #4 — Login Quality of Life:**
   - **[Mac]** Pressing **Enter** in the email field or the password field submits login (`ETextCommit::OnEnter`). **Tab** moves Host → Port → Email → Password. **Register** still needs its own button, and Enter does not trigger Register.
   - **[Mac]** After a successful login and a relaunch, the last **host, port, and email** come back pre-filled instead of resetting to `127.0.0.1:7777`.
