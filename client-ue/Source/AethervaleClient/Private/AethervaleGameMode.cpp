@@ -14,6 +14,7 @@
 
 #include "AethervaleAtmosphereActor.h"
 #include "AethervaleGraphicsSettings.h"
+#include "AethervaleSettingsSession.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervalePlayerController.h"
 #include "AethervaleTerrainActor.h"
@@ -171,6 +172,7 @@ void AAethervaleGameMode::StartPlay()
 		}
 
 		// 7. ADR-0020 Phase 19A: apply saved graphics settings (or the first-launch preset).
+		FAethervaleUserSettings::ApplySavedDisplayMode();
 		FAethervaleGraphics::Initialize(World);
 	}
 }

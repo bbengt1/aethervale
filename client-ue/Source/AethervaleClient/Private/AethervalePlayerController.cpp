@@ -30,6 +30,8 @@
 #include "Camera/CameraComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "AethervaleCoords.h"
+#include "UI/AethervaleSettingsWidget.h"
+#include "AethervaleSettingsSession.h"
 
 namespace
 {
@@ -142,6 +144,7 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 			ZoneChatWidget->TickSpellCast(DeltaTime);
 			ZoneChatWidget->TickPartyInvite(DeltaTime);
 			ZoneChatWidget->TickGuildInvite(DeltaTime);
+			ZoneChatWidget->TickSettings(RealDelta);
 			if (ZoneChatWidget->IsCraftingOpen())
 			{
 				const int64 StationId = ZoneChatWidget->GetActiveCraftingStationId();
@@ -324,6 +327,10 @@ void AAethervalePlayerController::ClearActiveWidget()
 	{
 		GEngine->GameViewport->RemoveViewportWidgetContent(ActiveViewportWidget.ToSharedRef());
 	}
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsSettingsPanelOpen())
+	{
+		ZoneChatWidget->SetSettingsPanelOpen(false); // Drops an unconfirmed display change.
+	}
 	ActiveViewportWidget.Reset();
 	LoginWidget.Reset();
 	CharSelectWidget.Reset();
@@ -406,10 +413,7 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			.OnVendorBuyClicked_UObject(this, &AAethervalePlayerController::HandleVendorBuy)
 			.OnVendorSellClicked_UObject(this, &AAethervalePlayerController::HandleVendorSell);
 		ZoneChatWidget->SetMouseSensitivityScale(AAethervalePlayerCharacter::LoadMouseSensitivityScale());
-		if (TSharedPtr<SAethervaleGraphicsQuickSettings> GfxPanel = ZoneChatWidget->GetGraphicsQuickSettings())
-		{
-			GfxPanel->SetOnCommand(FAethervaleGraphicsCommand::CreateUObject(this, &AAethervalePlayerController::HandleGraphicsCommand));
-		}
+		AttachSettings();
 		ActiveViewportWidget = ZoneChatWidget;
 		FInputModeGameAndUI Mode;
 		Mode.SetHideCursorDuringCapture(false);
@@ -496,7 +500,7 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	}
 
 	if (WasInputKeyJustPressed(EKeys::Tab)) { HandleCycleTarget(); }
-	if (WasInputKeyJustPressed(EKeys::Escape))
+	if (WasInputKeyJustPressed(FAethervaleHotkeys::Back()))
 	{
 		if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsCraftingOpen())
 		{
@@ -548,7 +552,7 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	if (WasInputKeyJustPressed(EKeys::Three)) { HandleUseAbilitySlot(2); }
 	if (WasInputKeyJustPressed(EKeys::Four)) { HandleUseAbilitySlot(3); }
 	if (WasInputKeyJustPressed(EKeys::E)) { HandleLootNearby(); }
-	if (WasInputKeyJustPressed(EKeys::F)) { HandleInteractWorldObject(); }
+	if (WasInputKeyJustPressed(FAethervaleHotkeys::Interact())) { HandleInteractWorldObject(); }
 	if ((WasInputKeyJustPressed(EKeys::I) || WasInputKeyJustPressed(EKeys::B)) && ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->ToggleInventory();
@@ -557,17 +561,21 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	{
 		ZoneChatWidget->ToggleCharacterSheet();
 	}
-	if (WasInputKeyJustPressed(EKeys::O) && ZoneChatWidget.IsValid())
+	const FKey PanelKeys[] = {FAethervaleHotkeys::Social(), FAethervaleHotkeys::Settings(), FAethervaleHotkeys::FpsOverlay()};
+	for (const FKey& Key : PanelKeys)
 	{
-		ZoneChatWidget->ToggleSocialPanel();
-	}
-	if (WasInputKeyJustPressed(EKeys::F10) && ZoneChatWidget.IsValid())
-	{
-		ZoneChatWidget->ToggleSettingsPanel();
-	}
-	if (WasInputKeyJustPressed(EKeys::F11))
-	{
-		HandleGraphicsCommand(TEXT("/gfx fps toggle"));
+		if (!WasInputKeyJustPressed(Key))
+		{
+			continue;
+		}
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->HandlePanelHotkey(Key);
+		}
+		else if (Key == FAethervaleHotkeys::FpsOverlay())
+		{
+			HandleGraphicsCommand(TEXT("/gfx fps toggle"));
+		}
 	}
 }
 
@@ -1208,6 +1216,53 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 			Net->SendChatSend(Text, TEXT("zone"));
 		}
 	}
+}
+
+void AAethervalePlayerController::AttachSettings()
+{
+	TSharedPtr<SAethervaleSettingsWidget> Settings = ZoneChatWidget.IsValid() ? ZoneChatWidget->GetSettingsWidget() : nullptr;
+	if (!Settings.IsValid())
+	{
+		return;
+	}
+	TWeakObjectPtr<AAethervalePlayerController> WeakThis(this);
+	TWeakPtr<SAethervaleZoneChatWidget> WeakHud(ZoneChatWidget);
+	FAethervaleSettingsHooks Hooks;
+	Hooks.bUseEngineGraphics = true;
+	Hooks.bPersist = true;
+	Hooks.World = GetWorld();
+	Hooks.Audio = GetAudioSubsystem(this);
+	Hooks.bDisplayAvailable = FAethervaleUserSettings::CanChangeDisplayMode();
+	Hooks.Resolutions = FAethervaleUserSettings::GetEngineResolutions();
+	Hooks.ReadDisplay = []() { return FAethervaleUserSettings::GetEngineDisplayMode(); };
+	Hooks.ApplyDisplay = [](const FAethervaleDisplayMode& Mode) { FAethervaleUserSettings::ApplyEngineDisplayMode(Mode); };
+	Hooks.OnMouseSensitivity = [WeakThis](float Scale)
+	{
+		if (AAethervalePlayerController* Self = WeakThis.Get())
+		{
+			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(Self->GetPawn()))
+			{
+				LocalChar->SetMouseSensitivityScale(Scale, false);
+			}
+		}
+	};
+	Hooks.OnUiScale = [WeakHud](float Scale)
+	{
+		if (TSharedPtr<SAethervaleZoneChatWidget> Hud = WeakHud.Pin()) { Hud->SetHudScale(Scale); }
+	};
+	Hooks.OnResetLayout = [WeakHud]()
+	{
+		if (TSharedPtr<SAethervaleZoneChatWidget> Hud = WeakHud.Pin()) { Hud->ResetHudLayout(); }
+	};
+	Hooks.OnShowFps = [WeakThis](bool)
+	{
+		if (AAethervalePlayerController* Self = WeakThis.Get()) { Self->SyncFpsOverlay(); }
+	};
+	Hooks.OnUiClick = [WeakThis]()
+	{
+		if (AAethervalePlayerController* Self = WeakThis.Get()) { PlayUiClickSound(Self); }
+	};
+	Settings->GetSession().Attach(Hooks);
 }
 
 void AAethervalePlayerController::HandleGraphicsCommand(const FString& Command)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "InputCoreTypes.h"
 #include "UI/AethervalePerfWidgets.h"
 #include "Widgets/SCompoundWidget.h"
 #include "AethervaleClientTypes.h"
@@ -28,6 +29,7 @@ class SAethervaleQuestTracker;
 class SAethervaleCharacterSheet;
 class SAethervaleBagGrid;
 class SAethervaleChatPanel;
+class SAethervaleSettingsWidget;
 
 DECLARE_DELEGATE_FourParams(FAethervaleLoginSubmit, const FString& /*Host*/, int32 /*Port*/, const FString& /*Email*/, const FString& /*Password*/);
 DECLARE_DELEGATE_FourParams(FAethervaleCharCreateSubmit, const FString& /*Name*/, const FString& /*ClassId*/, int32 /*PrimaryColor*/, int32 /*AccentColor*/);
@@ -146,6 +148,8 @@ public:
 		SLATE_EVENT(FAethervaleSimpleAction, OnGuildLeaveClicked)
 		SLATE_EVENT(FAethervaleSimpleAction, OnGuildDisbandClicked)
 		SLATE_EVENT(FAethervaleCraftSubmitAction, OnCraftClicked)
+		/** Overrides AethervaleHudLayout.json (automation tests). */
+		SLATE_ARGUMENT(FString, LayoutFilePath)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -175,7 +179,19 @@ public:
 	/** Phase 14C: updates the compact HUD mute toggle label. */
 	void SetAudioMuted(bool bMuted);
 	void SetMouseSensitivityScale(float InScale);
-	TSharedPtr<class SAethervaleGraphicsQuickSettings> GetGraphicsQuickSettings() const { return GraphicsQuickSettings; }
+	// Phase 19B (ADR-0020)
+	TSharedPtr<SAethervaleSettingsWidget> GetSettingsWidget() const { return SettingsWidget; }
+	void TickSettings(float DeltaSeconds);
+	/** Opens Settings on the Interface tab and asks to confirm a layout reset. */
+	void RequestLayoutReset();
+	/** Handles F10, F11 and O. Returns false for other keys or while typing. */
+	bool HandlePanelHotkey(const FKey& Key);
+	void SetHudScale(float InScale);
+	float GetHudScale() const { return HudScale; }
+	TArray<FString> GetDraggableFrameIds() const;
+	FVector2D GetFrameOffset(const FString& FrameId) const;
+	/** Moves a frame and saves the offset, as finishing a drag does. */
+	void MoveFrame(const FString& FrameId, FVector2D NewOffset);
 	void ToggleSettingsPanel();
 	void SetSettingsPanelOpen(bool bOpen);
 	void UpdatePartyState(const FAethervalePartySyncData& InParty, int64 InLocalEntityId, int32 InLocalZoneId);
@@ -250,10 +266,13 @@ private:
 	FAethervaleSimpleAction OnMuteToggleClicked;
 	bool bAudioMuted = false;
 	FAethervaleFloatAction OnMouseSensitivityChanged;
-	TSharedPtr<SBorder> SettingsContainer;
-	TSharedPtr<class SAethervaleGraphicsQuickSettings> GraphicsQuickSettings;
-	TSharedPtr<SSlider> MouseSensitivitySlider;
-	TSharedPtr<STextBlock> MouseSensitivityValueText;
+	TSharedPtr<SAethervaleSettingsWidget> SettingsWidget;
+	float GetSettingsWindowScale() const;
+	TArray<TSharedPtr<SAethervaleDraggableFrame>> GetDraggableFrames() const;
+	FString LayoutFilePath;
+	float HudScale = 1.0f;
+	TSharedPtr<SAethervaleDraggableFrame> PartyDragFrame;
+	TSharedPtr<SAethervaleDraggableFrame> ChatDragFrame;
 	float MouseSensitivityScale = 1.0f;
 	bool bSettingsPanelOpen = false;
 	void HandleFrameOffsetCommitted(const FString& FrameId, FVector2D NewOffset);

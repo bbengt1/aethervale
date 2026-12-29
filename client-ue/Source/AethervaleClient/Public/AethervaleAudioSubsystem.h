@@ -84,6 +84,24 @@ public:
 	bool IsMuted() const { return Settings.muted; }
 	float GetEffectiveGain(aethervale::audio::EAudioBus Bus) const;
 
+	// --- Phase 19B (ADR-0020): UI bus, background mute, GameUserSettings.ini persistence ---
+	static constexpr const TCHAR* ConfigSection = TEXT("/Script/AethervaleClient.AethervaleAudioSettings");
+	static constexpr double DefaultUiVolume = 0.85;
+	void SetUiVolume(double Value01);
+	double GetUiVolume() const { return UiVolume; }
+	float GetUiEffectiveGain() const;
+	/** Interface sounds routed to the UI bus instead of Effects. */
+	static bool IsUiSound(aethervale::audio::EAudioSfx Sfx);
+	float GetSfxGain(aethervale::audio::EAudioSfx Sfx) const;
+	void SetMuteInBackground(bool bMute);
+	bool GetMuteInBackground() const { return bMuteInBackground; }
+	/** Replaces every sound setting at once and persists once. */
+	void SetAllSettings(const aethervale::audio::FAudioSettings& InSettings, double InUiVolume, bool bInMuteInBackground);
+	/** An empty IniPath means GameUserSettings.ini. Returns false (settings untouched) when nothing is saved. */
+	bool LoadSettingsFromConfig(const FString& IniPath = FString());
+	void SaveSettingsToConfig(const FString& IniPath = FString()) const;
+	void SetConfigPathOverride(const FString& IniPath) { ConfigPathOverride = IniPath; }
+
 	/** Handles /mute and /volume locally. Returns true if the text was an audio command; OutReply gets the system message. */
 	bool HandleChatCommand(const FString& Text, FString& OutReply);
 
@@ -155,6 +173,13 @@ private:
 	USoundBase* FindImportedSound(const FString& TrackId);
 	bool HasAudioDevice() const;
 	void PersistIfEnabled();
+	void ApplyBackgroundMute();
+
+	double UiVolume = DefaultUiVolume;
+	bool bMuteInBackground = true;
+	bool bOwnsUnfocusedVolume = false;
+	float PreviousUnfocusedVolume = 0.0f;
+	FString ConfigPathOverride;
 
 	aethervale::audio::FAudioSettings Settings;
 	aethervale::audio::FCrossfadeState MusicFade;

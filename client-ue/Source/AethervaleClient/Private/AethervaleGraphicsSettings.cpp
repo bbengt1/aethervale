@@ -1,6 +1,7 @@
 #include "AethervaleGraphicsSettings.h"
 
 #include "AethervaleAtmosphereActor.h"
+#include "AethervaleConfigStore.h"
 #include "AethervaleZonePropsActor.h"
 #include "Components/PrimitiveComponent.h"
 #include "DynamicRHI.h"
@@ -182,31 +183,32 @@ namespace AethervaleGfxRuntime
 	FString OnOff(bool bOn) { return bOn ? TEXT("On") : TEXT("Off"); }
 }
 
-bool FAethervaleGraphics::Load(aethervale::gfx::FGraphicsSettings& OutSettings, const TCHAR* Section)
+bool FAethervaleGraphics::Load(aethervale::gfx::FGraphicsSettings& OutSettings, const TCHAR* Section, const FString& IniPath)
 {
 	using namespace aethervale::gfx;
 	int32 Version = 0;
-	if (!GConfig || GGameUserSettingsIni.IsEmpty() || !GConfig->GetInt(Section, TEXT("Version"), Version, GGameUserSettingsIni) || Version < 1)
+	FAethervaleConfigStore Store(IniPath);
+	if (!Store.GetInt(Section, TEXT("Version"), Version) || Version < 1)
 	{
 		return false;
 	}
 	FGraphicsSettings G;
 	int32 Preset = static_cast<int32>(G.preset);
 	int32 Aa = static_cast<int32>(G.anti_aliasing);
-	GConfig->GetInt(Section, TEXT("Preset"), Preset, GGameUserSettingsIni);
-	GConfig->GetInt(Section, TEXT("BaseLevel"), G.base_level, GGameUserSettingsIni);
-	GConfig->GetInt(Section, TEXT("ShadowLevel"), G.shadow_level, GGameUserSettingsIni);
-	GConfig->GetInt(Section, TEXT("GiLevel"), G.gi_level, GGameUserSettingsIni);
-	GConfig->GetFloat(Section, TEXT("ScreenPercentage"), G.screen_percentage, GGameUserSettingsIni);
-	GConfig->GetFloat(Section, TEXT("FoliageDensity"), G.foliage_density, GGameUserSettingsIni);
-	GConfig->GetFloat(Section, TEXT("ViewDistanceScale"), G.view_distance_scale, GGameUserSettingsIni);
-	GConfig->GetInt(Section, TEXT("FrameCap"), G.frame_cap, GGameUserSettingsIni);
-	GConfig->GetBool(Section, TEXT("VSync"), G.vsync, GGameUserSettingsIni);
-	GConfig->GetBool(Section, TEXT("DynamicResolution"), G.dynamic_resolution, GGameUserSettingsIni);
-	GConfig->GetBool(Section, TEXT("ShowFps"), G.show_fps, GGameUserSettingsIni);
-	GConfig->GetInt(Section, TEXT("AntiAliasing"), Aa, GGameUserSettingsIni);
-	GConfig->GetFloat(Section, TEXT("MotionBlur"), G.motion_blur, GGameUserSettingsIni);
-	GConfig->GetFloat(Section, TEXT("Sharpen"), G.sharpen, GGameUserSettingsIni);
+	Store.GetInt(Section, TEXT("Preset"), Preset);
+	Store.GetInt(Section, TEXT("BaseLevel"), G.base_level);
+	Store.GetInt(Section, TEXT("ShadowLevel"), G.shadow_level);
+	Store.GetInt(Section, TEXT("GiLevel"), G.gi_level);
+	Store.GetFloat(Section, TEXT("ScreenPercentage"), G.screen_percentage);
+	Store.GetFloat(Section, TEXT("FoliageDensity"), G.foliage_density);
+	Store.GetFloat(Section, TEXT("ViewDistanceScale"), G.view_distance_scale);
+	Store.GetInt(Section, TEXT("FrameCap"), G.frame_cap);
+	Store.GetBool(Section, TEXT("VSync"), G.vsync);
+	Store.GetBool(Section, TEXT("DynamicResolution"), G.dynamic_resolution);
+	Store.GetBool(Section, TEXT("ShowFps"), G.show_fps);
+	Store.GetInt(Section, TEXT("AntiAliasing"), Aa);
+	Store.GetFloat(Section, TEXT("MotionBlur"), G.motion_blur);
+	Store.GetFloat(Section, TEXT("Sharpen"), G.sharpen);
 	G.preset = static_cast<EPreset>(Preset);
 	G.anti_aliasing = SanitizeAntiAliasing(Aa);
 	Sanitize(G);
@@ -214,30 +216,50 @@ bool FAethervaleGraphics::Load(aethervale::gfx::FGraphicsSettings& OutSettings, 
 	return true;
 }
 
-void FAethervaleGraphics::Save(const aethervale::gfx::FGraphicsSettings& Settings, const TCHAR* Section)
+void FAethervaleGraphics::Save(const aethervale::gfx::FGraphicsSettings& Settings, const TCHAR* Section, const FString& IniPath)
 {
-	if (!GConfig || GGameUserSettingsIni.IsEmpty())
+	FAethervaleConfigStore Store(IniPath);
+	if (!Store.IsValid())
 	{
 		return;
 	}
 	aethervale::gfx::FGraphicsSettings G = Settings;
 	aethervale::gfx::Sanitize(G);
-	GConfig->SetInt(Section, TEXT("Version"), 1, GGameUserSettingsIni);
-	GConfig->SetInt(Section, TEXT("Preset"), static_cast<int32>(G.preset), GGameUserSettingsIni);
-	GConfig->SetInt(Section, TEXT("BaseLevel"), G.base_level, GGameUserSettingsIni);
-	GConfig->SetInt(Section, TEXT("ShadowLevel"), G.shadow_level, GGameUserSettingsIni);
-	GConfig->SetInt(Section, TEXT("GiLevel"), G.gi_level, GGameUserSettingsIni);
-	GConfig->SetFloat(Section, TEXT("ScreenPercentage"), G.screen_percentage, GGameUserSettingsIni);
-	GConfig->SetFloat(Section, TEXT("FoliageDensity"), G.foliage_density, GGameUserSettingsIni);
-	GConfig->SetFloat(Section, TEXT("ViewDistanceScale"), G.view_distance_scale, GGameUserSettingsIni);
-	GConfig->SetInt(Section, TEXT("FrameCap"), G.frame_cap, GGameUserSettingsIni);
-	GConfig->SetBool(Section, TEXT("VSync"), G.vsync, GGameUserSettingsIni);
-	GConfig->SetBool(Section, TEXT("DynamicResolution"), G.dynamic_resolution, GGameUserSettingsIni);
-	GConfig->SetBool(Section, TEXT("ShowFps"), G.show_fps, GGameUserSettingsIni);
-	GConfig->SetInt(Section, TEXT("AntiAliasing"), static_cast<int32>(G.anti_aliasing), GGameUserSettingsIni);
-	GConfig->SetFloat(Section, TEXT("MotionBlur"), G.motion_blur, GGameUserSettingsIni);
-	GConfig->SetFloat(Section, TEXT("Sharpen"), G.sharpen, GGameUserSettingsIni);
-	GConfig->Flush(false, GGameUserSettingsIni);
+	Store.SetInt(Section, TEXT("Version"), 1);
+	Store.SetInt(Section, TEXT("Preset"), static_cast<int32>(G.preset));
+	Store.SetInt(Section, TEXT("BaseLevel"), G.base_level);
+	Store.SetInt(Section, TEXT("ShadowLevel"), G.shadow_level);
+	Store.SetInt(Section, TEXT("GiLevel"), G.gi_level);
+	Store.SetFloat(Section, TEXT("ScreenPercentage"), G.screen_percentage);
+	Store.SetFloat(Section, TEXT("FoliageDensity"), G.foliage_density);
+	Store.SetFloat(Section, TEXT("ViewDistanceScale"), G.view_distance_scale);
+	Store.SetInt(Section, TEXT("FrameCap"), G.frame_cap);
+	Store.SetBool(Section, TEXT("VSync"), G.vsync);
+	Store.SetBool(Section, TEXT("DynamicResolution"), G.dynamic_resolution);
+	Store.SetBool(Section, TEXT("ShowFps"), G.show_fps);
+	Store.SetInt(Section, TEXT("AntiAliasing"), static_cast<int32>(G.anti_aliasing));
+	Store.SetFloat(Section, TEXT("MotionBlur"), G.motion_blur);
+	Store.SetFloat(Section, TEXT("Sharpen"), G.sharpen);
+	Store.Flush();
+}
+
+bool FAethervaleGraphics::GetFirstLaunchPreset(aethervale::gfx::EPreset& OutPreset, const FString& IniPath)
+{
+	FAethervaleConfigStore Store(IniPath);
+	int32 Preset = -1;
+	if (!Store.GetInt(DefaultConfigSection, TEXT("FirstLaunchPreset"), Preset) || Preset < 0 || Preset > 3)
+	{
+		return false;
+	}
+	OutPreset = static_cast<aethervale::gfx::EPreset>(Preset);
+	return true;
+}
+
+void FAethervaleGraphics::RecordFirstLaunchPreset(aethervale::gfx::EPreset Preset, const FString& IniPath)
+{
+	FAethervaleConfigStore Store(IniPath);
+	Store.SetInt(DefaultConfigSection, TEXT("FirstLaunchPreset"), static_cast<int32>(Preset));
+	Store.Flush();
 }
 
 void FAethervaleGraphics::ClearSaved(const TCHAR* Section)
@@ -277,6 +299,7 @@ void FAethervaleGraphics::Initialize(UWorld* World)
 	if (!Load(G))
 	{
 		G = aethervale::gfx::DefaultsFor(ChooseFirstLaunchPreset());
+		RecordFirstLaunchPreset(G.preset);
 		bPersist = true;
 	}
 	Apply(G, World, bPersist);
