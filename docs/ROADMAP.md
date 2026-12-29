@@ -4,18 +4,17 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Active / Proposed
 
-### Milestone 19 — Performance & Game Feel (Mac-First)
+### AI-Voiced NPC Side Quest — Pilot: Ranger Lyra
 
-**Status:** In progress (approved by Brent on December 29, 2026 — [ADR-0020](ADR-0020-mac-performance-and-game-feel.md), [MILESTONE-19.md](MILESTONE-19.md); client-only, `protocol_version = 9` and SQLite `user_version = 5` unchanged).
-
-**Scope:**
-- **Frame rate:** Low/Medium/High/Epic scalability presets tuned for Apple Silicon (Medium default on Mac), frame rate cap, VSync, dynamic resolution, foliage/shadow/Lumen tuning, and an FPS overlay.
-- **Visual clarity:** Motion blur off by default, anti-aliasing choice, and sharpening to stop blur while moving.
-- **Settings & login:** Graphics / Sound / Interface settings tabs with Reset UI layout, Enter to submit login, and saved server connections.
+**Status:** Proposed (ADR-0021, [PR #156](https://github.com/bbengt1/aethervale/pull/156)); pilot with Ranger Lyra.
 
 ---
 
 ## Recently Completed
+
+### Milestone 19 — Performance & Game Feel (Mac-First)
+
+**Status:** Complete (signed off by Brent on December 29, 2026 on `main` @ `add4741`; PRs #143–#155; client-only, `protocol_version = 9` and SQLite `user_version = 5` unchanged; spec in [ADR-0020](ADR-0020-mac-performance-and-game-feel.md), [MILESTONE-19.md](MILESTONE-19.md), and [QA-MILESTONE-19-CHECKLIST.md](QA-MILESTONE-19-CHECKLIST.md)).
 
 ### Milestone 18 — Guilds, Whispers & Crafting Foundations
 

@@ -1,10 +1,12 @@
 # Milestone 19 Performance Baseline & Results
 
-- **Status:** pending Brent's Mac capture
+- **Status:** optional/deferred
 - **Spec:** [ADR-0020](ADR-0020-mac-performance-and-game-feel.md), [MILESTONE-19](MILESTONE-19.md)
 - **Procedure source:** the *Performance Capture Procedure* in `docs/QA-MILESTONE-19-CHECKLIST.md` (PR #144).
 
 No measurements or screenshots have been taken yet. Every results cell below is intentionally empty.
+
+> **Closeout note (Dec 29, 2026):** Brent signed off on Milestone 19 based on playtest feel. Formal performance captures and Epic parity screenshots are optional/deferred and do not block closeout.
 
 ## Fixed capture spots
 
@@ -47,7 +49,7 @@ Pin each spot once, during the baseline capture, and reuse it for every later ca
 
 ## Results
 
-Status: **pending Brent's Mac capture**.
+Status: **optional/deferred** (Milestone 19 signed off by Brent on playtest feel, Dec 29, 2026).
 
 Record the window/output resolution and the screen percentage actually rendered. With dynamic resolution on, record the percentage it settled at. `stat gpu` top passes are optional but recommended.
 
@@ -196,7 +198,7 @@ These follow the *Spec Clarifications* in [MILESTONE-19](MILESTONE-19.md) and ta
 
 ## Epic visual parity screenshots
 
-Status: **pending Brent's Mac capture**.
+Status: **optional/deferred** (Milestone 19 signed off by Brent on playtest feel, Dec 29, 2026).
 
 Take the baseline screenshots on `main` @ `4cb0c66` alongside the baseline numbers, then repeat on the M19 build at Epic with the same position, camera, and time of day. Compare side by side: lighting/GI, reflections, shadows, foliage density and wind, draw distance, and sharpness must look the same.
 
