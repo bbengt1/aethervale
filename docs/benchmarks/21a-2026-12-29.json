@@ -1,0 +1,4 @@
+{"host":"MacBook Pro, Apple M5 Pro, 48 GB, macOS 27.3","runtime":"llama.cpp llama-server 1.2.0 (build 13368, commit 7b923e60a), Metal, -ngl 99 -c 8192 -np 2 --jinja","model":"Qwen3-4B-Instruct-2507-Q4_K_M.gguf (unsloth/Qwen3-4B-Instruct-2507-GGUF), sha256 3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597","tts":"kokoro 0.9.4, Kokoro-82M, voice af_heart, Python 3.12, torch 2.8.0 (2.16 breaks curated_transformers torch.jit.script)","max_tokens":96,
+"results":{"1":{"n":10,"ttft_p50":0.0325,"ttft_p95":0.2133,"total_p50":0.6708,"total_p95":1.0191,"total_max":1.0191,"tts_p50":1.1557,"tts_p95":1.6266,"tts_max":1.6266,"audio_s_avg":11.545,"reply_chars_avg":192,"reply_chars_max":277},
+"2":{"n":20,"ttft_p50":0.0852,"ttft_p95":0.2354,"total_p50":0.8565,"total_p95":1.1884,"total_max":1.298,"tts_p50":1.2296,"tts_p95":1.736,"tts_max":1.736,"audio_s_avg":13.3275,"reply_chars_avg":193.1,"reply_chars_max":308},
+"llama_rss_mb":4134,"py_tts_maxrss_mb":3984}}
