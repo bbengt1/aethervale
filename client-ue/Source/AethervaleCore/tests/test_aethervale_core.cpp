@@ -1,3 +1,5 @@
+
+#include "LyraNpc.h"
 // Standalone clang++ unit test (Tier 1 CI). UBT also compiles every .cpp under
 // Source/AethervaleCore/, so the body is compiled out inside Unreal Engine builds.
 #if !defined(__UNREAL__)
@@ -527,6 +529,192 @@ void TestLocalMovementSmoother(const std::string& r16_path) {
 
 } // namespace
 
+
+// ---------------------------------------------------------------------------
+// Side quest 21C (ADR-0021): Ranger Lyra client core logic
+// ---------------------------------------------------------------------------
+static void TestLyraNpcCore() {
+	using namespace aethervale::lyra;
+	Expect(IsTalkCommand("/talk hello"), "lyra: /talk is a talk command");
+	Expect(IsTalkCommand("  /LYRA hello"), "lyra: /lyra alias, case-insensitive");
+	Expect(!IsTalkCommand("/talkative"), "lyra: /talkative is not /talk");
+	Expect(!IsTalkCommand("hello /talk"), "lyra: /talk must lead");
+
+	const std::string Body200(200, 'a');
+	Expect(ClampChatInput("/talk " + std::string(300, 'b')).size() == 206, "lyra: /talk text clamped to 200 chars, prefix kept");
+	Expect(ClampChatInput("/lyra " + std::string(300, 'b')).size() == 206, "lyra: /lyra alias text clamped to 200 chars");
+	Expect(ClampChatInput("/talk " + std::string(200, 'b')).size() == 206, "lyra: 200-char /talk text kept");
+	Expect(ClampChatInput(std::string(300, 'c')) == std::string(300, 'c'), "lyra: normal chat is not clamped");
+	Expect(!ParseTalk("/talk " + Body200).bTooLong && ParseTalk("/talk " + Body200 + "x").bTooLong, "lyra: message over 200 chars flagged; client still lets the server answer");
+	Expect(!ParseTalk("/talk hello").bTooLong && ParseTalk("/talk hello").Message == "hello", "lyra: parse message");
+	Expect(ParseTalk("/talk").bEmpty, "lyra: bare /talk is empty");
+
+	// utterance ids above 2^53 stay exact
+	FNpcVoiceChunk C;
+	const std::string Json = "{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":9007199254740993,\"codec\":\"pcm16\",\"sample_rate\":24000,\"chunk_index\":0,\"final\":true,\"audio_b64\":\"AQD//w==\"}";
+	Expect(DecodeNpcVoiceChunk(Json, C) == EVoiceDecode::Ok, "lyra: decode NpcVoice");
+	Expect(C.utterance_id == 9007199254740993ULL, "lyra: 64-bit utterance_id exact");
+	Expect(C.codec == EVoiceCodec::Pcm16 && C.final_chunk && C.chunk_index == 0, "lyra: codec/final/index");
+	Expect(C.audio.size() == 4 && C.audio[0] == 1 && C.audio[1] == 0 && C.audio[2] == 0xFF && C.audio[3] == 0xFF, "lyra: base64 pcm bytes");
+	Expect(DecodeNpcVoiceChunk("{\"type\":\"ChatBroadcast\"}", C) == EVoiceDecode::NotNpcVoice, "lyra: other messages ignored");
+	const std::string Big(12000, 'A');
+	Expect(DecodeNpcVoiceChunk("{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":1,\"chunk_index\":0,\"codec\":\"pcm16\",\"sample_rate\":24000,\"final\":true,\"audio_b64\":\"" + Big + "\"}", C) == EVoiceDecode::TooLarge, "lyra: chunk over 8 KiB rejected");
+	Expect(DecodeNpcVoiceChunk("{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":1,\"chunk_index\":0,\"codec\":\"mp3\",\"sample_rate\":24000,\"final\":true,\"audio_b64\":\"AAA=\"}", C) == EVoiceDecode::UnknownCodec, "lyra: unknown codec rejected");
+	Expect(DecodeNpcVoiceChunk("{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":1,\"chunk_index\":0,\"codec\":\"pcm16\",\"sample_rate\":48000,\"final\":true,\"audio_b64\":\"AAA=\"}", C) == EVoiceDecode::UnsupportedSampleRate, "lyra: sample_rate other than 24000 rejected");
+	{
+		// Exactly 8,192 decoded bytes is allowed; 8,194 is over NPC_VOICE_MAX_CHUNK_BYTES.
+		std::vector<std::uint8_t> Ok(NPC_VOICE_MAX_CHUNK_BYTES, 0), Over(NPC_VOICE_MAX_CHUNK_BYTES + 2, 0);
+		auto B64 = [](const std::vector<std::uint8_t>& B) {
+			static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+			std::string O;
+			for (std::size_t I = 0; I < B.size(); I += 3) {
+				std::uint32_t V = B[I] << 16;
+				if (I + 1 < B.size()) V |= B[I + 1] << 8;
+				if (I + 2 < B.size()) V |= B[I + 2];
+				O += T[(V >> 18) & 63]; O += T[(V >> 12) & 63];
+				O += I + 1 < B.size() ? T[(V >> 6) & 63] : '=';
+				O += I + 2 < B.size() ? T[V & 63] : '=';
+			}
+			return O;
+		};
+		const std::string Pre = "{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":1,\"chunk_index\":0,\"codec\":\"pcm16\",\"sample_rate\":24000,\"final\":true,\"audio_b64\":\"";
+		Expect(DecodeNpcVoiceChunk(Pre + B64(Ok) + "\"}", C) == EVoiceDecode::Ok && C.audio.size() == 8192, "lyra: 8,192-byte chunk accepted");
+		Expect(DecodeNpcVoiceChunk(Pre + B64(Over) + "\"}", C) == EVoiceDecode::TooLarge, "lyra: 8,194-byte chunk rejected");
+	}
+
+	// assembly out of order
+	auto Mk = [](int Idx, bool Fin, std::uint8_t V) {
+		FNpcVoiceChunk K;
+		K.utterance_id = 7;
+		K.codec = EVoiceCodec::Pcm16;
+		K.chunk_index = Idx;
+		K.final_chunk = Fin;
+		K.audio = {V, 0, V, 0};
+		return K;
+	};
+	FVoiceAssembler A;
+	A.Begin(7, EVoiceCodec::Pcm16, 24000);
+	A.Add(Mk(2, true, 3));
+	A.Add(Mk(0, false, 1));
+	std::vector<std::int16_t> Pcm;
+	A.DrainReady(Pcm);
+	Expect(Pcm.size() == 2 && Pcm[0] == 1, "lyra: chunk 0 decoded, waits for gap at 1");
+	Expect(!A.IsComplete(), "lyra: not complete while chunk 1 missing");
+	A.Add(Mk(1, false, 2));
+	A.DrainReady(Pcm);
+	Expect(Pcm.size() == 6 && Pcm[2] == 2 && Pcm[4] == 3, "lyra: reordered by chunk_index");
+	Expect(A.IsComplete(), "lyra: complete after final chunk drained");
+	Expect(A.Add(Mk(1, false, 2)) == FVoiceAssembler::EAdd::Duplicate, "lyra: duplicate chunk ignored");
+
+	// conversation
+	FLyraConversation Conv;
+	std::vector<FChatOut> Lines;
+	Conv.OnTalkSent(0.0, false, Lines);
+	Expect(Lines.empty(), "lyra: no local thinking line; server sends its own");
+	FChatOut Out;
+	bool Repl = false;
+	Expect(Conv.OnChatBroadcast(0.5, "npc", 1000100, "Ranger Lyra", "Lyra is thinking\u2026", false, 0, Out, Repl) && !Out.Line.empty() && Out.Kind == EChatKind::Thinking, "lyra: server thinking line shown as NPC line");
+	Expect(Conv.OnChatBroadcast(1.5, "npc", 1000100, "Ranger Lyra", "Well met, ranger.", true, 7, Out, Repl), "lyra: reply consumed");
+	Expect(Repl, "lyra: reply replaces thinking line");
+	Expect(Out.Line == "[NPC] Ranger Lyra says: Well met, ranger.", "lyra: NPC reply line format");
+	Expect(Conv.AcceptsAudioFor(7) && !Conv.AcceptsAudioFor(8), "lyra: audio linked by utterance_id");
+	Expect(Conv.IsBubbleVisible(), "lyra: bubble shown for reply");
+	bool Stop = false, Hide = false;
+	Conv.Tick(5.4, 2.0, true, false, false, Stop, Hide);
+	Expect(Conv.AcceptsAudioFor(7), "lyra: first-chunk wait lasts at least 4.0 s");
+	Conv.Tick(5.6, 2.0, true, false, false, Stop, Hide);
+	Expect(!Conv.AcceptsAudioFor(7), "lyra: audio whose first chunk never arrived is given up after 4 s");
+	{
+		// Once the first chunk arrived, the 4 s first-chunk wait no longer applies.
+		FLyraConversation Late;
+		FChatOut O; bool R = false; bool S2 = false, H2 = false;
+		Late.OnChatBroadcast(0.0, "npc", 1000100, "Ranger Lyra", "Late audio.", true, 12, O, R);
+		Late.MarkFirstChunkReceived();
+		Late.Tick(6.0, 2.0, true, false, false, S2, H2);
+		Expect(Late.AcceptsAudioFor(12), "lyra: first chunk received keeps the utterance past 4 s");
+	}
+	Expect(std::fabs(PlanarDistanceXZ(0.0, 0.0, 3.0, 4.0) - 5.0) < 1e-9, "lyra: planar distance uses X and Z");
+	Expect(Conv.GetReplyText() == "Well met, ranger.", "lyra: text stays when audio never arrives");
+	Conv.Tick(30.0, 2.0, true, false, false, Stop, Hide);
+	Expect(!Conv.IsBubbleVisible(), "lyra: bubble expires with text length");
+
+	FLyraConversation Far;
+	Lines.clear();
+	Far.OnTalkSent(0.0, true, Lines);
+	Expect(Lines.size() == 1 && Lines[0].Kind == EChatKind::Hint, "lyra: local hint when farther than 5 m");
+
+	FLyraConversation Walk;
+	Walk.OnChatBroadcast(0.0, "npc", 1000100, "Ranger Lyra", "Stay close.", true, 9, Out, Repl);
+	Walk.MarkAudioStarted();
+	Walk.Tick(0.5, 7.0, true, true, false, Stop, Hide);
+	Expect(Stop && !Walk.IsBubbleVisible(), "lyra: walking away stops audio and hides bubble");
+	Expect(Walk.GetReplyText() == "Stay close.", "lyra: text stays after walking away");
+	Expect(!Walk.OnChatBroadcast(1.0, "zone", 5, "Bob", "hi", false, 0, Out, Repl), "lyra: zone chat not consumed");
+
+	// Client behavior rule 3: end timeout is kVoiceEndTimeoutSec (2.0 s) from the last chunk that moved playback forward.
+	Expect(kVoiceEndTimeoutSec == 2.0, "lyra: kVoiceEndTimeoutSec is 2.0");
+	Expect(!IsVoiceEndTimedOut(2.9, 1.0, false), "lyra: no end timeout before 2.0 s");
+	Expect(IsVoiceEndTimedOut(3.0, 1.0, false), "lyra: end timeout at 2.0 s after the last forward chunk");
+	Expect(!IsVoiceEndTimedOut(10.0, 1.0, true), "lyra: completed utterance never times out");
+
+	// Jitter buffer: start after NPC_VOICE_JITTER_CHUNKS (2) contiguous chunks, or the final chunk if shorter.
+	{
+		FVoiceAssembler J;
+		J.Begin(7, EVoiceCodec::Pcm16, 24000);
+		Expect(!J.ShouldStart(), "lyra: jitter: nothing received, no start");
+		J.Add(Mk(0, false, 1));
+		Expect(!J.ShouldStart(), "lyra: jitter: one chunk is not enough");
+		J.Add(Mk(1, false, 2));
+		Expect(J.ShouldStart(), "lyra: jitter: two chunks start playback");
+		FVoiceAssembler Short;
+		Short.Begin(7, EVoiceCodec::Pcm16, 24000);
+		Short.Add(Mk(0, true, 1));
+		Expect(Short.ShouldStart(), "lyra: jitter: single final chunk starts playback");
+		FVoiceAssembler Gap;
+		Gap.Begin(7, EVoiceCodec::Pcm16, 24000);
+		Gap.Add(Mk(1, false, 1));
+		Gap.Add(Mk(2, true, 2));
+		Expect(!Gap.ShouldStart(), "lyra: jitter: chunks behind a gap at 0 do not start playback");
+	}
+
+	// Codec change partway through fails the utterance.
+	{
+		FVoiceAssembler Cc;
+		Cc.Begin(7, EVoiceCodec::Pcm16, 24000);
+		Cc.Add(Mk(0, false, 1));
+		FNpcVoiceChunk Opus = Mk(1, true, 2);
+		Opus.codec = EVoiceCodec::Opus;
+		Expect(Cc.Add(Opus) == FVoiceAssembler::EAdd::Rejected && Cc.HasFailed(), "lyra: codec change fails the utterance");
+	}
+
+	// Memory: at most 16 chunks buffered ahead of the next index to play.
+	{
+		FVoiceAssembler M;
+		M.Begin(7, EVoiceCodec::Pcm16, 24000);
+		for (int K = 1; K <= 16; ++K) { M.Add(Mk(K, false, 1)); }
+		Expect(!M.HasFailed(), "lyra: 16 chunks ahead of the gap buffered");
+		M.Add(Mk(17, false, 1));
+		Expect(M.HasFailed(), "lyra: 17th chunk ahead of the gap fails the utterance");
+	}
+
+	// Trim before the 200-character cap, like the server.
+	Expect(ClampChatInput("/talk " + std::string(200, 'a') + "   ").size() == 209, "lyra: trailing spaces not counted toward the 200 cap");
+
+	// A reply after the 8 s thinking timeout still replaces the thinking line.
+	{
+		FLyraConversation Late;
+		std::vector<FChatOut> L;
+		Late.OnTalkSent(0.0, false, L);
+		FChatOut O;
+		bool R = false;
+		Late.OnChatBroadcast(1.0, "npc", 1000100, "Ranger Lyra", "Lyra is thinking\u2026", false, 0, O, R);
+		bool S1 = false, H1 = false;
+		Late.Tick(9.5, 2.0, true, false, false, S1, H1);
+		Late.OnChatBroadcast(10.0, "npc", 1000100, "Ranger Lyra", "Sorry for the wait.", false, 0, O, R);
+		Expect(R, "lyra: late reply still replaces the thinking line");
+	}
+}
+
 int main(int argc, char** argv) {
 	const std::string r16_path = (argc > 1) ? argv[1] : "protocol/terrain/zone_1_heightmap.r16";
 	TestCoords();
@@ -949,6 +1137,7 @@ int main(int argc, char** argv) {
 	Expect(aethervale::FProtocolV5::MakeVendorSell(1000007, 0, 1) ==
 		"{\"type\":\"VendorSell\",\"npc_entity_id\":1000007,\"bag_slot\":0,\"quantity\":1}", "MakeVendorSell");
 
+	TestLyraNpcCore();
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
 	return 0;
 }

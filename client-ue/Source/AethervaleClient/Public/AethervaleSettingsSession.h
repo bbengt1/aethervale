@@ -30,13 +30,15 @@ struct FAethervaleDisplayMode
 	bool operator!=(const FAethervaleDisplayMode& Other) const { return !(*this == Other); }
 };
 
-enum class EAethervaleSoundChannel : int32 { Master = 0, Music = 1, Ambient = 2, Effects = 3, Ui = 4 };
+enum class EAethervaleSoundChannel : int32 { Master = 0, Music = 1, Ambient = 2, Effects = 3, Ui = 4, NpcVoice = 5 };
 
 struct FAethervaleSoundSettings
 {
 	aethervale::audio::FAudioSettings Buses;
 	double UiVolume = 0.85;
 	bool bMuteInBackground = true;
+	/** Side quest 21C: NPC Voice slider (Lyra). */
+	double NpcVoiceVolume = 1.0;
 };
 
 /** Persistence and engine access for the settings that Phase 19A does not own. */
