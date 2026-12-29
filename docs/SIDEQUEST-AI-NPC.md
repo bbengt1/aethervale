@@ -29,7 +29,7 @@ The CI fake model stub is approved.
 - Ranger Lyra (`1_000_100`, `build_zone_2_npcs` in `server/src/zone/mod.rs`) as the only AI NPC.
 - `/talk <message>` (alias `/lyra`) within 5 m of Lyra, sent through the existing `ChatSend`. Lyra's text reply comes back as a private `ChatBroadcast` with `channel: "npc"` and an `utterance_id`.
 - LLM sidecar (Ollama or llama.cpp `llama-server`) with Qwen3-4B-Instruct-2507 Q4_K_M, and TTS sidecar with Kokoro-82M, both on the MacBook Pro playtest host, called by the Rust server over LAN HTTP.
-- Spoken replies sent only to the asking player as Protocol v10 `NpcVoice` chunks (16-bit PCM, 24 kHz mono).
+- Spoken replies sent only to the asking player as Protocol v10 `NpcVoice` chunks (16-bit PCM, 24 kHz mono), at most 8 KiB of PCM per chunk, paced from a per-connection low-priority queue so world updates always go first.
 - Client: positional playback from Lyra, a new **NPC Voice** slider in F10 → Sound, a screen-space speech bubble (screen label component from #153) visible only to the asker, and a "Lyra is thinking…" line.
 - Prompt built from server data: persona, `server/lore/zone_2_ashenwood_hollow.md`, player level/class/Lyra quest progress/location, and the last 3 turns of memory.
 - Technical sanitizing (command-like output, think blocks, prompt leaks), no-grant authority, scripted fallback, timeouts, circuit breakers, rate limits, and the global concurrency cap.
@@ -68,6 +68,9 @@ The CI fake model stub is approved.
 ### 21D — Spoken voice
 - Protocol v10: `utterance_id` on NPC `ChatBroadcast`, new `NpcVoice` message, v10 handshake.
 - TTS sidecar client: text first, then audio to the asker only; 3 s TTS budget; drop audio if late, failed, or the player walked away.
+- Chunking and pacing: at most 8 KiB of PCM per `NpcVoice` chunk; per-connection low-priority voice queue; at most 1 voice chunk per connection per tick, never while that tick's world updates are pending.
+- Client: start playback after a jitter buffer of about 2 chunks; stitch chunks in order by `chunk_index`.
+- Follow-up if the playtest shows bandwidth or stutter problems: Opus (libopus, BSD-3-Clause) as the first additional `codec` value.
 - Kokoro-82M sidecar on the playtest host as a separate process (GPL phonemizer dependencies stay outside the MIT repo; see ADR-0021 §10).
 - Client playback, NPC Voice slider, speech bubble.
 - Fake TTS stub in CI.
@@ -109,10 +112,11 @@ The CI fake model stub is approved.
 | Tick safety | `hang` | Server tick timing stays normal while the stub hangs. |
 | Limits | `canned` (slow) | Second `/talk` within 3 s, 11th in a minute, 201-character input, and queue overflow each get a scripted Lyra line, never an error. |
 | No-grant / injection (production gate) | grant-claim | Injection prompts leave server state byte-identical. |
-| Voice happy path | TTS `canned` | Text arrives first; `NpcVoice` chunks only to the asker, matching `utterance_id`, each within the frame limit, `final` on the last chunk. |
+| Voice happy path | TTS `canned` | Text arrives first; `NpcVoice` chunks only to the asker, matching `utterance_id`, each at most 8 KiB of PCM, `final` on the last chunk; client stitches chunks in order by `chunk_index` after the jitter buffer. |
 | Voice only to asker | TTS `canned` | A second player nearby receives no `NpcVoice` and sees no speech bubble. |
 | Text still shown if voice slow/fails | TTS `slow`, `error` | TTS over 3 s or failing: no audio (or audio stopped), text reply remains visible. |
-| Voice size cap | TTS `oversize` | Audio over 20 s is cut at the cap; chunks never exceed `MAX_FRAME_LEN`. |
+| Voice size cap | TTS `oversize` | Audio over 20 s is cut at the cap; no chunk exceeds 8 KiB of PCM or `MAX_FRAME_LEN`. |
+| World updates during voice | TTS `canned` (10 s utterance) | During a 10 s utterance, world update (`StateSnapshot`) cadence for that client stays at 20 Hz, with no gap over 100 ms; at most 1 voice chunk per tick, and none while that tick's world updates are pending. |
 | Walk away | TTS `canned` (delayed) | Player moves more than 5 m from Lyra before audio arrives: audio dropped. |
 | Logging | `canned`, `timeout` | Log has ids, question and reply text, latencies, fallback reason, TTS result; entries older than 7 days removed. |
 | Manual (MacBook Pro) | real models | Lore accuracy, voice quality, positional audio, NPC Voice slider and mute, speech bubble, p95 ≤ 4 s, fallback when the MacBook sleeps. |

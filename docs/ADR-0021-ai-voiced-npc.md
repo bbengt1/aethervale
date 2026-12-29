@@ -134,8 +134,15 @@ UE 5.9 client ──TCP 7777 (Protocol v10)──▶ aethervale-server (Rust, Ub
 - **Codec decision: 16-bit PCM, little-endian, mono (`pcm_s16le`), at Kokoro's native 24,000 Hz.**
   - No encoder or decoder dependency is added to the MIT server or the UE client. UE can play raw PCM through a procedural sound wave.
   - Kokoro outputs PCM directly, so the TTS sidecar does no encoding.
-  - Opus would be about 10× smaller, but it needs libopus on both ends and an Opus decoder in UE on Mac, Windows, and Linux. That is not worth it for one NPC on a LAN playtest. Opus can be added later as another `codec` value.
-- **Size cap:** the protocol frame limit is `MAX_FRAME_LEN = 65_536` bytes (`server/src/protocol/mod.rs`). Each chunk carries at most **32 KiB of PCM** (about 0.68 s at 24 kHz), which stays under the limit after base64 expansion (about 43 KiB) plus JSON overhead. One utterance is capped at **20 s of audio (960,000 bytes, about 30 chunks)**. Anything longer is cut off at the cap.
+  - PCM is kept for v10. With the small chunks and low-priority pacing below, it does not delay world updates on a LAN.
+  - **Opus (libopus, BSD-3-Clause) is the documented first follow-up `codec` value** if the playtest shows bandwidth or stutter problems. The `codec` field already allows adding it. It would be about 10× smaller, but it needs libopus on both ends and an Opus decoder in UE on Mac, Windows, and Linux.
+- **Chunk size:** each `NpcVoice` chunk carries at most **8 KiB of raw PCM** (8,192 bytes, about 170 ms at 24 kHz mono 16-bit, which is 48,000 bytes/s). After base64 expansion (about 11 KiB) plus JSON overhead, this is far below the frame limit `MAX_FRAME_LEN = 65_536` bytes (`server/src/protocol/mod.rs`). One utterance is capped at **20 s of audio (960,000 bytes, about 118 chunks)**. Anything longer is cut off at the cap.
+- **Low-priority pacing (protects 20 Hz world updates):** uncompressed audio sent in large frames on the single TCP connection could delay world updates behind it. So:
+  - The server sends voice chunks from a **per-connection low-priority queue**. World and state messages always go first.
+  - **At most 1 voice chunk is written per connection per tick.** At 20 Hz that is a ceiling of 160 KiB/s, about 3× real-time playback (48 KB/s), so playback does not starve.
+  - A voice chunk is **never sent while world updates for that tick are still pending** for that connection.
+  - Voice pacing runs outside the simulation step and never blocks the tick loop.
+- **Client playback:** the client starts playback after a small jitter buffer (for example **2 chunks**, about 340 ms) and stitches chunks **in order by `chunk_index`**. Missing or out-of-order chunks are reordered by index; a gap that is never filled ends that utterance's audio, and the text stays.
 - **Drop rules:** the audio is dropped, and the text is still shown, if
   - TTS takes longer than the **3 s budget** measured from when the text reply was sent,
   - the TTS sidecar errors or is unavailable,
