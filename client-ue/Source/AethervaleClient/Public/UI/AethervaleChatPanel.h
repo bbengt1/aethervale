@@ -32,6 +32,14 @@ public:
 	void Construct(const FArguments& InArgs);
 
 	void AppendMessage(const FString& Line);
+	/** Side quest 21C: append a line with an explicit color (Lyra NPC lines). */
+	void AppendColoredMessage(const FString& Line, const FLinearColor& Color);
+	/** Side quest 21C: replaces the most recent line equal to OldLine. Returns false if not found. */
+	bool ReplaceMessage(const FString& OldLine, const FString& NewLine, const FLinearColor& Color);
+	/** Side quest 21C: called on every edit of the chat input (Lyra /talk length cap). */
+	void HandleTextChanged(const FText& Text);
+	FString GetChatInputString() const;
+	FString GetHistoryLine(int32 Index) const;
 	void SetActiveTab(EAethervaleChatTab NewTab);
 	EAethervaleChatTab GetActiveTab() const { return ActiveTab; }
 	void FocusChatInput();
@@ -51,6 +59,8 @@ private:
 	{
 		FString Line;
 		EAethervaleChatTab Category = EAethervaleChatTab::Zone;
+		bool bHasColorOverride = false;
+		FLinearColor ColorOverride = FLinearColor::White;
 	};
 
 	void RebuildScrollback();

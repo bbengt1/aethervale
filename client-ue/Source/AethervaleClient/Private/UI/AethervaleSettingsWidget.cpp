@@ -1,3 +1,4 @@
+#include "AethervaleLyraClient.h"
 #include "UI/AethervaleSettingsWidget.h"
 
 #include "UI/AethervaleUITheme.h"
@@ -504,6 +505,10 @@ void SAethervaleSettingsWidget::BuildSound()
 	Add(TEXT("Ambient"), EAethervaleSoundChannel::Ambient);
 	Add(TEXT("Effects"), EAethervaleSoundChannel::Effects);
 	Add(TEXT("UI"), EAethervaleSoundChannel::Ui);
+	if (FAethervaleLyraFeature::IsEnabled())
+	{
+		Add(TEXT("NPC Voice"), EAethervaleSoundChannel::NpcVoice);
+	}
 	AddHeader(Tab, TEXT("MUTING"));
 	AddToggle(Tab, TEXT("Mute All Sound"), [S]() { return S->IsMuted(); }, [S](bool bOn) { S->SetMuted(bOn); });
 	AddToggle(Tab, TEXT("Mute when game is in background"), [S]() { return S->GetMuteInBackground(); }, [S](bool bOn) { S->SetMuteInBackground(bOn); });

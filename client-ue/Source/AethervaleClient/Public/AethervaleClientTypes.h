@@ -186,6 +186,10 @@ struct AETHERVALECLIENT_API FAethervaleChatEntry
 	/** ChatBroadcast.from_entity_id (0 if absent); used to play emotes on the sender (ADR-0013 §3.2). */
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int64 FromEntityId = 0;
+
+	/** Side quest 21 (protocol v10): utterance_id on the private NPC ChatBroadcast. */
+	bool bHasUtteranceId = false;
+	uint64 UtteranceId = 0;
 };
 
 USTRUCT(BlueprintType)

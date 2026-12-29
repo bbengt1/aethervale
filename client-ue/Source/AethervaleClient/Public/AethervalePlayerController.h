@@ -20,6 +20,7 @@ class SAethervaleZoneChatWidget;
 class SWidget;
 class SAethervaleFpsOverlay;
 class UAethervaleNetSubsystem;
+class UAethervaleLyraClient;
 
 /**
  * Drives the Aethervale client flow (Login -> CharacterSelect -> InWorld),
@@ -118,6 +119,11 @@ private:
 	void OnNetEntitySpawn(const FAethervaleEntityState& EntityState);
 	void OnNetEntityDespawn(int64 EntityId);
 	void OnNetChatMessage(const FAethervaleChatEntry& Entry);
+	// Side quest 21C (ADR-0021): Ranger Lyra client
+	void OnNetNpcVoice(const FString& JsonPayload);
+	UAethervaleLyraClient* GetLyraClient();
+	void TickLyra(float DeltaSeconds);
+	AAethervaleRemoteCharacter* FindLyra() const;
 	void OnNetServerError(const FString& Message);
 	void OnNetAbilityCooldown(const FAethervaleAbilityCooldownData& Cooldown);
 	void OnNetCombatEvent(const FAethervaleCombatEventData& Event);
@@ -214,4 +220,7 @@ private:
 	TSharedPtr<SAethervaleLoginWidget> LoginWidget;
 	TSharedPtr<SAethervaleCharSelectWidget> CharSelectWidget;
 	TSharedPtr<SAethervaleZoneChatWidget> ZoneChatWidget;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAethervaleLyraClient> LyraClient;
 };

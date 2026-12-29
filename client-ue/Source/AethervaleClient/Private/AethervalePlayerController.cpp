@@ -1,3 +1,5 @@
+#include "AethervaleLyraClient.h"
+#include "LyraNpc.h"
 #include "AethervalePlayerController.h"
 
 #include "Engine/Engine.h"
@@ -106,6 +108,10 @@ void AAethervalePlayerController::BeginPlay()
 
 void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (LyraClient)
+	{
+		LyraClient->ResetPlayback();
+	}
 	ClearActiveWidget();
 	if (FpsOverlay.IsValid() && GEngine && GEngine->GameViewport)
 	{
@@ -136,6 +142,7 @@ bool AAethervalePlayerController::ShouldAutoCloseCrafting(const FVector& Station
 void AAethervalePlayerController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);
+	TickLyra(DeltaTime);
 
 	// Use the undilated wall-clock delta so the overlay and dynamic resolution see real frame times.
 	const float RealDelta = static_cast<float>(FApp::GetDeltaTime());
@@ -320,6 +327,7 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnEntitySpawn.AddUObject(this, &AAethervalePlayerController::OnNetEntitySpawn);
 	Net->OnEntityDespawn.AddUObject(this, &AAethervalePlayerController::OnNetEntityDespawn);
 	Net->OnChatMessage.AddUObject(this, &AAethervalePlayerController::OnNetChatMessage);
+	Net->OnNpcVoice.AddUObject(this, &AAethervalePlayerController::OnNetNpcVoice);
 	Net->OnServerError.AddUObject(this, &AAethervalePlayerController::OnNetServerError);
 	Net->OnAbilityCooldown.AddUObject(this, &AAethervalePlayerController::OnNetAbilityCooldown);
 	Net->OnCombatEvent.AddUObject(this, &AAethervalePlayerController::OnNetCombatEvent);
@@ -953,6 +961,10 @@ void AAethervalePlayerController::HandleDeleteCharacter(int64 CharacterId)
 
 void AAethervalePlayerController::HandleLogout()
 {
+	if (LyraClient)
+	{
+		LyraClient->ResetPlayback();
+	}
 	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
 	{
 		Audio->StopWorldAudio();
@@ -1283,6 +1295,44 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 			ZoneChatWidget->AppendChatMessage(TEXT("[System] HUD layout reset to defaults."));
 		}
 		return;
+	}
+
+	// Side quest 21C: /talk goes to the server unchanged; locally show the range hint and thinking line.
+	if (FAethervaleLyraFeature::IsEnabled() && LyraClient == nullptr)
+	{
+		GetLyraClient();
+	}
+	if (FAethervaleLyraFeature::IsEnabled() && LyraClient)
+	{
+		const FTCHARToUTF8 TalkUtf8(*Trimmed);
+		if (aethervale::lyra::IsTalkCommand(std::string(TalkUtf8.Get(), TalkUtf8.Length())))
+		{
+			AAethervaleRemoteCharacter* Lyra = FindLyra();
+			double Dist = 0.0;
+			if (Lyra)
+			{
+				if (const AAethervalePlayerCharacter* PC = Cast<AAethervalePlayerCharacter>(GetPawn()))
+				{
+					Dist = aethervale::lyra::PlanarDistanceXZ(PC->GetPredictedWirePosition().X, PC->GetPredictedWirePosition().Z, Lyra->GetLatestWirePosition().X, Lyra->GetLatestWirePosition().Z);
+				}
+			}
+			TArray<FString> LocalLines;
+			LyraClient->OnChatSubmitted(Trimmed, Lyra != nullptr, Dist, LocalLines);
+			if (ZoneChatWidget.IsValid())
+			{
+				for (const FString& L : LocalLines)
+				{
+					if (L.StartsWith(TEXT("[NPC]")))
+					{
+						ZoneChatWidget->AppendColoredChatMessage(L, UAethervaleLyraClient::ThinkingChatColor());
+					}
+					else
+					{
+						ZoneChatWidget->AppendChatMessage(L);
+					}
+				}
+			}
+		}
 	}
 
 	if (UGameInstance* GI = GetGameInstance())
@@ -1771,6 +1821,10 @@ void AAethervalePlayerController::OnNetAuthError(const FString& Message)
 
 void AAethervalePlayerController::OnNetDisconnected(const FString& Reason)
 {
+	if (LyraClient)
+	{
+		LyraClient->ResetPlayback();
+	}
 	CurrentTargetId = 0;
 	CooldownTracker.Clear();
 	ClearRemoteEntities();
@@ -1941,6 +1995,28 @@ void AAethervalePlayerController::PlayEmoteOnEntity(int64 EntityId, EAethervaleE
 
 void AAethervalePlayerController::OnNetChatMessage(const FAethervaleChatEntry& Entry)
 {
+	if (FAethervaleLyraFeature::IsEnabled() && Entry.Channel.Equals(TEXT("npc"), ESearchCase::IgnoreCase))
+	{
+		const FAethervaleLyraChatAction Action = GetLyraClient()->OnChatBroadcast(
+			Entry.Channel, Entry.FromEntityId, Entry.SenderName, Entry.Text, Entry.bHasUtteranceId, Entry.UtteranceId);
+		if (Action.bConsumed)
+		{
+			if (ZoneChatWidget.IsValid())
+			{
+				const FString Thinking = FString(UTF8_TO_TCHAR(aethervale::lyra::FLyraConversation::FormatThinkingLine().c_str()));
+				bool bReplaced = false;
+				if (Action.bReplaceThinking)
+				{
+					bReplaced = ZoneChatWidget->ReplaceChatMessage(Thinking, Action.bAppend ? Action.Line : FString(), Action.Color);
+				}
+				if (Action.bAppend && !bReplaced)
+				{
+					ZoneChatWidget->AppendColoredChatMessage(Action.Line, Action.Color);
+				}
+			}
+			return;
+		}
+	}
 	// ADR-0013 §3.2: emotes ride normal zone chat. The sender plays its emote only on receipt of
 	// its own ChatBroadcast, so a rejected emote (e.g. rate_limited) never plays.
 	const EAethervaleEmote Emote = UAethervaleCharacterRigComponent::ParseEmoteCommand(Entry.Text);
@@ -2515,6 +2591,10 @@ void AAethervalePlayerController::OnNetVendorCatalog(const FAethervaleVendorCata
 
 void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransferData& Data)
 {
+	if (LyraClient)
+	{
+		LyraClient->ResetPlayback();
+	}
 	EndNpcInteraction();
 	CurrentTargetId = 0;
 	PendingLootPickupId = 0;
@@ -2986,4 +3066,64 @@ void AAethervalePlayerController::HandleCraftRequested(int64 StationObjectId, co
 			Net->SendCraftRequest(StationObjectId, RecipeId);
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Side quest 21C (ADR-0021): Ranger Lyra client
+// ---------------------------------------------------------------------------
+
+UAethervaleLyraClient* AAethervalePlayerController::GetLyraClient()
+{
+	if (!LyraClient)
+	{
+		LyraClient = NewObject<UAethervaleLyraClient>(this);
+	}
+	return LyraClient;
+}
+
+AAethervaleRemoteCharacter* AAethervalePlayerController::FindLyra() const
+{
+	if (const TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(aethervale::lyra::kLyraEntityId))
+	{
+		return Found->Get();
+	}
+	for (const auto& Pair : RemoteEntities)
+	{
+		if (AAethervaleRemoteCharacter* R = Pair.Value.Get())
+		{
+			if (R->GetDisplayName().Equals(TEXT("Ranger Lyra"), ESearchCase::IgnoreCase))
+			{
+				return R;
+			}
+		}
+	}
+	return nullptr;
+}
+
+void AAethervalePlayerController::OnNetNpcVoice(const FString& JsonPayload)
+{
+	if (!FAethervaleLyraFeature::IsEnabled())
+	{
+		return;
+	}
+	GetLyraClient()->OnNpcVoicePayload(JsonPayload);
+}
+
+void AAethervalePlayerController::TickLyra(float DeltaSeconds)
+{
+	if (!LyraClient || !FAethervaleLyraFeature::IsEnabled())
+	{
+		return;
+	}
+	float Gain = 1.0f;
+	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+	{
+		Gain = Audio->GetNpcVoiceEffectiveGain();
+	}
+	if (CurrentPhase != EAethervaleClientPhase::InWorld)
+	{
+		LyraClient->ResetPlayback();
+		return;
+	}
+	LyraClient->Tick(DeltaSeconds, GetPawn(), FindLyra(), Gain);
 }

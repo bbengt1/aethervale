@@ -20,6 +20,8 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleSnapshotEvent, const FAethervaleW
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleEntitySpawnEvent, const FAethervaleEntityState&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleEntityDespawnEvent, int64 /*EntityId*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleChatEvent, const FAethervaleChatEntry&);
+/** Side quest 21 (protocol v10): raw NpcVoice JSON payload; decoded only by the Lyra client. */
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleNpcVoiceEvent, const FString&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervalePongEvent, double /*RttMs*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleAbilityCooldownEvent, const FAethervaleAbilityCooldownData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleCombatEventDelegate, const FAethervaleCombatEventData&);
@@ -125,6 +127,7 @@ public:
 	FAethervaleEntitySpawnEvent OnEntitySpawn;
 	FAethervaleEntityDespawnEvent OnEntityDespawn;
 	FAethervaleChatEvent OnChatMessage;
+	FAethervaleNpcVoiceEvent OnNpcVoice;
 	FAethervalePongEvent OnPong;
 	FAethervaleStringNetEvent OnServerError;
 	FAethervaleAbilityCooldownEvent OnAbilityCooldown;

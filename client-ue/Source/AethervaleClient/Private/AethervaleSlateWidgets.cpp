@@ -1183,6 +1183,19 @@ void SAethervaleZoneChatWidget::AppendChatMessage(const FString& Line)
 	}
 }
 
+void SAethervaleZoneChatWidget::AppendColoredChatMessage(const FString& Line, const FLinearColor& Color)
+{
+	if (ChatPanelWidget.IsValid())
+	{
+		ChatPanelWidget->AppendColoredMessage(Line, Color);
+	}
+}
+
+bool SAethervaleZoneChatWidget::ReplaceChatMessage(const FString& OldLine, const FString& NewLine, const FLinearColor& Color)
+{
+	return ChatPanelWidget.IsValid() && ChatPanelWidget->ReplaceMessage(OldLine, NewLine, Color);
+}
+
 void SAethervaleZoneChatWidget::SetHudStatus(const FString& StatusLine)
 {
 	if (HudStatusBlock.IsValid())

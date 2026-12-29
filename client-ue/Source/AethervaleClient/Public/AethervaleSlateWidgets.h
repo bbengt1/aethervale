@@ -193,6 +193,11 @@ public:
 
 	void Construct(const FArguments& InArgs);
 	void AppendChatMessage(const FString& Line);
+	/** Side quest 21C: Lyra NPC-colored line. */
+	void AppendColoredChatMessage(const FString& Line, const FLinearColor& Color);
+	/** Side quest 21C: replace the pending "Lyra is thinking…" line with her reply. */
+	bool ReplaceChatMessage(const FString& OldLine, const FString& NewLine, const FLinearColor& Color);
+	TSharedPtr<SAethervaleChatPanel> GetChatPanel() const { return ChatPanelWidget; }
 	void SetHudStatus(const FString& StatusLine);
 	void SetPlayerVitals(const FAethervaleEntityState& SelfState);
 	void SetTargetVitals(bool bHasTarget, const FString& TargetLine, float TargetHpFraction = 1.0f);
