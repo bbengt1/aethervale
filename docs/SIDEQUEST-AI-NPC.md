@@ -8,7 +8,7 @@
 
 ## Goal
 
-Let players hold a short free-text conversation with **one** NPC, **Ranger Lyra** in Ashenwood Hollow (Zone 2). A small local language model writes her replies, and a local text-to-speech model speaks them. Both run on a server-side inference host, never on the client. Replies are in character and grounded in zone lore and the player's own state. The text reply always arrives first; if the model or voice is slow, down, or over a limit, Lyra answers with scripted lines, and the text is still shown if only the voice fails.
+Let players hold a short free-text conversation with **one** NPC, **Ranger Lyra** in Ashenwood Hollow (Zone 2). A small local language model writes his replies, and a local text-to-speech model speaks them. Both run on a server-side inference host, never on the client. Replies are in character and grounded in zone lore and the player's own state. The text reply always arrives first; if the model or voice is slow, down, or over a limit, Lyra answers with scripted lines, and the text is still shown if only the voice fails.
 
 ## Decisions (Brent, Dec 29 2026)
 

@@ -36,7 +36,7 @@ pub const LYRA_ENTITY_ID: u64 = NPC_ENTITY_ID_BASE + 100;
 pub const LYRA_NAME: &str = "Ranger Lyra";
 pub const NPC_CHANNEL: &str = "npc";
 pub const SYSTEM_CHANNEL: &str = "system";
-pub const HINT_TOO_FAR: &str = "You need to be near Ranger Lyra to talk to her.";
+pub const HINT_TOO_FAR: &str = "You need to be near Ranger Lyra to talk to him.";
 pub const HINT_USAGE: &str = "Say something to Ranger Lyra, like: /talk hello";
 pub const THINKING_LINE: &str = "Lyra is thinking…";
 

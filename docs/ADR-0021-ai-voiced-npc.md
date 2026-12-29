@@ -44,8 +44,8 @@ Constraints:
 | Quartermaster Bram (`1_000_101`, `archetype: "vendor"`, at `(5.0, -4.0)`) | same function | Zone 2 vendor; stock and prices in `ZONE_2_VENDOR_STOCK` in `server/src/quests/mod.rs` | Possible second NPC later. |
 
 **Why Lyra:**
-- **Lore richness.** She is a ranger in the twilight woods of Ashenwood Hollow, with stalkers outside the sanctuary and a mini-boss in the northern basalt ruins ([ADR-0015](ADR-0015-world-expansion-and-atmosphere.md) §2). That gives a small model real material for in-character answers and lets it react to the player's quest progress.
-- **Low mechanical stakes.** Her quests are accepted and turned in through the existing Quest Dialog buttons, which send `QuestAccept` / `QuestTurnIn`. Talking to her is additive flavor.
+- **Lore richness.** He is a ranger in the twilight woods of Ashenwood Hollow, with stalkers outside the sanctuary and a mini-boss in the northern basalt ruins ([ADR-0015](ADR-0015-world-expansion-and-atmosphere.md) §2). That gives a small model real material for in-character answers and lets it react to the player's quest progress.
+- **Low mechanical stakes.** His quests are accepted and turned in through the existing Quest Dialog buttons, which send `QuestAccept` / `QuestTurnIn`. Talking to him is additive flavor.
 - **Bram invites haggling** ("can I get a discount?"), which a model cannot honor. Bram's prices are fixed by `ZONE_2_VENDOR_STOCK`.
 
 ### 2. Model and runtime
@@ -105,7 +105,7 @@ UE 5.9 client ──TCP 7777 (Protocol v10)──▶ aethervale-server (Rust, Ub
 - The player stands within the existing NPC interact range, `INTERACT_RANGE = 5.0 m` (`server/src/protocol/mod.rs`), of Ranger Lyra and types `/talk <message>` (alias `/lyra <message>`) in chat.
 - `/talk` is not handled locally by the client. `AAethervalePlayerController::HandleChatSubmit` sends unrecognized text as `ChatSend { channel: "zone" }`, so the server receives it unchanged.
 - The server intercepts `/talk` in the zone-chat path (`ZoneCommand::Chat` → `handle_chat` in `server/src/zone/mod.rs`) **before** the zone broadcast, so the question is never broadcast to the zone.
-- If the player is not within 5 m of Lyra, is dead, or is in another zone, the server replies privately with a short system line ("You need to be near Ranger Lyra to talk to her.").
+- If the player is not within 5 m of Lyra, is dead, or is in another zone, the server replies privately with a short system line ("You need to be near Ranger Lyra to talk to him.").
 - Input limits for `/talk`: trimmed, **1–200 characters**, no control characters. Longer `/talk` text gets one of Lyra's **scripted lines**, never an error or hint, and is never sent to the model (§8). The client chat box also caps `/talk` input at 200 characters, so only a modified client can send more.
 - **Later polish (21C, client-only):** a free-text input at the bottom of Lyra's Quest Dialog that sends the same `/talk` text.
 
@@ -245,7 +245,7 @@ Memory on the playtest host: Qwen3-4B Q4_K_M needs roughly 3 GB and Kokoro-82M a
 ### 10. Spoken voice (TTS) — in scope
 
 - **Engine: Kokoro-82M**, run as a **separate TTS sidecar process on the same inference host** as the LLM. The client never synthesizes speech, which keeps it light and identical on Mac, Windows, and Linux.
-- **Voice:** one English female Kokoro voice for Lyra (for example `af_heart` or `bf_emma`), chosen during 21D.
+- **Voice:** one English male Kokoro voice for Lyra, `am_michael`, chosen by Brent on Dec 29, 2026 during the playtest (#173).
 - **Flow:**
   1. The sanitized text reply is sent first as the private `ChatBroadcast` (`channel: "npc"`, with `utterance_id`).
   2. The server then asks the TTS sidecar to synthesize that exact sanitized text.
