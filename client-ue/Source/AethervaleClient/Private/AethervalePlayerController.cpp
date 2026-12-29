@@ -959,11 +959,13 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 	if (Trimmed.Equals(TEXT("/gfx spot"), ESearchCase::IgnoreCase))
 	{
 		const AAethervalePlayerCharacter* SpotChar = Cast<AAethervalePlayerCharacter>(GetPawn());
-		if (SpotChar && SpotChar->FollowCamera && SpotChar->CameraBoom && ZoneChatWidget.IsValid())
+		const UCameraComponent* SpotCam = SpotChar ? SpotChar->FindComponentByClass<UCameraComponent>() : nullptr;
+		const USpringArmComponent* SpotBoom = SpotChar ? SpotChar->FindComponentByClass<USpringArmComponent>() : nullptr;
+		if (SpotCam && SpotBoom && ZoneChatWidget.IsValid())
 		{
 			const FVector Loc = SpotChar->GetActorLocation();
 			const aethervale::WireVec3 Wire = aethervale::FAethervaleCoords::UnrealToWirePos({Loc.X, Loc.Y, Loc.Z});
-			const FRotator Rot = SpotChar->FollowCamera->GetComponentRotation();
+			const FRotator Rot = SpotCam->GetComponentRotation();
 			FString Clock = TEXT("?");
 			if (TActorIterator<AAethervaleAtmosphereActor> It(GetWorld()); It)
 			{
@@ -971,7 +973,7 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 			}
 			ZoneChatWidget->AppendChatMessage(FString::Printf(
 				TEXT("[System] Spot: Zone %d pos (%.1f, %.1f, %.1f) yaw %.0f pitch %.0f zoom %.0f cm time %s"),
-				ActiveZoneId, Wire.x, Wire.y, Wire.z, Rot.Yaw, Rot.Pitch, SpotChar->CameraBoom->TargetArmLength, *Clock));
+				ActiveZoneId, Wire.x, Wire.y, Wire.z, Rot.Yaw, Rot.Pitch, SpotBoom->TargetArmLength, *Clock));
 		}
 		return;
 	}
