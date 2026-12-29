@@ -90,6 +90,13 @@ public:
 	void SetUiVolume(double Value01);
 	double GetUiVolume() const { return UiVolume; }
 	float GetUiEffectiveGain() const;
+
+	// --- Side quest 21C (ADR-0021): "NPC Voice" bus for Lyra's spoken replies ---
+	static constexpr double DefaultNpcVoiceVolume = 1.0;
+	void SetNpcVoiceVolume(double Value01);
+	double GetNpcVoiceVolume() const { return NpcVoiceVolume; }
+	/** Master x NPC Voice, 0 when muted. */
+	float GetNpcVoiceEffectiveGain() const;
 	/** Interface sounds routed to the UI bus instead of Effects. */
 	static bool IsUiSound(aethervale::audio::EAudioSfx Sfx);
 	float GetSfxGain(aethervale::audio::EAudioSfx Sfx) const;
@@ -181,6 +188,7 @@ private:
 	void ApplyBackgroundMute();
 
 	double UiVolume = DefaultUiVolume;
+	double NpcVoiceVolume = DefaultNpcVoiceVolume;
 	bool bMuteInBackground = true;
 	bool bOwnsUnfocusedVolume = false;
 	float PreviousUnfocusedVolume = 0.0f;

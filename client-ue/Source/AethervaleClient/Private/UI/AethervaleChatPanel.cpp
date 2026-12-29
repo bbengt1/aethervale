@@ -1,4 +1,8 @@
 #include "UI/AethervaleChatPanel.h"
+#include "AethervaleLyraClient.h"
+#include "LyraNpc.h"
+
+#include <string>
 #include "UI/AethervaleUITheme.h"
 
 #include "Framework/Application/SlateApplication.h"
@@ -137,6 +141,7 @@ void SAethervaleChatPanel::Construct(const FArguments& InArgs)
 							SAssignNew(ChatInputBox, SEditableTextBox)
 							.HintText(FText::FromString(TEXT("Chat (/w /r /g /p) | O: Social | C: Char | B: Bag | M: Map | F: Interact")))
 							.OnTextCommitted(this, &SAethervaleChatPanel::HandleTextCommitted)
+						.OnTextChanged(this, &SAethervaleChatPanel::HandleTextChanged)
 						]
 					]
 				]
@@ -163,6 +168,73 @@ void SAethervaleChatPanel::AppendMessage(const FString& Line)
 	{
 		AddLineWidget(Entry);
 	}
+}
+
+void SAethervaleChatPanel::AppendColoredMessage(const FString& Line, const FLinearColor& Color)
+{
+	FChatEntry Entry;
+	Entry.Line = Line;
+	Entry.Category = ClassifyChatLine(Line);
+	Entry.bHasColorOverride = true;
+	Entry.ColorOverride = Color;
+	History.Add(Entry);
+
+	if (History.Num() > MaxHistoryLines)
+	{
+		History.RemoveAt(0, History.Num() - MaxHistoryLines);
+	}
+	RebuildScrollback();
+}
+
+bool SAethervaleChatPanel::ReplaceMessage(const FString& OldLine, const FString& NewLine, const FLinearColor& Color)
+{
+	for (int32 i = History.Num() - 1; i >= 0; --i)
+	{
+		if (History[i].Line == OldLine)
+		{
+			if (NewLine.IsEmpty())
+			{
+				History.RemoveAt(i);
+			}
+			else
+			{
+				History[i].Line = NewLine;
+				History[i].Category = ClassifyChatLine(NewLine);
+				History[i].bHasColorOverride = true;
+				History[i].ColorOverride = Color;
+			}
+			RebuildScrollback();
+			return true;
+		}
+	}
+	return false;
+}
+
+void SAethervaleChatPanel::HandleTextChanged(const FText& Text)
+{
+	if (!FAethervaleLyraFeature::IsEnabled() || !ChatInputBox.IsValid())
+	{
+		return;
+	}
+	const FString Current = Text.ToString();
+	const FTCHARToUTF8 Utf8(*Current);
+	const std::string In(Utf8.Get(), Utf8.Length());
+	const std::string Clamped = aethervale::lyra::ClampChatInput(In);
+	if (Clamped.size() != In.size())
+	{
+		const FUTF8ToTCHAR Back(Clamped.c_str(), static_cast<int32>(Clamped.size()));
+		ChatInputBox->SetText(FText::FromString(FString(Back.Length(), Back.Get())));
+	}
+}
+
+FString SAethervaleChatPanel::GetChatInputString() const
+{
+	return ChatInputBox.IsValid() ? ChatInputBox->GetText().ToString() : FString();
+}
+
+FString SAethervaleChatPanel::GetHistoryLine(int32 Index) const
+{
+	return History.IsValidIndex(Index) ? History[Index].Line : FString();
 }
 
 void SAethervaleChatPanel::SetActiveTab(EAethervaleChatTab NewTab)
@@ -323,5 +395,9 @@ FLinearColor SAethervaleChatPanel::ResolveLineColor(const FString& Line)
 
 FLinearColor SAethervaleChatPanel::GetLineColor(const FChatEntry& Entry) const
 {
+	if (Entry.bHasColorOverride)
+	{
+		return Entry.ColorOverride;
+	}
 	return ResolveLineColor(Entry.Line);
 }

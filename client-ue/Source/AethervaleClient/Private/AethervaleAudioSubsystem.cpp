@@ -168,6 +168,17 @@ void UAethervaleAudioSubsystem::SetMuteInBackground(bool bMute)
 	PersistIfEnabled();
 }
 
+void UAethervaleAudioSubsystem::SetNpcVoiceVolume(double Value01)
+{
+	NpcVoiceVolume = FMath::IsFinite(Value01) ? FMath::Clamp(Value01, 0.0, 1.0) : DefaultNpcVoiceVolume;
+	PersistIfEnabled();
+}
+
+float UAethervaleAudioSubsystem::GetNpcVoiceEffectiveGain() const
+{
+	return GetEffectiveGain(aethervale::audio::EAudioBus::Master) * static_cast<float>(NpcVoiceVolume);
+}
+
 void UAethervaleAudioSubsystem::SetAllSettings(const aethervale::audio::FAudioSettings& InSettings, double InUiVolume, bool bInMuteInBackground)
 {
 	Settings = InSettings;
@@ -210,6 +221,9 @@ bool UAethervaleAudioSubsystem::LoadSettingsFromConfig(const FString& IniPath)
 	double LoadedUi = DefaultUiVolume;
 	Store.GetDouble(ConfigSection, TEXT("UiVolume"), LoadedUi);
 	UiVolume = FMath::IsFinite(LoadedUi) ? FMath::Clamp(LoadedUi, 0.0, 1.0) : DefaultUiVolume;
+	double LoadedNpcVoice = DefaultNpcVoiceVolume;
+	NpcVoiceVolume = Store.GetDouble(ConfigSection, TEXT("NpcVoiceVolume"), LoadedNpcVoice) && FMath::IsFinite(LoadedNpcVoice)
+		? FMath::Clamp(LoadedNpcVoice, 0.0, 1.0) : DefaultNpcVoiceVolume;
 	bMuteInBackground = true;
 	Store.GetBool(ConfigSection, TEXT("MuteInBackground"), bMuteInBackground);
 	ApplyBackgroundMute();
@@ -226,6 +240,7 @@ void UAethervaleAudioSubsystem::SaveSettingsToConfig(const FString& IniPath) con
 	Store.SetDouble(ConfigSection, TEXT("EffectsVolume"), Settings.sfx);
 	Store.SetDouble(ConfigSection, TEXT("AmbientVolume"), Settings.ambient);
 	Store.SetDouble(ConfigSection, TEXT("UiVolume"), UiVolume);
+	Store.SetDouble(ConfigSection, TEXT("NpcVoiceVolume"), NpcVoiceVolume);
 	Store.SetBool(ConfigSection, TEXT("Muted"), Settings.muted);
 	Store.SetBool(ConfigSection, TEXT("MuteInBackground"), bMuteInBackground);
 	Store.Flush();

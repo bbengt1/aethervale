@@ -1,4 +1,5 @@
 #include "AethervaleNetSubsystem.h"
+#include "LyraNpc.h"
 
 #include "Dom/JsonObject.h"
 #include "IPAddress.h"
@@ -1368,7 +1369,25 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		{
 			Entry.FromEntityId = static_cast<int64>(FromEntityId);
 		}
+		if (Entry.Channel.Equals(TEXT("npc"), ESearchCase::IgnoreCase))
+		{
+			// Isolated v10 decode (LyraNpc core): utterance_id, read exactly as a 64-bit integer.
+			const FTCHARToUTF8 Raw(*JsonPayload);
+			const aethervale::lyra::FJsonFlat Flat = aethervale::lyra::ParseFlatJson(std::string(Raw.Get(), Raw.Length()));
+			std::uint64_t Utterance = 0;
+			if (Flat.bValid && aethervale::lyra::ReadUtteranceId(Flat, Utterance))
+			{
+				Entry.bHasUtteranceId = true;
+				Entry.UtteranceId = Utterance;
+			}
+		}
 		OnChatMessage.Broadcast(Entry);
+		return true;
+	}
+
+	if (MsgType == TEXT("NpcVoice"))
+	{
+		OnNpcVoice.Broadcast(JsonPayload);
 		return true;
 	}
 
