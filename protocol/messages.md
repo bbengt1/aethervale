@@ -1138,7 +1138,8 @@ Standing up is automatic on any non-zero `MoveInput`, `AbilityUse`, incoming com
 | --- | --- | --- |
 | `PROTOCOL_VERSION` | `10` | Required `Hello.protocol_version`. |
 | `NPC_VOICE_MAX_CHUNK_BYTES` | `8192` | Maximum **decoded** `audio_b64` length of one `NpcVoice` chunk (8 KiB). |
-| `NPC_VOICE_TTS_BUDGET_SECS` | `3.0` | TTS budget, measured from when the text reply was sent. Audio not ready in time is dropped. |
+| `NPC_VOICE_TTS_BUDGET_SECS` | `3.0` | TTS budget: time from when the text reply was sent until the **first** audio chunk is ready. If the first chunk is not ready in time, no audio is sent. |
+| `NPC_VOICE_STALL_SECS` | `1.0` | Once streaming, maximum time between one chunk being ready and the next. If exceeded, the server stops the utterance (no `final` chunk). |
 | `NPC_VOICE_MAX_UTTERANCE_SECS` | `20.0` | Maximum audio duration of one utterance; longer audio is cut at the cap. |
 | `NPC_VOICE_MAX_CHUNKS_PER_TICK` | `1` | Maximum voice chunks written per connection per tick. |
 | `NPC_VOICE_SAMPLE_RATE` | `24000` | Sample rate for both `opus` and `pcm16` (Hz). |
@@ -1273,11 +1274,16 @@ Example layout of the decoded bytes for two packets of 3 and 2 bytes: `03 00 aa 
    outside the simulation step and never blocks the 20 Hz tick loop.
 4. **Order.** Chunks of one utterance are written in increasing `chunk_index` order. Because the transport is TCP,
    they arrive in that order; the client still orders by `chunk_index`.
-5. **Budget and drops.** The server sends no audio for an utterance (and stops an utterance already streaming) if
-   TTS exceeds `NPC_VOICE_TTS_BUDGET_SECS` (3 s) from when the text reply was sent, the TTS sidecar errors or is
-   unavailable, or the player has moved more than `5.0` m (`INTERACT_RANGE`) from the NPC, changed zone, or
-   logged out. The text reply stays visible. Audio longer than `NPC_VOICE_MAX_UTTERANCE_SECS` (20 s) is cut at the
-   cap; the last chunk sent is then marked `final: true`.
+5. **Budget, stalls, and drops.** The server sends no audio for an utterance if the **first** audio chunk is not
+   ready within `NPC_VOICE_TTS_BUDGET_SECS` (3 s), measured from when the text reply was sent until the first
+   audio chunk is ready. Once streaming, if the next chunk is not ready within `NPC_VOICE_STALL_SECS` (1.0 s) of
+   the previous one, the server stops the utterance and sends no `final` chunk. The server also sends no further
+   audio if the TTS sidecar errors or is unavailable, or the player has moved more than `5.0` m
+   (`INTERACT_RANGE`) from the NPC, changed
+   zone, or logged out after the text reply was sent (if that happens before the text reply is sent, both the
+   text and the voice are dropped). In every case after the text reply was sent, the text reply stays visible.
+   Audio longer than `NPC_VOICE_MAX_UTTERANCE_SECS` (20 s) is cut at the cap; the last chunk sent is then marked
+   `final: true`.
 6. **Early stop.** When the server stops mid-stream it simply sends no further chunks and sends no `final` chunk.
    There is no separate cancel message.
 7. **Newer utterance.** If the same player starts a new AI NPC reply while an older utterance is still queued, the
