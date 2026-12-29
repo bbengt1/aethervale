@@ -40,6 +40,10 @@ public:
 	void ApplyEquipment(const FAethervaleEquipmentLoadout& Loadout);
 	UAethervaleCharacterRigComponent* GetCharacterRig() const { return CharacterRig; }
 
+	/** Lowers the animation rate beyond 40 m (ADR-0020). IntervalSec 0 disables it. */
+	void UpdateAnimationLod(double DistanceCm, float IntervalSec);
+	bool IsFarAnimationLod() const { return bFarAnimationLod; }
+
 	/** Resolves overhead quest marker symbol and color (priority: gold ? > gold ! > silver ?). */
 	static bool ResolveQuestMarker(const TArray<FAethervaleQuestEntry>& Quests, FString& OutSymbol, FColor& OutColor);
 
@@ -122,6 +126,7 @@ private:
 
 	FVector LastWorldPos = FVector::ZeroVector;
 	bool bHasLastWorldPos = false;
+	bool bFarAnimationLod = false;
 	float SmoothedHorizontalSpeedCm = 0.0f;
 
 	aethervale::FRemoteInterpolator Interpolator;

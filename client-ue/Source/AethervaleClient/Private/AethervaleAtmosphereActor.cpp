@@ -392,4 +392,55 @@ void AAethervaleAtmosphereActor::ApplyAtmospherePreset(const FAethervaleTimeOfDa
 		PostProcess->Settings.bOverride_BloomIntensity = true;
 		PostProcess->Settings.BloomIntensity = 0.35f;
 	}
+
+	if (bHasGfxSpec)
+	{
+		ApplyGraphicsOverrides();
+	}
+}
+
+void AAethervaleAtmosphereActor::ApplyGraphicsSpec(const aethervale::gfx::FPresetSpec& Spec, float MotionBlurAmount)
+{
+	if (!bHasGfxSpec && SunLight)
+	{
+		BaselineShadowDistanceCm = SunLight->DynamicShadowDistanceMovableLight;
+	}
+	GfxSpec = Spec;
+	GfxMotionBlur = MotionBlurAmount;
+	bHasGfxSpec = true;
+	ApplyGraphicsOverrides();
+}
+
+void AAethervaleAtmosphereActor::ApplyGraphicsOverrides()
+{
+	if (SunLight)
+	{
+		const float Distance = GfxSpec.shadow_distance_cm > 0.0f ? GfxSpec.shadow_distance_cm : BaselineShadowDistanceCm;
+		if (!FMath::IsNearlyEqual(SunLight->DynamicShadowDistanceMovableLight, Distance))
+		{
+			SunLight->SetDynamicShadowDistanceMovableLight(Distance);
+		}
+	}
+	if (!PostProcess)
+	{
+		return;
+	}
+	FPostProcessSettings& PP = PostProcess->Settings;
+	PP.bOverride_DynamicGlobalIlluminationMethod = true;
+	PP.DynamicGlobalIlluminationMethod = GfxSpec.lumen_gi ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::ScreenSpace;
+	PP.bOverride_ReflectionMethod = true;
+	PP.ReflectionMethod = GfxSpec.lumen_reflections ? EReflectionMethod::Lumen : EReflectionMethod::ScreenSpace;
+
+	const bool bTuneLumen = GfxSpec.gi_level < 3;
+	PP.bOverride_LumenSceneDetail = bTuneLumen;
+	PP.LumenSceneDetail = GfxSpec.lumen_scene_detail;
+	PP.bOverride_LumenFinalGatherQuality = bTuneLumen;
+	PP.LumenFinalGatherQuality = GfxSpec.lumen_final_gather;
+	PP.bOverride_LumenSceneLightingQuality = bTuneLumen;
+	PP.LumenSceneLightingQuality = GfxSpec.lumen_scene_lighting;
+	PP.bOverride_LumenSceneViewDistance = bTuneLumen;
+	PP.LumenSceneViewDistance = GfxSpec.lumen_view_distance_cm;
+
+	PP.bOverride_MotionBlurAmount = true;
+	PP.MotionBlurAmount = GfxMotionBlur;
 }

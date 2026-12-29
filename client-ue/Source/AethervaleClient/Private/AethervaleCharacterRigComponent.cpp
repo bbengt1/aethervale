@@ -1102,7 +1102,50 @@ void UAethervaleCharacterRigComponent::RefreshDeathTint()
 void UAethervaleCharacterRigComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	if (FarAnimIntervalSec > 0.0f)
+	{
+		FarAnimAccumSec += DeltaTime;
+		if (FarAnimAccumSec < FarAnimIntervalSec)
+		{
+			return;
+		}
+		const float Step = FarAnimAccumSec;
+		FarAnimAccumSec = 0.0f;
+		UpdateAnimation(Step, CurrentSpeedCmPerSec);
+		return;
+	}
 	UpdateAnimation(DeltaTime, CurrentSpeedCmPerSec);
+}
+
+void UAethervaleCharacterRigComponent::SetFarAnimationInterval(float IntervalSec)
+{
+	const float Interval = FMath::Max(0.0f, IntervalSec);
+	USkeletalMeshComponent* Mesh = OptionalSkeletalMesh;
+	if (Interval == FarAnimIntervalSec && (Interval <= 0.0f || FarAnimMesh.Get() == Mesh))
+	{
+		return;
+	}
+	if (USkeletalMeshComponent* Previous = FarAnimMesh.Get())
+	{
+		Previous->SetComponentTickInterval(0.0f);
+		Previous->bEnableUpdateRateOptimizations = bSavedUro;
+		Previous->ResumeClothingSimulation();
+	}
+	FarAnimMesh.Reset();
+	FarAnimIntervalSec = Interval;
+	FarAnimAccumSec = 0.0f;
+	if (Interval > 0.0f && Mesh)
+	{
+		FarAnimMesh = Mesh;
+		bSavedUro = Mesh->bEnableUpdateRateOptimizations;
+		// A hidden driver mesh feeding a poseable overlay must keep evaluating, so only visible meshes use engine URO.
+		if (Mesh->IsVisible())
+		{
+			Mesh->bEnableUpdateRateOptimizations = true;
+		}
+		Mesh->SetComponentTickInterval(Interval);
+		Mesh->SuspendClothingSimulation();
+	}
 }
 
 void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float HorizontalSpeedCmPerSec)

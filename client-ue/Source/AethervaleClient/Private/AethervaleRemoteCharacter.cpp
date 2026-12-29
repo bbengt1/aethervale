@@ -2,6 +2,7 @@
 
 #include "AethervaleCharacterRigComponent.h"
 #include "AethervaleCoords.h"
+#include "AethervaleGraphicsSettings.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -317,6 +318,16 @@ void AAethervaleRemoteCharacter::RefreshNameplate()
 	SyncNameplateAttachments();
 }
 
+void AAethervaleRemoteCharacter::UpdateAnimationLod(double DistanceCm, float IntervalSec)
+{
+	bFarAnimationLod = IntervalSec > 0.0f
+		&& aethervale::gfx::IsFarForAnimation(static_cast<float>(DistanceCm / 100.0), bFarAnimationLod);
+	if (CharacterRig)
+	{
+		CharacterRig->SetFarAnimationInterval(bFarAnimationLod ? IntervalSec : 0.0f);
+	}
+}
+
 void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -345,6 +356,17 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 		SmoothedHorizontalSpeedCm = FMath::FInterpTo(SmoothedHorizontalSpeedCm, InstantSpeed, DeltaSeconds, 10.0f);
 		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
 		CharacterRig->SetMovingBackward(bMovingBackward);
+	}
+
+	if (FAethervaleGraphics::IsActive())
+	{
+		const UWorld* LodWorld = GetWorld();
+		const APlayerController* LodPC = LodWorld ? LodWorld->GetFirstPlayerController() : nullptr;
+		if (LodPC && LodPC->PlayerCameraManager)
+		{
+			UpdateAnimationLod(FVector::Dist(LodPC->PlayerCameraManager->GetCameraLocation(), GetActorLocation()),
+				FAethervaleGraphics::GetActiveSpec().far_anim_interval_s);
+		}
 	}
 
 	// Keep floating nameplate facing the local player camera upright (UTextRenderComponent front is +X),

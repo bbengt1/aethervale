@@ -13,6 +13,7 @@
 #include "EngineUtils.h"
 
 #include "AethervaleAtmosphereActor.h"
+#include "AethervaleGraphicsSettings.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervalePlayerController.h"
 #include "AethervaleTerrainActor.h"
@@ -168,5 +169,8 @@ void AAethervaleGameMode::StartPlay()
 		{
 			Atmosphere->ApplyTimeOfDay(AAethervaleAtmosphereActor::DefaultTwilightHour);
 		}
+
+		// 7. ADR-0020 Phase 19A: apply saved graphics settings (or the first-launch preset).
+		FAethervaleGraphics::Initialize(World);
 	}
 }

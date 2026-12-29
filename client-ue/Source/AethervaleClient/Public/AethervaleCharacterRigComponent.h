@@ -293,6 +293,10 @@ public:
 	int32 GetBuiltPartCount() const { return BuiltParts.Num(); }
 	bool IsDead() const { return bIsDead; }
 
+	/** Distance-based animation update rate (ADR-0020). 0 restores full rate and cloth simulation. */
+	void SetFarAnimationInterval(float IntervalSec);
+	float GetFarAnimationInterval() const { return FarAnimIntervalSec; }
+
 private:
 	void ClearBuiltParts();
 	void BuildHumanoidRig(EAethervaleVisualArchetype InArchetype);
@@ -502,6 +506,10 @@ private:
 	bool bFacingTarget = false;
 	FVector FaceTargetWorld = FVector::ZeroVector;
 	float FacingYawOffsetDeg = 0.0f;
+	float FarAnimIntervalSec = 0.0f;
+	float FarAnimAccumSec = 0.0f;
+	bool bSavedUro = false;
+	TWeakObjectPtr<USkeletalMeshComponent> FarAnimMesh;
 	bool bUsingLocalFabRig = false;
 	bool bFabHasDeathAnim = false;
 	float FabBaseYawDeg = 0.0f;
