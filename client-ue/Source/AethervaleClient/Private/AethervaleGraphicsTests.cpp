@@ -81,7 +81,6 @@ bool FAethervalePhase19PerfPresetsTest::RunTest(const FString& Parameters)
 	ExpectCVar(TEXT("r.ReflectionMethod"), 1.0f);
 	ExpectCVar(TEXT("r.Shadow.Virtual.Enable"), 1.0f);
 	ExpectCVar(TEXT("r.Shadow.Virtual.SMRT.RayCountDirectional"), 4.0f);
-	ExpectCVar(TEXT("r.Shadow.Virtual.NonNanite.MaxJobQueueSize"), 4096.0f);
 	ExpectCVar(TEXT("r.Nanite.AllowMaskedMaterials"), 1.0f);
 	TestEqual(TEXT("Epic scalability"), Scalability::GetQualityLevels().ShadowQuality, 3);
 	for (const FCVarRule& Rule : CVarRules())

@@ -123,19 +123,22 @@ namespace AethervaleGfxRuntime
 		return SetBy <= static_cast<uint32>(ECVF_SetByCode);
 	}
 
+	// Keep the cvar's existing priority so later scalability changes are not rejected with warnings.
+	// Every managed cvar is rewritten after each scalability change.
+	EConsoleVariableFlags WritePriority(IConsoleVariable* CVar)
+	{
+		const uint32 SetBy = static_cast<uint32>(CVar->GetFlags()) & static_cast<uint32>(ECVF_SetByMask);
+		return SetBy < static_cast<uint32>(ECVF_SetByScalability) ? ECVF_SetByScalability : static_cast<EConsoleVariableFlags>(SetBy);
+	}
+
 	void WriteCVar(const FString& Name, const FString& Value)
 	{
 		IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*Name);
-		if (!CanWrite(CVar))
+		if (!CanWrite(CVar) || FMath::IsNearlyEqual(CVar->GetFloat(), FCString::Atof(*Value), 0.001f))
 		{
 			return;
 		}
-		const uint32 SetBy = static_cast<uint32>(CVar->GetFlags()) & static_cast<uint32>(ECVF_SetByMask);
-		if (SetBy == static_cast<uint32>(ECVF_SetByCode) && FMath::IsNearlyEqual(CVar->GetFloat(), FCString::Atof(*Value), 0.001f))
-		{
-			return;
-		}
-		CVar->Set(*Value, ECVF_SetByCode);
+		CVar->Set(*Value, WritePriority(CVar));
 		State().Touched.Add(Name);
 	}
 
@@ -154,7 +157,7 @@ namespace AethervaleGfxRuntime
 		if (const FString* Value = State().EpicValues.Find(Name))
 		{
 			IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*Name);
-			if (CVar && !State().Touched.Contains(Name) && CVar->GetString() == *Value)
+			if (CVar && CVar->GetString() == *Value)
 			{
 				return;
 			}
@@ -296,9 +299,9 @@ void FAethervaleGraphics::Shutdown()
 	{
 		const FString* Value = S.OriginalValues.Find(Name);
 		IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*Name);
-		if (Value && CanWrite(CVar))
+		if (Value && CanWrite(CVar) && !FMath::IsNearlyEqual(CVar->GetFloat(), FCString::Atof(**Value), 0.001f))
 		{
-			CVar->Set(**Value, ECVF_SetByCode);
+			CVar->Set(**Value, WritePriority(CVar));
 		}
 	}
 	S = FState();
