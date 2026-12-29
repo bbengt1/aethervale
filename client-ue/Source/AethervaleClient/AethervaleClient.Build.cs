@@ -23,7 +23,7 @@ public class AethervaleClient : ModuleRules
 			"Slate",
 			"SlateCore",
 			"AethervaleCore",
-			"Voice"
+			"libOpus"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]

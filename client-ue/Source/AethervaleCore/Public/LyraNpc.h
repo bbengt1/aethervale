@@ -11,6 +11,7 @@
 // changes a field name or type, only DecodeNpcVoiceChunk / ReadUtteranceId
 // need to change.
 
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -29,6 +30,8 @@ namespace aethervale::lyra
 	inline constexpr int NPC_VOICE_SAMPLE_RATE = 24000;
 	/** Audio that has not started within this time after the text reply is given up (ADR-0021 TTS budget). */
 	inline constexpr double NPC_VOICE_TTS_BUDGET_SECS = 3.0;
+	/** Client wait for the first audio chunk: the server's 3 s budget plus 1 s of margin for pacing and jitter. */
+	inline constexpr double kVoiceFirstChunkWaitSec = 4.0;
 	/** Local "thinking" line is cleared if no reply arrives within this time (answer dropped / lost). */
 	inline constexpr double kThinkingTimeoutSec = 8.0;
 	inline constexpr int NPC_VOICE_JITTER_CHUNKS = 2;
@@ -36,6 +39,14 @@ namespace aethervale::lyra
 
 	inline constexpr const char* kThinkingText = "Lyra is thinking\u2026";
 	inline constexpr const char* kOutOfRangeHint = "You need to be near Ranger Lyra to talk to her.";
+
+	/** Ground-plane distance in wire coordinates, which are Y-up: uses X and Z, like the server's planar_distance. */
+	inline double PlanarDistanceXZ(double Ax, double Az, double Bx, double Bz)
+	{
+		const double Dx = Ax - Bx;
+		const double Dz = Az - Bz;
+		return Dx * Dx + Dz * Dz > 0.0 ? std::sqrt(Dx * Dx + Dz * Dz) : 0.0;
+	}
 
 	// ---------------------------------------------------------------- /talk
 
@@ -219,6 +230,9 @@ namespace aethervale::lyra
 		double GetReplyTime() const { return ReplyTime; }
 		bool IsAudioStarted() const { return bAudioStarted; }
 		void MarkAudioStarted() { bAudioStarted = true; }
+		/** Any chunk of the current utterance arrived; the first-chunk wait no longer applies. */
+		void MarkFirstChunkReceived() { bFirstChunkReceived = true; }
+		bool IsFirstChunkReceived() const { return bFirstChunkReceived; }
 
 		/** Bubble display time from the reply length. */
 		static double BubbleSecondsFor(const std::string& Text);
@@ -236,5 +250,6 @@ namespace aethervale::lyra
 		double BubbleUntil = 0.0;
 		bool bAudioAllowed = false;
 		bool bAudioStarted = false;
+		bool bFirstChunkReceived = false;
 	};
 }

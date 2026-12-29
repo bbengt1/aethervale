@@ -12,8 +12,16 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Sound/SoundWaveProcedural.h"
-#include "Interfaces/VoiceCodec.h"
-#include "VoiceModule.h"
+#include "Sound/SoundAttenuation.h"
+
+// UE bundled libopus (Engine/Source/ThirdParty/libOpus). Called directly: the Voice module
+// decoder needs [Voice] bEnabled and a different packet layout.
+THIRD_PARTY_INCLUDES_START
+extern "C"
+{
+#include "opus.h"
+}
+THIRD_PARTY_INCLUDES_END
 
 namespace
 {
@@ -83,6 +91,7 @@ void UAethervaleLyraClient::OnChatSubmitted(const FString& Text, bool bLyraPrese
 	StopAudio();
 	HideBubble();
 	bAssemblerActive = false;
+	Conversation.StopAudioAllowed();
 
 	const bool bFar = !bLyraPresent || DistanceToLyraMeters > aethervale::lyra::kTalkRangeMeters;
 	std::vector<aethervale::lyra::FChatOut> Out;
@@ -120,7 +129,7 @@ FAethervaleLyraChatAction UAethervaleLyraClient::OnChatBroadcast(const FString& 
 	{
 		// A newer reply supersedes the previous utterance's audio.
 		StopAudio();
-		OpusDecoder.Reset(); // fresh decoder state for the new utterance
+		DestroyOpusDecoder(); // fresh decoder state for the new utterance
 		bAssemblerActive = false;
 		bAudioFailed = false;
 		bStreamEnded = false;
@@ -205,6 +214,11 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 			for (std::int16_t S : Pcm) { PendingPcm.Add(S); }
 			TotalDecodedSamples += static_cast<int32>(Pcm.size());
 		}
+		// Same cap as pcm16: more than NPC_VOICE_MAX_UTTERANCE_SECS (20 s) + 1 s fails the utterance.
+		if (ActiveSampleRate > 0 && static_cast<double>(TotalDecodedSamples) / ActiveSampleRate > aethervale::lyra::NPC_VOICE_MAX_UTTERANCE_SECS + 1.0)
+		{
+			Assembler.MarkFailed();
+		}
 	}
 	if (Assembler.HasFailed())
 	{
@@ -218,6 +232,8 @@ void UAethervaleLyraClient::OnNpcVoicePayload(const FString& JsonPayload)
 	{
 		LastChunkTime = Now();
 	}
+	bFirstChunkReceived = true;
+	Conversation.MarkFirstChunkReceived();
 	if (Assembler.IsComplete())
 	{
 		bStreamEnded = true;
@@ -230,45 +246,37 @@ bool UAethervaleLyraClient::DecodeOpusChunk(const std::vector<std::uint8_t>& Byt
 	{
 		return true;
 	}
-	if (!OpusDecoder.IsValid())
+	if (OpusDecoder == nullptr)
 	{
-		if (!FVoiceModule::IsAvailable())
+		int Err = OPUS_OK;
+		OpusDecoder = opus_decoder_create(aethervale::lyra::NPC_VOICE_SAMPLE_RATE, 1, &Err);
+		if (Err != OPUS_OK || OpusDecoder == nullptr)
 		{
-			FModuleManager::Get().LoadModule(TEXT("Voice"));
-		}
-		if (!FVoiceModule::IsAvailable())
-		{
-			return false;
-		}
-		OpusDecoder = FVoiceModule::Get().CreateVoiceDecoder(ActiveSampleRate, 1);
-		if (!OpusDecoder.IsValid())
-		{
+			OpusDecoder = nullptr;
 			return false;
 		}
 	}
 
-	// protocol v10: opus chunks are [u16 LE length N][N bytes packet] records, the same
-	// framing Unreal's voice decoder reads. The core decoder already rejected malformed chunks.
+	// protocol v10: opus chunks are [u16 LE length N][N bytes packet] records, packed back to back.
 	if (!aethervale::lyra::ValidateOpusRecords(Bytes))
 	{
 		return false;
 	}
-	TArray<uint8> Framed;
-	Framed.Append(Bytes.data(), static_cast<int32>(Bytes.size()));
-
-	// 120 ms is the largest Opus packet; size generously per input byte.
-	TArray<uint8> Raw;
-	Raw.SetNumUninitialized(FMath::Max<int32>(8192, static_cast<int32>(Bytes.size()) * 64));
-	uint32 RawSize = static_cast<uint32>(Raw.Num());
-	OpusDecoder->Decode(Framed.GetData(), static_cast<uint32>(Framed.Num()), Raw.GetData(), RawSize);
-	if (RawSize == 0 || RawSize > static_cast<uint32>(Raw.Num()))
+	// 120 ms is the largest Opus packet: 120 ms at 24 kHz is 2,880 samples.
+	std::vector<std::int16_t> Frame(2880);
+	std::size_t Off = 0;
+	while (Off < Bytes.size())
 	{
-		return false;
+		const std::size_t N = static_cast<std::size_t>(Bytes[Off]) | (static_cast<std::size_t>(Bytes[Off + 1]) << 8);
+		const int Got = opus_decode(OpusDecoder, Bytes.data() + Off + 2, static_cast<opus_int32>(N), Frame.data(), static_cast<int>(Frame.size()), 0);
+		if (Got <= 0)
+		{
+			return false;
+		}
+		OutPcm.insert(OutPcm.end(), Frame.begin(), Frame.begin() + Got);
+		Off += 2 + N;
 	}
-	const int32 Samples = static_cast<int32>(RawSize / 2);
-	const int16* Src = reinterpret_cast<const int16*>(Raw.GetData());
-	OutPcm.insert(OutPcm.end(), Src, Src + Samples);
-	return Samples > 0;
+	return true;
 }
 
 void UAethervaleLyraClient::ShowBubble(AAethervaleRemoteCharacter* Lyra, const FString& Text)
@@ -330,8 +338,22 @@ void UAethervaleLyraClient::StartAudio(AAethervaleRemoteCharacter* Lyra, float G
 	VoiceWave->bLooping = false;
 	VoiceWave->VirtualizationMode = EVirtualizationMode::PlayWhenSilent;
 
+	// Positional: without attenuation settings Unreal plays the sound in 2D. Full volume within
+	// 5 m (the talk range), fading to silence at about 25 m. Distances are in cm.
+	if (!IsValid(VoiceAttenuation))
+	{
+		VoiceAttenuation = NewObject<USoundAttenuation>(this);
+	}
+	FSoundAttenuationSettings& Att = VoiceAttenuation->Attenuation;
+	Att.bSpatialize = true;
+	Att.bAttenuate = true;
+	Att.DistanceAlgorithm = EAttenuationDistanceModel::Linear;
+	Att.AttenuationShape = EAttenuationShape::Sphere;
+	Att.AttenuationShapeExtents = FVector(500.0f, 0.0f, 0.0f);
+	Att.FalloffDistance = 2000.0f;
+
 	VoiceComponent = UGameplayStatics::SpawnSoundAttached(VoiceWave, Lyra->GetRootComponent(), NAME_None,
-		FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, false, FMath::Clamp(Gain, 0.0f, 1.0f), 1.0f, 0.0f, nullptr, nullptr, false);
+		FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, false, FMath::Clamp(Gain, 0.0f, 1.0f), 1.0f, 0.0f, VoiceAttenuation, nullptr, false);
 	if (VoiceComponent)
 	{
 		VoiceComponent->bAllowSpatialization = true;
@@ -342,13 +364,22 @@ void UAethervaleLyraClient::StartAudio(AAethervaleRemoteCharacter* Lyra, float G
 	Conversation.MarkAudioStarted();
 }
 
+void UAethervaleLyraClient::DestroyOpusDecoder()
+{
+	if (OpusDecoder != nullptr)
+	{
+		opus_decoder_destroy(OpusDecoder);
+		OpusDecoder = nullptr;
+	}
+}
+
 void UAethervaleLyraClient::DiscardUtteranceAudio()
 {
 	StopAudio();
 	bAssemblerActive = false;
 	bStreamEnded = true;
 	bAudioFailed = true;
-	OpusDecoder.Reset();
+	DestroyOpusDecoder();
 	Conversation.StopAudioAllowed(); // later chunks for this utterance are dropped; the text stays
 }
 
@@ -427,7 +458,7 @@ void UAethervaleLyraClient::Tick(float DeltaSeconds, AActor* LocalPawn, AAetherv
 	{
 		if (const AAethervalePlayerCharacter* PC = Cast<AAethervalePlayerCharacter>(LocalPawn))
 		{
-			Dist = FVector::Dist2D(PC->GetPredictedWirePosition(), Lyra->GetLatestWirePosition());
+			Dist = aethervale::lyra::PlanarDistanceXZ(PC->GetPredictedWirePosition().X, PC->GetPredictedWirePosition().Z, Lyra->GetLatestWirePosition().X, Lyra->GetLatestWirePosition().Z);
 		}
 		else if (LocalPawn)
 		{
@@ -477,6 +508,6 @@ void UAethervaleLyraClient::ResetPlayback()
 	BubbleOwner = nullptr;
 	bBubblePending = false;
 	bAssemblerActive = false;
-	OpusDecoder.Reset();
+	DestroyOpusDecoder();
 	Conversation.Reset();
 }

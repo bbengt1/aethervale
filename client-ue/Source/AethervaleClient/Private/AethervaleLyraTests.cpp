@@ -17,6 +17,9 @@
 #include "HAL/PlatformProcess.h"
 #include "Misc/Base64.h"
 #include "Misc/Paths.h"
+#include "Misc/FileHelper.h"
+#include "Sound/SoundAttenuation.h"
+#include "AethervalePlayerCharacter.h"
 #include "UObject/Package.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -330,7 +333,9 @@ bool FAethervaleLyraTextSurvivesAudioFailureTest::RunTest(const FString& Paramet
 	Conv.OnChatBroadcast(0.0, "npc", 1000100, "Ranger Lyra", "Audio may fail, text remains.", true, 31, Out, Repl);
 	bool Stop = false, Hide = false;
 	Conv.Tick(3.5, 2.0, true, false, false, Stop, Hide);
-	TestFalse(TEXT("Audio that never arrived is given up after 3 s"), Conv.AcceptsAudioFor(31));
+	TestTrue(TEXT("First-chunk wait is at least 4.0 s"), Conv.AcceptsAudioFor(31));
+	Conv.Tick(4.2, 2.0, true, false, false, Stop, Hide);
+	TestFalse(TEXT("Audio whose first chunk never arrived is given up after 4 s"), Conv.AcceptsAudioFor(31));
 	TestEqual(TEXT("Text kept after audio timeout"), FString(UTF8_TO_TCHAR(Conv.GetReplyText().c_str())), FString(TEXT("Audio may fail, text remains.")));
 	TestTrue(TEXT("Reply still recorded"), Conv.HasReply());
 
@@ -427,6 +432,13 @@ bool FAethervaleLyraGapTest::RunTest(const FString& Parameters)
 {
 	AethervaleLyraTest::FFlagOn On;
 	UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World)) { return false; }
+	World->InitializeActorsForPlay(FURL());
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (!TestNotNull(TEXT("Lyra actor"), LyraActor)) { return false; }
 	Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Mind the gap."), true, 51);
 	TArray<int16> Samples;
 	for (int32 i = 0; i < 240; ++i) { Samples.Add(static_cast<int16>(i)); }
@@ -440,12 +452,23 @@ bool FAethervaleLyraGapTest::RunTest(const FString& Parameters)
 		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(51, 2 + k, k == 2, Samples));
 		// A duplicate of chunk 0 must not refresh the timer either.
 		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(51, 0, false, Samples));
-		Lyra->Tick(0.016f, nullptr, nullptr, 1.0f);
+		Lyra->Tick(0.016f, nullptr, LyraActor, 1.0f);
 	}
 	TestTrue(TEXT("Later chunks arrived past 2 s"), FPlatformTime::Seconds() - Start > 2.0);
 	TestFalse(TEXT("Unfilled gap ends the utterance 2.0 s after chunk 0"), Lyra->GetConversation().AcceptsAudioFor(51));
+	TestTrue(TEXT("Unfilled gap marks the utterance audio failed"), Lyra->DidAudioFail());
 	TestEqual(TEXT("Chunks behind the gap never decoded"), Lyra->GetDecodedSampleCount(), 240);
 	TestEqual(TEXT("Text kept after gap"), FString(UTF8_TO_TCHAR(Lyra->GetConversation().GetReplyText().c_str())), FString(TEXT("Mind the gap.")));
+
+	// Still alive before 2 s while later chunks keep arriving behind the gap.
+	UAethervaleLyraClient* Early = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	Early->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Mind the gap."), true, 52);
+	Early->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(52, 0, false, Samples));
+	AethervaleLyraTest::WaitSeconds(0.8);
+	Early->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(52, 2, false, Samples));
+	Early->Tick(0.016f, nullptr, LyraActor, 1.0f);
+	TestTrue(TEXT("Unfilled gap: utterance still alive before 2 s"), Early->GetConversation().AcceptsAudioFor(52));
+	World->DestroyWorld(false);
 	return true;
 }
 
@@ -527,6 +550,102 @@ bool FAethervaleLyraBadChunkTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Jitter: single final chunk starts playback"), Short->IsAudioPlaying());
 		World->DestroyWorld(false);
 	}
+	return true;
+}
+
+
+// Real libopus-encoded fixture (scripts/gen_lyra_opus_fixture.py): 6 x 20 ms frames, 24 kHz mono,
+// packed as [u16 LE len][packet] records. CI only reads the committed files.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraOpusFixtureTest, "Aethervale.Lyra.OpusFixtureDecodes",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraOpusFixtureTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	const FString Dir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("../scripts/fixtures")));
+	TArray<uint8> Encoded, RefBytes;
+	if (!TestTrue(TEXT("Opus fixture loads"), FFileHelper::LoadFileToArray(Encoded, *FPaths::Combine(Dir, TEXT("lyra_opus_fixture.bin"))))) { return false; }
+	if (!TestTrue(TEXT("Reference PCM loads"), FFileHelper::LoadFileToArray(RefBytes, *FPaths::Combine(Dir, TEXT("lyra_opus_fixture.pcm"))))) { return false; }
+	TestTrue(TEXT("Fixture stays small"), Encoded.Num() < 4096);
+
+	std::vector<std::uint8_t> Bytes(Encoded.GetData(), Encoded.GetData() + Encoded.Num());
+	TestTrue(TEXT("Fixture is valid length-prefixed Opus records"), aethervale::lyra::ValidateOpusRecords(Bytes));
+	UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	std::vector<std::int16_t> Pcm;
+	TestTrue(TEXT("libopus decodes the fixture"), Lyra->DecodeOpusChunkForTest(Bytes, Pcm));
+	TestFalse(TEXT("Decoded PCM is not empty"), Pcm.empty());
+	TestEqual(TEXT("Decoded sample count is 6 x 480 = 2880"), static_cast<int32>(Pcm.size()), 2880);
+
+	double SumSq = 0.0;
+	for (std::int16_t V : Pcm) { SumSq += static_cast<double>(V) * V; }
+	const double Rms = Pcm.empty() ? 0.0 : FMath::Sqrt(SumSq / Pcm.size());
+	TestTrue(FString::Printf(TEXT("Decoded PCM is not silent (RMS %.1f)"), Rms), Rms > 500.0);
+
+	// Tolerance comparison against the encoder input: best normalized correlation over the codec delay.
+	const int32 RefCount = RefBytes.Num() / 2;
+	std::vector<double> Ref(RefCount);
+	for (int32 i = 0; i < RefCount; ++i)
+	{
+		Ref[i] = static_cast<int16>(static_cast<uint16>(RefBytes[2 * i]) | (static_cast<uint16>(RefBytes[2 * i + 1]) << 8));
+	}
+	double Best = -1.0;
+	for (int32 Lag = 0; Lag <= 480 && Lag < static_cast<int32>(Pcm.size()); ++Lag)
+	{
+		double Dot = 0.0, A2 = 0.0, B2 = 0.0;
+		const int32 N = FMath::Min<int32>(static_cast<int32>(Pcm.size()) - Lag, RefCount);
+		for (int32 i = 0; i < N; ++i)
+		{
+			const double A = Pcm[i + Lag];
+			const double Bv = Ref[i];
+			Dot += A * Bv; A2 += A * A; B2 += Bv * Bv;
+		}
+		if (A2 > 0.0 && B2 > 0.0) { Best = FMath::Max(Best, Dot / FMath::Sqrt(A2 * B2)); }
+	}
+	TestTrue(FString::Printf(TEXT("Decoded PCM matches the reference within tolerance (correlation %.3f)"), Best), Best > 0.8);
+	return true;
+}
+
+// Walking away along Z (wire coordinates are Y-up) stops the voice; attenuation makes playback 3D.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraWalkAwayZTest, "Aethervale.Lyra.WalkAwayAlongZ",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraWalkAwayZTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World)) { return false; }
+	World->InitializeActorsForPlay(FURL());
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	AAethervalePlayerCharacter* Player = World->SpawnActor<AAethervalePlayerCharacter>(AAethervalePlayerCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (!TestNotNull(TEXT("Lyra actor"), LyraActor) || !TestNotNull(TEXT("Player"), Player)) { return false; }
+
+	UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+	TArray<int16> Samples;
+	for (int32 i = 0; i < 480; ++i) { Samples.Add(static_cast<int16>(1000 + i)); }
+	Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Stay a while."), true, 71);
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(71, 0, false, Samples));
+	Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(71, 1, false, Samples));
+	Player->ResetAuthoritativeState(FVector(0.0, 0.0, 2.0), 0.0);
+	Lyra->Tick(0.016f, Player, LyraActor, 1.0f);
+	TestTrue(TEXT("Voice plays while within 5 m along Z"), Lyra->IsAudioPlaying());
+	TestTrue(TEXT("Utterance active within range"), Lyra->GetConversation().AcceptsAudioFor(71));
+
+	const USoundAttenuation* Att = Lyra->GetVoiceAttenuationForTest();
+	if (TestNotNull(TEXT("Voice uses attenuation settings (3D playback)"), Att))
+	{
+		TestTrue(TEXT("Attenuation spatializes"), Att->Attenuation.bSpatialize);
+		TestEqual(TEXT("Full volume within 5 m"), static_cast<float>(Att->Attenuation.AttenuationShapeExtents.X), 500.0f);
+		TestEqual(TEXT("Fades out by about 25 m"), static_cast<float>(Att->Attenuation.AttenuationShapeExtents.X + Att->Attenuation.FalloffDistance), 2500.0f);
+	}
+
+	// Move 6 m away along Z only. An X/Y distance would still read 0.
+	Player->ResetAuthoritativeState(FVector(0.0, 0.0, 6.0), 0.0);
+	Lyra->Tick(0.016f, Player, LyraActor, 1.0f);
+	TestFalse(TEXT("Walking away along Z stops the voice"), Lyra->IsAudioPlaying());
+	TestFalse(TEXT("Walking away along Z frees the utterance audio"), Lyra->GetConversation().AcceptsAudioFor(71));
+	TestFalse(TEXT("Walking away along Z hides the bubble"), Lyra->GetConversation().IsBubbleVisible());
+	TestEqual(TEXT("Text kept after walking away"), FString(UTF8_TO_TCHAR(Lyra->GetConversation().GetReplyText().c_str())), FString(TEXT("Stay a while.")));
+	World->DestroyWorld(false);
 	return true;
 }
 

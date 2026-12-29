@@ -620,8 +620,20 @@ static void TestLyraNpcCore() {
 	Expect(Conv.AcceptsAudioFor(7) && !Conv.AcceptsAudioFor(8), "lyra: audio linked by utterance_id");
 	Expect(Conv.IsBubbleVisible(), "lyra: bubble shown for reply");
 	bool Stop = false, Hide = false;
-	Conv.Tick(5.0, 2.0, true, false, false, Stop, Hide);
-	Expect(!Conv.AcceptsAudioFor(7), "lyra: audio that never arrived expires after 3 s");
+	Conv.Tick(5.4, 2.0, true, false, false, Stop, Hide);
+	Expect(Conv.AcceptsAudioFor(7), "lyra: first-chunk wait lasts at least 4.0 s");
+	Conv.Tick(5.6, 2.0, true, false, false, Stop, Hide);
+	Expect(!Conv.AcceptsAudioFor(7), "lyra: audio whose first chunk never arrived is given up after 4 s");
+	{
+		// Once the first chunk arrived, the 4 s first-chunk wait no longer applies.
+		FLyraConversation Late;
+		FChatOut O; bool R = false; bool S2 = false, H2 = false;
+		Late.OnChatBroadcast(0.0, "npc", 1000100, "Ranger Lyra", "Late audio.", true, 12, O, R);
+		Late.MarkFirstChunkReceived();
+		Late.Tick(6.0, 2.0, true, false, false, S2, H2);
+		Expect(Late.AcceptsAudioFor(12), "lyra: first chunk received keeps the utterance past 4 s");
+	}
+	Expect(std::fabs(PlanarDistanceXZ(0.0, 0.0, 3.0, 4.0) - 5.0) < 1e-9, "lyra: planar distance uses X and Z");
 	Expect(Conv.GetReplyText() == "Well met, ranger.", "lyra: text stays when audio never arrives");
 	Conv.Tick(30.0, 2.0, true, false, false, Stop, Hide);
 	Expect(!Conv.IsBubbleVisible(), "lyra: bubble expires with text length");

@@ -10,7 +10,8 @@ class AActor;
 class UAudioComponent;
 class USoundWaveProcedural;
 class UAethervaleScreenLabelComponent;
-class IVoiceDecoder;
+class USoundAttenuation;
+struct OpusDecoder;
 
 /**
  * Side quest 21 (ADR-0021) client feature flag.
@@ -90,7 +91,15 @@ private:
 	/** Stops and discards the current utterance's audio and frees it. The text stays. */
 	void DiscardUtteranceAudio();
 	void PumpAudio(AAethervaleRemoteCharacter* Lyra, float Gain);
+	void DestroyOpusDecoder();
 	bool DecodeOpusChunk(const std::vector<std::uint8_t>& Bytes, std::vector<std::int16_t>& OutPcm);
+
+public:
+	/** Test hook: decode one protocol v10 Opus chunk (length-prefixed records) with libopus. */
+	bool DecodeOpusChunkForTest(const std::vector<std::uint8_t>& Bytes, std::vector<std::int16_t>& OutPcm) { return DecodeOpusChunk(Bytes, OutPcm); }
+	const USoundAttenuation* GetVoiceAttenuationForTest() const { return VoiceAttenuation; }
+
+private:
 
 	aethervale::lyra::FLyraConversation Conversation;
 	aethervale::lyra::FVoiceAssembler Assembler;
@@ -105,11 +114,15 @@ private:
 	bool bAudioFailed = false;
 	bool bStreamEnded = false;
 	bool bBubblePending = false;
+	bool bFirstChunkReceived = false;
 	double LastChunkTime = 0.0;
 	FString PendingBubbleText;
 	double PlaybackStartTime = 0.0;
 
-	TSharedPtr<IVoiceDecoder, ESPMode::ThreadSafe> OpusDecoder;
+	OpusDecoder* OpusDecoder = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USoundAttenuation> VoiceAttenuation = nullptr;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAethervaleScreenLabelComponent> Bubble = nullptr;

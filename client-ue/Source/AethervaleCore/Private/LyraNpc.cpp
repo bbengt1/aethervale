@@ -522,6 +522,7 @@ namespace aethervale::lyra
 		BubbleUntil = Now + BubbleSecondsFor(Text);
 		bAudioAllowed = bHasUtteranceId;
 		bAudioStarted = false;
+		bFirstChunkReceived = false;
 		OutLine = {EChatKind::Reply, FormatReplyLine(FromName, Text)};
 		return true;
 	}
@@ -553,7 +554,7 @@ namespace aethervale::lyra
 					bAudioAllowed = false;
 					bStopAudio = bAudioPlaying || bAudioStarted;
 				}
-				else if (!bAudioStarted && !bAudioPlaying && Now - ReplyTime > NPC_VOICE_TTS_BUDGET_SECS)
+				else if (!bFirstChunkReceived && !bAudioStarted && !bAudioPlaying && Now - ReplyTime > kVoiceFirstChunkWaitSec)
 				{
 					// Audio never arrived (late, failed or TTS off). The text stays.
 					bAudioAllowed = false;

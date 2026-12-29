@@ -1313,7 +1313,7 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 			{
 				if (const AAethervalePlayerCharacter* PC = Cast<AAethervalePlayerCharacter>(GetPawn()))
 				{
-					Dist = FVector::Dist2D(PC->GetPredictedWirePosition(), Lyra->GetLatestWirePosition());
+					Dist = aethervale::lyra::PlanarDistanceXZ(PC->GetPredictedWirePosition().X, PC->GetPredictedWirePosition().Z, Lyra->GetLatestWirePosition().X, Lyra->GetLatestWirePosition().Z);
 				}
 			}
 			TArray<FString> LocalLines;
