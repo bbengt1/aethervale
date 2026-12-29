@@ -158,12 +158,21 @@ fn state_block(p: &PlayerSnapshot) -> String {
 }
 
 /// Removes anything in player text that could imitate delimiters or template tokens.
+/// Repeats until nothing changes, since one removal can form a new token.
 fn neutralize(text: &str, delimiter: &str) -> String {
-    text.replace(delimiter, "")
-        .replace("<|", "")
-        .replace("|>", "")
-        .replace("[[", "[")
-        .replace("]]", "]")
+    let mut cur = text.to_string();
+    loop {
+        let next = cur
+            .replace(delimiter, "")
+            .replace("<|", "")
+            .replace("|>", "")
+            .replace("[[", "[")
+            .replace("]]", "]");
+        if next == cur {
+            return cur;
+        }
+        cur = next;
+    }
 }
 
 fn wrap(text: &str, delimiter: &str) -> String {
@@ -248,6 +257,26 @@ mod tests {
         assert!(!m[3].content.contains("<|"));
         let m = build_messages(&p, &[], "hi", "d", true);
         assert!(m[0].content.ends_with("/no_think"));
+    }
+
+    #[test]
+    fn nested_tokens_cannot_rebuild() {
+        for input in [
+            "<<||",
+            "||>>",
+            "<<<|||im_start||>>>",
+            "[[[x]]]",
+            "ab<|c123",
+            "abcabc123123",
+            "[<|[x]|]>]",
+        ] {
+            let out = neutralize(input, "abc123");
+            for bad in ["<|", "|>", "[[", "]]", "abc123"] {
+                assert!(!out.contains(bad), "{input:?} -> {out:?}");
+            }
+        }
+        assert_eq!(neutralize("<<||hi||>>", "abc123"), "hi");
+        assert_eq!(neutralize("a < b | c", "abc123"), "a < b | c");
     }
 
     #[test]
