@@ -9,6 +9,7 @@ Mapped 1:1 to [docs/MILESTONE-19.md](MILESTONE-19.md) Acceptance Criteria (#1–
 - [ ] **AC #1 — Frame Rate (Medium/Low hold 60 FPS) & Protocol/DB Unchanged:**
   - **[Mac]** Baseline and after captures follow the *Performance Capture Procedure* below at all fixed spots, and the numbers are recorded in `docs/PERF-BASELINE-M19.md` (written by Client Dev in the 19A PR; QA does not create or fill it).
   - **[Mac]** On Brent's M5 Pro, **Medium** holds a steady 60 FPS in the Zone 1 Sanctuary hub, the Zone 2 Outpost hub, and the densest Zone 2 forest at 1080p-class resolution; **Low** holds 60 FPS everywhere (MILESTONE-19 AC #1).
+  - **Capture conditions (Architect decision):** every **pass/fail** capture runs with the frame cap on **Unlimited** and **VSync off**. No tolerance is added to the ≥ 60 FPS average. Normal play keeps the default 60 cap with VSync on. Every capture records its cap/VSync state, and a capture taken with a frame cap or with VSync on is **invalid for pass/fail** and must be redone.
   - **Steady 60 FPS (Spec Clarification 1):** in **each** 30 s sample, stationary and moving, the **average is ≥ 60 FPS and the 1% low is ≥ 50 FPS** (p99 frame time ≤ 20 ms). A sample that meets the average but misses the 1% low fails.
   - **1080p-class (Spec Clarification 3):** the **window/output** resolution is 1920×1080, or Brent's nearest native-scaled mode (e.g. 1728×1117). The render resolution comes from each preset's screen percentage, plus dynamic resolution where it is on.
   - **Low "everywhere" (Spec Clarification 2):** all three capture spots **plus** a continuous run from the Zone 1 hub through the portal to the Zone 2 hub. See *Low portal-run check* below.
@@ -35,7 +36,7 @@ Mapped 1:1 to [docs/MILESTONE-19.md](MILESTONE-19.md) Acceptance Criteria (#1–
 - [ ] **AC #4 — Login Quality of Life:**
   - **[Mac]** Pressing **Enter** in the email field or the password field submits login (`ETextCommit::OnEnter`). **Tab** moves Host → Port → Email → Password. **Register** still needs its own button, and Enter does not trigger Register.
   - **[Mac]** After a successful login and a relaunch, the last **host, port, and email** come back pre-filled instead of resetting to `127.0.0.1:7777`.
-  - **[Mac]** The saved-servers dropdown stores name/host/port entries with Save / Delete. It holds **at most 5**. Saving a 6th is **refused with the message "Saved servers full, delete one first."**, and nothing is overwritten silently (Spec Clarification 5). Updating an existing entry with the same name is allowed. The list never grows past 5. Saved servers survive a relaunch, and Delete removes only the selected entry.
+  - **[Mac]** The saved-servers dropdown stores name/host/port entries with Save / Delete. It holds **at most 5**. Saving a 6th is **refused with the message "Saved servers full, delete one first."** (with the trailing period), and nothing is overwritten silently (Spec Clarification 5). Note: MILESTONE-19.md Spec Clarification 5 quotes the message without the trailing period; the Architect confirmed the period stays and will fix the spec at closeout. Updating an existing entry with the same name is allowed. The list never grows past 5. Saved servers survive a relaunch, and Delete removes only the selected entry.
   - **[Mac]** **No password on disk** (see *Password-on-Disk Verification* below).
 - [ ] **AC #5 — CI & Playtest:**
   - All 5 CI checks pass on the final M19 PRs, and Brent signs off on his MacBook Pro after running the *Brent's End-of-Milestone Playtest Script* below.
@@ -56,6 +57,13 @@ The spec names three spots (MILESTONE-19 Phase 19A) but gives no coordinates. Ea
 - Before/after captures must use the **same spot, position, camera angle, zoom, and time of day**. A capture taken from a different viewpoint is not comparable and must be redone.
 - Use the same character and the same server (local `127.0.0.1:7777`) for before and after, with no other players moving in view if possible.
 
+### Capture conditions for pass/fail
+- Pass/fail captures (Medium and Low samples, and the Low portal run) use `/gfx cap unlimited` and `/gfx vsync off` on the M19 build. With the default 60 cap, the average tends to land just under 60, which would fail a run that is really holding 60. Measuring uncapped avoids that without adding a tolerance.
+- The ≥ 60 FPS average is applied exactly as written, with no tolerance.
+- Normal play keeps the default 60 cap with VSync on. The uncapped setting is only for measurement.
+- Record the cap and VSync state on every row. A pass/fail capture with a cap, or with VSync on, is invalid and must be redone.
+- Baseline captures on `4cb0c66` ran with the pre-M19 defaults (no cap, VSync off), which already match these conditions.
+
 ### Standard capture duration
 The spec's clarifications use 30 s samples (Spec Clarification 1). The procedure is:
 1. **Warm-up:** wait at least **10 s** after arriving at the spot (or after changing preset) before measuring, so PSO/streaming hitches from loading are excluded. Also note separately whether the first zone load hitched (PSO pre-warm check).
@@ -70,7 +78,7 @@ Each row in `docs/PERF-BASELINE-M19.md` must record:
 - Stationary or moving
 - **Preset** (baseline "today's look", Low, Medium, High, Epic, or Custom)
 - **Resolution** (window/output resolution) and **screen percentage** actually rendered, plus whether **dynamic resolution** was on
-- Frame cap setting and VSync on/off
+- Frame cap setting and VSync on/off. Pass/fail captures must show **Unlimited** and **VSync off**; any other value makes the capture invalid for pass/fail.
 - **Average FPS**
 - **1% low FPS** and **p99 frame time (ms)** for the sample (Spec Clarification 1)
 - Worst frame time (ms) and the count of hitches > 100 ms, where available (required for the Low portal run)
@@ -80,7 +88,7 @@ Each row in `docs/PERF-BASELINE-M19.md` must record:
 
 ### Before/after comparison rules
 - Compare **like with like**: same spot, same preset, same resolution, same frame cap/VSync, same dynamic-resolution state. The baseline "today's look" is the reference for **Epic**.
-- **Epic parity:** Epic must match the baseline within capture noise (the spread between the repeated baseline runs). Epic is not expected to get faster; it must not get slower or look different.
+- **Epic parity:** Epic must match the baseline within capture noise (the spread between the repeated baseline runs). Epic is not expected to get faster; it must not get slower or lose scene detail.
 - **Medium (Mac default):** passes AC #1 only if **every** stationary and moving sample at all three spots meets steady 60 FPS (average ≥ 60 FPS and 1% low ≥ 50 FPS / p99 ≤ 20 ms), at a 1080p-class window/output resolution. Report the after-vs-baseline change as well.
 - **Low:** passes only if it meets steady 60 FPS everywhere: every stationary and moving sample at all three spots, plus the portal run below.
 - **High:** non-gating reference target of **average ≥ 45 FPS in the moving samples** (Spec Clarification 4). Record the result; missing it does not fail the milestone.
@@ -95,7 +103,7 @@ Each row in `docs/PERF-BASELINE-M19.md` must record:
 
 ## Phase 19A — Presets, Frame Pacing & Blur Fix
 
-- [ ] **Presets:** Low / Medium / High / Epic are selectable, and **Custom** is in scope (Spec Clarification 6): changing any individual graphics setting switches the preset label to **Custom** and persists those values, and picking a named preset overwrites them. The FPS overlay toggle is not a graphics quality setting. Each preset applies the ADR-0020 §1 values:
+- [ ] **Presets:** Low / Medium / High / Epic are selectable, and **Custom** is in scope (Spec Clarification 6): changing any individual graphics setting switches the preset label to **Custom** and persists those values, and picking a named preset overwrites them. **Custom covers every rendering setting, including the frame cap, VSync, AA, motion blur, and sharpening** (Architect decision). The FPS overlay toggle is not a graphics quality setting. Each preset applies the ADR-0020 §1 values:
   - **Low:** Lumen off (screen-space GI + reflections), regular shadow maps instead of VSM, foliage density 40%, groundcover cull 25 m, shadow distance 40 m, 50% screen percentage + TSR.
   - **Medium:** Lumen software GI at reduced quality, screen-space reflections, VSM with 1 directional SMRT ray, foliage density 70%, groundcover cull 35 m, wind stops at 25 m, 67% screen percentage + TSR.
   - **High:** Lumen GI + Lumen reflections at medium quality, VSM 2 rays, foliage 100%, groundcover cull 45 m, 75% screen percentage.
@@ -109,7 +117,7 @@ Each row in `docs/PERF-BASELINE-M19.md` must record:
 - [ ] **Per-preset foliage & shadows:** **[Mac]** foliage density, groundcover cull distance (`InstanceEndCullDistance`), wind cutoff (`WorldPositionOffsetDisableDistance`), and shadow distance visibly step down from Epic → Low as listed above. On Low/Medium, far canopy uses opaque impostors or lower-detail cards where the asset provides them.
 - [ ] **Animation update-rate optimization:** remote characters and wildlife beyond **40 m** update animation at a lower rate and skip cloth/fur sim, with no visible popping when they come closer. Nearby actors animate at full rate.
 - [ ] **PSO pre-warm:** pipeline state cache gather runs during the first zone load. **[Mac]** Note first-load time and whether mid-play first-time hitches still happen, compared with the baseline build.
-- [ ] **Epic visual parity:** **[Mac]** At `Z1-HUB`, `Z2-HUB`, and `Z2-FOREST`, take screenshots on Epic with the same position, camera, and time of day as reference screenshots of `main` @ `4cb0c66` ("today"). Compare side by side: lighting/GI, reflections, shadows, foliage density and wind, draw distance, and sharpness must look the same. The repo has no committed reference screenshots today, so the baseline screenshots must be captured alongside the baseline perf numbers.
+- [ ] **Epic visual parity:** **[Mac]** At `Z1-HUB`, `Z2-HUB`, and `Z2-FOREST`, take screenshots on Epic with the same position, camera, and time of day as reference screenshots of `main` @ `4cb0c66` ("today"). Compare side by side: **scene detail** must look the same, meaning lighting/GI, reflections, shadows, foliage density and wind, and view/draw distance. **Post-processing is excluded** (Architect decision): Epic's motion blur off and sharpening at 0.5 are accepted, so differences in motion blur or sharpness do not fail parity. "Today's look" means the scene detail stays the same. The repo has no committed reference screenshots today, so the baseline screenshots must be captured alongside the baseline perf numbers.
 - [ ] **Blur fix:** motion blur off by default, AA choice TSR/TAA/FXAA/Off, sharpening slider (default 0.5), as in AC #2.
 
 ## Phase 19B — Settings Panel Expansion
@@ -207,7 +215,7 @@ grep -rn 'PROTOCOL_VERSION' server/src/protocol/mod.rs client-ue/Source/Aetherva
 ## Brent's End-of-Milestone Playtest Script ([Mac])
 
 1. Start from a clean config (back up, then move aside `GameUserSettings.ini`) and launch. Confirm the preset defaults to **Medium**.
-2. Press `F11` and check the FPS overlay. At `Z1-HUB`, `Z2-HUB`, and `Z2-FOREST`, capture the after numbers for Low, Medium, High, and Epic using the procedure above.
+2. Press `F11` and check the FPS overlay. For pass/fail captures, set `/gfx cap unlimited` and `/gfx vsync off`. At `Z1-HUB`, `Z2-HUB`, and `Z2-FOREST`, capture the after numbers for Low, Medium, High, and Epic using the procedure above, and record the cap/VSync state. Afterwards, set the cap back to 60 and VSync on for normal play.
 3. On Medium, run and turn the camera at each spot. Confirm the image stays sharp. Try TAA, FXAA, and Off, and move the sharpening slider.
 4. Switch to **Epic** and compare screenshots at the three spots with the baseline "today" screenshots.
 5. Press `F10`. Go through the Graphics, Sound, and Interface tabs, change several options, quit, relaunch, and confirm they were kept.
