@@ -76,6 +76,26 @@ void TestGraphicsPresets() {
 	Expect(ApplyCommand(g, "/gfx shadows low") == ECommandResult::Changed && g.preset == EPreset::Custom, "custom");
 	Expect(ApplyCommand(g, "/gfx epic") == ECommandResult::Changed && !g.dynamic_resolution && g.shadow_level == 3, "epic select");
 
+	for (const char* cmd : {"/gfx cap 30", "/gfx vsync off", "/gfx dynres off", "/gfx aa fxaa", "/gfx blur 0.5",
+		"/gfx sharpen 1", "/gfx scale 80", "/gfx foliage 0.5", "/gfx view 1.2", "/gfx shadows low", "/gfx gi high"}) {
+		FGraphicsSettings c = DefaultsFor(EPreset::Medium);
+		Expect(ApplyCommand(c, cmd) == ECommandResult::Changed && c.preset == EPreset::Custom, std::string("custom: ") + cmd);
+		ApplyCommand(c, "/gfx medium");
+		const FGraphicsSettings d = DefaultsFor(EPreset::Medium);
+		Expect(c.preset == d.preset && c.frame_cap == d.frame_cap && c.vsync == d.vsync && c.dynamic_resolution == d.dynamic_resolution
+			&& c.anti_aliasing == d.anti_aliasing && c.motion_blur == d.motion_blur && c.sharpen == d.sharpen
+			&& c.screen_percentage == d.screen_percentage && c.foliage_density == d.foliage_density
+			&& c.view_distance_scale == d.view_distance_scale && c.shadow_level == d.shadow_level && c.gi_level == d.gi_level, "named preset overwrites");
+	}
+	FFrameCapture cap;
+	cap.Start(0.0f);
+	for (int i = 0; i < 198; ++i) cap.Add(0.010f);
+	cap.Add(0.200f);
+	cap.Add(0.200f);
+	const FCaptureResult cr = cap.Summarize();
+	ExpectNear(cr.p99_ms, 10.0, 0.01, "p99");
+	Expect(cr.hitches == 2, "hitches");
+
 	Expect(IsFarForAnimation(41.0f, false) && !IsFarForAnimation(39.0f, false) && IsFarForAnimation(39.0f, true), "uro hysteresis");
 
 	FDynamicResolution dr;

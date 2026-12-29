@@ -245,6 +245,16 @@ bool FAethervalePhase19MacClampTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(TEXT("Mac benchmark clamps to Medium"), ClampBenchmarkPreset(Bench, true) == EPreset::Medium);
 	}
+	for (int32 Bench = -1; Bench <= 10; ++Bench)
+	{
+		const EPreset Picked = ClampBenchmarkPreset(Bench, true);
+		TestTrue(TEXT("Mac auto-detect never picks High or Epic"), Picked == EPreset::Low || Picked == EPreset::Medium);
+	}
+	FGraphicsSettings Manual = DefaultsFor(ClampBenchmarkPreset(4, true));
+	ApplyCommand(Manual, "/gfx high");
+	TestTrue(TEXT("High can be chosen manually"), Manual.preset == EPreset::High);
+	ApplyCommand(Manual, "/gfx epic");
+	TestTrue(TEXT("Epic can be chosen manually"), Manual.preset == EPreset::Epic);
 	return true;
 }
 
@@ -298,6 +308,45 @@ bool FAethervalePhase19PacingTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("chat not handled"), FAethervaleGraphics::HandleCommand(TEXT("hello"), nullptr, Reply, false));
 
 
+	FAethervaleGraphics::Shutdown();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervalePhase19CustomTest,
+	"Aethervale.Phase19A.CustomPreset",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervalePhase19CustomTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::gfx;
+	const TCHAR* Commands[] = {TEXT("/gfx cap 30"), TEXT("/gfx vsync off"), TEXT("/gfx dynres off"), TEXT("/gfx aa fxaa"),
+		TEXT("/gfx blur 0.5"), TEXT("/gfx sharpen 1"), TEXT("/gfx scale 80"), TEXT("/gfx foliage 0.5"),
+		TEXT("/gfx view 1.2"), TEXT("/gfx shadows low"), TEXT("/gfx gi high")};
+	FAethervaleGraphics::Shutdown();
+	FString Reply;
+	const FGraphicsSettings D = DefaultsFor(EPreset::Medium);
+	for (const TCHAR* Cmd : Commands)
+	{
+		FAethervaleGraphics::Apply(D, nullptr, false);
+		FAethervaleGraphics::HandleCommand(Cmd, nullptr, Reply, false);
+		TestTrue(FString(Cmd) + TEXT(" switches to Custom"), FAethervaleGraphics::Get().preset == EPreset::Custom);
+	}
+	FAethervaleGraphics::Apply(D, nullptr, false);
+	for (const TCHAR* Cmd : Commands)
+	{
+		FAethervaleGraphics::HandleCommand(Cmd, nullptr, Reply, false);
+	}
+	FAethervaleGraphics::HandleCommand(TEXT("/gfx medium"), nullptr, Reply, false);
+	const FGraphicsSettings& G = FAethervaleGraphics::Get();
+	TestTrue(TEXT("Named preset replaces Custom"), G.preset == EPreset::Medium);
+	TestTrue(TEXT("Named preset overwrites all settings"),
+		G.frame_cap == D.frame_cap && G.vsync == D.vsync && G.dynamic_resolution == D.dynamic_resolution
+		&& G.anti_aliasing == D.anti_aliasing && G.motion_blur == D.motion_blur && G.sharpen == D.sharpen
+		&& G.screen_percentage == D.screen_percentage && G.foliage_density == D.foliage_density
+		&& G.view_distance_scale == D.view_distance_scale && G.shadow_level == D.shadow_level && G.gi_level == D.gi_level);
+	FAethervaleGraphics::HandleCommand(TEXT("/gfx fps"), nullptr, Reply, false);
+	TestTrue(TEXT("FPS overlay toggle keeps the preset"), FAethervaleGraphics::Get().preset == EPreset::Medium);
 	FAethervaleGraphics::Shutdown();
 	return true;
 }

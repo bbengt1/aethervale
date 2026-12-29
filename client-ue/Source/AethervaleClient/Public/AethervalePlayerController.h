@@ -7,6 +7,7 @@
 #include "AethervaleClientTypes.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "CombatState.h"
+#include "GraphicsPresets.h"
 #include "HeightmapSampler.h"
 #include "AethervalePlayerController.generated.h"
 
@@ -80,6 +81,7 @@ private:
 	void HandleMouseSensitivityChanged(float NewScale);
 	void HandleGraphicsCommand(const FString& Command);
 	void SyncFpsOverlay();
+	void ReportFrameCapture();
 	void SelectTargetById(int64 NewTargetId);
 	void HandleClickTarget();
 	void HandleCycleTarget();
@@ -199,6 +201,7 @@ private:
 	TSharedPtr<SWidget> ActiveViewportWidget;
 	TSharedPtr<SAethervaleFpsOverlay> FpsOverlay;
 	TSet<int32> PsoWarmedZones;
+	aethervale::gfx::FFrameCapture FrameCapture;
 	TSharedPtr<SAethervaleLoginWidget> LoginWidget;
 	TSharedPtr<SAethervaleCharSelectWidget> CharSelectWidget;
 	TSharedPtr<SAethervaleZoneChatWidget> ZoneChatWidget;

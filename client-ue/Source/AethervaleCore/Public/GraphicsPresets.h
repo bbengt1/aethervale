@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -195,7 +196,7 @@ inline bool ResolveCVar(const FCVarRule& rule, const FPresetSpec& s, float& out_
 }
 
 /// First-launch preset from a hardware benchmark result (< 0 = unavailable).
-/// macOS is capped at Medium; other platforms are capped at High.
+/// macOS auto-picks only Low or Medium (High/Epic are manual-only); other platforms cap at High.
 inline EPreset ClampBenchmarkPreset(int benchmark_level, bool is_mac) {
 	const int ceiling = is_mac ? 1 : 2;
 	if (benchmark_level < 0) return static_cast<EPreset>(ceiling);
@@ -234,6 +235,12 @@ inline void SelectPreset(FGraphicsSettings& g, EPreset p) {
 	g.foliage_density = s.foliage_density;
 	g.view_distance_scale = s.view_distance_scale;
 	g.dynamic_resolution = s.dynamic_resolution_default;
+	// A named preset overwrites every individual graphics setting. The FPS overlay is not one.
+	g.frame_cap = kDefaultFrameCap;
+	g.vsync = true;
+	g.anti_aliasing = EAntiAliasing::Tsr;
+	g.motion_blur = 0.0f;
+	g.sharpen = kDefaultSharpen;
 }
 
 inline FGraphicsSettings DefaultsFor(EPreset p) {
@@ -247,9 +254,12 @@ inline void Sanitize(FGraphicsSettings& g) {
 	if (p < 0 || p > 4) g.preset = EPreset::Medium;
 	g.base_level = ClampLevel(g.base_level);
 	if (g.preset != EPreset::Custom) {
-		const bool dyn = g.dynamic_resolution;
-		SelectPreset(g, g.preset);
-		g.dynamic_resolution = dyn;
+		// Named presets own the quality values; keep the remaining fields as given.
+		const FPresetSpec s = MakeSpec(p < 0 || p > 4 ? 1 : p);
+		g.base_level = g.shadow_level = g.gi_level = s.level;
+		g.screen_percentage = s.screen_percentage;
+		g.foliage_density = s.foliage_density;
+		g.view_distance_scale = s.view_distance_scale;
 	} else {
 		g.shadow_level = ClampLevel(g.shadow_level);
 		g.gi_level = ClampLevel(g.gi_level);
@@ -372,6 +382,55 @@ struct FFrameStats {
 	}
 };
 
+struct FCaptureResult {
+	float avg_fps = 0.0f;
+	float low1_fps = 0.0f;
+	float p99_ms = 0.0f;
+	float worst_ms = 0.0f;
+	int hitches = 0; // frames over 100 ms
+};
+
+/// Records frame times for a perf sample. duration_s <= 0 runs until stopped.
+struct FFrameCapture {
+	bool active = false;
+	float duration_s = 0.0f;
+	double total_s = 0.0;
+	std::vector<float> frames_ms;
+
+	void Start(float in_duration_s) {
+		active = true;
+		duration_s = in_duration_s;
+		total_s = 0.0;
+		frames_ms.clear();
+	}
+	/// Returns true when the timed window has just completed.
+	bool Add(float delta_s) {
+		if (!active || !(delta_s > 0.0f)) return false;
+		frames_ms.push_back(delta_s * 1000.0f);
+		total_s += delta_s;
+		if (duration_s > 0.0f && total_s >= duration_s) {
+			active = false;
+			return true;
+		}
+		return false;
+	}
+	FCaptureResult Summarize() const {
+		FCaptureResult r;
+		if (frames_ms.empty()) return r;
+		std::vector<float> sorted = frames_ms;
+		std::sort(sorted.begin(), sorted.end());
+		const size_t n = sorted.size();
+		size_t idx = static_cast<size_t>(std::ceil(0.99 * static_cast<double>(n) - 1e-9));
+		idx = std::clamp<size_t>(idx, 1, n) - 1;
+		r.avg_fps = static_cast<float>(static_cast<double>(n) / total_s);
+		r.p99_ms = sorted[idx];
+		r.low1_fps = 1000.0f / r.p99_ms;
+		r.worst_ms = sorted.back();
+		r.hitches = static_cast<int>(std::count_if(sorted.begin(), sorted.end(), [](float ms) { return ms > 100.0f; }));
+		return r;
+	}
+};
+
 inline std::string Lower(std::string s) {
 	for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 	return s;
@@ -417,7 +476,7 @@ inline bool ParseLevel(const std::string& s, int& out) {
 inline const char* CommandUsage() {
 	return "Usage: /gfx <low|medium|high|epic> | cap <30|60|120|unlimited> | vsync|dynres|fps [on|off] | "
 		"aa <tsr|taa|fxaa|off> | blur <0-1> | sharpen <0-2> | scale <25-100> | foliage <0.1-1> | "
-		"view <0.4-1.5> | shadows|gi <low|medium|high|epic> | spot";
+		"view <0.4-1.5> | shadows|gi <low|medium|high|epic> | spot | capture [stop]";
 }
 
 enum class ECommandResult { NotHandled, Status, Changed, Invalid };
@@ -470,7 +529,8 @@ inline ECommandResult ApplyCommand(FGraphicsSettings& g, const std::string& text
 		if (ParseLevel(val, level)) { g.gi_level = level; ok = custom = true; }
 	}
 	if (!ok) return ECommandResult::Invalid;
-	if (custom) g.preset = EPreset::Custom;
+	// Any individual graphics setting switches to Custom; the FPS overlay toggle does not.
+	if (custom || !(key == "fps" || ParseLevel(key, level))) g.preset = EPreset::Custom;
 	Sanitize(g);
 	return ECommandResult::Changed;
 }

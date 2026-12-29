@@ -117,6 +117,10 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 	// Use the undilated wall-clock delta so the overlay and dynamic resolution see real frame times.
 	const float RealDelta = static_cast<float>(FApp::GetDeltaTime());
 	FAethervaleGraphics::TickDynamicResolution(RealDelta);
+	if (FrameCapture.Add(RealDelta))
+	{
+		ReportFrameCapture();
+	}
 	if (FpsOverlay.IsValid())
 	{
 		FpsOverlay->AddFrame(RealDelta);
@@ -971,6 +975,25 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 		}
 		return;
 	}
+	if (Trimmed.Equals(TEXT("/gfx capture"), ESearchCase::IgnoreCase) || Trimmed.Equals(TEXT("/gfx capture run"), ESearchCase::IgnoreCase))
+	{
+		const bool bOpenEnded = Trimmed.EndsWith(TEXT("run"), ESearchCase::IgnoreCase);
+		FrameCapture.Start(bOpenEnded ? 0.0f : 30.0f);
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(bOpenEnded ? TEXT("[System] Capture started. Type /gfx capture stop to finish.") : TEXT("[System] 30 s capture started."));
+		}
+		return;
+	}
+	if (Trimmed.Equals(TEXT("/gfx capture stop"), ESearchCase::IgnoreCase))
+	{
+		if (FrameCapture.active)
+		{
+			FrameCapture.active = false;
+			ReportFrameCapture();
+		}
+		return;
+	}
 	// Phase 19A: /gfx is handled locally and never sent to the server.
 	{
 		FString GfxReply;
@@ -1190,6 +1213,18 @@ void AAethervalePlayerController::HandleGraphicsCommand(const FString& Command)
 	FString Reply;
 	FAethervaleGraphics::HandleCommand(Command, GetWorld(), Reply);
 	SyncFpsOverlay();
+}
+
+void AAethervalePlayerController::ReportFrameCapture()
+{
+	const aethervale::gfx::FCaptureResult Res = FrameCapture.Summarize();
+	const FString Line = FString::Printf(TEXT("Capture %.0f s: avg %.1f FPS | 1%% low %.1f FPS | p99 %.1f ms | worst %.1f ms | hitches >100 ms: %d | scale %.0f%%"),
+		FrameCapture.total_s, Res.avg_fps, Res.low1_fps, Res.p99_ms, Res.worst_ms, Res.hitches, FAethervaleGraphics::GetCurrentScreenPercentage());
+	UE_LOG(LogTemp, Display, TEXT("%s"), *Line);
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->AppendChatMessage(FString(TEXT("[System] ")) + Line);
+	}
 }
 
 void AAethervalePlayerController::SyncFpsOverlay()
