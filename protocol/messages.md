@@ -1283,7 +1283,9 @@ Example layout of the decoded bytes for two packets of 3 and 2 bytes: `03 00 aa 
    zone, or logged out after the text reply was sent (if that happens before the text reply is sent, both the
    text and the voice are dropped). In every case after the text reply was sent, the text reply stays visible.
    Audio longer than `NPC_VOICE_MAX_UTTERANCE_SECS` (20 s) is cut at the cap; the last chunk sent is then marked
-   `final: true`.
+   `final: true`. As an exception to this rule and rule 6, if a mid-stream TTS error, oversize chunk, or
+   malformed chunk ends an utterance, the server still sends the valid chunks already queued and marks the
+   last of them `final: true`, while a stall still stops the utterance with no `final` chunk.
 6. **Early stop.** When the server stops mid-stream it simply sends no further chunks and sends no `final` chunk.
    There is no separate cancel message.
 7. **Newer utterance.** If the same player starts a new AI NPC reply while an older utterance is still queued, the
