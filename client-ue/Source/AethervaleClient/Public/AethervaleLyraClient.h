@@ -52,6 +52,9 @@ class AETHERVALECLIENT_API UAethervaleLyraClient : public UObject
 	GENERATED_BODY()
 
 public:
+	// UObject: frees the Opus decoder if it is still alive.
+	virtual void BeginDestroy() override;
+
 	static FLinearColor NpcChatColor();
 	static FLinearColor ThinkingChatColor();
 
