@@ -1,6 +1,6 @@
 # Milestone 19 QA Verification Checklist — Performance & Game Feel (Mac-First)
 
-Mapped 1:1 to [docs/MILESTONE-19.md](MILESTONE-19.md) Acceptance Criteria (#1–#5) and [docs/ADR-0020-mac-performance-and-game-feel.md](ADR-0020-mac-performance-and-game-feel.md). Milestone 19 is **client-only**: Protocol stays at **`protocol_version = 9`** and SQLite stays at **`user_version = 5`** (both unchanged). Baseline commit: `main` @ `4cb0c66`.
+Mapped 1:1 to [docs/MILESTONE-19.md](MILESTONE-19.md) Acceptance Criteria (#1–#5) and [docs/ADR-0020-mac-performance-and-game-feel.md](ADR-0020-mac-performance-and-game-feel.md). Milestone 19 is **client-only**: Protocol stays at **`protocol_version = 9`** and SQLite stays at **`user_version = 5`** (both unchanged). Baseline commit: `main` @ `4cb0c66`. Where this checklist refers to the *Spec Clarifications*, it means the numbered clarifications in [docs/MILESTONE-19.md](MILESTONE-19.md) (PR #146), which settle the open questions from the first version of this checklist.
 
 **Legend:** **[CI]** runs headlessly in CI (`UE 5.9 Compile & Automation Tests` runs `-nullrhi` on the Linux self-hosted runner; the E2E job runs the Rust QA harness). **[Mac]** is manual on Brent's MacBook Pro, because CI cannot measure Metal frame times, render the Mac image, or exercise macOS input.
 
@@ -8,7 +8,11 @@ Mapped 1:1 to [docs/MILESTONE-19.md](MILESTONE-19.md) Acceptance Criteria (#1–
 
 - [ ] **AC #1 — Frame Rate (Medium/Low hold 60 FPS) & Protocol/DB Unchanged:**
   - **[Mac]** Baseline and after captures follow the *Performance Capture Procedure* below at all fixed spots, and the numbers are recorded in `docs/PERF-BASELINE-M19.md` (written by Client Dev in the 19A PR; QA does not create or fill it).
-  - **[Mac]** On Brent's M5 Pro, **Medium** holds a steady 60 FPS (frame time ≤ 16.7 ms) in the Zone 1 Sanctuary hub, the Zone 2 Outpost hub, and the densest Zone 2 forest at 1080p-class render resolution; **Low** holds 60 FPS everywhere (MILESTONE-19 AC #1).
+  - **[Mac]** On Brent's M5 Pro, **Medium** holds a steady 60 FPS in the Zone 1 Sanctuary hub, the Zone 2 Outpost hub, and the densest Zone 2 forest at 1080p-class resolution; **Low** holds 60 FPS everywhere (MILESTONE-19 AC #1).
+  - **Steady 60 FPS (Spec Clarification 1):** in **each** 30 s sample, stationary and moving, the **average is ≥ 60 FPS and the 1% low is ≥ 50 FPS** (p99 frame time ≤ 20 ms). A sample that meets the average but misses the 1% low fails.
+  - **1080p-class (Spec Clarification 3):** the **window/output** resolution is 1920×1080, or Brent's nearest native-scaled mode (e.g. 1728×1117). The render resolution comes from each preset's screen percentage, plus dynamic resolution where it is on.
+  - **Low "everywhere" (Spec Clarification 2):** all three capture spots **plus** a continuous run from the Zone 1 hub through the portal to the Zone 2 hub. See *Low portal-run check* below.
+  - **[Mac] p99 / 1%-low metric check:** for every Medium and Low sample, the recorded 1% low and p99 frame time are present and consistent (1% low FPS ≈ 1000 / p99 ms, within rounding). On the M19 build, `/gfx capture` reports average FPS, 1% low, p99, worst frame time, and hitches > 100 ms; confirm its average roughly matches `stat fps` for the same window. The baseline build `4cb0c66` has no `/gfx capture`, so derive 1% low and p99 there from a `csvprofile` capture of the same 30 s window.
   - **[CI]** Protocol/DB unchanged: `git diff 4cb0c66...<pr-head> -- server/ protocol/ qa/` is empty, and these still hold:
     - `server/src/protocol/mod.rs`: `PROTOCOL_VERSION: u32 = 9`
     - `client-ue/Source/AethervaleCore/Public/ProtocolV5.h`: `PROTOCOL_VERSION = 9`
@@ -31,7 +35,7 @@ Mapped 1:1 to [docs/MILESTONE-19.md](MILESTONE-19.md) Acceptance Criteria (#1–
 - [ ] **AC #4 — Login Quality of Life:**
   - **[Mac]** Pressing **Enter** in the email field or the password field submits login (`ETextCommit::OnEnter`). **Tab** moves Host → Port → Email → Password. **Register** still needs its own button, and Enter does not trigger Register.
   - **[Mac]** After a successful login and a relaunch, the last **host, port, and email** come back pre-filled instead of resetting to `127.0.0.1:7777`.
-  - **[Mac]** The saved-servers dropdown stores name/host/port entries with Save / Delete. It holds **at most 5**: saving a 6th is refused or replaces an entry in a defined way, and never silently grows past 5. Saved servers survive a relaunch, and Delete removes only the selected entry.
+  - **[Mac]** The saved-servers dropdown stores name/host/port entries with Save / Delete. It holds **at most 5**. Saving a 6th is **refused with the message "Saved servers full, delete one first."**, and nothing is overwritten silently (Spec Clarification 5). Updating an existing entry with the same name is allowed. The list never grows past 5. Saved servers survive a relaunch, and Delete removes only the selected entry.
   - **[Mac]** **No password on disk** (see *Password-on-Disk Verification* below).
 - [ ] **AC #5 — CI & Playtest:**
   - All 5 CI checks pass on the final M19 PRs, and Brent signs off on his MacBook Pro after running the *Brent's End-of-Milestone Playtest Script* below.
@@ -53,7 +57,7 @@ The spec names three spots (MILESTONE-19 Phase 19A) but gives no coordinates. Ea
 - Use the same character and the same server (local `127.0.0.1:7777`) for before and after, with no other players moving in view if possible.
 
 ### Standard capture duration
-The spec does not set a duration. QA requires:
+The spec's clarifications use 30 s samples (Spec Clarification 1). The procedure is:
 1. **Warm-up:** wait at least **10 s** after arriving at the spot (or after changing preset) before measuring, so PSO/streaming hitches from loading are excluded. Also note separately whether the first zone load hitched (PSO pre-warm check).
 2. **Stationary sample:** stand still for **30 s** with `stat fps`, `stat unit`, and `stat gpu` on, and record the values at the end of the window (or the average over it, if the overlay shows one; state which).
 3. **Moving sample:** for the blur/AC #2 check, run forward and turn the camera for **30 s** at the same spot and record the same fields.
@@ -67,7 +71,9 @@ Each row in `docs/PERF-BASELINE-M19.md` must record:
 - **Preset** (baseline "today's look", Low, Medium, High, Epic, or Custom)
 - **Resolution** (window/output resolution) and **screen percentage** actually rendered, plus whether **dynamic resolution** was on
 - Frame cap setting and VSync on/off
-- **FPS**
+- **Average FPS**
+- **1% low FPS** and **p99 frame time (ms)** for the sample (Spec Clarification 1)
+- Worst frame time (ms) and the count of hitches > 100 ms, where available (required for the Low portal run)
 - `stat unit`: **Frame**, **Game**, **Draw**, **GPU**, and **RHIT (RHI)** ms
 - `stat gpu` top passes, if they point to the bottleneck (optional but recommended)
 - **Mac model / chip** (e.g. M5 Pro MacBook Pro), macOS version, and power state (plugged in, Low Power Mode off)
@@ -75,21 +81,27 @@ Each row in `docs/PERF-BASELINE-M19.md` must record:
 ### Before/after comparison rules
 - Compare **like with like**: same spot, same preset, same resolution, same frame cap/VSync, same dynamic-resolution state. The baseline "today's look" is the reference for **Epic**.
 - **Epic parity:** Epic must match the baseline within capture noise (the spread between the repeated baseline runs). Epic is not expected to get faster; it must not get slower or look different.
-- **Medium (Mac default):** passes AC #1 only if the frame time is ≤ 16.7 ms (steady 60 FPS) at every spot, stationary, at 1080p-class render resolution. Report the after-vs-baseline change as well.
-- **Low:** passes only if it holds 60 FPS (≤ 16.7 ms) at every spot.
-- **High:** the spec sets no FPS target. Record it for information and compare it against the baseline only.
+- **Medium (Mac default):** passes AC #1 only if **every** stationary and moving sample at all three spots meets steady 60 FPS (average ≥ 60 FPS and 1% low ≥ 50 FPS / p99 ≤ 20 ms), at a 1080p-class window/output resolution. Report the after-vs-baseline change as well.
+- **Low:** passes only if it meets steady 60 FPS everywhere: every stationary and moving sample at all three spots, plus the portal run below.
+- **High:** non-gating reference target of **average ≥ 45 FPS in the moving samples** (Spec Clarification 4). Record the result; missing it does not fail the milestone.
+
+### Low portal-run check ([Mac])
+- [ ] On **Low**, start at `Z1-HUB`, run continuously through the portal to the Zone 2 hub, and stop in `Z2-HUB`. Start the capture after the first zone load has finished (on the M19 build, `/gfx capture run`, then `/gfx capture stop` on arrival).
+- [ ] The run meets steady 60 FPS (average ≥ 60 FPS and 1% low ≥ 50 FPS / p99 ≤ 20 ms).
+- [ ] **Hitch rule:** the run has **no frame over 100 ms** after the first load (hitch count = 0, worst frame ≤ 100 ms). A single hitch over 100 ms fails the run, even if the averages pass. The portal zone swap counts as part of the run.
+- [ ] Run it twice and record both runs, including worst frame ms and hitches > 100 ms, in the portal-run table of `docs/PERF-BASELINE-M19.md`.
 - If dynamic resolution is on, record the screen percentage it settled at. A 60 FPS result reached by dropping well below the preset's screen percentage should be noted, because it affects sharpness (AC #2).
 - The spec gives no targets for game/draw/GPU/RHI ms individually. Use them to explain where time went, not as pass/fail numbers.
 
 ## Phase 19A — Presets, Frame Pacing & Blur Fix
 
-- [ ] **Presets:** Low / Medium / High / Epic are selectable, and changing any individual Graphics option switches the preset state to **Custom** (ADR-0020 §1). Each preset applies the ADR-0020 §1 values:
+- [ ] **Presets:** Low / Medium / High / Epic are selectable, and **Custom** is in scope (Spec Clarification 6): changing any individual graphics setting switches the preset label to **Custom** and persists those values, and picking a named preset overwrites them. The FPS overlay toggle is not a graphics quality setting. Each preset applies the ADR-0020 §1 values:
   - **Low:** Lumen off (screen-space GI + reflections), regular shadow maps instead of VSM, foliage density 40%, groundcover cull 25 m, shadow distance 40 m, 50% screen percentage + TSR.
   - **Medium:** Lumen software GI at reduced quality, screen-space reflections, VSM with 1 directional SMRT ray, foliage density 70%, groundcover cull 35 m, wind stops at 25 m, 67% screen percentage + TSR.
   - **High:** Lumen GI + Lumen reflections at medium quality, VSM 2 rays, foliage 100%, groundcover cull 45 m, 75% screen percentage.
   - **Epic:** today's `client-ue/Config/DefaultEngine.ini` values (Lumen GI + reflections, VSM with 4 directional SMRT rays, Nanite masked foliage).
   - Hardware ray tracing stays **off** on Mac in every preset.
-- [ ] **Mac first-launch default:** **[Mac]** With no existing `GameUserSettings.ini`, the first launch picks **Medium** through the one-time clamped hardware benchmark (`RunHardwareBenchmark`), never above the Mac-safe ceiling. A later manual change to another preset is kept on the next launch and the benchmark does not run again.
+- [ ] **Mac first-launch default:** **[Mac]** With no existing `GameUserSettings.ini`, the first launch runs the one-time hardware benchmark (`RunHardwareBenchmark`), which on macOS can auto-pick **only Low or Medium**, never High or Epic (Spec Clarification 4). High and Epic are only ever chosen manually. A later manual change to another preset is kept on the next launch and the benchmark does not run again.
 - [ ] **Frame cap:** 30 / 60 / 120 / Unlimited are offered, default **60**. **[Mac]** The `F11` overlay shows the FPS held at the chosen cap (120 only meaningful on a ProMotion display).
 - [ ] **VSync:** toggle present, default **on**; **[Mac]** turning it off is reflected in pacing.
 - [ ] **Dynamic resolution:** toggle present, default **on** for Medium/Low; **[Mac]** under GPU load it lowers screen percentage, and the overlay/console shows the change.
@@ -138,14 +150,14 @@ New tests follow the existing convention in `client-ue/Source/AethervaleClient/P
 | Proposed test | Covers | Where it runs |
 |---|---|---|
 | `Aethervale.Phase19A.ScalabilityPresets` | Applying Low/Medium/High/Epic sets the expected scalability groups and CVars (Lumen GI/reflection method, `r.Shadow.Virtual.Enable`, `r.Shadow.Virtual.SMRT.RayCountDirectional`, foliage density, cull/wind distances, screen percentage); ray tracing off; changing one option yields Custom. | **[CI]** |
-| `Aethervale.Phase19A.MacDefaultPresetClamp` | The benchmark result is clamped so the first-launch Mac default is Medium (or lower), never above the ceiling. | **[CI]** (logic only; real benchmark on **[Mac]**) |
+| `Aethervale.Phase19A.MacDefaultPresetClamp` | The benchmark result is clamped so the macOS first-launch auto-detect picks only Low or Medium, never High or Epic; High and Epic remain manually selectable. | **[CI]** (logic only; real benchmark on **[Mac]**) |
 | `Aethervale.Phase19A.FramePacingAndBlurDefaults` | Frame cap choices 30/60/120/Unlimited with default 60, VSync default on, dynamic resolution default on for Medium/Low, motion blur off by default, AA default TSR, sharpening default 0.5. | **[CI]** |
 | `Aethervale.Phase19B.SettingsPersistenceRoundTrip` | Save then reload Graphics/Sound/Interface values (preset, cap, VSync, dynres, AA, motion blur, sharpening, volumes, mute in background, mouse sensitivity, UI scale, Show FPS) from a temp `GameUserSettings.ini`; values match exactly. | **[CI]** |
 | `Aethervale.Phase19B.UiLayoutReset` | Move every draggable frame, reset, and check all offsets are back to default and the saved `AethervaleHudLayout.json` reflects it; extends `Aethervale.UI.HudLayoutPersistenceAndClamping`. | **[CI]** |
 | `Aethervale.Phase19B.SettingsKeybinds` | `F10` toggles Settings, `F11` toggles the FPS overlay, `O` toggles Social, and none of them share a key. | **[CI]** if the bindings are exposed as testable data; otherwise **[Mac]** |
 | `Aethervale.Phase19C.LoginEnterSubmit` | Committing the email or password field with Enter (`OnEnter`) fires the login submit once; a non-Enter commit does not. | **[CI]** |
 | `Aethervale.Phase19C.RememberedLoginFields` | Host/port/email saved and reloaded from a temp config; password is not part of the saved data. | **[CI]** |
-| `Aethervale.Phase19C.SavedServersCap` | Saving up to 5 servers works; a 6th is refused or handled as defined; delete removes one; reload keeps the list and order. | **[CI]** |
+| `Aethervale.Phase19C.SavedServersCap` | Saving up to 5 servers works; a 6th is refused with "Saved servers full, delete one first." and nothing is overwritten; updating an entry with the same name is allowed; delete removes one; reload keeps the list and order. | **[CI]** |
 | `Aethervale.Phase19C.NoPasswordPersisted` | After a login/save cycle against a temp config dir, no written file contains the test password. | **[CI]** (plus the **[Mac]** grep above on real files) |
 | Perf captures, Epic visual parity, blur while moving, audio sliders, display-mode confirm | Visual/Metal/audio behavior | **[Mac]** only |
 
@@ -188,9 +200,9 @@ grep -rn 'PROTOCOL_VERSION' server/src/protocol/mod.rs client-ue/Source/Aetherva
 
 ## Phase Sign-Off Gates
 
-- [ ] **Phase 19A Gate (Measure & Fix Frame Rate):** Baseline captured on Brent's Mac per the procedure above and recorded in `docs/PERF-BASELINE-M19.md`; Low/Medium/High/Epic presets, clamped Medium Mac default, frame cap, VSync, dynamic resolution, `F11` overlay, per-preset foliage/wind/shadow/Lumen/VSM tuning, URO for far actors, PSO pre-warm, motion blur off by default, AA choice and sharpening; after captures recorded next to the baseline; Epic visual parity confirmed; Protocol v9 / SQLite v5 unchanged; proposed 19A automation tests in CI; M17/M18 E2E green; 5/5 CI green.
+- [ ] **Phase 19A Gate (Measure & Fix Frame Rate):** Baseline captured on Brent's Mac per the procedure above and recorded in `docs/PERF-BASELINE-M19.md`; Low/Medium/High/Epic presets, Mac first-launch auto-detect limited to Low/Medium, Custom label behavior, frame cap, VSync, dynamic resolution, `F11` overlay, per-preset foliage/wind/shadow/Lumen/VSM tuning, URO for far actors, PSO pre-warm, motion blur off by default, AA choice and sharpening; after captures recorded next to the baseline; Epic visual parity confirmed; Protocol v9 / SQLite v5 unchanged; proposed 19A automation tests in CI; M17/M18 E2E green; 5/5 CI green.
 - [ ] **Phase 19B Gate (Settings Panel Expansion):** Tabbed `F10` Settings (Graphics / Sound / Interface), Apply/Revert and 15 s display confirm, persistence across restart, Reset UI layout with confirm, no keybind conflicts; settings persistence and UI reset automation in CI; regressions green; 5/5 CI green.
-- [ ] **Phase 19C Gate (Login Quality of Life):** Enter submits login, Tab order fixed, last host/port/email remembered, saved servers capped at 5, no password on disk (grep verified on Brent's Mac); login automation in CI; full regression pass; 5/5 CI green; Brent's MacBook Pro playtest and sign-off.
+- [ ] **Phase 19C Gate (Login Quality of Life):** Enter submits login, Tab order fixed, last host/port/email remembered, saved servers capped at 5 (6th refused with "Saved servers full, delete one first."), no password on disk (grep verified on Brent's Mac); login automation in CI; full regression pass; 5/5 CI green; Brent's MacBook Pro playtest and sign-off.
 
 ## Brent's End-of-Milestone Playtest Script ([Mac])
 
@@ -202,6 +214,8 @@ grep -rn 'PROTOCOL_VERSION' server/src/protocol/mod.rs client-ue/Source/Aetherva
 6. Drag several HUD frames, then use **Reset UI layout**: cancel once (nothing moves), then confirm (everything returns to default).
 7. Press `O` (Social), `F` at a crafting station, `F10`, and `F11`, and confirm each opens only its own window. Sit on a Camp Stool and check that props are grounded.
 8. At login, type email and password and press **Enter**. Quit and relaunch, and confirm host, port, and email are remembered.
-9. Save servers until there are 5, try a 6th, delete one, and relaunch to confirm the list.
-10. Quit and run the password grep. Confirm the test password is nowhere on disk.
-11. Sign off, or list what failed.
+9. Save servers until there are 5, try a 6th (expect "Saved servers full, delete one first." and no entry overwritten), delete one, and relaunch to confirm the list.
+10. On Low, do the continuous run from the Zone 1 hub through the portal to the Zone 2 hub and confirm steady 60 FPS with no hitch over 100 ms.
+11. Change one graphics setting and confirm the preset label shows **Custom**; pick a named preset and confirm it overwrites the change.
+12. Quit and run the password grep. Confirm the test password is nowhere on disk.
+13. Sign off, or list what failed.
