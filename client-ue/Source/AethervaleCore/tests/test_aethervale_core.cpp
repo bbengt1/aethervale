@@ -18,6 +18,7 @@
 #include "AudioModel.h"
 #include "AssetSlotResolver.h"
 #include "BiomeScatter.h"
+#include "GraphicsPresets.h"
 
 namespace {
 
@@ -37,6 +38,57 @@ void ExpectNear(double actual, double expected, double eps, const std::string& m
 			<< " (expected " << expected << ", got " << actual
 			<< ", diff " << std::fabs(actual - expected) << ")\n";
 	}
+}
+
+void TestGraphicsPresets() {
+	using namespace aethervale::gfx;
+	Expect(ClampBenchmarkPreset(3, true) == EPreset::Medium, "mac benchmark clamps to Medium");
+	Expect(ClampBenchmarkPreset(-1, true) == EPreset::Medium, "mac fallback is Medium");
+	Expect(ClampBenchmarkPreset(0, true) == EPreset::Low, "weak mac may pick Low");
+	Expect(ClampBenchmarkPreset(4, false) == EPreset::High, "non-mac ceiling");
+
+	const FPresetSpec low = MakeSpec(0), med = MakeSpec(1), high = MakeSpec(2), epic = MakeSpec(3);
+	Expect(!low.lumen_gi && !low.virtual_shadows && low.groundcover_cull_cm == 2500, "low spec");
+	ExpectNear(low.shadow_distance_cm, 4000.0, 1e-3, "low shadow distance");
+	Expect(med.lumen_gi && !med.lumen_reflections && med.wind_cutoff_cm == 2500 && med.groundcover_cull_cm == 3500, "medium spec");
+	ExpectNear(med.screen_percentage, 67.0, 1e-3, "medium scale");
+	Expect(high.lumen_reflections && high.groundcover_cull_cm == 4500, "high spec");
+	float v = 0.0f;
+	for (const FCVarRule& r : CVarRules()) {
+		Expect(ResolveCVar(r, med, v), "medium resolves cvar");
+		Expect(!ResolveCVar(r, epic, v), "epic keeps baseline");
+	}
+	Expect(ResolveCullEnd(epic, 18000, false) == 18000 && ResolveCullEnd(epic, 4500, true) == 4500, "epic cull");
+	Expect(ResolveWindCutoff(epic, 4500) == 4500 && ResolveWindCutoff(med, 4500) == 2500, "wind cutoff");
+	int kept = 0;
+	for (int i = 0; i < 100; ++i) kept += KeepInstance(i, 0.7f) ? 1 : 0;
+	Expect(kept == 70, "70% density");
+
+	FGraphicsSettings g = DefaultsFor(EPreset::Medium);
+	Expect(g.frame_cap == 60 && g.vsync && g.dynamic_resolution && g.motion_blur == 0.0f, "defaults");
+	Expect(AntiAliasingCVar(g.anti_aliasing) == 4, "TSR default");
+	Expect(ApplyCommand(g, "hello") == ECommandResult::NotHandled, "chat passes through");
+	Expect(ApplyCommand(g, "/gfx") == ECommandResult::Status, "status");
+	Expect(ApplyCommand(g, "/gfx cap unlimited") == ECommandResult::Changed && g.frame_cap == 0, "unlimited");
+	Expect(ApplyCommand(g, "/gfx cap 45") == ECommandResult::Invalid, "bad cap");
+	Expect(ApplyCommand(g, "/gfx aa fxaa") == ECommandResult::Changed && AntiAliasingCVar(g.anti_aliasing) == 1, "fxaa");
+	Expect(ApplyCommand(g, "/gfx sharpen 9") == ECommandResult::Changed && g.sharpen == kMaxSharpen, "sharpen clamp");
+	Expect(ApplyCommand(g, "/gfx shadows low") == ECommandResult::Changed && g.preset == EPreset::Custom, "custom");
+	Expect(ApplyCommand(g, "/gfx epic") == ECommandResult::Changed && !g.dynamic_resolution && g.shadow_level == 3, "epic select");
+
+	Expect(IsFarForAnimation(41.0f, false) && !IsFarForAnimation(39.0f, false) && IsFarForAnimation(39.0f, true), "uro hysteresis");
+
+	FDynamicResolution dr;
+	dr.Reset(67.0f, 60);
+	bool changed = false;
+	for (int i = 0; i < 40; ++i) changed = dr.Update(0.016f, 30.0f) || changed;
+	Expect(changed && dr.current_pct < 67.0f, "dynres drops");
+	for (int i = 0; i < 400; ++i) dr.Update(0.016f, 5.0f);
+	ExpectNear(dr.current_pct, 67.0, 1e-3, "dynres recovers");
+
+	FFrameStats fs;
+	for (int i = 0; i < 40; ++i) fs.Add(1.0f / 60.0f);
+	ExpectNear(fs.fps, 60.0, 0.1, "fps stats");
 }
 
 void TestCoords() {
@@ -846,6 +898,8 @@ int main(int argc, char** argv) {
 		Expect(chest != nullptr && chest->bonus_hp == 34 && chest->bonus_armor == 5, "forged_iron_chestplate catalog");
 		Expect(greatsword != nullptr && greatsword->bonus_hp == 26 && greatsword->bonus_power == 14 && greatsword->bonus_armor == 2 && greatsword->rarity == aethervale::EItemRarity::Rare, "ashen_iron_greatsword catalog");
 	}
+
+	TestGraphicsPresets();
 
 	if (g_failures > 0) {
 		std::cerr << "FAILED: " << g_failures << " assertion(s) failed.\n";

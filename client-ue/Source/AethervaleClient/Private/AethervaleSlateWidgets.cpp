@@ -1,4 +1,5 @@
 #include "AethervaleSlateWidgets.h"
+#include "UI/AethervalePerfWidgets.h"
 #include "UI/AethervaleCastBar.h"
 #include "UI/AethervaleDraggableFrame.h"
 #include "UI/AethervaleUITheme.h"
@@ -1027,6 +1028,10 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 								.OnClicked_Lambda([this]() { SetMouseSensitivityScale(2.0f); OnMouseSensitivityChanged.ExecuteIfBound(MouseSensitivityScale); return FReply::Handled(); })
 								[ SNew(STextBlock).Font(FAethervaleUITheme::MakeFont(9, false)).Text(FText::FromString(TEXT("2.0x"))) ]
 							]
+						]
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SAssignNew(GraphicsQuickSettings, SAethervaleGraphicsQuickSettings)
 						]
 					]
 				]

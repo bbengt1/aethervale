@@ -24,6 +24,9 @@
 #include "AethervaleSlateWidgets.h"
 #include "UI/AethervaleMinimap.h"
 #include "UI/AethervaleUITheme.h"
+#include "UI/AethervalePerfWidgets.h"
+#include "AethervaleGraphicsSettings.h"
+#include "Misc/App.h"
 
 namespace
 {
@@ -87,6 +90,17 @@ void AAethervalePlayerController::BeginPlay()
 void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	ClearActiveWidget();
+	if (FpsOverlay.IsValid() && GEngine && GEngine->GameViewport)
+	{
+		GEngine->GameViewport->RemoveViewportWidgetContent(FpsOverlay.ToSharedRef());
+	}
+	FpsOverlay.Reset();
+#if WITH_EDITOR
+	if (GIsEditor)
+	{
+		FAethervaleGraphics::Shutdown();
+	}
+#endif
 	ClearRemoteEntities();
 	ClearLootActors();
 	ClearWorldObjectActors();
@@ -96,6 +110,14 @@ void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReas
 void AAethervalePlayerController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);
+
+	// Use the undilated wall-clock delta so the overlay and dynamic resolution see real frame times.
+	const float RealDelta = static_cast<float>(FApp::GetDeltaTime());
+	FAethervaleGraphics::TickDynamicResolution(RealDelta);
+	if (FpsOverlay.IsValid())
+	{
+		FpsOverlay->AddFrame(RealDelta);
+	}
 
 	if (UGameInstance* GI = GetGameInstance())
 	{
@@ -217,6 +239,13 @@ void AAethervalePlayerController::ApplyZoneSwap(int32 NewZoneId, const FString& 
 	if (ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->SetZoneId(ClampedZone);
+	}
+
+	// ADR-0020: pre-warm PSOs the first time each zone loads.
+	if (FAethervaleGraphics::IsActive() && !PsoWarmedZones.Contains(ClampedZone))
+	{
+		PsoWarmedZones.Add(ClampedZone);
+		FAethervaleGraphics::PrewarmPsoCache(GetWorld());
 	}
 }
 
@@ -370,6 +399,10 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			.OnVendorBuyClicked_UObject(this, &AAethervalePlayerController::HandleVendorBuy)
 			.OnVendorSellClicked_UObject(this, &AAethervalePlayerController::HandleVendorSell);
 		ZoneChatWidget->SetMouseSensitivityScale(AAethervalePlayerCharacter::LoadMouseSensitivityScale());
+		if (TSharedPtr<SAethervaleGraphicsQuickSettings> GfxPanel = ZoneChatWidget->GetGraphicsQuickSettings())
+		{
+			GfxPanel->SetOnCommand(FAethervaleGraphicsCommand::CreateUObject(this, &AAethervalePlayerController::HandleGraphicsCommand));
+		}
 		ActiveViewportWidget = ZoneChatWidget;
 		FInputModeGameAndUI Mode;
 		Mode.SetHideCursorDuringCapture(false);
@@ -380,6 +413,7 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 	{
 		GEngine->GameViewport->AddViewportWidgetContent(ActiveViewportWidget.ToSharedRef(), 10);
 	}
+	SyncFpsOverlay();
 }
 
 void AAethervalePlayerController::ClearRemoteEntities()
@@ -523,6 +557,10 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 	if (WasInputKeyJustPressed(EKeys::F10) && ZoneChatWidget.IsValid())
 	{
 		ZoneChatWidget->ToggleSettingsPanel();
+	}
+	if (WasInputKeyJustPressed(EKeys::F11))
+	{
+		HandleGraphicsCommand(TEXT("/gfx fps toggle"));
 	}
 }
 
@@ -910,6 +948,19 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 {
 	const FString Trimmed = Text.TrimStartAndEnd();
+	// Phase 19A: /gfx is handled locally and never sent to the server.
+	{
+		FString GfxReply;
+		if (FAethervaleGraphics::HandleCommand(Trimmed, GetWorld(), GfxReply))
+		{
+			SyncFpsOverlay();
+			if (ZoneChatWidget.IsValid())
+			{
+				ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] %s"), *GfxReply));
+			}
+			return;
+		}
+	}
 	// Phase 14C: /mute and /volume are handled locally and never sent to the server.
 	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
 	{
@@ -1109,6 +1160,27 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 			Net->SendChatSend(Text, TEXT("zone"));
 		}
 	}
+}
+
+void AAethervalePlayerController::HandleGraphicsCommand(const FString& Command)
+{
+	FString Reply;
+	FAethervaleGraphics::HandleCommand(Command, GetWorld(), Reply);
+	SyncFpsOverlay();
+}
+
+void AAethervalePlayerController::SyncFpsOverlay()
+{
+	if (!GEngine || !GEngine->GameViewport || !FAethervaleGraphics::IsActive())
+	{
+		return;
+	}
+	if (!FpsOverlay.IsValid())
+	{
+		SAssignNew(FpsOverlay, SAethervaleFpsOverlay);
+		GEngine->GameViewport->AddViewportWidgetContent(FpsOverlay.ToSharedRef(), 20);
+	}
+	FpsOverlay->SetShown(FAethervaleGraphics::Get().show_fps);
 }
 
 void AAethervalePlayerController::HandleMouseSensitivityChanged(float NewScale)

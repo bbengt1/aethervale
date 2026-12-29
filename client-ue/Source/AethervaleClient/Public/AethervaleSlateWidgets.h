@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UI/AethervalePerfWidgets.h"
 #include "Widgets/SCompoundWidget.h"
 #include "AethervaleClientTypes.h"
 #include "UI/AethervaleActionBar.h"
@@ -174,6 +175,7 @@ public:
 	/** Phase 14C: updates the compact HUD mute toggle label. */
 	void SetAudioMuted(bool bMuted);
 	void SetMouseSensitivityScale(float InScale);
+	TSharedPtr<class SAethervaleGraphicsQuickSettings> GetGraphicsQuickSettings() const { return GraphicsQuickSettings; }
 	void ToggleSettingsPanel();
 	void SetSettingsPanelOpen(bool bOpen);
 	void UpdatePartyState(const FAethervalePartySyncData& InParty, int64 InLocalEntityId, int32 InLocalZoneId);
@@ -249,6 +251,7 @@ private:
 	bool bAudioMuted = false;
 	FAethervaleFloatAction OnMouseSensitivityChanged;
 	TSharedPtr<SBorder> SettingsContainer;
+	TSharedPtr<class SAethervaleGraphicsQuickSettings> GraphicsQuickSettings;
 	TSharedPtr<SSlider> MouseSensitivitySlider;
 	TSharedPtr<STextBlock> MouseSensitivityValueText;
 	float MouseSensitivityScale = 1.0f;

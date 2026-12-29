@@ -1219,7 +1219,99 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	// ADR-0016 Phase 15A: ISM needs no CPU HISM cluster tree rebuild (Nanite handles GPU culling).
 
 	bPropsBuilt = true;
+	CaptureGraphicsBaseline();
+	if (bHasGfxSpec)
+	{
+		ApplyGraphicsSpec(GfxSpec);
+	}
 	return true;
+}
+
+void AAethervaleZonePropsActor::CaptureGraphicsBaseline()
+{
+	GfxBaselines.Reset();
+	auto Add = [this](UInstancedStaticMeshComponent* Comp, int32 PropCount, bool bGroundCover)
+	{
+		if (!Comp)
+		{
+			return;
+		}
+		FAethervalePropGfxBaseline& B = GfxBaselines.AddDefaulted_GetRef();
+		B.Comp = Comp;
+		B.StartCullCm = Comp->InstanceStartCullDistance;
+		B.EndCullCm = Comp->InstanceEndCullDistance;
+		B.WindCm = Comp->WorldPositionOffsetDisableDistance;
+		B.bGroundCover = bGroundCover;
+		const int32 Count = Comp->GetInstanceCount();
+		// Each prop of a kind adds the same number of instances, so whole trees thin together.
+		if (PropCount > 0 && Count > 0 && Count % PropCount == 0)
+		{
+			B.InstancesPerProp = Count / PropCount;
+			B.Instances.SetNum(Count);
+			for (int32 i = 0; i < Count; ++i)
+			{
+				Comp->GetInstanceTransform(i, B.Instances[i], false);
+			}
+		}
+	};
+	const int32 Pines = GetPropCountByKind(EAethervalePropKind::PineTree);
+	const int32 Oaks = GetPropCountByKind(EAethervalePropKind::OakTree);
+	Add(PineTrunkHism, Pines, false);
+	Add(PineCanopyLowerHism, Pines, false);
+	Add(PineCanopyUpperHism, Pines, false);
+	Add(OakTrunkHism, Oaks, false);
+	Add(OakCanopyHism, Oaks, false);
+	Add(ShrubHism, GetPropCountByKind(EAethervalePropKind::Shrub), false);
+	Add(GrassClumpHism, GetPropCountByKind(EAethervalePropKind::GrassClump), true);
+	Add(BoulderHism, 0, false);
+	Add(CampWoodHism, 0, false);
+	Add(CampCrateHism, 0, false);
+	Add(CampStoneHism, 0, false);
+	Add(CampTentHism, 0, false);
+	Add(CampSignpostHism, 0, false);
+	Add(CampfireLogsHism, 0, false);
+}
+
+void AAethervaleZonePropsActor::ApplyGraphicsSpec(const aethervale::gfx::FPresetSpec& Spec)
+{
+	namespace Gfx = aethervale::gfx;
+	GfxSpec = Spec;
+	bHasGfxSpec = true;
+	for (FAethervalePropGfxBaseline& B : GfxBaselines)
+	{
+		UInstancedStaticMeshComponent* Comp = B.Comp.Get();
+		if (!Comp)
+		{
+			continue;
+		}
+		const int32 EndCm = Gfx::ResolveCullEnd(GfxSpec, B.EndCullCm, B.bGroundCover);
+		const int32 StartCm = Gfx::ResolveCullStart(B.StartCullCm, B.EndCullCm, EndCm);
+		if (Comp->InstanceEndCullDistance != EndCm || Comp->InstanceStartCullDistance != StartCm)
+		{
+			Comp->SetCullDistances(StartCm, EndCm);
+		}
+		const int32 WindCm = Gfx::ResolveWindCutoff(GfxSpec, B.WindCm);
+		if (Comp->WorldPositionOffsetDisableDistance != WindCm)
+		{
+			Comp->WorldPositionOffsetDisableDistance = WindCm;
+			Comp->MarkRenderStateDirty();
+		}
+		if (B.InstancesPerProp > 0 && !FMath::IsNearlyEqual(B.AppliedDensity, GfxSpec.foliage_density))
+		{
+			B.AppliedDensity = GfxSpec.foliage_density;
+			TArray<FTransform> Kept;
+			Kept.Reserve(B.Instances.Num());
+			for (int32 i = 0; i < B.Instances.Num(); ++i)
+			{
+				if (Gfx::KeepInstance(i / B.InstancesPerProp, GfxSpec.foliage_density))
+				{
+					Kept.Add(B.Instances[i]);
+				}
+			}
+			Comp->ClearInstances();
+			Comp->AddInstances(Kept, false);
+		}
+	}
 }
 
 int32 AAethervaleZonePropsActor::GetPropCountByKind(EAethervalePropKind Kind) const

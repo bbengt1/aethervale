@@ -27,7 +27,8 @@ public class AethervaleClient : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"RenderCore"
+			"RenderCore",
+			"RHI"
 		});
 	}
 }

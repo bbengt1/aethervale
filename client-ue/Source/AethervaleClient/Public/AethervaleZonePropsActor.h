@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "GraphicsPresets.h"
 #include "AethervaleZonePropsActor.generated.h"
 
 class UInstancedStaticMeshComponent;
@@ -56,6 +57,19 @@ struct AETHERVALECLIENT_API FAethervaleHismCullConfig
 	int32 WpoDisableDistanceCm = 0;
 	int32 InstanceCount = 0;
 	bool bUsingOverride = false;
+};
+
+/// Pre-M19 (Epic) state of one instanced mesh component, kept so presets can be switched live.
+struct FAethervalePropGfxBaseline
+{
+	TWeakObjectPtr<UInstancedStaticMeshComponent> Comp;
+	int32 StartCullCm = 0;
+	int32 EndCullCm = 0;
+	int32 WindCm = 0;
+	bool bGroundCover = false;
+	int32 InstancesPerProp = 0; // 0 = density never applies
+	TArray<FTransform> Instances;
+	float AppliedDensity = 1.0f;
 };
 
 /// Material binding audit record for each prop HISM / mesh component (used by Phase 11B regression tests).
@@ -119,6 +133,9 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 
 	bool BuildZoneProps();
+
+	/// Applies per-preset foliage density, cull distances and wind cutoff (ADR-0020).
+	void ApplyGraphicsSpec(const aethervale::gfx::FPresetSpec& Spec);
 	bool SetZoneId(int32 NewZoneId);
 	int32 GetZoneId() const { return ActiveZoneId; }
 	void SetWorldTimeOfDay(float TimeOfDayHours);
@@ -259,6 +276,11 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> BaseShapeMat;
+
+	void CaptureGraphicsBaseline();
+	TArray<FAethervalePropGfxBaseline> GfxBaselines;
+	aethervale::gfx::FPresetSpec GfxSpec;
+	bool bHasGfxSpec = false;
 
 	TArray<FAethervalePlacedPropRecord> PlacedProps;
 	TArray<FAethervalePropSlotStatus> PropSlotStatuses;

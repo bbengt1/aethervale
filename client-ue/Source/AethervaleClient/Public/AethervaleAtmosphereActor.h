@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "GraphicsPresets.h"
 #include "AethervaleAtmosphereActor.generated.h"
 
 class UDirectionalLightComponent;
@@ -135,6 +136,9 @@ public:
 	static FString GetTimeOfDayPhaseLabel(float TimeOfDayHours);
 
 	void ApplyTimeOfDay(float TimeOfDayHours);
+
+	/// Applies per-preset GI, reflection, shadow distance and motion blur overrides (ADR-0020).
+	void ApplyGraphicsSpec(const aethervale::gfx::FPresetSpec& Spec, float MotionBlurAmount);
 	void ApplyAtmospherePreset(const FAethervaleTimeOfDayPreset& Preset);
 
 	/// Synchronizes the live world clock from a server WorldTimeSync or ZoneTransfer packet.
@@ -156,6 +160,12 @@ public:
 	UPostProcessComponent* GetPostProcess() const { return PostProcess; }
 
 private:
+	void ApplyGraphicsOverrides();
+	aethervale::gfx::FPresetSpec GfxSpec;
+	float GfxMotionBlur = 0.0f;
+	float BaselineShadowDistanceCm = 0.0f;
+	bool bHasGfxSpec = false;
+
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> AtmosphereRoot;
 
