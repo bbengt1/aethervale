@@ -170,12 +170,12 @@ void SAethervaleSettingsWidget::Construct(const FArguments& InArgs)
 			]
 			+ SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Fill)
 			[
-				SNew(SBorder)
+				SAssignNew(QuitGameDialog, SBorder)
 				.BorderImage(FAethervaleUITheme::WhiteBrush())
 				.BorderBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.45f))
+				.Visibility(EVisibility::Collapsed)
 				.HAlign(HAlign_Center)
 				.VAlign(VAlign_Center)
-				.Visibility_Lambda([this]() { return bAwaitingQuit ? EVisibility::Visible : EVisibility::Collapsed; })
 				[
 					SNew(SBox)
 					.WidthOverride(380.0f)
@@ -576,11 +576,25 @@ TSharedRef<SWidget> SAethervaleSettingsWidget::BuildConfirmDialogs()
 		];
 }
 
+void SAethervaleSettingsWidget::SetAwaitingQuitGame(bool bAwaiting)
+{
+	bAwaitingQuit = bAwaiting;
+	if (QuitGameDialog.IsValid())
+	{
+		QuitGameDialog->SetVisibility(bAwaiting ? EVisibility::Visible : EVisibility::Collapsed);
+	}
+}
+
+void SAethervaleSettingsWidget::CancelQuitGame()
+{
+	SetAwaitingQuitGame(false);
+}
+
 void SAethervaleSettingsWidget::RequestQuitGame()
 {
 	if (IsOpen() && !Session->IsAwaitingDisplayConfirm() && !Session->IsAwaitingLayoutReset())
 	{
-		bAwaitingQuit = true;
+		SetAwaitingQuitGame(true);
 	}
 }
 
@@ -590,7 +604,7 @@ void SAethervaleSettingsWidget::ConfirmQuitGame()
 	{
 		return;
 	}
-	bAwaitingQuit = false;
+	SetAwaitingQuitGame(false);
 	// Quitting disconnects, which can destroy this widget.
 	TSharedRef<SWidget> KeepAlive = AsShared();
 	FlushDrag();
@@ -613,7 +627,7 @@ FReply SAethervaleSettingsWidget::OnPreviewKeyDown(const FGeometry& MyGeometry, 
 
 void SAethervaleSettingsWidget::SetOpen(bool bOpen)
 {
-	bAwaitingQuit = false;
+	SetAwaitingQuitGame(false);
 	if (bOpen)
 	{
 		if (!Session->IsOpen())

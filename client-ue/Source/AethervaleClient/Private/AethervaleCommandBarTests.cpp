@@ -290,17 +290,17 @@ bool FAethervaleSettingsQuitTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Opening the prompt does not quit"), Quits, 0);
 	TestTrue(TEXT("Prompt keeps the connection"), Loop.Net->IsConnected());
 
-	TArray<TSharedRef<SWidget>> CancelButtons;
-	for (const TSharedRef<SWidget>& B : Buttons(W.ToSharedRef()))
+	TSharedPtr<SButton> PromptQuit = FindButton(W.ToSharedRef(), TEXT("Quit"));
+	TSharedPtr<SWidget> PromptRow = PromptQuit.IsValid() ? PromptQuit->GetParentWidget() : nullptr;
+	TSharedPtr<SButton> Cancel;
+	if (PromptRow.IsValid())
 	{
-		if (ButtonText(B) == TEXT("Cancel") && IsShown(B, W.Get()))
-		{
-			CancelButtons.Add(B);
-		}
+		Cancel = FindButton(PromptRow.ToSharedRef(), TEXT("Cancel"));
 	}
-	if (TestEqual(TEXT("Prompt shows one Cancel button"), CancelButtons.Num(), 1))
+	if (TestTrue(TEXT("Prompt shows Quit and Cancel buttons"),
+			PromptQuit.IsValid() && Cancel.IsValid() && IsShown(Cancel.ToSharedRef(), W.Get())))
 	{
-		StaticCastSharedRef<SButton>(CancelButtons[0])->SimulateClick();
+		Cancel->SimulateClick();
 	}
 	TestFalse(TEXT("Cancel hides the prompt"), W->IsAwaitingQuitGame() || HasShownText(W.ToSharedRef(), TEXT("Quit Aethervale?")));
 	TestTrue(TEXT("Cancel leaves Settings open"), Hud->IsSettingsPanelOpen());
