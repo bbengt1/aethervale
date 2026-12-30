@@ -2,8 +2,9 @@
 r"""
 Milestone 14 Phase 14C — procedural CC0/MIT audio pack generator (assets-audio-v1).
 
-Synthesizes every Aethervale music loop, zone ambience loop, and gameplay SFX from
-scratch with numpy (no third-party recordings), writes 16-bit PCM mono WAVs plus a
+Synthesizes Aethervale music loops, zone ambience loops, and most gameplay SFX from
+scratch with numpy, combines them with the committed Kenney CC0 footstep recordings
+from client-ue/Content/Footsteps, writes 16-bit PCM mono WAVs plus a
 SHA-256 manifest and license notice, and packages them as a deterministic tar.gz for
 the external GitHub Release \`assets-audio-v1\`. Nothing produced here is committed to git.
 
@@ -22,6 +23,7 @@ import io
 import json
 import math
 import pathlib
+import shutil
 import sys
 import tarfile
 import wave
@@ -45,8 +47,6 @@ MUSIC_AMBIENT = [
 ]
 
 SFX = [
-    "sfx_footstep_walk",
-    "sfx_footstep_run",
     "sfx_melee_swing",
     "sfx_melee_hit",
     "sfx_fireball_cast",
@@ -66,16 +66,21 @@ SFX = [
     "sfx_ui_click",
 ]
 
+FOOTSTEPS = [f"sfx_footstep_{i:02d}" for i in range(1, 7)]
+FOOTSTEP_DIR = pathlib.Path(__file__).resolve().parents[1] / "Content" / "Footsteps"
+LEGACY_FOOTSTEPS = ("sfx_footstep_walk", "sfx_footstep_run")
+
 LICENSE_TEXT = """Aethervale Audio Pack (assets-audio-v1)
 =======================================
 
-All WAV files in this archive were synthesized procedurally from scratch by the
-Aethervale Project (bbengt1/aethervale) using client-ue/Scripts/generate_audio_pack.py.
-No third-party recordings, samples, or compositions are included.
+All WAV files in this archive except sfx_footstep_01.wav .. sfx_footstep_06.wav
+were synthesized procedurally from scratch by the Aethervale Project
+(bbengt1/aethervale) using client-ue/Scripts/generate_audio_pack.py.
 
 License: MIT (same as the Aethervale repository LICENSE).
-You may use, copy, modify, and redistribute these sounds under the MIT License.
-"""
+You may use, copy, modify, and redistribute these synthesized sounds under the MIT License.
+
+""" + (FOOTSTEP_DIR / "LICENSE-AUDIO.txt").read_text(encoding="utf-8")
 
 
 def midi_hz(m: float) -> float:
@@ -318,16 +323,6 @@ def synth_all() -> dict:
         return rng.standard_normal(int(seconds * sr))
 
     def sfx(name: str):
-        if name in ("sfx_footstep_walk", "sfx_footstep_run"):
-            run = name.endswith("run")
-            dur = 0.16 if run else 0.13
-            x = noise(dur)
-            x = bandpass(x, 90, 900 if run else 700)
-            t = t_axis(dur)
-            x *= np.exp(-t * (38 if run else 48))
-            thump = np.sin(2 * math.pi * (95 if run else 80) * t) * np.exp(-t * 40) * 0.6
-            y = x + thump
-            return normalize(y, -8.0 if run else -11.0)
         if name == "sfx_melee_swing":
             dur = 0.28
             x = bandpass(noise(dur), 500, 3500)
@@ -464,6 +459,10 @@ def synth_all() -> dict:
     out = {}
     for name in MUSIC_AMBIENT:
         out[name] = music(name) if name.startswith("music") else ambient(name)
+    # Preserve the original random stream for all remaining synthesized SFX.
+    # The retired v1 footsteps consumed these samples before the other SFX.
+    noise(0.13)
+    noise(0.16)
     for name in SFX:
         # Guarantee click-free starts/ends on every one-shot.
         out[name] = fade_edges(sfx(name), 0.002, 0.025)
@@ -489,9 +488,36 @@ def sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
+def load_footstep_manifest() -> dict:
+    """Read and verify the committed CC0 footstep recordings (stdlib only)."""
+    manifest_path = FOOTSTEP_DIR / "AUDIO_MANIFEST.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries = manifest.get("files", [])
+    expected = [f"{name}.wav" for name in FOOTSTEPS]
+    if [entry.get("name") for entry in entries] != expected:
+        raise ValueError(f"{manifest_path}: unexpected footstep file list")
+    license_text = (FOOTSTEP_DIR / "LICENSE-AUDIO.txt").read_text(encoding="utf-8")
+    if "CC0" not in license_text or "Kenney" not in license_text:
+        raise ValueError(f"{FOOTSTEP_DIR}: missing Kenney CC0 license")
+    for entry in entries:
+        path = FOOTSTEP_DIR / entry["name"]
+        if entry.get("license") != "CC0-1.0":
+            raise ValueError(f"{path}: expected CC0-1.0")
+        if sha256_file(path) != entry.get("sha256") or path.stat().st_size != entry.get("bytes"):
+            raise ValueError(f"{path}: does not match {manifest_path}")
+        with wave.open(str(path), "rb") as w:
+            if (w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getcomptype()) != (SAMPLE_RATE, 1, 2, "NONE") or w.getnframes() <= 0:
+                raise ValueError(f"{path}: expected non-empty 44.1 kHz 16-bit mono PCM WAV")
+    return manifest
+
+
 def run_dry_run() -> int:
-    names = MUSIC_AMBIENT + SFX
+    names = MUSIC_AMBIENT + SFX + FOOTSTEPS
     errors = []
+    try:
+        load_footstep_manifest()
+    except (OSError, ValueError, KeyError, wave.Error, EOFError) as exc:
+        errors.append(f"footstep recordings: {exc}")
     if len(set(names)) != len(names):
         errors.append("duplicate clip names")
     for n in names:
@@ -513,7 +539,7 @@ def run_dry_run() -> int:
         for e in errors:
             print(f"[ERROR] {e}", file=sys.stderr)
         return 1
-    print(f"[OK] Audio pack catalog validated: {len(MUSIC_AMBIENT)} music/ambient loops + {len(SFX)} SFX.")
+    print(f"[OK] Audio pack catalog validated: {len(MUSIC_AMBIENT)} music/ambient loops + {len(SFX) + len(FOOTSTEPS)} SFX.")
     return 0
 
 
@@ -545,9 +571,14 @@ def main(argv=None) -> int:
         return run_dry_run()
     if not args.out:
         ap.error("--out is required unless --dry-run")
+    if args.out.resolve() == FOOTSTEP_DIR.resolve():
+        ap.error("--out must not overwrite the committed Content/Footsteps recordings")
+    footsteps = load_footstep_manifest()
     args.out.mkdir(parents=True, exist_ok=True)
     clips = synth_all()
-    manifest = {"pack": PACK_ID, "version": PACK_VERSION, "sample_rate": SAMPLE_RATE, "license": "MIT", "files": []}
+    for legacy in LEGACY_FOOTSTEPS:
+        (args.out / f"{legacy}.wav").unlink(missing_ok=True)
+    manifest = {"pack": PACK_ID, "version": PACK_VERSION, "sample_rate": SAMPLE_RATE, "license": "MIT AND CC0-1.0", "files": []}
     for name in MUSIC_AMBIENT + SFX:
         path = args.out / f"{name}.wav"
         write_wav(path, clips[name])
@@ -559,6 +590,11 @@ def main(argv=None) -> int:
             "loop": name in MUSIC_AMBIENT,
         })
         print(f"[OK] {path.name} ({path.stat().st_size} bytes)")
+    for entry in footsteps["files"]:
+        destination = args.out / entry["name"]
+        shutil.copyfile(FOOTSTEP_DIR / entry["name"], destination)
+        manifest["files"].append(dict(entry))
+        print(f"[OK] {destination.name} ({destination.stat().st_size} bytes)")
     (args.out / "AUDIO_MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (args.out / "LICENSE-AUDIO.txt").write_text(LICENSE_TEXT, encoding="utf-8")
     if args.archive:

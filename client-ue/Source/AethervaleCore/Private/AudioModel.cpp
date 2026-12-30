@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 namespace aethervale::audio {
 
@@ -474,8 +475,8 @@ double FCrossfadeState::OutgoingGain() const {
 
 const char* SfxName(EAudioSfx sfx) {
 	switch (sfx) {
-	case EAudioSfx::FootstepWalk: return "sfx_footstep_walk";
-	case EAudioSfx::FootstepRun: return "sfx_footstep_run";
+	case EAudioSfx::FootstepWalk: return "sfx_footstep_01";
+	case EAudioSfx::FootstepRun: return "sfx_footstep_01";
 	case EAudioSfx::MeleeSwing: return "sfx_melee_swing";
 	case EAudioSfx::MeleeHit: return "sfx_melee_hit";
 	case EAudioSfx::SpellFireballCast: return "sfx_fireball_cast";
@@ -571,6 +572,81 @@ int FFootstepCadence::Update(double delta_seconds, double horizontal_speed_mps, 
 		accumulated_meters_ = 0.0; // drop backlog after hitches
 	}
 	return steps;
+}
+
+namespace {
+constexpr const char* kFootstepNames[kFootstepVariantCount] = {
+	"sfx_footstep_01", "sfx_footstep_02", "sfx_footstep_03",
+	"sfx_footstep_04", "sfx_footstep_05", "sfx_footstep_06",
+};
+}
+
+const char* FootstepVariantName(int index) {
+	return index >= 0 && index < kFootstepVariantCount ? kFootstepNames[index] : "";
+}
+
+bool IsFootstepSfx(EAudioSfx sfx) {
+	return sfx == EAudioSfx::FootstepWalk || sfx == EAudioSfx::FootstepRun;
+}
+
+bool IsFootstepVariantName(std::string_view name) {
+	for (const char* candidate : kFootstepNames) {
+		if (name == candidate) return true;
+	}
+	return false;
+}
+
+FFootstepVariantPicker::FFootstepVariantPicker(std::uint32_t seed, int variant_count)
+	: state_(seed), variant_count_(std::clamp(variant_count, 0, kFootstepVariantCount)) {}
+
+FFootstepVariantPicker::FFootstepVariantPicker(FRandom random, int variant_count)
+	: random_(std::move(random)), variant_count_(std::clamp(variant_count, 0, kFootstepVariantCount)) {}
+
+void FFootstepVariantPicker::SetSeed(std::uint32_t seed) {
+	random_ = nullptr;
+	state_ = seed;
+	previous_ = -1;
+}
+
+double FFootstepVariantPicker::Random01() {
+	double value = 0.0;
+	if (random_) {
+		value = random_();
+	} else {
+		// xorshift32; zero is remapped because it is a fixed point.
+		if (state_ == 0) state_ = 0x9E3779B9u;
+		state_ ^= state_ << 13;
+		state_ ^= state_ >> 17;
+		state_ ^= state_ << 5;
+		value = static_cast<double>(state_ - 1u) / 4294967295.0;
+		if (value >= 1.0) value = 0.0;
+	}
+	if (!std::isfinite(value) || value < 0.0) return 0.0;
+	if (value >= 1.0) return std::nextafter(1.0, 0.0);
+	return value;
+}
+
+FFootstepChoice FFootstepVariantPicker::Next(bool running) {
+	FFootstepChoice choice;
+	if (variant_count_ <= 0) return choice;
+
+	int index = 0;
+	const double u = Random01();
+	if (previous_ < 0 || variant_count_ == 1) {
+		index = std::min(variant_count_ - 1, static_cast<int>(u * variant_count_));
+	} else {
+		// Choose uniformly among all variants except the previous one.
+		index = std::min(variant_count_ - 2, static_cast<int>(u * (variant_count_ - 1)));
+		if (index >= previous_) ++index;
+	}
+	previous_ = index;
+	const float pitch_delta = static_cast<float>(Random01() * 2.0 - 1.0) * kPitchVariation;
+	const float volume_delta = static_cast<float>(Random01() * 2.0 - 1.0) * kVolumeVariation;
+	choice.index = index;
+	choice.name = FootstepVariantName(index);
+	choice.pitch = (running ? kRunPitch : kWalkPitch) * (1.0f + pitch_delta);
+	choice.volume = (running ? kRunVolume : kWalkVolume) * (1.0f + volume_delta);
+	return choice;
 }
 
 void FFootstepCadence::Reset() {

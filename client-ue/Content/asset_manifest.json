@@ -110,7 +110,8 @@
       "extract_to": "client-ue/Content/Audio",
       "license": "MIT",
       "attribution": [
-        "Aethervale Project \u2014 procedurally synthesized zone/time music loops, ambience loops, and gameplay SFX (client-ue/Scripts/generate_audio_pack.py) (MIT)"
+        "Aethervale Project \u2014 procedurally synthesized zone/time music loops, ambience loops, and gameplay SFX (client-ue/Scripts/generate_audio_pack.py) (MIT)",
+        "Footstep recordings are supplied separately in committed client-ue/Content/Footsteps: Kenney \u2014 RPG Audio (https://kenney.nl/assets/rpg-audio) (CC0-1.0); the client does not play the legacy synthesized footsteps in this archive"
       ],
       "local_builder": "client-ue/Scripts/build_audio_assets.py"
     }

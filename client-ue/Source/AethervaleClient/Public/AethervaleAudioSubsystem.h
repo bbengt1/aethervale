@@ -56,7 +56,8 @@ struct FAethervaleSfxVoice
  *   FPaths::ProjectSavedDir() / "Config" / "AethervaleAudioSettings.json".
  * - Zone- and time-of-day-aware music & ambience with 1.75 s equal-power crossfades.
  * - Gameplay SFX (footsteps, combat, level-up, loot, quests, vendor, portal, UI).
- * - Loads 16-bit PCM WAVs from Content/Audio at runtime (assets-audio-v1 pack) or
+ * - Loads 16-bit PCM WAVs from Content/Audio at runtime (assets-audio-v1 pack),
+ *   footstep recordings from the committed Content/Footsteps directory, or
  *   imported /Game/Audio/Aethervale/<name> USoundWave assets.
  * - Strictly null-safe: with no audio device (-nosound / headless CI) or no downloaded
  *   pack, every routing, volume, crossfade and persistence operation still runs and
@@ -198,6 +199,7 @@ private:
 	aethervale::audio::FCrossfadeState MusicFade;
 	aethervale::audio::FCrossfadeState AmbientFade;
 	aethervale::audio::FFootstepCadence Footsteps;
+	aethervale::audio::FFootstepVariantPicker FootstepVariants;
 
 
 	UPROPERTY(Transient)

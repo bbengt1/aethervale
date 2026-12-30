@@ -35,6 +35,8 @@ import wave
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 CLIENT_UE_DIR = REPO_ROOT / "client-ue"
 AUDIO_DIR = CLIENT_UE_DIR / "Content" / "Audio"
+FOOTSTEP_DIR = CLIENT_UE_DIR / "Content" / "Footsteps"
+FOOTSTEP_CLIPS = [f"sfx_footstep_{i:02d}" for i in range(1, 7)]
 MANIFEST_PATH = CLIENT_UE_DIR / "Content" / "asset_manifest.json"
 LICENSES_MD = CLIENT_UE_DIR / "Content" / "THIRD_PARTY_LICENSES.md"
 GITIGNORE_PATH = CLIENT_UE_DIR / ".gitignore"
@@ -44,12 +46,19 @@ UE_AUDIO_PATH = "/Game/Audio/Aethervale"
 EXPECTED_CLIPS = [
     "music_zone1_day", "music_zone1_night", "music_zone2_day", "music_zone2_night",
     "ambient_zone1_day", "ambient_zone1_night", "ambient_zone2_day", "ambient_zone2_night",
-    "sfx_footstep_walk", "sfx_footstep_run", "sfx_melee_swing", "sfx_melee_hit",
+    "sfx_melee_swing", "sfx_melee_hit",
     "sfx_fireball_cast", "sfx_fireball_impact", "sfx_frost_nova", "sfx_arcane_cast",
     "sfx_arcane_impact", "sfx_smite", "sfx_heal", "sfx_level_up", "sfx_loot_pickup",
     "sfx_quest_accept", "sfx_quest_complete", "sfx_vendor_buy", "sfx_vendor_sell",
     "sfx_portal_activate", "sfx_ui_click",
-]
+] + FOOTSTEP_CLIPS
+
+
+def clip_path(clip: str) -> pathlib.Path:
+    if clip in FOOTSTEP_CLIPS and (FOOTSTEP_DIR / f"{clip}.wav").exists():
+        return FOOTSTEP_DIR / f"{clip}.wav"
+    return AUDIO_DIR / f"{clip}.wav"
+
 
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -85,33 +94,62 @@ def validate_repo_metadata() -> list[str]:
     return errors
 
 
+def check_wav(wav_path: pathlib.Path, manifest_file: pathlib.Path, per_file: dict) -> list[str]:
+    errors: list[str] = []
+    try:
+        with wave.open(str(wav_path), "rb") as w:
+            if w.getsampwidth() != 2 or w.getnchannels() not in (1, 2) or w.getcomptype() != "NONE":
+                errors.append(f"{wav_path.name}: expected 16-bit PCM mono/stereo WAV")
+            if w.getframerate() < 8000 or w.getnframes() <= 0:
+                errors.append(f"{wav_path.name}: invalid sample rate or empty")
+    except (wave.Error, EOFError) as exc:
+        return [f"{wav_path.name}: unreadable WAV ({exc})"]
+    entry = per_file.get(wav_path.name)
+    if entry and entry.get("sha256") != sha256_file(wav_path):
+        errors.append(f"{wav_path.name}: SHA-256 mismatch vs {manifest_file}")
+    return errors
+
+
+def read_manifest(manifest_file: pathlib.Path) -> dict:
+    if manifest_file.exists():
+        return {f["name"]: f for f in json.loads(manifest_file.read_text(encoding="utf-8")).get("files", [])}
+    return {}
+
+
 def validate_installed_pack() -> tuple[list[str], int]:
     errors: list[str] = []
     checked = 0
+
+    # These recordings are committed, so validate them even on headless CI.
+    bundled_manifest = FOOTSTEP_DIR / "AUDIO_MANIFEST.json"
+    bundled = read_manifest(bundled_manifest)
+    for clip in FOOTSTEP_CLIPS:
+        path = FOOTSTEP_DIR / f"{clip}.wav"
+        if not path.exists():
+            errors.append(f"Missing committed footstep {path}")
+            continue
+        if path.name not in bundled:
+            errors.append(f"{path.name}: missing from {bundled_manifest}")
+        errors.extend(check_wav(path, bundled_manifest, bundled))
+        checked += 1
+
     if not AUDIO_DIR.exists():
         return errors, checked
     manifest_file = AUDIO_DIR / "AUDIO_MANIFEST.json"
-    per_file = {}
-    if manifest_file.exists():
-        per_file = {f["name"]: f for f in json.loads(manifest_file.read_text(encoding="utf-8")).get("files", [])}
+    per_file = read_manifest(manifest_file)
     for clip in EXPECTED_CLIPS:
         wav_path = AUDIO_DIR / f"{clip}.wav"
         if not wav_path.exists():
+            # The published assets-audio-v1 pack predates the recorded footsteps.
+            # Runtime playback uses the committed Content/Footsteps recordings.
+            if clip in FOOTSTEP_CLIPS and wav_path.name not in per_file and (FOOTSTEP_DIR / f"{clip}.wav").exists():
+                continue
             errors.append(f"Missing {wav_path.name} in {AUDIO_DIR}")
             continue
-        try:
-            with wave.open(str(wav_path), "rb") as w:
-                if w.getsampwidth() != 2 or w.getnchannels() not in (1, 2) or w.getcomptype() != "NONE":
-                    errors.append(f"{wav_path.name}: expected 16-bit PCM mono/stereo WAV")
-                if w.getframerate() < 8000 or w.getnframes() <= 0:
-                    errors.append(f"{wav_path.name}: invalid sample rate or empty")
-        except (wave.Error, EOFError) as exc:
-            errors.append(f"{wav_path.name}: unreadable WAV ({exc})")
-            continue
-        entry = per_file.get(wav_path.name)
-        if entry and entry.get("sha256") != sha256_file(wav_path):
-            errors.append(f"{wav_path.name}: SHA-256 mismatch vs AUDIO_MANIFEST.json")
-        checked += 1
+        wav_errors = check_wav(wav_path, manifest_file, per_file)
+        errors.extend(wav_errors)
+        if not any("unreadable WAV" in e for e in wav_errors) and clip not in FOOTSTEP_CLIPS:
+            checked += 1
     return errors, checked
 
 
@@ -138,7 +176,7 @@ def import_into_unreal() -> int:
     tasks = []
     for clip in EXPECTED_CLIPS:
         task = unreal.AssetImportTask()
-        task.filename = str(AUDIO_DIR / f"{clip}.wav")
+        task.filename = str(clip_path(clip))
         task.destination_path = UE_AUDIO_PATH
         task.destination_name = clip
         task.replace_existing = True

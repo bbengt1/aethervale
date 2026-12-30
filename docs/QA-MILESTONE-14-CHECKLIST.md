@@ -34,6 +34,7 @@ Mapped 1:1 to [docs/MILESTONE-14.md](MILESTONE-14.md) Acceptance Criteria (#1–
 - [ ] **AC #10 — Audio, Music & SFX (`UAethervaleAudioSubsystem`):**
   - Zone- and time-of-day-aware music/ambient tracks crossfade smoothly (`1.5–2.0 s`) across Zone 1 <-> Zone 2 transfers and dawn/dusk transitions.
   - Core SFX play cleanly on macOS for footsteps, melee/spell combat, level-up, loot pickup, quest accept/turn-in, vendor buy/sell, portal activation, and UI clicks.
+  - Walking and running use the six recorded Kenney CC0 footsteps (`client-ue/Content/Footsteps/sfx_footstep_01.wav` through `sfx_footstep_06.wav`): soft, varied steps with no immediate repeat, slightly louder when running and quieter than melee. The retired synthesized `sfx_footstep_walk` and `sfx_footstep_run` sounds must not play, even with the original `assets-audio-v1` pack installed.
   - Master, Music, SFX, and Ambient volume buses, `/mute`, `/volume <bus> <0-100>`, and F10 → Sound → **Mute All Sound** persist across restarts in `FPaths::ProjectSavedDir() / "Config" / "AethervaleAudioSettings.json"`.
 - [ ] **AC #11 — Headless Automation & E2E Tests:**
   - Rust server unit & integration tests pass for `ZoneManager`, Zone 2 portals/isolation/respawn, and `WorldTimeSync`.
