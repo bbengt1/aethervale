@@ -4,7 +4,7 @@
 //!
 //! The server exposes no teleport, so clients walk between colliders along an
 //! A* path planned on the collider data. Colliders are split into spatial
-//! clusters, one headless client per cluster, and both zones run at once.
+//! clusters, one headless client per cluster, and all three zones run at once.
 
 use super::{m18_transfer_zone, unique_suffix};
 use crate::client::HeadlessClient;
@@ -668,7 +668,7 @@ async fn travel(bot: &mut Bot, zone: &Zone, target: (f64, f64), stop: f64) -> Re
         if dist(xz(bot.me.pos), target) <= reach {
             return Ok(());
         }
-        let path = zone.plan(xz(bot.me.pos), target).ok_or_else(|| {
+        let path = blocking(|| zone.plan(xz(bot.me.pos), target)).ok_or_else(|| {
             format!(
                 "{}: no path from ({:.2}, {:.2}) to {target:?}",
                 bot.label, bot.me.pos.x, bot.me.pos.z
@@ -918,8 +918,9 @@ async fn run_cluster(
     zone_id: u32,
     cluster: Vec<usize>,
     worker: usize,
+    zones: Zones,
 ) -> Result<ClusterReport, String> {
-    let zone = Zone::load(zone_id)?;
+    let zone = zones.get(zone_id);
     let name = format!("M191C{zone_id}x{worker}n{}", unique_suffix());
     let (client, info) = HeadlessClient::connect_and_login(&addr, &name).await?;
     let mut bot = Bot {
@@ -943,13 +944,13 @@ async fn run_cluster(
     };
     let started_at = Instant::now();
     if zone_id == ZONE_2_ID {
-        let z1 = Zone::load(1)?;
+        let z1 = zones.get(1);
         let _ = travel(&mut bot, &z1, (12.0, 0.0), 1.0).await;
         let mut nonce = 0u64;
         m18_transfer_zone(&mut bot.client, bot.id, ZONE_2_ID, &mut [], &mut nonce).await?;
     } else if zone_id == ZONE_3_ID {
         // Walk to the Zone 1 -> Kingsmarket portal on the Zone 1 plan, then use it.
-        let z1 = Zone::load(1)?;
+        let z1 = zones.get(1);
         travel(&mut bot, &z1, ZONE_1_TO_Z3_PORTAL, 3.0)
             .await
             .map_err(|e| format!("{}: walking to {PORTAL_Z1_TO_Z3}: {e}", bot.label))?;
@@ -988,7 +989,8 @@ async fn run_cluster(
                 started_at.elapsed()
             );
         }
-        let dirs = approach_dirs(&zone, &c, xz(bot.me.pos));
+        let from = xz(bot.me.pos);
+        let dirs = blocking(|| approach_dirs(&zone, &c, from));
         let mut done_dirs = 0;
         for (k, &start) in dirs.iter().enumerate().take(6) {
             let mut ok = true;
@@ -1044,17 +1046,56 @@ fn split(zone: &Zone, k: usize) -> Vec<Vec<usize>> {
     out
 }
 
+/// Collision grids, built once per zone and shared by every client. Building
+/// them before any client logs in keeps connected clients from stalling and
+/// hitting the server's idle timeout.
+#[derive(Clone)]
+struct Zones([std::sync::Arc<Zone>; 3]);
+
+impl Zones {
+    fn get(&self, id: u32) -> std::sync::Arc<Zone> {
+        match id {
+            2 => self.0[1].clone(),
+            3 => self.0[2].clone(),
+            _ => self.0[0].clone(),
+        }
+    }
+}
+
+/// Run synchronous pathfinding without blocking other clients' async tasks.
+fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
+}
+
 pub async fn m19_1_collision(addr: &str) -> Result<(), String> {
     let started = Instant::now();
+    let zones = Zones(blocking(|| -> Result<_, String> {
+        Ok([
+            std::sync::Arc::new(Zone::load(1)?),
+            std::sync::Arc::new(Zone::load(2)?),
+            std::sync::Arc::new(Zone::load(3)?),
+        ])
+    })?);
     let mut tasks = Vec::new();
     for zone_id in [1u32, 2u32, ZONE_3_ID] {
-        let zone = Zone::load(zone_id)?;
+        let zone = zones.get(zone_id);
         for (w, cluster) in split(&zone, CLIENTS_PER_ZONE).into_iter().enumerate() {
             if cluster.is_empty() {
                 continue;
             }
             let addr = addr.to_string();
-            tasks.push(tokio::spawn(run_cluster(addr, zone_id, cluster, w)));
+            tasks.push(tokio::spawn(run_cluster(
+                addr,
+                zone_id,
+                cluster,
+                w,
+                zones.clone(),
+            )));
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }

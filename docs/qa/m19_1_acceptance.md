@@ -135,11 +135,11 @@ Player capsule: radius 0.4 m, height 1.8 m, feet at `position.y`. Moves are swep
 aethervale-qa --addr 127.0.0.1:7777 --suite m19_1_interact   # also part of --suite all
 python3 scripts/qa/lint_zone_colliders.py
 python3 -m unittest scripts/qa/test_lint_zone_colliders.py
-aethervale-qa --addr 127.0.0.1:7777 --suite m19_1_collision   # on demand; not in --suite all while the slope bug below is open
+aethervale-qa --addr 127.0.0.1:7777 --suite m19_1_collision   # also part of --suite all
 (cd server && cargo test --lib patrol_soak)
 ```
 
-`m19_1_collision` is left out of `--suite all` for now because it fails on a known server bug: on slopes a player can walk into a boulder's footprint from the uphill side, where the feet are above the collider's `y_max`, and then stand inside the grown shape once the terrain drops (for example `z1_boulder_212`, about 0.1 m inside). Run it on demand until that is fixed.
+`m19_1_collision` is part of `--suite all` and walks every collider in Zones 1, 2 and 3 (774 colliders). The slope bug (#211), where a player could walk into a boulder's footprint from the uphill side and stand inside the grown shape once the terrain dropped, was fixed by #212. The walk takes about 4–5 minutes and can still be run on its own.
 
 The walk also covers Zone 3 (Kingsmarket, 87 colliders in `protocol/terrain/zone_3.json`). Clients reach it from Zone 1 through `portal_z1_to_z3`. Kingsmarket's portals have no pillar colliders, and its spawn and arrival points are clear, so the Zone 3 walk needs no exemptions. A pass-through is only reported when the player ends up on the far side of the shape from where the approach started, so sliding along a long wall (city and building walls) is not counted.
 
