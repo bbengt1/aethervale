@@ -1,5 +1,5 @@
-#include "Modules/ModuleManager.h"
 #include "AethervaleLyraClient.h"
+#include "Modules/ModuleManager.h"
 #include "AethervaleCoords.h"
 
 #include "AethervaleAudioSubsystem.h"

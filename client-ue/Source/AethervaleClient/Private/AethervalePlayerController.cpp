@@ -1,6 +1,6 @@
+#include "AethervalePlayerController.h"
 #include "AethervaleLyraClient.h"
 #include "LyraNpc.h"
-#include "AethervalePlayerController.h"
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
