@@ -295,7 +295,7 @@ QA tests:
 
 ### 7.2 Every trade is all or nothing
 
-Each buy or sell runs on the zone's single tick thread as one SQLite transaction that writes the gold and the bag together. This replaces `spawn_save` for trades. Memory is updated only after the commit, and `InventorySync` is sent only after that. One account can have only one session (`AccountAlreadyLoggedIn`), so no request id or item lock is needed. A disconnect means the trade either fully committed or never happened.
+Each buy or sell runs on the zone's single tick thread as one SQLite transaction that writes the gold and the bag together, plus the character's limited stock when the item is limited (§7.3). This replaces `spawn_save` for trades. Memory is updated only after the commit, and `InventorySync` is sent only after that. One account can have only one session (`AccountAlreadyLoggedIn`), so no request id or item lock is needed. A disconnect means the trade either fully committed or never happened.
 
 QA tests:
 - **E5.** Disconnect the client right after sending `VendorBuy`, then log in again: gold and bag show either the full purchase or no change, never gold spent without the item or the item without payment.
@@ -305,6 +305,23 @@ QA tests:
 ### 7.3 Stock
 
 Basic goods are unlimited. Each vendor may have up to 2 limited items, with stock tracked per player and refilling 15 minutes after purchase, so one player can't sell out the shop for everyone. When a player is out, the server rejects the buy with `sold_out` and the restock seconds, which the client shows as "sold out, restocks in Xm".
+
+Limited stock is persisted in SQLite, so logging out, changing zones or restarting the server does not refill it:
+
+```sql
+CREATE TABLE IF NOT EXISTS vendor_limited_stock (
+    character_id     INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    vendor_id        INTEGER NOT NULL,
+    item_id          TEXT    NOT NULL,
+    remaining        INTEGER NOT NULL,
+    restock_at_unix  INTEGER NOT NULL,
+    PRIMARY KEY (character_id, vendor_id, item_id)
+);
+```
+
+- `vendor_id` is the vendor's NPC entity id. `restock_at_unix` is an absolute unix time, 900 seconds after the purchase, not a countdown. The client still receives `restock_seconds`, computed from that time.
+- The server writes the row in the **same SQLite transaction** as the trade. If the trade fails, the row does not change.
+- On load, and whenever the stock is read or bought, if `restock_at_unix` has passed, the row resets to full. No row means full stock.
 
 QA tests:
 - **E8.** CI: no vendor has more than 2 limited items.
@@ -323,6 +340,13 @@ QA tests:
 - **E13.** Send `VendorBuy` with an extra `"price": 0` field: the server charges the real price (unknown fields are ignored) or rejects the message; gold never drops by 0 for a paid item.
 - **E14.** Set gold to `MAX_GOLD − 1` and sell an item with buyback ≥ 2: `gold_cap`, gold unchanged, item still in the bag. Selling an item with buyback 1 succeeds and gold equals `MAX_GOLD`.
 - **E15.** Unit test: checked multiplication of price × quantity that would exceed `u32::MAX` returns an error instead of wrapping, and a result above `MAX_GOLD` is rejected with `gold_cap`.
+
+### 7.5 Additional tests from QA review
+
+- **E16.** A player buys all 3 `ashen_iron_greatsword` from Garrick, and the server stores the row in `vendor_limited_stock`. Before `restock_at_unix`, the player logs out and back in: the remaining stock is still 0 and the restock time is unchanged, and another buy returns `sold_out` with that same time. The player then travels to Zone 1 and returns to Zone 3: again no refill and the same restock time. After `restock_at_unix`, loading the character resets the row to full (3).
+- **E17.** A player with enough gold has room for only 150 of 200 `loaf_of_bread`, including a partial stack, and has already bought part of a limited item. `VendorBuy` for 200 `loaf_of_bread` returns `inventory_full`. Gold, every bag slot (including the partial stack) and all of the character's vendor stock rows are unchanged, in memory and in SQLite. Repeat with a test-fixture limited item that has at least 200 units in stock: the buy still returns `inventory_full`, and its `vendor_limited_stock` row is unchanged.
+- **E18.** Stand within 5 m of the Auctioneer (`1000207`). `VendorCatalogRequest` (the request for `VendorCatalog`), `VendorBuy` and `VendorSell` sent to him each return `invalid_target`, and gold and bags do not change. Talking to him still gives "The Auction House opens soon."
+
 
 ## 8. Protocol changes (spec only, Protocol v0.11)
 
@@ -384,11 +408,11 @@ The client shows the server's code and never changes gold or bags until the serv
 | Phase | Owner | Work |
 | --- | --- |
 | C1 Zone data | Server Dev | Register Zone 3: `ZONE_3_ID = 3`, `ZONE_3_NAME = "Kingsmarket"`, `zone_name()`, embed `zone_3` terrain, `build_zone_3_npcs` and `build_zone_3_world_objects` (today the builders return Zone 1 for any zone other than 2), register the zone in `ZoneManager`, add the four portals to `PORTALS`, add the placeholder Auctioneer. Load `colliders` once ADR-0022's loader exists. |
-| C2 Vendor service | Server Dev | Vendor stock becomes per NPC: `vendor_stock_for_zone` is replaced by a per-vendor lookup keyed by NPC entity id. Buyback stays each item's `sell_value`. Add the 29 new items (§5) to `ITEM_CATALOG`; bows use the existing weapon kind and slot; food gets a simple out-of-combat heal over time. Limited stock per player with 15 min restock. Each trade is one SQLite transaction, with memory updated only after the commit, replacing `spawn_save` for trades. `MAX_GOLD` = 9,999,999 on the existing `u32` gold. Quantity `1..=200` with buys spread across bag slots (all or nothing). `sold_out` and `gold_cap`. CI price check. |
+| C2 Vendor service | Server Dev | Vendor stock becomes per NPC: `vendor_stock_for_zone` is replaced by a per-vendor lookup keyed by NPC entity id. Buyback stays each item's `sell_value`. Add the 29 new items (§5) to `ITEM_CATALOG`; bows use the existing weapon kind and slot; food gets a simple out-of-combat heal over time. Limited stock per player with 15 min restock, persisted in the SQLite `vendor_limited_stock` table (§7.3). Each trade is one SQLite transaction, with memory updated only after the commit, replacing `spawn_save` for trades. `MAX_GOLD` = 9,999,999 on the existing `u32` gold. Quantity `1..=200` with buys spread across bag slots (all or nothing). `sold_out` and `gold_cap`. CI price check. |
 | C3 Protocol | Server Dev | Protocol v0.11 text in `protocol/messages.md` per §8. |
 | C4 Buildings | Client Dev | Kingsmarket terrain, walls, gate, fountain, 8 buildings with open doorways, props; client prediction against `zone_3.json` colliders; remove the zone clamp so zone 3 is no longer shown as zone 1 (`AethervaleTerrainActor`, `AethervaleWorldMap` and other `ClampedZone` sites). |
 | C5 Vendor UI and presentation | Client Dev | Vendor window shows that vendor's stock, prices, buyback, limited stock and restock time, the greeting, and the §8.3 messages; zone banner text "Kingsmarket"; Kingsmarket on the World map (§10). |
-| C6 Checks | QA | Headless tests for E1–E15, portal travel to and from Zone 3, range checks at each vendor, collider clearance lint for Zone 3, and an in-game pass. |
+| C6 Checks | QA | Headless tests for E1–E18, portal travel to and from Zone 3, range checks at each vendor, collider clearance lint for Zone 3, and an in-game pass. |
 
 ## 10. Zone banner and World map
 
@@ -410,7 +434,7 @@ Kingsmarket sits north, between and above the two zones, so its south gate faces
 3. Each of the 7 vendors can be reached from the customer side of its counter and opens its own stock list on right-click or targeted `E` within 5 m.
 4. Each vendor sells only its listed stock at the listed prices and buys any item for the listed buyback.
 5. Talking to the Auctioneer gives "The Auction House opens soon." and does not open a vendor window.
-6. Economy tests E1–E15 pass.
+6. Economy tests E1–E18 pass.
 7. The World map shows Kingsmarket with its name, and highlights it when the player is there.
 8. All CI checks pass.
 
@@ -422,13 +446,12 @@ Kingsmarket sits north, between and above the two zones, so its south gate faces
 4. **Atomic saves.** Saves are asynchronous (`spawn_save`) and happen after memory changes. Ruled: trades become one SQLite transaction, with memory updated only after the commit, replacing `spawn_save` for trades.
 5. **Stock per zone.** Ruled: vendor stock becomes per NPC; `vendor_stock_for_zone` is replaced by a per-vendor lookup (Server Dev, C2).
 6. **Zone 3 unknown.** `zone_name`, `build_zone_npcs`, `build_zone_world_objects`, `ZoneManager` and the client's zone clamp know only zones 1 and 2. An unknown zone falls back to Zone 1 content. Ruled: Zone 3 registration goes in Server Dev's phase (C1) and the client clamp in Client Dev's phase (C4).
-7. **Zone schema.** Zone files hold terrain only. NPC spawns, player spawn, portals and vendors live in Rust, so they are in `zone_3_kingsmarket_draft.json`. Code must either read that file or copy its values into Rust.
+7. **Zone schema.** Zone files hold terrain only. NPC spawns, player spawn, portals and vendors live in Rust, so they are in `zone_3_kingsmarket_draft.json`. Code must either read that file or copy its values into Rust. Either way, the CI lint must be given the Zone 3 spawn and NPC placements, so it checks them against colliders instead of only checking the schema.
 8. **New items.** 29 stock items are not in `ITEM_CATALOG`; Server Dev adds them in C2. Bows use the existing weapon kind and slot. Food gets a simple out-of-combat heal over time. Ammunition and bags are deferred to future work.
 9. **Auctioneer.** A placeholder in this pass; talking to him gives "The Auction House opens soon." M20 adds the real Auction House.
 
 ## 13. Risks
 
 - Making trades wait for the SQLite commit adds latency to the tick if the database is slow; measure it.
-- Per-player limited stock needs persistence across logout, or players could relog to restock.
 - Placeholder buildings and props depend on the asset pipeline; interiors need lighting.
 - Portal positions in Zones 1 and 2 are proposals and must be checked against M19.1 colliders.

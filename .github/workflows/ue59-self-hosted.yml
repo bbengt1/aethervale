@@ -12,11 +12,13 @@ on:
       - "client-ue/**"
       - "protocol/terrain/**"
       - ".github/workflows/ue59-self-hosted.yml"
+      - ".github/actions/ue59-build-and-test/**"
   pull_request:
     paths:
       - "client-ue/**"
       - "protocol/terrain/**"
       - ".github/workflows/ue59-self-hosted.yml"
+      - ".github/actions/ue59-build-and-test/**"
 
 permissions:
   contents: read
@@ -34,25 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify UE_ROOT is configured
-        run: |
-          set -euo pipefail
-          : "${UE_ROOT:=/opt/unreal/UE_5.9}"
-          test -x "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh"
-          test -x "$UE_ROOT/Engine/Binaries/Linux/UnrealEditor-Cmd"
-          echo "UE_ROOT=$UE_ROOT" >> "$GITHUB_ENV"
-
-      - name: Compile AethervaleEditor (Linux Development)
-        run: |
-          "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh" \
-            AethervaleEditor Linux Development \
-            -Project="$GITHUB_WORKSPACE/client-ue/Aethervale.uproject" \
-            -WaitMutex -FromMsBuild
-
-      - name: Run headless UE 5.9 Automation Tests
-        run: |
-          "$UE_ROOT/Engine/Binaries/Linux/UnrealEditor-Cmd" \
-            "$GITHUB_WORKSPACE/client-ue/Aethervale.uproject" \
-            -nullrhi -unattended -nop4 -nosplash -stdout \
-            -ExecCmds="Automation RunTests Aethervale;Quit" \
-            -ReportExportPath="$GITHUB_WORKSPACE/ue-test-report"
+      # Shared with the nightly clean build (ue59-nightly-clean.yml): verify UE_ROOT,
+      # compile with the log teed to ue-build.log, run scripts/check_ue_warnings.py,
+      # then run the automation tests with if: always().
+      - name: Build, gate warnings, run automation tests
+        uses: ./.github/actions/ue59-build-and-test
