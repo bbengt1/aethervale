@@ -1,0 +1,16 @@
+/Users/Shared/Epic Games/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Templates/Casts.h:156:6: warning: 'condition' is deprecated: Attempting to use Cast<> on types that are not related [-Wdeprecated-declarations]
+  156 |                     UE_STATIC_ASSERT_WARN((std::is_base_of_v<From, To>), "Attempting to use Cast<> on types that are not related");
+      |                     ^
+/Users/Shared/Epic Games/UE_5.9/Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h:443:100: note: expanded from macro 'UE_STATIC_ASSERT_WARN'
+  443 |     enum class UE_JOIN(EStaticWarningMsg_, __LINE__) { Value = UE_JOIN(FStaticWarningMsg_, __LINE__)::condition(TStaticDeprecateExpression<!(bExpression)>()) }
+      |                                                                                                       ^
+/Users/brentbengtson/github/aethervale/client-ue/Source/AethervaleClient/Private/AethervaleLyraTests.cpp:882:65: note: in instantiation of function template specialization 'Cast<AAethervalePlayerCharacter, AAethervaleRemoteCharacter>' requested here
+  882 |     TestNull(TEXT("Local pawn is not the player character class"), Cast<AAethervalePlayerCharacter>(OtherPawn));
+      |                                                                    ^
+/Users/Shared/Epic Games/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Templates/Casts.h:156:6: note: 'condition' has been explicitly marked deprecated here
+  156 |                     UE_STATIC_ASSERT_WARN((std::is_base_of_v<From, To>), "Attempting to use Cast<> on types that are not related");
+      |                     ^
+/Users/Shared/Epic Games/UE_5.9/Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h:439:5: note: expanded from macro 'UE_STATIC_ASSERT_WARN'
+  439 |         [[deprecated(Message)]] \
+      |           ^
+1 warning generated.

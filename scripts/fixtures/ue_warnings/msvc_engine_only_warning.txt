@@ -1,0 +1,2 @@
+C:\Program Files\Epic Games\UE_5.9\Engine\Source\Runtime\Core\Public\Templates\UnrealTemplate.h(120): warning C4996: 'Something': was declared deprecated
+  D:\a\aethervale\aethervale\client-ue\Intermediate\Build\Win64\x64\UnrealEditor\Development\AethervaleClient\Module.AethervaleClient.2.cpp(1): note: see reference to class template instantiation

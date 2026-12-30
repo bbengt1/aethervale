@@ -1,0 +1,92 @@
+##[group]Run "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh" \
+^[[36;1m"$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh" \^[[0m
+^[[36;1m  AethervaleEditor Linux Development \^[[0m
+^[[36;1m  -Project="$GITHUB_WORKSPACE/client-ue/Aethervale.uproject" \^[[0m
+^[[36;1m  -WaitMutex -FromMsBuild^[[0m
+shell: /usr/bin/bash -e {0}
+env:
+  UE_ROOT: /opt/unreal/UE_5.9
+##[endgroup]
+Setting up bundled DotNet SDK
+Running command : dotnet Engine/Binaries/DotNET/UnrealBuildTool/UnrealBuildTool.dll AethervaleEditor Linux Development -Project=/home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Aethervale.uproject -WaitMutex -FromMsBuild
+Log file: /home/brent/.config/Epic/UnrealBuildTool/Log.txt
+Determining max actions to execute in parallel (8 physical cores, 8 logical cores)
+  Executing up to 8 processes, one per physical core
+Using 'git status' to determine working set for adaptive non-unity build (/home/brent/actions-runner/_work/aethervale/aethervale).
+Creating makefile for AethervaleEditor (no existing makefile)
+UbaStorageServer - FileMapping backing: memfd
+UbaServer - Listening on 0.0.0.0:1345
+UHT compiled-in object format Default
+/home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervaleLyraClient.cpp(1): error: Expected AethervaleLyraClient.h to be first header included.
+/home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervalePlayerController.cpp(1): error: Expected AethervalePlayerController.h to be first header included.
+/home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/UI/AethervaleSettingsWidget.cpp(1): error: Expected AethervaleSettingsWidget.h to be first header included.
+UHT processed AethervaleEditor in 5.3807422 seconds (39 generated files written)
+Building AethervaleEditor...
+===== Toolchain Information =====
+Using ISPC compiler (/opt/unreal/UE_5.9/Engine/Source/ThirdParty/Intel/ISPC/bin/Linux/ispc)
+  Intel(r) Implicit SPMD Program Compiler (Intel(r) ISPC), 1.24.0 (build commit  @ 20240919, LLVM 18.1.6)
+Using Clang compiler 20.1.8 (/opt/unreal/UE_5.9/Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/v26_clang-20.1.8-rockylinux8/x86_64-unknown-linux-gnu/bin/clang++)
+  clang version 20.1.8 (github.com/llvm/llvm-project 87f0227cb60147a26a1eeb4fb06e3b505e9c7261) Target: x86_64-unknown-linux-gnu Thread model: posix InstalledDir: /opt/unreal/UE_5.9/Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/v26_clang-20.1.8-rockylinux8/x86_64-unknown-linux-gnu/bin
+Using Clang archiver (/opt/unreal/UE_5.9/Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/v26_clang-20.1.8-rockylinux8/x86_64-unknown-linux-gnu/bin/llvm-ar)
+  LLVM (http://llvm.org/):   LLVM version 20.1.8   Optimized build.
+Using toolchain located at '/opt/unreal/UE_5.9/Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/v26_clang-20.1.8-rockylinux8/x86_64-unknown-linux-gnu'
+Using bundled libc++ standard C++ library.
+Compressing debug files
+===== End Toolchain Information =====
+Using Unreal Build Accelerator local executor to run 23 action(s)
+  CPU 8 physical cores, 8 logical cores
+  Memory 30.29 GB physical, 2.41 GB/23.15 GB committed
+  UBA Storage capacity 40 GB
+[1/23] Compile SharedPCH.Core.Project.ValApi.ValExpApi.Cpp20.h
+[2/23] Compile AethervaleCoreModule.cpp
+[3/23] Compile ItemCatalog.cpp
+[4/23] Compile AssetSlotResolver.cpp
+[5/23] Compile BiomeScatter.cpp
+[6/23] Compile HeightmapSampler.cpp
+[7/23] Compile PerModuleInline.gen.cpp
+[8/23] Compile AudioModel.cpp
+[9/23] Compile CombatState.cpp
+[10/23] Compile MovementSim.cpp
+[11/23] Compile LyraNpc.cpp
+[12/23] Compile test_aethervale_core.cpp
+[13/23] Compile RemoteInterpolator.cpp
+[14/23] Compile ProtocolV5.cpp
+[15/23] Compile TileManifest.cpp
+[16/23] Stub libUnrealEditor-AethervaleCore.so
+[17/23] Link libUnrealEditor-AethervaleCore.so
+[18/23] Compile SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.h
+[19/23] Compile Module.AethervaleClient.1.cpp
+[20/23] Compile Module.AethervaleClient.2.cpp
+In file included from /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Intermediate/Build/Linux/x64/UnrealEditor/Development/AethervaleClient/Module.AethervaleClient.2.cpp:1:
+In file included from /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Intermediate/Build/Linux/x64/AethervaleEditor/Development/UnrealEd/SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.h:4:
+In file included from /opt/unreal/UE_5.9/Engine/Source/Editor/UnrealEd/Public/UnrealEdSharedPCH.h:6:
+In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/Engine/Public/EngineSharedPCH.h:6:
+In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/Slate/Public/SlateSharedPCH.h:6:
+In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/CoreUObjectSharedPCH.h:13:
+In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Serialization/ArchiveUObjectFromStructuredArchive.h:14:
+In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/UObject/LazyObjectPtr.h:19:
+/opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Templates/Casts.h:156:6: warning: 'condition' is deprecated: Attempting to use Cast<> on types that are not related [-Wdeprecated-declarations]
+  156 |                     UE_STATIC_ASSERT_WARN((std::is_base_of_v<From, To>), "Attempting to use Cast<> on types that are not related");
+      |                     ^
+/opt/unreal/UE_5.9/Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h:443:100: note: expanded from macro 'UE_STATIC_ASSERT_WARN'
+  443 |     enum class UE_JOIN(EStaticWarningMsg_, __LINE__) { Value = UE_JOIN(FStaticWarningMsg_, __LINE__)::condition(TStaticDeprecateExpression<!(bExpression)>()) }
+      |                                                                                                       ^
+/home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervaleLyraTests.cpp:882:65: note: in instantiation of function template specialization 'Cast<AAethervalePlayerCharacter, AAethervaleRemoteCharacter>' requested here
+  882 |     TestNull(TEXT("Local pawn is not the player character class"), Cast<AAethervalePlayerCharacter>(OtherPawn));
+      |                                                                    ^
+/opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Templates/Casts.h:156:6: note: 'condition' has been explicitly marked deprecated here
+  156 |                     UE_STATIC_ASSERT_WARN((std::is_base_of_v<From, To>), "Attempting to use Cast<> on types that are not related");
+      |                     ^
+/opt/unreal/UE_5.9/Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h:439:5: note: expanded from macro 'UE_STATIC_ASSERT_WARN'
+  439 |         [[deprecated(Message)]] \
+      |           ^
+1 warning generated.
+[21/23] Compile Module.AethervaleClient.3.cpp
+[22/23] Link libUnrealEditor-AethervaleClient.so
+[23/23] WriteMetadata AethervaleEditor.target [NoUba]
+
+Total time in Unreal Build Accelerator local executor: 87.24 seconds
+Output binary: /opt/unreal/UE_5.9/Engine/Binaries/Linux/UnrealEditor
+
+Result: Succeeded
+Trace written to file /home/brent/.config/Epic/UnrealBuildTool/Trace.uba with size 16.8kb

@@ -1,5 +1,5 @@
-#include "AethervaleLyraClient.h"
 #include "UI/AethervaleSettingsWidget.h"
+#include "AethervaleLyraClient.h"
 
 #include "UI/AethervaleUITheme.h"
 #include "Widgets/Input/SButton.h"
