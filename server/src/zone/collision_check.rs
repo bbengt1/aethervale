@@ -11,9 +11,10 @@ fn p3(v: Vec3) -> [f64; 3] {
 /// to boot when this fails.
 pub fn validate_all_zones() -> Result<(), String> {
     let mut errors = Vec::new();
-    let zones: [(u32, &dyn TerrainSampler); 2] = [
+    let zones: [(u32, &dyn TerrainSampler); 3] = [
         (STARTER_ZONE_ID, HeightmapTerrain::zone_1()),
         (ZONE_2_ID, HeightmapTerrain::zone_2()),
+        (ZONE_3_ID, HeightmapTerrain::zone_3()),
     ];
     for (zone_id, terrain) in zones {
         let world = CollisionWorld::for_zone(zone_id)?;
@@ -63,7 +64,12 @@ pub(super) fn validate_zone(
             },
         ..Body::PLAYER
     };
-    point("spawn/respawn area".into(), at(0.0, 0.0), disc);
+    let (sx, sz) = if zone_id == ZONE_3_ID {
+        ZONE_3_PLAYER_SPAWN
+    } else {
+        (0.0, 0.0)
+    };
+    point("spawn/respawn area".into(), at(sx, sz), disc);
     for p in PORTALS {
         if p.from_zone_id == zone_id {
             point(
@@ -111,6 +117,13 @@ pub(super) fn validate_zone(
     for c in world.colliders() {
         let source = c.source.as_deref().unwrap_or("");
         if c.world_object_id.is_none() && source.starts_with("scenery:") {
+            continue;
+        }
+        // Temporary exemption for Zone 3 (Kingsmarket) only: it has no server world
+        // objects yet, and protocol/terrain/zone_3.json is kept as specified.
+        // Remove this once Kingsmarket buildings and the gate land:
+        // https://github.com/bbengt1/aethervale/issues/205
+        if zone_id == ZONE_3_ID && c.world_object_id.is_none() {
             continue;
         }
         // Unlinked parts (gate posts and fences) belong to the one object of that template.
@@ -170,6 +183,125 @@ pub(super) fn validate_zone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlinked_world_object_exemption_is_zone_3_only() {
+        let t = HeightmapTerrain::zone_3();
+        let world = CollisionWorld::for_zone(ZONE_3_ID).unwrap();
+        let npcs = BTreeMap::new();
+        let objects = BTreeMap::new();
+        let unknown = |zone| {
+            validate_zone(zone, &world, &npcs, &objects, t)
+                .iter()
+                .filter(|e| e.contains("links unknown world object"))
+                .count()
+        };
+        assert_eq!(unknown(ZONE_3_ID), 0);
+        for zone in [STARTER_ZONE_ID, ZONE_2_ID, 4] {
+            assert_eq!(unknown(zone), world.colliders().len(), "zone {zone}");
+        }
+    }
+
+    /// Own frame pillars of each portal, named by collider id. The Kingsmarket
+    /// portals have no pillar colliders.
+    fn own_portal_pillars(portal_id: &str) -> &'static [&'static str] {
+        match portal_id {
+            PORTAL_Z1_TO_Z2 => &["z1_portal_pillar_north", "z1_portal_pillar_south"],
+            PORTAL_Z2_TO_Z1 => &["z2_portal_pillar_north", "z2_portal_pillar_south"],
+            _ => &[],
+        }
+    }
+
+    /// Every portal and every arrival point has 1.0 m of clearance beyond the
+    /// 0.4 m player capsule, measured to the real circle or OBB surface.
+    /// A portal position is exempt only from its own pillars; arrival points
+    /// have no exemptions. Gates count whether they are open or closed.
+    #[test]
+    fn all_portals_and_arrivals_have_collider_clearance() {
+        const REQUIRED: f64 = 0.4 + 1.0;
+        assert_eq!(Body::PLAYER.radius, 0.4);
+        let zones = [STARTER_ZONE_ID, ZONE_2_ID, ZONE_3_ID];
+        let mut errors = Vec::new();
+        let mut checked = 0;
+        for zone in zones {
+            let world = CollisionWorld::for_zone(zone).unwrap();
+            assert!(
+                !world.colliders().is_empty(),
+                "zone {zone} has no colliders"
+            );
+
+            // The mapping must name real pillar colliders, and every pillar in
+            // the zone must belong to exactly one portal starting in that zone.
+            let mut mapped: Vec<&str> = Vec::new();
+            for p in PORTALS.iter().filter(|p| p.from_zone_id == zone) {
+                for &id in own_portal_pillars(p.portal_id) {
+                    let c = world
+                        .colliders()
+                        .iter()
+                        .find(|c| c.id == id)
+                        .unwrap_or_else(|| panic!("zone {zone}: missing pillar {id}"));
+                    assert_eq!(c.source.as_deref(), Some("scenery:portal_pillar"), "{id}");
+                    assert!(!mapped.contains(&id), "{id} belongs to two portals");
+                    mapped.push(id);
+                }
+            }
+            for c in world.colliders() {
+                if c.source.as_deref() == Some("scenery:portal_pillar") {
+                    assert!(
+                        mapped.contains(&c.id.as_str()),
+                        "zone {zone}: pillar {} is not assigned to a portal",
+                        c.id
+                    );
+                }
+            }
+
+            let mut points: Vec<(String, f32, f32, &[&str])> = Vec::new();
+            for p in PORTALS {
+                if p.from_zone_id == zone {
+                    points.push((
+                        format!("portal {}", p.portal_id),
+                        p.portal_x,
+                        p.portal_z,
+                        own_portal_pillars(p.portal_id),
+                    ));
+                }
+                if p.to_zone_id == zone {
+                    points.push((
+                        format!("arrival of {}", p.portal_id),
+                        p.arrival_x,
+                        p.arrival_z,
+                        &[],
+                    ));
+                }
+            }
+            assert!(!points.is_empty(), "zone {zone} has no portals");
+            for (what, x, z, exempt) in points {
+                checked += 1;
+                for c in world.colliders() {
+                    if exempt.contains(&c.id.as_str())
+                        && c.source.as_deref() == Some("scenery:portal_pillar")
+                    {
+                        continue;
+                    }
+                    // Deliberately ignore c.is_active() and vertical bands so a
+                    // gate or door always counts as closed.
+                    let distance = c.gap((f64::from(x), f64::from(z)), 0.0).0;
+                    if distance < REQUIRED {
+                        errors.push(format!(
+                            "zone {zone}: {what} at ({x}, {z}) is {distance:.3} m from collider '{}' (need {REQUIRED:.1} m)",
+                            c.id
+                        ));
+                    }
+                }
+            }
+        }
+        for p in PORTALS {
+            assert!(zones.contains(&p.from_zone_id), "{}", p.portal_id);
+            assert!(zones.contains(&p.to_zone_id), "{}", p.portal_id);
+        }
+        assert_eq!(checked, 2 * PORTALS.len());
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
 
     #[test]
     fn real_zone_data_is_valid() {

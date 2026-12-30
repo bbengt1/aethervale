@@ -497,8 +497,8 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
 
 /// Scenario 6: Negative framing, v0.1 & unknown protocol_version rejection, malformed JSON/UTF-8, state violations.
 pub async fn negative_protocol_and_framing(addr: &str) -> Result<(), String> {
-    // 6a: Legacy protocol_version = 1..=4 and 9 AND unknown version = 99 -> HelloReject(supported_version: 10) + close.
-    for bad_ver in [1u32, 2u32, 3u32, 4u32, 9u32, 99u32] {
+    // 6a: Legacy protocol_version = 1..=4, 9 and 10 AND unknown version = 99 -> HelloReject(supported_version: 11) + close.
+    for bad_ver in [1u32, 2u32, 3u32, 4u32, 9u32, 10u32, 99u32] {
         let mut c = HeadlessClient::connect(addr).await?;
         c.send(&ClientMessage::Hello {
             protocol_version: bad_ver,
@@ -3196,7 +3196,7 @@ pub async fn vendor_catalog_buy_sell_and_persistence(addr: &str) -> Result<(), S
         .await
         .map_err(|e| format!("expected unknown_item for bogus vendor buy: {e}"))?;
 
-    for bad_qty in [0u32, 25u32] {
+    for bad_qty in [0u32, 201u32] {
         client
             .vendor_buy(mara.entity_id, "minor_healing_potion", bad_qty)
             .await?;

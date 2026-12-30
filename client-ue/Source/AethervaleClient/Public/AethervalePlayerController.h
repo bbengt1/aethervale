@@ -23,6 +23,7 @@ class SWidget;
 class SAethervaleFpsOverlay;
 class UAethervaleNetSubsystem;
 class UAethervaleLyraClient;
+struct FAethervaleTownPortal;
 
 /**
  * Drives the Aethervale client flow (Login -> CharacterSelect -> InWorld),
@@ -72,6 +73,8 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAethervaleSelectedInteractionPromptTest;
+	friend struct FAethervaleVendorCatalogTestFixture;
+	friend struct FAethervaleKingsmarketInteractionTestAccess;
 #endif
 	/** Prompt for the current target only; empty when nothing usable is targeted. */
 	FString BuildCurrentInteractionPrompt() const;
@@ -98,7 +101,7 @@ private:
 	 * Nearest entity or world object under the cursor along the left-click targeting ray.
 	 * Sets OutEntityId or OutObjectId (0 when none). Returns false when nothing is under the cursor.
 	 */
-	bool PickUnderCursor(int64& OutEntityId, int64& OutObjectId, int64* OutLootId = nullptr, bool* bOutPortal = nullptr) const;
+	bool PickUnderCursor(int64& OutEntityId, int64& OutObjectId, int64* OutLootId = nullptr, bool* bOutPortal = nullptr, int32* OutPortalIndex = nullptr) const;
 	/** Left-click landed on a world object: make it the current target (clears any entity target). */
 	void SelectWorldObjectTarget(int64 ObjectId);
 	void ClearWorldObjectTarget();
@@ -109,7 +112,7 @@ private:
 	AAethervaleLootActor* GetTargetedLoot() const;
 	void SelectLootTarget(int64 LootId);
 	void ClearLootTarget();
-	void SelectPortalTarget();
+	void SelectPortalTarget(int32 PortalIndex = 0);
 	void ClearPortalTarget();
 	AAethervaleZonePropsActor* FindZoneProps() const;
 	double DistanceToLootMeters(const AAethervaleLootActor* Loot) const;
@@ -187,6 +190,8 @@ private:
 	void OnNetLootDespawn(int64 LootId, const FString& Reason);
 	void OnNetQuestSync(const TArray<FAethervaleQuestEntry>& Quests);
 	void OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog);
+	void OnNetServerErrorCode(const FString& Code, int32 RestockSeconds);
+	void TickVendorWindow(float DeltaSeconds);
 	void OnNetZoneTransfer(const FAethervaleZoneTransferData& Data);
 	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
 	void OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data);
@@ -229,8 +234,14 @@ private:
 	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
 	void EndNpcInteraction();
 	void UpdateNpcInteraction();
+	/** Shared interaction, dialog-closing and facing check; network callbacks do not advance time. */
+	void UpdateNpcInteractionState(bool bAdvanceTime);
 	/** M19.1 item 5: talking loop and /talk facing for friendly NPCs engaged with the local player. */
 	void UpdateNpcTalkGestures();
+	/** Vendor whose stock refresh reply is still outstanding. */
+	int64 PendingVendorRefreshNpcId = 0;
+	/** Last NPC asked for a catalog, so an invalid_target reply can be explained. */
+	int64 PendingVendorCatalogNpcId = 0;
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	FVector LastAudioSamplePos = FVector::ZeroVector;
@@ -259,6 +270,9 @@ private:
 	int64 TargetedLootId = 0;
 	/** True while the zone's Runestone Portal is the current target. */
 	bool bPortalTargeted = false;
+	/** Index into FAethervaleKingsmarket::GetZonePortals(ActiveZoneId) of the targeted portal. */
+	int32 TargetedPortalIndex = 0;
+	const FAethervaleTownPortal& GetSelectedPortal() const;
 	FAethervaleEntityState LocalSelfState;
 	TArray<FAethervaleQuestEntry> CachedQuests;
 	FAethervalePartySyncData CachedPartyState;

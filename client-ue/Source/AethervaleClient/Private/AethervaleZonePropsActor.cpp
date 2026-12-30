@@ -1,6 +1,7 @@
 #include "AethervaleZonePropsActor.h"
 
 #include "AethervaleScreenLabelComponent.h"
+#include "UI/AethervaleMinimap.h"
 
 #include "AethervaleTerrainActor.h"
 #include "AethervaleAtmosphereActor.h"
@@ -9,6 +10,9 @@
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/App.h"
@@ -551,7 +555,7 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 
 bool AAethervaleZonePropsActor::SetZoneId(int32 NewZoneId)
 {
-	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(NewZoneId);
 	if (ActiveZoneId == ClampedZone && bPropsBuilt)
 	{
 		return true;
@@ -574,14 +578,19 @@ void AAethervaleZonePropsActor::SetWorldTimeOfDay(float TimeOfDayHours)
 	{
 		PortalLight->SetIntensity(4200.0f * FMath::Lerp(0.75f, 1.65f, NightLightFactor));
 	}
+	if (SecondaryPortalLight)
+	{
+		SecondaryPortalLight->SetIntensity(4200.0f * FMath::Lerp(0.75f, 1.65f, NightLightFactor));
+	}
 }
 
 FVector2D AAethervaleZonePropsActor::GetActivePortalWireLocation() const
 {
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket) { return FAethervaleKingsmarket::GetPortals()[0].WireXZ; }
 	return (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
 }
 
-void AAethervaleZonePropsActor::SetPortalTargeted(bool bInTargeted)
+void AAethervaleZonePropsActor::SetPortalTargeted(bool bInTargeted, int32 PortalIndex)
 {
 	if (!bInTargeted)
 	{
@@ -601,19 +610,39 @@ void AAethervaleZonePropsActor::SetPortalTargeted(bool bInTargeted)
 		PortalTargetLabel->SetupAttachment(GetRootComponent());
 		PortalTargetLabel->RegisterComponent();
 	}
-	const FVector Base = PortalLight ? PortalLight->GetComponentLocation() : GetActorLocation();
+	FVector Base = PortalLight ? PortalLight->GetComponentLocation() : GetActorLocation();
+	FString DestName = GetActivePortalDestinationName();
+	const TArray<FAethervaleTownPortal>& Portals = FAethervaleKingsmarket::GetZonePortals(ActiveZoneId);
+	if (Portals.IsValidIndex(PortalIndex))
+	{
+		DestName = FAethervaleMapProjection::GetZoneDisplayName(Portals[PortalIndex].ToZoneId);
+		if (PortalBases.IsValidIndex(PortalIndex))
+		{
+			Base = PortalBases[PortalIndex] + FVector(0.0, 0.0, 185.0);
+		}
+	}
 	PortalTargetLabel->SetWorldLocation(Base + FVector(0.0, 0.0, 160.0));
 	const float UiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
 	PortalTargetLabel->SetLabel(
-		FString::Printf(TEXT("> Runestone Portal -> %s <"), *GetActivePortalDestinationName()),
+		FString::Printf(TEXT("> Runestone Portal -> %s <"), *DestName),
 		FColor(255, 236, 120),
 		FMath::Max(11, FMath::RoundToInt(14.0f * UiScale)));
 	PortalTargetLabel->SetVisibility(true);
 }
 
-FBox AAethervaleZonePropsActor::GetPortalPickBounds() const
+FBox AAethervaleZonePropsActor::GetPortalPickBounds(int32 PortalIndex) const
 {
 	FBox Bounds(ForceInit);
+	if (PortalIndex != 0)
+	{
+		const TArray<FAethervaleTownPortal>& Portals = FAethervaleKingsmarket::GetZonePortals(ActiveZoneId);
+		if (PortalIndex > 0 && Portals.IsValidIndex(PortalIndex) && PortalBases.IsValidIndex(PortalIndex))
+		{
+			const FVector B = PortalBases[PortalIndex];
+			Bounds = FBox(B + FVector(-170.0, -170.0, 0.0), B + FVector(170.0, 170.0, 300.0));
+		}
+		return Bounds;
+	}
 	if (PortalRingMesh)
 	{
 		Bounds += PortalRingMesh->Bounds.GetBox();
@@ -632,11 +661,13 @@ FBox AAethervaleZonePropsActor::GetPortalPickBounds() const
 
 FString AAethervaleZonePropsActor::GetActivePortalId() const
 {
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket) { return FAethervaleKingsmarket::GetPortals()[0].Id; }
 	return (ActiveZoneId == 2) ? TEXT("portal_z2_to_z1") : TEXT("portal_z1_to_z2");
 }
 
 FString AAethervaleZonePropsActor::GetActivePortalDestinationName() const
 {
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket) { return TEXT("Aethervale Meadow"); }
 	return (ActiveZoneId == 2) ? TEXT("Aethervale Meadow") : TEXT("Ashenwood Hollow");
 }
 
@@ -644,12 +675,14 @@ void AAethervaleZonePropsActor::BuildRunestonePortal(
 	const aethervale::FHeightmapSampler& Sampler,
 	double WireX,
 	double WireZ,
-	const FLinearColor& GlowColor)
+	const FLinearColor& GlowColor,
+	bool bSecondary)
 {
 	const double GroundY = Sampler.HeightAtWireMeters(WireX, WireZ);
 	const aethervale::UnrealVec3 Base = aethervale::FAethervaleCoords::WireToUnrealPos({WireX, GroundY, WireZ});
 	const FVector PortalBase(Base.x, Base.y, Base.z);
 	PlacedProps.Add({EAethervalePropKind::CampLandmark, WireX, WireZ, GroundY, PortalBase});
+	PortalBases.Add(PortalBase);
 
 	if (CampStoneHism)
 	{
@@ -705,41 +738,88 @@ void AAethervaleZonePropsActor::BuildRunestonePortal(
 	UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 	UStaticMesh* CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
 
-	if (PortalCoreMesh && SphereMesh)
+	UStaticMeshComponent* Core = PortalCoreMesh;
+	UStaticMeshComponent* Ring = PortalRingMesh;
+	UPointLightComponent* GlowLight = PortalLight;
+	if (bSecondary)
 	{
-		PortalCoreMesh->SetStaticMesh(SphereMesh);
-		PortalCoreMesh->SetWorldLocation(PortalBase + FVector(0.0, 0.0, 175.0));
-		PortalCoreMesh->SetWorldScale3D(FVector(1.55, 0.22, 2.45));
+		if (!SecondaryPortalCoreMesh)
+		{
+			SecondaryPortalCoreMesh = NewObject<UStaticMeshComponent>(this, TEXT("SecondaryPortalCoreMesh"));
+			SecondaryPortalCoreMesh->SetMobility(EComponentMobility::Movable);
+			SecondaryPortalCoreMesh->SetupAttachment(PropsRoot);
+			SecondaryPortalCoreMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			SecondaryPortalCoreMesh->SetCastShadow(false);
+		}
+		if (!SecondaryPortalRingMesh)
+		{
+			SecondaryPortalRingMesh = NewObject<UStaticMeshComponent>(this, TEXT("SecondaryPortalRingMesh"));
+			SecondaryPortalRingMesh->SetMobility(EComponentMobility::Movable);
+			SecondaryPortalRingMesh->SetupAttachment(PropsRoot);
+			SecondaryPortalRingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			SecondaryPortalRingMesh->SetCastShadow(true);
+		}
+		if (!SecondaryPortalLight)
+		{
+			SecondaryPortalLight = NewObject<UPointLightComponent>(this, TEXT("SecondaryPortalLight"));
+			SecondaryPortalLight->SetMobility(EComponentMobility::Movable);
+			SecondaryPortalLight->SetupAttachment(PropsRoot);
+			SecondaryPortalLight->SetAttenuationRadius(1400.0f);
+			SecondaryPortalLight->SetSourceRadius(28.0f);
+			SecondaryPortalLight->SetCastShadows(false);
+		}
+		// Tests may build props on an actor that has no world; register now or on a later build.
+		if (GetWorld())
+		{
+			USceneComponent* SecondaryComponents[] = {
+				SecondaryPortalCoreMesh.Get(), SecondaryPortalRingMesh.Get(), SecondaryPortalLight.Get() };
+			for (USceneComponent* Comp : SecondaryComponents)
+			{
+				if (!Comp->IsRegistered()) { Comp->RegisterComponent(); }
+			}
+		}
+		SecondaryPortalCoreMesh->SetVisibility(true);
+		SecondaryPortalRingMesh->SetVisibility(true);
+		SecondaryPortalLight->SetVisibility(true);
+		Core = SecondaryPortalCoreMesh;
+		Ring = SecondaryPortalRingMesh;
+		GlowLight = SecondaryPortalLight;
+	}
+	if (Core && SphereMesh)
+	{
+		Core->SetStaticMesh(SphereMesh);
+		Core->SetWorldLocation(PortalBase + FVector(0.0, 0.0, 175.0));
+		Core->SetWorldScale3D(FVector(1.55, 0.22, 2.45));
 		if (BaseShapeMat)
 		{
 			if (UMaterialInstanceDynamic* CoreMat = UMaterialInstanceDynamic::Create(BaseShapeMat, this))
 			{
 				CoreMat->SetVectorParameterValue(TEXT("Color"), GlowColor);
-				PortalCoreMesh->SetMaterial(0, CoreMat);
+				Core->SetMaterial(0, CoreMat);
 			}
 		}
 	}
 
-	if (PortalRingMesh && CylinderMesh)
+	if (Ring && CylinderMesh)
 	{
-		PortalRingMesh->SetStaticMesh(CylinderMesh);
-		PortalRingMesh->SetWorldLocation(PortalBase + FVector(0.0, 0.0, 18.0));
-		PortalRingMesh->SetWorldScale3D(FVector(3.40, 3.40, 0.14));
+		Ring->SetStaticMesh(CylinderMesh);
+		Ring->SetWorldLocation(PortalBase + FVector(0.0, 0.0, 18.0));
+		Ring->SetWorldScale3D(FVector(3.40, 3.40, 0.14));
 		if (BaseShapeMat)
 		{
 			if (UMaterialInstanceDynamic* RingMat = UMaterialInstanceDynamic::Create(BaseShapeMat, this))
 			{
 				RingMat->SetVectorParameterValue(TEXT("Color"), GlowColor * 0.55f);
-				PortalRingMesh->SetMaterial(0, RingMat);
+				Ring->SetMaterial(0, RingMat);
 			}
 		}
 	}
 
-	if (PortalLight)
+	if (GlowLight)
 	{
-		PortalLight->SetWorldLocation(PortalBase + FVector(0.0, 0.0, 185.0));
-		PortalLight->SetLightColor(GlowColor);
-		PortalLight->SetIntensity(4200.0f * FMath::Lerp(0.75f, 1.65f, NightLightFactor));
+		GlowLight->SetWorldLocation(PortalBase + FVector(0.0, 0.0, 185.0));
+		GlowLight->SetLightColor(GlowColor);
+		GlowLight->SetIntensity(4200.0f * FMath::Lerp(0.75f, 1.65f, NightLightFactor));
 	}
 }
 
@@ -859,12 +939,8 @@ void AAethervaleZonePropsActor::BuildZone2Landmarks(
 
 bool AAethervaleZonePropsActor::BuildZoneProps()
 {
-	const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), FString::Printf(TEXT("../protocol/terrain/zone_%d_heightmap.r16"), ActiveZoneId));
-	const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
-	const FTCHARToUTF8 PathUtf8(*FullPath);
-
 	aethervale::FHeightmapSampler Sampler;
-	if (!Sampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length())))
+	if (!FAethervaleKingsmarket::LoadHeightmap(ActiveZoneId, Sampler))
 	{
 		return false;
 	}
@@ -1001,8 +1077,30 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	CampfireLogsHism = CreateHism(TEXT("CampfireLogsHism"), CampfireLogsMesh, bCampfireLogsOverride, FLinearColor(0.22f, 0.14f, 0.08f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
 
 	PlacedProps.Reset();
+	PortalBases.Reset();
+	if (SecondaryPortalCoreMesh) { SecondaryPortalCoreMesh->SetVisibility(false); }
+	if (SecondaryPortalRingMesh) { SecondaryPortalRingMesh->SetVisibility(false); }
+	if (SecondaryPortalLight) { SecondaryPortalLight->SetVisibility(false); }
+	if (TownMeshes.Num() > 0 || TownLayout.Colliders.Num() > 0)
+	{
+		ClearKingsmarket();
+	}
+	if (CampfireFlameMesh) { CampfireFlameMesh->SetVisibility(true, false); }
+	if (CampfireLight) { CampfireLight->SetVisibility(true, false); }
 
 	// 1. Zone landmarks + Runestone Portal
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket)
+	{
+		// No biome scatter in town: every solid object here comes from a collider.
+		BuildKingsmarketZone(Sampler, CampfireMesh);
+		bPropsBuilt = true;
+		CaptureGraphicsBaseline();
+		if (bHasGfxSpec)
+		{
+			ApplyGraphicsSpec(GfxSpec);
+		}
+		return true;
+	}
 	if (ActiveZoneId == 2)
 	{
 		BuildZone2Landmarks(
@@ -1022,6 +1120,14 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 			bCampSignpostOverride,
 			bCampTentOverride);
 		BuildRunestonePortal(Sampler, 58.0, -52.0, FLinearColor(0.22f, 0.90f, 0.76f, 1.0f));
+	}
+	// Runestone Portals to Kingsmarket (server #202), in royal gold.
+	for (const FAethervaleTownPortal& Entrance : FAethervaleKingsmarket::GetEntrances())
+	{
+		if (Entrance.FromZoneId == ActiveZoneId)
+		{
+			BuildRunestonePortal(Sampler, Entrance.WireXZ.X, Entrance.WireXZ.Y, FLinearColor(0.95f, 0.78f, 0.30f, 1.0f), true);
+		}
 	}
 
 	// 2. ADR-0016 Phase 15B: deterministic 4-layer forest biome scatter via AethervaleCore::BiomeScatter.
@@ -1452,6 +1558,17 @@ void AAethervaleZonePropsActor::Tick(float DeltaSeconds)
 		return;
 	}
 
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket && GetWorld())
+	{
+		const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+		if (const APawn* Viewer = PC ? PC->GetPawn() : nullptr)
+		{
+			const FVector Loc = Viewer->GetActorLocation();
+			const aethervale::WireVec3 W = aethervale::FAethervaleCoords::UnrealToWirePos({ Loc.X, Loc.Y, Loc.Z });
+			UpdateKingsmarketRoofs(W.x, W.z);
+		}
+	}
+
 	FlickerTime += DeltaSeconds;
 	const float Pulse = 1.0f + 0.12f * FMath::Sin(FlickerTime * 7.3f) + 0.06f * FMath::Cos(FlickerTime * 13.1f);
 
@@ -1469,6 +1586,16 @@ void AAethervaleZonePropsActor::Tick(float DeltaSeconds)
 	{
 		const float Shimmer = 1.0f + 0.04f * FMath::Sin(FlickerTime * 4.1f);
 		PortalCoreMesh->SetWorldScale3D(FVector(1.55 * Shimmer, 0.22, 2.45 * Shimmer));
+	}
+	if (SecondaryPortalLight)
+	{
+		const float PortalPulse = 1.0f + 0.14f * FMath::Sin(FlickerTime * 3.2f);
+		SecondaryPortalLight->SetIntensity(4200.0f * FMath::Lerp(0.75f, 1.65f, NightLightFactor) * PortalPulse);
+	}
+	if (SecondaryPortalCoreMesh && SecondaryPortalCoreMesh->IsVisible())
+	{
+		const float Shimmer = 1.0f + 0.04f * FMath::Sin(FlickerTime * 4.1f);
+		SecondaryPortalCoreMesh->SetWorldScale3D(FVector(1.55 * Shimmer, 0.22, 2.45 * Shimmer));
 	}
 	if (CampfireFlameMesh)
 	{

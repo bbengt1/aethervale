@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "AethervaleKingsmarket.h"
 #include "GraphicsPresets.h"
 #include "AethervaleZonePropsActor.generated.h"
 
@@ -148,9 +149,9 @@ public:
 	UPointLightComponent* GetPortalLight() const { return PortalLight; }
 
 	/** M19.1: a targeted portal shows a "> Runestone Portal <" label above it. */
-	void SetPortalTargeted(bool bInTargeted);
+	void SetPortalTargeted(bool bInTargeted, int32 PortalIndex = 0);
 	/** World-space bounds used to pick the portal under the cursor. */
-	FBox GetPortalPickBounds() const;
+	FBox GetPortalPickBounds(int32 PortalIndex = 0) const;
 
 	/// Pure grounding helper: Z offset (UE cm) that puts a mesh's lowest point EmbedCm below the
 	/// sampled terrain height. Works for center-pivoted primitives (MeshMinZ = -50) and
@@ -163,6 +164,16 @@ public:
 
 	/// Extra vertical embed (UE cm) needed to keep a prop's downhill edge seated into a sloped hillside.
 	static double ComputeSlopeSinkCm(double SlopeDeg, double FootprintRadiusCm);
+
+	/// Replaces the Kingsmarket geometry with a town generated from these colliders.
+	void BuildKingsmarket(const TArray<FAethervaleTownCollider>& Colliders);
+	const FAethervaleTownLayout& GetKingsmarketLayout() const { return TownLayout; }
+	/// World transform of the instance that carries ColliderId's footprint.
+	bool GetKingsmarketBodyTransform(const FString& ColliderId, FTransform& OutTransform) const;
+	int32 GetKingsmarketInstanceCount() const;
+	/// Hides the roof of the building at this point so the camera can see inside.
+	void UpdateKingsmarketRoofs(double WireX, double WireZ);
+	bool IsKingsmarketRoofHidden(int32 BuildingIndex) const;
 
 	const TArray<FAethervalePlacedPropRecord>& GetPlacedProps() const { return PlacedProps; }
 	int32 GetPropCountByKind(EAethervalePropKind Kind) const;
@@ -211,13 +222,27 @@ private:
 		const aethervale::FHeightmapSampler& Sampler,
 		double WireX,
 		double WireZ,
-		const FLinearColor& GlowColor);
+		const FLinearColor& GlowColor,
+		bool bSecondary = false);
 
 	void BuildZone2Landmarks(
 		const aethervale::FHeightmapSampler& Sampler,
 		UStaticMesh* CampfireMesh,
 		bool bCampfireUsingOverride,
 		bool bCampfireLogsUsingOverride);
+
+	void ClearKingsmarket();
+	void BuildKingsmarketZone(const aethervale::FHeightmapSampler& Sampler, UStaticMesh* CampfireMesh);
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> TownMeshes;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> TownRoofs;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UPointLightComponent>> TownLights;
+	FAethervaleTownLayout TownLayout;
+	TMap<FString, TPair<int32, int32>> TownBodies; // collider id -> (TownMeshes index, instance index)
+	int32 TownOpenRoof = INDEX_NONE;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> PropsRoot;
@@ -281,6 +306,19 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<class UAethervaleScreenLabelComponent> PortalTargetLabel;
+
+	/** Glow of the additional portals in Zones 1 and 2 (the default portal keeps the shared meshes). */
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> SecondaryPortalCoreMesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> SecondaryPortalRingMesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPointLightComponent> SecondaryPortalLight;
+
+	/** Ground position of each portal in the current zone, in GetZonePortals order. */
+	TArray<FVector> PortalBases;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> BaseShapeMat;

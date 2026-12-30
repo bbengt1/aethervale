@@ -27,6 +27,13 @@ pub const ZONE_2_HEIGHTMAP_JSON: &str =
 pub const ZONE_2_HEIGHTMAP_R16: &[u8] =
     include_bytes!("../../../protocol/terrain/zone_2_heightmap.r16");
 
+/// Embedded Zone 3 ("Kingsmarket") heightmap descriptor (`protocol/terrain/zone_3.json`).
+pub const ZONE_3_HEIGHTMAP_JSON: &str = include_str!("../../../protocol/terrain/zone_3.json");
+
+/// Embedded Zone 3 ("Kingsmarket") raw 16-bit little-endian heightmap (`protocol/terrain/zone_3_heightmap.r16`).
+pub const ZONE_3_HEIGHTMAP_R16: &[u8] =
+    include_bytes!("../../../protocol/terrain/zone_3_heightmap.r16");
+
 /// Pluggable terrain elevation seam (ADR-0004).
 ///
 /// Milestone 3 uses `AnalyticalTerrain` from `protocol/terrain/zone_1.json`.
@@ -297,6 +304,18 @@ impl HeightmapTerrain {
     pub fn zone_2() -> &'static Self {
         static ZONE_2_HEIGHTMAP: OnceLock<HeightmapTerrain> = OnceLock::new();
         ZONE_2_HEIGHTMAP.get_or_init(Self::from_zone_2_spec)
+    }
+
+    /// Loads the embedded Zone 3 ("Kingsmarket") heightmap.
+    pub fn from_zone_3_spec() -> Self {
+        Self::from_parts(ZONE_3_HEIGHTMAP_JSON, ZONE_3_HEIGHTMAP_R16)
+            .expect("embedded protocol/terrain/zone_3.{json,r16} must be valid")
+    }
+
+    /// Returns a shared singleton reference to the Zone 3 heightmap terrain sampler.
+    pub fn zone_3() -> &'static Self {
+        static ZONE_3_HEIGHTMAP: OnceLock<HeightmapTerrain> = OnceLock::new();
+        ZONE_3_HEIGHTMAP.get_or_init(Self::from_zone_3_spec)
     }
 
     /// Exposes the parsed heightmap spec.

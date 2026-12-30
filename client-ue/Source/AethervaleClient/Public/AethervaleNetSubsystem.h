@@ -31,6 +31,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleLootSpawnEvent, const FAethervale
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleEquipmentUpdateEvent, const FAethervaleEquipmentUpdateData&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FAethervaleLootDespawnEvent, int64 /*LootId*/, const FString& /*Reason*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleQuestSyncEvent, const TArray<FAethervaleQuestEntry>&);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FAethervaleServerErrorCodeEvent, const FString& /*Code*/, int32 /*RestockSeconds*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleVendorCatalogEvent, const FAethervaleVendorCatalogData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleZoneTransferEvent, const FAethervaleZoneTransferData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWorldTimeSyncEvent, const FAethervaleWorldTimeSyncData&);
@@ -139,6 +140,8 @@ public:
 	FAethervaleLootDespawnEvent OnLootDespawn;
 	FAethervaleQuestSyncEvent OnQuestSync;
 	FAethervaleVendorCatalogEvent OnVendorCatalog;
+	/** Machine-readable Error code (and sold_out restock_seconds), broadcast before OnServerError. */
+	FAethervaleServerErrorCodeEvent OnServerErrorCode;
 	FAethervaleZoneTransferEvent OnZoneTransfer;
 	FAethervaleWorldTimeSyncEvent OnWorldTimeSync;
 	FAethervaleWorldObjectSyncEvent OnWorldObjectSync;

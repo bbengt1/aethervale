@@ -162,7 +162,7 @@ impl Client {
                     text,
                     ..
                 } => return (channel, from_entity_id, text),
-                ServerMessage::Error { code, message } => panic!("error {code:?}: {message}"),
+                ServerMessage::Error { code, message, .. } => panic!("error {code:?}: {message}"),
                 _ => {}
             }
         }

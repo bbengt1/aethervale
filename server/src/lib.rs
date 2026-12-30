@@ -18,6 +18,7 @@ pub mod protocol;
 pub mod quests;
 pub mod session;
 pub mod terrain;
+pub mod vendors;
 pub mod zone;
 
 use crate::config::ServerConfig;

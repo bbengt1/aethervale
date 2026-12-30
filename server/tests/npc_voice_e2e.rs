@@ -266,7 +266,7 @@ impl Client {
                     tick: self.tick,
                 });
             }
-            ServerMessage::Error { code, message } => panic!("error {code:?}: {message}"),
+            ServerMessage::Error { code, message, .. } => panic!("error {code:?}: {message}"),
             _ => {}
         }
         m
@@ -471,34 +471,34 @@ async fn voiced(name: &str, tts_url: &str, f: impl FnOnce(&mut ServerConfig)) ->
 }
 
 #[tokio::test]
-async fn v10_accepted_and_v9_refused() {
+async fn v11_accepted_and_v10_refused() {
     let env = Env::start("hello", |_| {}).await;
     let v: i64 = env
         .db()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 5);
+    assert_eq!(v, 6);
     let hello = |protocol_version| ClientMessage::Hello {
         protocol_version,
         client_version: "test".into(),
     };
     let mut c = Client::connect(env.server.local_addr).await;
-    c.send(hello(10)).await;
+    c.send(hello(11)).await;
     assert_eq!(
         c.recv().await,
         ServerMessage::HelloAck {
-            protocol_version: 10,
+            protocol_version: 11,
             server_tick_rate: 20
         }
     );
-    for old in [9, 11] {
+    for old in [10, 12] {
         let mut c = Client::connect(env.server.local_addr).await;
         c.send(hello(old)).await;
         assert_eq!(
             c.recv().await,
             ServerMessage::HelloReject {
                 reason: HelloRejectReason::UnsupportedProtocolVersion,
-                supported_version: 10,
+                supported_version: 11,
             }
         );
         let mut b = [0u8; 1];

@@ -343,6 +343,41 @@ pub trait CharacterStore: Send + Sync {
     /// Persists an existing character's state by `record.id`.
     fn save<'a>(&'a self, record: CharacterRecord) -> BoxFuture<'a, Result<(), PersistenceError>>;
 
+    /// Hands out the next save sequence for `character_id`. Call it on the tick
+    /// thread when the snapshot is taken, and pass it to [`CharacterStore::save_seq`]
+    /// or [`CharacterStore::commit_vendor_trade`], so writes land in snapshot order.
+    fn next_save_seq(&self, _character_id: i64) -> i64 {
+        0
+    }
+
+    /// Like [`CharacterStore::save`], but ignores the write when a newer
+    /// snapshot (higher `seq`) has already been written.
+    fn save_seq<'a>(
+        &'a self,
+        record: CharacterRecord,
+        _seq: i64,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>> {
+        self.save(record)
+    }
+
+    /// Commits one vendor trade synchronously on the calling (tick) thread as a
+    /// single SQLite transaction: gold and bag, plus the limited-stock row when
+    /// `stock` is given. Returns `Ok(false)` if a newer snapshot was already saved.
+    fn commit_vendor_trade(
+        &self,
+        record: &CharacterRecord,
+        seq: i64,
+        stock: Option<&VendorStockWrite>,
+    ) -> Result<bool, PersistenceError>;
+
+    /// Loads one persisted limited-stock row.
+    fn load_vendor_stock(
+        &self,
+        character_id: i64,
+        npc_entity_id: u64,
+        item_id: &str,
+    ) -> Result<Option<VendorStockState>, PersistenceError>;
+
     /// Case-insensitive lookup of a character's social profile by display name (`ADR-0019`).
     fn find_character_by_name<'a>(
         &'a self,
@@ -438,13 +473,41 @@ pub trait CharacterStore: Send + Sync {
     fn delete_guild<'a>(&'a self, guild_id: i64) -> BoxFuture<'a, Result<bool, PersistenceError>>;
 }
 
+/// Persisted per-player limited vendor stock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VendorStockState {
+    pub remaining: u32,
+    /// Unix seconds when the stock refills.
+    pub restock_at: i64,
+}
+
+/// Limited-stock row written together with a trade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VendorStockWrite {
+    pub character_id: i64,
+    pub npc_entity_id: u64,
+    pub item_id: String,
+    pub remaining: u32,
+    pub restock_at: i64,
+}
+
 /// Embedded SQLite store implementing both `AccountStore` and `CharacterStore`.
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
+    /// Highest save sequence handed out per character (see `next_save_seq`).
+    save_seqs: Mutex<BTreeMap<i64, i64>>,
 }
 
 /// Backwards-compatible alias for `SqliteStore`.
 pub type SqliteCharacterStore = SqliteStore;
+
+#[cfg(test)]
+impl SqliteStore {
+    /// Runs fixture SQL (for example, to make a trade's commit fail) in tests.
+    pub(crate) fn test_sql(&self, sql: &str) {
+        self.conn.lock().unwrap().execute_batch(sql).unwrap();
+    }
+}
 
 fn is_unique_violation(err: &rusqlite::Error) -> bool {
     matches!(
@@ -484,6 +547,7 @@ impl SqliteStore {
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            save_seqs: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -666,8 +730,159 @@ impl SqliteStore {
             tx.commit()?;
         }
 
+        // v6 (Kingsmarket, Protocol v0.11): per-player limited vendor stock and a
+        // save sequence so a stale asynchronous save cannot overwrite a trade
+        // that committed after that save's snapshot was taken.
+        let user_version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+        if user_version < 6 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE characters ADD COLUMN save_seq INTEGER NOT NULL DEFAULT 0;
+
+                CREATE TABLE IF NOT EXISTS vendor_limited_stock (
+                    character_id     INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    vendor_id        INTEGER NOT NULL,
+                    item_id          TEXT    NOT NULL,
+                    remaining        INTEGER NOT NULL,
+                    restock_at_unix  INTEGER NOT NULL,
+                    PRIMARY KEY (character_id, vendor_id, item_id)
+                );
+
+                PRAGMA user_version = 6;",
+            )?;
+            tx.commit()?;
+        }
+
         Ok(())
     }
+}
+
+/// Writes gold, bag, equipment, quests and position for a record in one
+/// transaction, unless a newer snapshot (save_seq > seq) is already stored.
+/// When stock is given, the limited vendor stock row is written in the same
+/// transaction. Returns Ok(false) when the write was skipped as stale.
+fn write_character_tx(
+    conn: &mut Connection,
+    record: &CharacterRecord,
+    seq: i64,
+    stock: Option<&VendorStockWrite>,
+) -> Result<bool, PersistenceError> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let affected = tx.execute(
+        "UPDATE characters
+                     SET zone_id = ?2,
+                         pos_x = ?3,
+                         pos_y = ?4,
+                         pos_z = ?5,
+                         yaw = ?6,
+                         hp = ?7,
+                         max_hp = ?8,
+                         level = ?9,
+                         xp = ?10,
+                         gold = ?11,
+                         updated_at = unixepoch(),
+                         save_seq = MAX(save_seq, ?13)
+                     WHERE id = ?1 AND account_id = ?12 AND save_seq <= ?13",
+        params![
+            record.id,
+            record.zone_id,
+            record.pos_x as f64,
+            record.pos_y as f64,
+            record.pos_z as f64,
+            record.yaw as f64,
+            record.hp,
+            record.max_hp,
+            record.level,
+            record.xp,
+            record.gold as i64,
+            record.account_id,
+            seq,
+        ],
+    )?;
+
+    if affected > 0 {
+        tx.execute(
+            "DELETE FROM character_inventory WHERE character_id = ?1",
+            params![record.id],
+        )?;
+        for entry in &record.bag {
+            if (entry.slot as usize) < BAG_CAPACITY && entry.quantity > 0 {
+                tx.execute(
+                    "INSERT INTO character_inventory (character_id, slot, item_id, quantity)
+                                 VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        record.id,
+                        entry.slot as i64,
+                        entry.item_id,
+                        entry.quantity as i64,
+                    ],
+                )?;
+            }
+        }
+
+        tx.execute(
+            "DELETE FROM character_equipment WHERE character_id = ?1",
+            params![record.id],
+        )?;
+        for slot in [
+            EquipSlot::Weapon,
+            EquipSlot::Head,
+            EquipSlot::Chest,
+            EquipSlot::Trinket,
+        ] {
+            if let Some(item_id) = record.equipment.get(slot) {
+                tx.execute(
+                    "INSERT INTO character_equipment (character_id, equip_slot, item_id)
+                                 VALUES (?1, ?2, ?3)",
+                    params![record.id, slot.as_str(), item_id],
+                )?;
+            }
+        }
+
+        tx.execute(
+            "DELETE FROM character_quests WHERE character_id = ?1",
+            params![record.id],
+        )?;
+        for state in record.quests.values() {
+            if state.status != QuestStatus::Available {
+                tx.execute(
+                                "INSERT INTO character_quests (character_id, quest_id, status, progress, updated_at)
+                                 VALUES (?1, ?2, ?3, ?4, datetime('now'))",
+                                params![
+                                    record.id,
+                                    state.quest_id,
+                                    state.status.as_str(),
+                                    state.progress as i64,
+                                ],
+                            )?;
+            }
+        }
+    }
+
+    if affected == 0 {
+        // Either the character does not exist or a newer snapshot is stored.
+        tx.rollback()?;
+        return Ok(false);
+    }
+    if let Some(stock) = stock {
+        tx.execute(
+            "INSERT INTO vendor_limited_stock
+                 (character_id, vendor_id, item_id, remaining, restock_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(character_id, vendor_id, item_id)
+             DO UPDATE SET remaining = excluded.remaining,
+                           restock_at_unix = excluded.restock_at_unix",
+            params![
+                stock.character_id,
+                stock.npc_entity_id as i64,
+                stock.item_id,
+                stock.remaining as i64,
+                stock.restock_at,
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(true)
 }
 
 impl AccountStore for SqliteStore {
@@ -989,108 +1204,80 @@ impl CharacterStore for SqliteStore {
     }
 
     fn save<'a>(&'a self, record: CharacterRecord) -> BoxFuture<'a, Result<(), PersistenceError>> {
+        // Unsequenced saves (tests, seeding) always win and move the stored
+        // sequence forward so older sequenced snapshots cannot overwrite them.
+        let seq = self.next_save_seq(record.id);
+        self.save_seq(record, seq)
+    }
+
+    fn next_save_seq(&self, character_id: i64) -> i64 {
+        let mut seqs = self.save_seqs.lock().expect("save seq mutex poisoned");
+        let entry = seqs.entry(character_id).or_insert_with(|| {
+            let guard = self.conn.lock().expect("sqlite mutex poisoned");
+            match guard.query_row(
+                "SELECT save_seq FROM characters WHERE id = ?1",
+                params![character_id],
+                |row| row.get::<_, i64>(0),
+            ) {
+                Ok(seq) => seq,
+                Err(rusqlite::Error::QueryReturnedNoRows) => 0,
+                Err(err) => {
+                    tracing::error!(character_id, error = %err, "failed to read save sequence");
+                    0
+                }
+            }
+        });
+        *entry += 1;
+        *entry
+    }
+
+    fn save_seq<'a>(
+        &'a self,
+        record: CharacterRecord,
+        seq: i64,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>> {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let mut guard = conn.lock().expect("sqlite mutex poisoned");
-                let tx = guard
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-
-                let affected = tx.execute(
-                    "UPDATE characters
-                     SET zone_id = ?2,
-                         pos_x = ?3,
-                         pos_y = ?4,
-                         pos_z = ?5,
-                         yaw = ?6,
-                         hp = ?7,
-                         max_hp = ?8,
-                         level = ?9,
-                         xp = ?10,
-                         gold = ?11,
-                         updated_at = unixepoch()
-                     WHERE id = ?1 AND account_id = ?12",
-                    params![
-                        record.id,
-                        record.zone_id,
-                        record.pos_x as f64,
-                        record.pos_y as f64,
-                        record.pos_z as f64,
-                        record.yaw as f64,
-                        record.hp,
-                        record.max_hp,
-                        record.level,
-                        record.xp,
-                        record.gold as i64,
-                        record.account_id,
-                    ],
-                )?;
-
-                if affected > 0 {
-                    tx.execute(
-                        "DELETE FROM character_inventory WHERE character_id = ?1",
-                        params![record.id],
-                    )?;
-                    for entry in &record.bag {
-                        if (entry.slot as usize) < BAG_CAPACITY && entry.quantity > 0 {
-                            tx.execute(
-                                "INSERT INTO character_inventory (character_id, slot, item_id, quantity)
-                                 VALUES (?1, ?2, ?3, ?4)",
-                                params![
-                                    record.id,
-                                    entry.slot as i64,
-                                    entry.item_id,
-                                    entry.quantity as i64,
-                                ],
-                            )?;
-                        }
-                    }
-
-                    tx.execute(
-                        "DELETE FROM character_equipment WHERE character_id = ?1",
-                        params![record.id],
-                    )?;
-                    for slot in [
-                        EquipSlot::Weapon,
-                        EquipSlot::Head,
-                        EquipSlot::Chest,
-                        EquipSlot::Trinket,
-                    ] {
-                        if let Some(item_id) = record.equipment.get(slot) {
-                            tx.execute(
-                                "INSERT INTO character_equipment (character_id, equip_slot, item_id)
-                                 VALUES (?1, ?2, ?3)",
-                                params![record.id, slot.as_str(), item_id],
-                            )?;
-                        }
-                    }
-
-                    tx.execute(
-                        "DELETE FROM character_quests WHERE character_id = ?1",
-                        params![record.id],
-                    )?;
-                    for state in record.quests.values() {
-                        if state.status != QuestStatus::Available {
-                            tx.execute(
-                                "INSERT INTO character_quests (character_id, quest_id, status, progress, updated_at)
-                                 VALUES (?1, ?2, ?3, ?4, datetime('now'))",
-                                params![
-                                    record.id,
-                                    state.quest_id,
-                                    state.status.as_str(),
-                                    state.progress as i64,
-                                ],
-                            )?;
-                        }
-                    }
-                }
-
-                tx.commit()?;
-                Ok(())
+                write_character_tx(&mut guard, &record, seq, None).map(|_| ())
             })
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
         })
+    }
+
+    fn commit_vendor_trade(
+        &self,
+        record: &CharacterRecord,
+        seq: i64,
+        stock: Option<&VendorStockWrite>,
+    ) -> Result<bool, PersistenceError> {
+        let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
+        write_character_tx(&mut guard, record, seq, stock)
+    }
+
+    fn load_vendor_stock(
+        &self,
+        character_id: i64,
+        npc_entity_id: u64,
+        item_id: &str,
+    ) -> Result<Option<VendorStockState>, PersistenceError> {
+        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let row = guard
+            .query_row(
+                "SELECT remaining, restock_at_unix FROM vendor_limited_stock
+                 WHERE character_id = ?1 AND vendor_id = ?2 AND item_id = ?3",
+                params![character_id, npc_entity_id as i64, item_id],
+                |row| {
+                    Ok(VendorStockState {
+                        remaining: row.get::<_, i64>(0)?.max(0) as u32,
+                        restock_at: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
     }
 
     fn find_character_by_name<'a>(
@@ -1722,7 +1909,7 @@ mod tests {
             let ver: i32 = conn
                 .query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 5);
+            assert_eq!(ver, 6);
             let legacy_level: u32 = conn
                 .query_row(
                     "SELECT level FROM legacy_characters WHERE name_lower = 'brent'",
@@ -1836,7 +2023,7 @@ mod tests {
             conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!(ver, 5);
+        assert_eq!(ver, 6);
         assert_eq!(loaded.gold, 0);
         assert!(loaded.bag.is_empty());
         assert_eq!(loaded.equipment, EquipmentLoadout::default());
@@ -2037,7 +2224,7 @@ mod tests {
             conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!(ver, 5);
+        assert_eq!(ver, 6);
 
         let mut loaded = store
             .load_owned_character(1, 1)
@@ -2093,6 +2280,101 @@ mod tests {
             assert_eq!(quest_count, 0);
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn m19_populated_v5_to_v6_migration_preserves_character_and_inventory() {
+        let dir =
+            std::env::temp_dir().join(format!("aethervale_v5_to_v6_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("v5.db");
+        drop(SqliteStore::open(db_path.to_str().unwrap()).unwrap());
+
+        // Revert the additive v6 changes to get a v5 schema, then populate it.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys = ON;
+                 DROP TABLE vendor_limited_stock;
+                 ALTER TABLE characters DROP COLUMN save_seq;
+                 INSERT INTO accounts (id, email, email_lower, password_hash)
+                     VALUES (1, 'a@ex.com', 'a@ex.com', '$argon2id$h1');
+                 INSERT INTO characters (id, account_id, name_lower, name, class_id, level, gold)
+                     VALUES (1, 1, 'alden', 'Alden', 'warrior', 3, 75);
+                 INSERT INTO character_inventory (character_id, slot, item_id, quantity)
+                     VALUES (1, 0, 'wolf_pelt', 2);
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+
+        let store = SqliteStore::open(db_path.to_str().unwrap()).expect("v5 -> v6 migration");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let ver: i32 = conn
+                .query_row("PRAGMA user_version;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 6);
+            let seq: i64 = conn
+                .query_row("SELECT save_seq FROM characters WHERE id = 1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(seq, 0);
+            let rows: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vendor_limited_stock", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0);
+        }
+        let mut rec = store
+            .load_owned_character(1, 1)
+            .await
+            .unwrap()
+            .expect("character preserved");
+        assert_eq!(rec.name, "Alden");
+        assert_eq!(rec.level, 3);
+        assert_eq!(rec.gold, 75);
+        assert_eq!(rec.bag.len(), 1);
+        assert_eq!(rec.bag[0].item_id, "wolf_pelt");
+        assert_eq!(rec.bag[0].quantity, 2);
+
+        // The migrated database accepts a trade with limited stock.
+        rec.gold = 50;
+        let stock = VendorStockWrite {
+            character_id: 1,
+            npc_entity_id: 1_000_200,
+            item_id: "ashen_iron_greatsword".into(),
+            remaining: 2,
+            restock_at: 1_900_000_900,
+        };
+        let seq = store.next_save_seq(1);
+        assert!(store.commit_vendor_trade(&rec, seq, Some(&stock)).unwrap());
+        drop(store);
+
+        let reopened = SqliteStore::open(db_path.to_str().unwrap()).expect("v6 reopen");
+        assert_eq!(
+            reopened
+                .load_vendor_stock(1, 1_000_200, "ashen_iron_greatsword")
+                .unwrap(),
+            Some(VendorStockState {
+                remaining: 2,
+                restock_at: 1_900_000_900
+            })
+        );
+        assert_eq!(
+            reopened
+                .load_owned_character(1, 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .gold,
+            50
+        );
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2177,7 +2459,7 @@ mod tests {
             let ver: i32 = conn
                 .query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 5);
+            assert_eq!(ver, 6);
         }
 
         // Existing characters preserved.
