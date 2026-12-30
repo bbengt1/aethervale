@@ -397,3 +397,47 @@ fn interaction_line_of_sight_reads_blocks_los() {
         }
     }
 }
+
+#[test]
+fn interaction_line_of_sight_ignores_grazing_faces_and_corners() {
+    let world = CollisionWorld::from_zone_json(
+        r#"{"colliders_version":1,"colliders":[{"id":"wall","type":"obb","x":0,"z":0,"half_w":2,"half_d":0.5,"yaw_deg":0,"y_min":0,"y_max":3,"blocks_los":true}]}"#,
+    )
+    .unwrap();
+    let cases = [
+        ("long face", [-3.0, 0.0, 0.5], [3.0, 0.0, 0.5], false),
+        (
+            "opposite long face",
+            [-3.0, 0.0, -0.5],
+            [3.0, 0.0, -0.5],
+            false,
+        ),
+        ("short face", [2.0, 0.0, -2.0], [2.0, 0.0, 2.0], false),
+        ("corner", [1.0, 0.0, 1.5], [3.0, 0.0, -0.5], false),
+        (
+            "opposite corner",
+            [-1.0, 0.0, -1.5],
+            [-3.0, 0.0, 0.5],
+            false,
+        ),
+        ("interior", [0.0, 0.0, -2.0], [0.0, 0.0, 2.0], true),
+        (
+            "interior near corner",
+            [1.0, 0.0, 1.0],
+            [3.0, 0.0, -1.0],
+            true,
+        ),
+    ];
+    for (name, a, b, blocked) in cases {
+        assert_eq!(
+            world.interaction_blocker(a, b, None).is_some(),
+            blocked,
+            "{name}"
+        );
+        assert_eq!(
+            world.interaction_blocker(b, a, None).is_some(),
+            blocked,
+            "{name} reversed"
+        );
+    }
+}

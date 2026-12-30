@@ -40,7 +40,7 @@ Data-only. No wire messages change and `protocol_version` stays 10. The server, 
 
 `blocks_los` is a required boolean on every collider in every zone file. It is true for solid, opaque surfaces at least 2 m tall and wider than a person, such as walls, building shells and city walls, and also for gate leaves and the Zone 1 tent. It is false for counters, forges, anvils, stalls, fences, gate posts, pillars and other props. Zones 1 and 2 get it from `protocol/terrain/generate_zone_colliders.py`; Zone 3 is edited in `protocol/terrain/zone_3.json`. Neither the server nor the lint infers it from names or kinds.
 
-Vendors, the auctioneer, NPC talk, quests, crafting, sitting, loot pickup, portals and world objects (including mailboxes) require a line of sight between the player and the target. An active collider with `blocks_los` set to true blocks the horizontal segment where it overlaps the standing bodies. A world object's own collider is ignored for that object. A blocked interaction returns `out_of_range`. Movement ignores `blocks_los`: every active collider still blocks movement.
+Vendors, the auctioneer, NPC talk, quests, crafting, sitting, loot pickup, portals and world objects (including mailboxes) require a line of sight between the player and the target. An active collider with `blocks_los` set to true blocks the horizontal segment where it overlaps the standing bodies. A segment that only touches a wall face or corner does not block. A world object's own collider is ignored for that object. A blocked interaction returns `out_of_range`. Movement ignores `blocks_los`: every active collider still blocks movement.
 
 The CI lint `scripts/qa/lint_zone_colliders.py` uses the same rule for all zones.
 
