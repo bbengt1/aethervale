@@ -82,6 +82,7 @@ void AAethervalePlayerController::BeginPlay()
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
 		LocalChar->SetHeightmapSampler(&HeightmapSampler);
+		LocalChar->LoadZoneCollision(ActiveZoneId);
 		LocalChar->SetInputActive(false);
 		LocalChar->OnMoveInputReady.BindLambda(
 			[this](uint32 Seq, int32 Forward, int32 Strafe, int32 Turn, double YawRad, bool bRun)
@@ -244,6 +245,10 @@ void AAethervalePlayerController::TryLoadHeightmapForZone(int32 ZoneId)
 	const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
 	const FTCHARToUTF8 PathUtf8(*FullPath);
 	HeightmapSampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length()));
+	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		LocalChar->LoadZoneCollision(ClampedZone);
+	}
 }
 
 void AAethervalePlayerController::ApplyZoneSwap(int32 NewZoneId, const FString& ZoneName)
@@ -2798,8 +2803,17 @@ void AAethervalePlayerController::OnNetWorldObjectSync(const FAethervaleWorldObj
 
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervalePlayerCharacter* CollisionChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (CollisionChar)
+	{
+		CollisionChar->GetCollisionWorld().SetAllActive();
+	}
 	for (const FAethervaleWorldObjectEntry& Entry : Data.Objects)
 	{
+		if (CollisionChar)
+		{
+			CollisionChar->ApplyWorldObjectCollision(Entry);
+		}
 		if (AAethervaleWorldObjectActor* Spawned = World->SpawnActor<AAethervaleWorldObjectActor>(
 			AAethervaleWorldObjectActor::StaticClass(),
 			FVector::ZeroVector,
@@ -2814,6 +2828,10 @@ void AAethervalePlayerController::OnNetWorldObjectSync(const FAethervaleWorldObj
 
 void AAethervalePlayerController::OnNetWorldObjectUpdate(const FAethervaleWorldObjectEntry& Entry)
 {
+	if (AAethervalePlayerCharacter* CollisionChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		CollisionChar->ApplyWorldObjectCollision(Entry);
+	}
 	if (TWeakObjectPtr<AAethervaleWorldObjectActor>* Found = WorldObjectActors.Find(Entry.ObjectId))
 	{
 		if (AAethervaleWorldObjectActor* Actor = Found->Get())

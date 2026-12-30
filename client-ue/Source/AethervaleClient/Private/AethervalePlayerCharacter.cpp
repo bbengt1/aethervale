@@ -1,6 +1,7 @@
 #include "AethervalePlayerCharacter.h"
 
 #include "AethervaleCharacterRigComponent.h"
+#include "AethervaleCollision.h"
 #include "AethervalePlayerController.h"
 #include "AethervaleCoords.h"
 #include "Camera/CameraComponent.h"
@@ -70,6 +71,17 @@ void AAethervalePlayerCharacter::BeginPlay()
 void AAethervalePlayerCharacter::SetHeightmapSampler(const aethervale::FHeightmapSampler* InSampler)
 {
 	HeightmapSampler = InSampler;
+}
+
+void AAethervalePlayerCharacter::LoadZoneCollision(int32 ZoneId)
+{
+	FAethervaleCollision::LoadZone(ZoneId, CollisionWorld);
+	Predictor.SetCollisionWorld(&CollisionWorld);
+}
+
+void AAethervalePlayerCharacter::ApplyWorldObjectCollision(const FAethervaleWorldObjectEntry& Entry)
+{
+	FAethervaleCollision::ApplyWorldObjectState(Entry, CollisionWorld);
 }
 
 void AAethervalePlayerCharacter::SetInputActive(bool bActive)
@@ -300,6 +312,7 @@ void AAethervalePlayerCharacter::SyncActorToVisualPose()
 void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	FAethervaleCollision::DrawDebugShapes(GetWorld(), CollisionWorld, Predictor.Position());
 
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (!PC || !bInputActive)

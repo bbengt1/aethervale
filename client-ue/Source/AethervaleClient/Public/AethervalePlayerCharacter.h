@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "CollisionWorld.h"
 #include "HeightmapSampler.h"
 #include "MovementSim.h"
 #include "AethervaleClientTypes.h"
@@ -39,6 +40,10 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 
 	void SetHeightmapSampler(const aethervale::FHeightmapSampler* InSampler);
+	/** Loads the zone's prop colliders for local prediction (ADR-0022). */
+	void LoadZoneCollision(int32 ZoneId);
+	void ApplyWorldObjectCollision(const FAethervaleWorldObjectEntry& Entry);
+	aethervale::FCollisionWorld& GetCollisionWorld() { return CollisionWorld; }
 	void SetInputActive(bool bActive);
 	void ApplyCharacterAppearance(const FString& ClassId, int32 PrimaryColor, int32 AccentColor);
 	void UpdateAliveState(bool bAlive);
@@ -110,6 +115,7 @@ private:
 
 	const aethervale::FHeightmapSampler* HeightmapSampler = nullptr;
 	aethervale::FMovementPredictor Predictor;
+	aethervale::FCollisionWorld CollisionWorld;
 	aethervale::FLocalMovementSmoother VisualSmoother;
 
 	bool bInputActive = false;
