@@ -36,6 +36,11 @@ DEFAULT_SLOTS_FILE = DEFAULT_REPO_ROOT / "client-ue" / "Config" / "fab_asset_slo
 DEFAULT_OUTPUT_FILE = DEFAULT_REPO_ROOT / "client-ue" / "Saved" / "Config" / "AethervaleFabBindings.json"
 
 MIN_SCALE_CLAMP = 0.05
+
+# Local gitignored Fab packs scanned even when no slot lists them (ADR-0017, #240).
+DEFAULT_FAB_SEARCH_ROOTS = (
+    "/Game/MedievalEnglishTimberTown",
+)
 MAX_SCALE_CLAMP = 25.0
 
 
@@ -82,6 +87,13 @@ def compute_forward_yaw_offset_deg(forward_axis: str) -> float:
 
 def score_candidate_for_slot(candidate: DiscoveredAsset, slot: dict[str, Any]) -> int:
     if candidate.asset_kind != slot.get("asset_kind"):
+        return -1
+
+    # Architecture slots (#240) name one exact kit mesh. Never substitute a look-alike.
+    preferred = slot.get("preferred_object_path")
+    if isinstance(preferred, str) and preferred:
+        if candidate.object_path.lower() == preferred.lower():
+            return 100000
         return -1
 
     roots = slot.get("fab_search_roots", [])
@@ -191,7 +203,7 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
     import unreal  # type: ignore[import-not-found]
 
     registry = unreal.AssetRegistryHelpers.get_asset_registry()
-    roots: set[str] = set()
+    roots: set[str] = set(DEFAULT_FAB_SEARCH_ROOTS)
     for slot in slots:
         for root in slot.get("fab_search_roots", []):
             roots.add(root.rstrip("/"))
@@ -315,6 +327,23 @@ def match_anim_clips_for_slot(
     return matched
 
 
+def footprint_fields(slot: dict[str, Any]) -> dict[str, Any]:
+    """Per-slot footprint fit data for architecture slots (#240). Empty for other pillars."""
+    if slot.get("pillar") != "architecture":
+        return {}
+    out: dict[str, Any] = {
+        "footprint_fit": str(slot.get("footprint_fit", "fit_to_bounds")),
+        "target_width_cm": round(float(slot.get("target_width_cm", 0.0)), 2),
+        "target_depth_cm": round(float(slot.get("target_depth_cm", 0.0)), 2),
+        "yaw_offset_deg": round(float(slot.get("yaw_offset_deg", 0.0)), 2),
+    }
+    if "includes_roof" in slot:
+        out["includes_roof"] = bool(slot.get("includes_roof"))
+    if "roof_slot_id" in slot:
+        out["roof_slot_id"] = str(slot.get("roof_slot_id"))
+    return out
+
+
 def resolve_bindings(
     slots_doc: dict[str, Any],
     discovered: list[DiscoveredAsset],
@@ -335,6 +364,9 @@ def resolve_bindings(
         target_h = float(slot.get("target_height_cm", 0.0))
         scale_mult = compute_metric_scale_multiplier(best.measured_height_cm, target_h)
         yaw_deg = compute_forward_yaw_offset_deg(best.forward_axis)
+        if slot.get("pillar") == "architecture":
+            # Kit buildings: yaw that turns the authored door toward the layout door.
+            yaw_deg = float(slot.get("yaw_offset_deg", 0.0))
         bindings.append(
             {
                 "slot_id": slot["slot_id"],
@@ -348,6 +380,7 @@ def resolve_bindings(
                 "nanite_enabled": bool(best.nanite_enabled or not slot.get("require_nanite", False)),
                 "ism_material_flags_ok": bool(best.ism_material_flags_ok),
                 "wpo_disable_distance_cm": int(slot.get("wpo_disable_distance_cm", 0)),
+                **footprint_fields(slot),
                 **(match_anim_clips_for_slot(best, slot, discovered) if slot.get("asset_kind") == "skeletal_mesh" else {}),
             }
         )

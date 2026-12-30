@@ -15,7 +15,8 @@
     "client-ue/Content/MSPresets/",
     "client-ue/Content/Megaplant_Library/",
     "client-ue/Content/EuropeanHornbeam/",
-    "client-ue/Content/NorwayMaple/"
+    "client-ue/Content/NorwayMaple/",
+    "client-ue/Content/MedievalEnglishTimberTown/"
   ],
   "default_bindings_output": "client-ue/Saved/Config/AethervaleFabBindings.json",
   "slots": [
@@ -591,6 +592,427 @@
       "default_yaw_offset_deg": -90.0,
       "require_nanite": false,
       "wpo_disable_distance_cm": 0
+    },
+    {
+      "slot_id": "km_arch_blacksmith",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Kingsmarket Blacksmith (22 x 16 m, door on the east wall)",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "bldg_smithy_structure"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Bldg_Smithy_Structure.Bldg_Smithy_Structure",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 2200.0,
+      "target_depth_cm": 1600.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": false,
+      "roof_slot_id": "km_arch_blacksmith_roof"
+    },
+    {
+      "slot_id": "km_arch_blacksmith_roof",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Slate roof for the Blacksmith smithy structure",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "bldg_smithy_roof_slate"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Bldg_Smithy_Roof_Slate.Bldg_Smithy_Roof_Slate",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 2200.0,
+      "target_depth_cm": 1600.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": true
+    },
+    {
+      "slot_id": "km_arch_armorer",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Kingsmarket Armorer (22 x 16 m, door on the west wall)",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "house_e03_talltudor3f"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/House_E03_TallTudor3F.House_E03_TallTudor3F",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 2200.0,
+      "target_depth_cm": 1600.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": true
+    },
+    {
+      "slot_id": "km_arch_tailor",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Kingsmarket Tailor and Leatherworker (22 x 16 m, door on the east wall)",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "house_e02_thatchshop"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/House_E02_ThatchShop.House_E02_ThatchShop",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 2200.0,
+      "target_depth_cm": 1600.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": true
+    },
+    {
+      "slot_id": "km_arch_alchemist",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Kingsmarket Alchemist (22 x 16 m, door on the west wall)",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "house_w03_apothecary"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/House_W03_Apothecary.House_W03_Apothecary",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 2200.0,
+      "target_depth_cm": 1600.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": true
+    },
+    {
+      "slot_id": "km_arch_bowyer",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Kingsmarket Bowyer and Fletcher (20 x 18 m, door on the south wall)",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "house_e04_guardcottage"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/House_E04_GuardCottage.House_E04_GuardCottage",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 2000.0,
+      "target_depth_cm": 1800.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": true
+    },
+    {
+      "slot_id": "km_arch_general_goods",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Kingsmarket General Goods (22 x 18 m, door on the east wall)",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "house_w04_bakergable3f"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/House_W04_BakerGable3F.House_W04_BakerGable3F",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 2200.0,
+      "target_depth_cm": 1800.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": true
+    },
+    {
+      "slot_id": "km_arch_provisioner",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Kingsmarket Provisioner, Inn and Tavern (22 x 18 m, door on the west wall)",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "bldg_tavern_structure"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Bldg_Tavern_Structure.Bldg_Tavern_Structure",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 2200.0,
+      "target_depth_cm": 1800.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": false,
+      "roof_slot_id": "km_arch_provisioner_roof"
+    },
+    {
+      "slot_id": "km_arch_provisioner_roof",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Slate roof for the Provisioner tavern structure",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "bldg_tavern_roof_slate"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Bldg_Tavern_Roof_Slate.Bldg_Tavern_Roof_Slate",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 2200.0,
+      "target_depth_cm": 1800.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": true
+    },
+    {
+      "slot_id": "km_arch_auction_house",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Kingsmarket Auction House (32 x 28 m, door on the south wall)",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "house_w02_merchant3f"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/House_W02_Merchant3F.House_W02_Merchant3F",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 3200.0,
+      "target_depth_cm": 2800.0,
+      "yaw_offset_deg": 0.0,
+      "includes_roof": true
+    },
+    {
+      "slot_id": "km_arch_city_wall",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "City wall segment piece, repeated along each city wall collider",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "sm_mod_07_battlement"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/Modular/SM_Mod_07_Battlement.SM_Mod_07_Battlement",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 150.0,
+      "target_depth_cm": 0.0,
+      "yaw_offset_deg": 0.0,
+      "repeat_along_segment": true
+    },
+    {
+      "slot_id": "km_arch_gate",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "South gate arch, fitted to the gate opening between the south wall ends",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "sm_mod_06_stone_arch_gate"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/Modular/SM_Mod_06_Stone_Arch_Gate.SM_Mod_06_Stone_Arch_Gate",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 150.0,
+      "target_depth_cm": 800.0,
+      "yaw_offset_deg": 0.0
+    },
+    {
+      "slot_id": "km_arch_gate_tower",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Gate tower (4 x 4 m, 12 m tall), one on each side of the south gate",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "bldg_gatehouse_tower_structure"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Bldg_Gatehouse_Tower_Structure.Bldg_Gatehouse_Tower_Structure",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 400.0,
+      "target_depth_cm": 400.0,
+      "yaw_offset_deg": 0.0
+    },
+    {
+      "slot_id": "km_arch_market_cross",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Optional square dressing on the fountain",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "plaza_stone_market_cross"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Plaza_Stone_Market_Cross.Plaza_Stone_Market_Cross",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 600.0,
+      "target_depth_cm": 600.0,
+      "yaw_offset_deg": 0.0
+    },
+    {
+      "slot_id": "km_arch_well",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Optional square dressing on the well",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "town_market_well"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Town_Market_Well.Town_Market_Well",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 180.0,
+      "target_depth_cm": 180.0,
+      "yaw_offset_deg": 0.0
+    },
+    {
+      "slot_id": "km_arch_stall",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Optional square dressing on each market stall",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "street_stall_01"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Street_Stall_01.Street_Stall_01",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 300.0,
+      "target_depth_cm": 200.0,
+      "yaw_offset_deg": 0.0
+    },
+    {
+      "slot_id": "km_arch_lantern",
+      "pillar": "architecture",
+      "asset_kind": "static_mesh",
+      "description": "Optional square dressing on each lamp post",
+      "fab_search_roots": [
+        "/Game/MedievalEnglishTimberTown/Meshes/"
+      ],
+      "fab_name_patterns": [
+        "lantern_01"
+      ],
+      "preferred_object_path": "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Lantern_01.Lantern_01",
+      "cc0_baseline_path": "/Engine/BasicShapes/Cube.Cube",
+      "engine_fallback_path": "/Engine/BasicShapes/Cube.Cube",
+      "target_height_cm": 0.0,
+      "expected_forward_axis": "+X",
+      "default_yaw_offset_deg": 0.0,
+      "require_nanite": true,
+      "wpo_disable_distance_cm": 0,
+      "footprint_fit": "fit_to_bounds",
+      "target_width_cm": 40.0,
+      "target_depth_cm": 40.0,
+      "yaw_offset_deg": 0.0
     }
   ]
 }
