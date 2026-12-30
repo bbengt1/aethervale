@@ -13,6 +13,7 @@
 #include "AethervalePlayerController.generated.h"
 
 class AAethervaleLootActor;
+class AAethervaleZonePropsActor;
 class AAethervaleWorldObjectActor;
 class AAethervaleRemoteCharacter;
 class SAethervaleCharSelectWidget;
@@ -28,6 +29,16 @@ class UAethervaleLyraClient;
  * polls UAethervaleNetSubsystem, spawns/updates remote entities & loot drops,
  * handles combat/hotbar/inventory hotkeys, and hosts Slate UI.
  */
+/** Kind of usable thing that can be the current target (M19.1). */
+enum class EAethervaleFocusKind : uint8
+{
+	None,
+	Npc,
+	WorldObject,
+	Loot,
+	Portal,
+};
+
 UCLASS()
 class AETHERVALECLIENT_API AAethervalePlayerController : public APlayerController
 {
@@ -81,12 +92,24 @@ private:
 	 * Nearest entity or world object under the cursor along the left-click targeting ray.
 	 * Sets OutEntityId or OutObjectId (0 when none). Returns false when nothing is under the cursor.
 	 */
-	bool PickUnderCursor(int64& OutEntityId, int64& OutObjectId) const;
+	bool PickUnderCursor(int64& OutEntityId, int64& OutObjectId, int64* OutLootId = nullptr, bool* bOutPortal = nullptr) const;
 	/** Left-click landed on a world object: make it the current target (clears any entity target). */
 	void SelectWorldObjectTarget(int64 ObjectId);
 	void ClearWorldObjectTarget();
 	/** Nearest usable friendly NPC or world object within MaxRangeMeters (planar X/Z). */
-	bool FindNearestUsableWithin(double MaxRangeMeters, int64& OutNpcId, int64& OutObjectId) const;
+	bool FindNearestUsableWithin(double MaxRangeMeters, EAethervaleFocusKind& OutKind, int64& OutId) const;
+	/** Focuses the nearest usable thing within 5 m (NPC, world object, loot drop or portal). Never interacts. */
+	void FocusNearestUsable();
+	AAethervaleLootActor* GetTargetedLoot() const;
+	void SelectLootTarget(int64 LootId);
+	void ClearLootTarget();
+	void SelectPortalTarget();
+	void ClearPortalTarget();
+	AAethervaleZonePropsActor* FindZoneProps() const;
+	double DistanceToLootMeters(const AAethervaleLootActor* Loot) const;
+	double DistanceToPortalMeters() const;
+	void InteractTargetedLoot();
+	void InteractTargetedPortal();
 	AAethervaleWorldObjectActor* GetTargetedWorldObject() const;
 	/** Planar wire distance (meters, X/Z ground plane) from the local player to a world object. */
 	double DistanceToWorldObjectMeters(const AAethervaleWorldObjectActor* Obj) const;
@@ -214,6 +237,10 @@ private:
 	bool bRmbTrackingClick = false;
 	/** World object selected as the current target by left- or right-click (0 = none). Mutually exclusive with CurrentTargetId. */
 	int64 TargetedWorldObjectId = 0;
+	/** Loot drop selected as the current target (0 = none). */
+	int64 TargetedLootId = 0;
+	/** True while the zone's Runestone Portal is the current target. */
+	bool bPortalTargeted = false;
 	FAethervaleEntityState LocalSelfState;
 	TArray<FAethervaleQuestEntry> CachedQuests;
 	FAethervalePartySyncData CachedPartyState;

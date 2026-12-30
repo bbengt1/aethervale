@@ -4250,6 +4250,10 @@ bool FAethervaleTargetedNpcInteractionTest::RunTest(const FString& Parameters)
 		Untargeted.bUsableWithinFocusRange = true;
 		TestTrue(TEXT("Untargeted E near a usable thing focuses it"), DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest);
 		TestFalse(TEXT("Untargeted E never interacts"), DecideKeyPress(Untargeted) == EKeyPressAction::Interact);
+		TestTrue(TEXT("Untargeted F behaves like E: it only selects"), DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest);
+		TestFalse(TEXT("Untargeted F never interacts"), DecideKeyPress(Untargeted) == EKeyPressAction::Interact);
+		FKeyPressInput NothingNear;
+		TestTrue(TEXT("Untargeted press with nothing usable within 5 m does nothing"), DecideKeyPress(NothingNear) == EKeyPressAction::Nothing);
 
 		FKeyPressInput Second;
 		Second.bHasTarget = true;

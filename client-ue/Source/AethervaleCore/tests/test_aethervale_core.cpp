@@ -577,17 +577,24 @@ static void TestNpcInteractionM191() {
 	{
 		FKeyPressInput Untargeted;
 		Untargeted.bUsableWithinFocusRange = true;
-		Untargeted.bLootNearby = true;
-		Untargeted.bNearPortal = true;
 		Expect(DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest, "m19.1 interact: untargeted E near a usable thing focuses it, never interacts");
 		Expect(DecideKeyPress(Untargeted) != EKeyPressAction::Interact, "m19.1 interact: untargeted E never interacts");
 		FKeyPressInput UntargetedNothing;
 		Expect(DecideKeyPress(UntargetedNothing) == EKeyPressAction::Nothing, "m19.1 interact: untargeted E with nothing nearby does nothing");
-		UntargetedNothing.bLootNearby = true;
-		Expect(DecideKeyPress(UntargetedNothing) == EKeyPressAction::Loot, "m19.1 interact: untargeted E still loots when nothing usable is near");
-		UntargetedNothing.bLootNearby = false;
-		UntargetedNothing.bNearPortal = true;
-		Expect(DecideKeyPress(UntargetedNothing) == EKeyPressAction::Portal, "m19.1 interact: untargeted E still uses a portal when nothing usable is near");
+		// Loot drops and portals are part of the nearest-usable search, so an untargeted press near one only selects it.
+		UntargetedNothing.bUsableWithinFocusRange = true;
+		Expect(DecideKeyPress(UntargetedNothing) == EKeyPressAction::FocusNearest, "m19.1 interact: untargeted E near loot or a portal only selects it");
+		// F behaves exactly like E and uses the same decision: an untargeted F never interacts.
+		FKeyPressInput UntargetedF;
+		UntargetedF.bUsableWithinFocusRange = true;
+		Expect(DecideKeyPress(UntargetedF) == EKeyPressAction::FocusNearest, "m19.1 interact: untargeted F only selects, never interacts");
+		Expect(DecideKeyPress(UntargetedF) != EKeyPressAction::Interact, "m19.1 interact: untargeted F never interacts");
+		FKeyPressInput SecondF;
+		SecondF.bHasTarget = true;
+		SecondF.bTargetUsable = true;
+		SecondF.TargetDistanceMeters = 2.0;
+		SecondF.TargetRangeMeters = 2.5;
+		Expect(DecideKeyPress(SecondF) == EKeyPressAction::Interact, "m19.1 interact: second F uses the focused seat in range");
 
 		// Second E: the focus made it the current target, so E now interacts if in range.
 		FKeyPressInput Second;

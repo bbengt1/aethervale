@@ -41,10 +41,6 @@ enum class EKeyPressAction : std::uint8_t {
 	TooFarAway,
 	/** Nothing targeted: make the nearest usable thing within 5 m the current target, without interacting. */
 	FocusNearest,
-	/** Nothing targeted and nothing usable within 5 m: existing loot pickup. */
-	Loot,
-	/** Nothing targeted, nothing usable within 5 m, no loot: existing portal use. */
-	Portal,
 };
 
 struct FKeyPressInput {
@@ -54,17 +50,16 @@ struct FKeyPressInput {
 	double TargetDistanceMeters = 0.0;
 	double TargetRangeMeters = kNpcInteractRangeMeters;
 	bool bUsableWithinFocusRange = false;
-	bool bLootNearby = false;
-	bool bNearPortal = false;
 };
 
 /**
  * E pressed (or the prompt's [E] button).
  * With a target set, E only ever acts on that target: interact, too far away, or nothing if the
  * target is not usable (mob, other player, occupied seat). It never falls back to proximity.
- * With nothing targeted, E never interacts: it focuses the nearest usable thing within 5 m, and a
- * second E (now with that target set) interacts. Loot and portal keep their untargeted behavior
- * only when there is nothing usable to focus.
+ * With nothing targeted, E (and F, which behaves exactly like E) never interacts: it focuses the
+ * nearest usable thing within 5 m (friendly NPC, seat, gate, harvest node, crafting station, loot
+ * drop or portal), and a second press (now with that target set) interacts. If nothing usable is
+ * within 5 m, the press does nothing.
  */
 inline EKeyPressAction DecideKeyPress(const FKeyPressInput& In) {
 	if (In.bHasTarget) {
@@ -75,12 +70,6 @@ inline EKeyPressAction DecideKeyPress(const FKeyPressInput& In) {
 	}
 	if (In.bUsableWithinFocusRange) {
 		return EKeyPressAction::FocusNearest;
-	}
-	if (In.bLootNearby) {
-		return EKeyPressAction::Loot;
-	}
-	if (In.bNearPortal) {
-		return EKeyPressAction::Portal;
 	}
 	return EKeyPressAction::Nothing;
 }
