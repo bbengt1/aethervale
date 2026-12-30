@@ -355,3 +355,41 @@ fn issue_211_boulder_212_downhill_walk() {
         );
     }
 }
+
+#[test]
+fn corridor_cleared_props_are_dropped_by_id() {
+    for zone in [1u32, 2] {
+        let json = if zone == 1 {
+            include_str!("../../../protocol/terrain/zone_1.json")
+        } else {
+            include_str!("../../../protocol/terrain/zone_2.json")
+        };
+        let doc: Value = serde_json::from_str(json).unwrap();
+        let cleared = doc["corridor_cleared_props"].as_array().unwrap();
+        assert!(!cleared.is_empty());
+        let world = CollisionWorld::for_zone(zone).unwrap();
+        assert_eq!(
+            world.colliders().len(),
+            doc["colliders"].as_array().unwrap().len() - cleared.len()
+        );
+        for id in cleared {
+            assert!(!world
+                .colliders()
+                .iter()
+                .any(|c| c.id == id.as_str().unwrap()));
+        }
+    }
+
+    let body = r#"{"id":"a","type":"circle","x":0,"z":0,"r":1,"y_min":-1,"y_max":2},
+                  {"id":"b","type":"circle","x":5,"z":0,"r":1,"y_min":-1,"y_max":2}"#;
+    let w = CollisionWorld::from_zone_json(&format!(
+        r#"{{"colliders_version":1,"corridor_cleared_props":["a"],"colliders":[{body}]}}"#
+    ))
+    .unwrap();
+    assert_eq!(w.colliders().len(), 1);
+    assert_eq!(w.colliders()[0].id, "b");
+    assert!(CollisionWorld::from_zone_json(&format!(
+        r#"{{"colliders_version":1,"corridor_cleared_props":["missing"],"colliders":[{body}]}}"#
+    ))
+    .is_err());
+}

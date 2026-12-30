@@ -55,6 +55,8 @@ pub struct ColliderDef {
 struct ZoneColliders {
     colliders_version: Option<u32>,
     colliders: Option<Vec<ColliderDef>>,
+    #[serde(default)]
+    corridor_cleared_props: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -375,8 +377,24 @@ impl CollisionWorld {
         let parsed: ZoneColliders =
             serde_json::from_str(json).map_err(|e| format!("invalid colliders: {e}"))?;
         match (parsed.colliders_version, parsed.colliders) {
+            (None, None) if !parsed.corridor_cleared_props.is_empty() => {
+                Err("corridor_cleared_props requires colliders".into())
+            }
             (None, None) => Ok(Self::default()),
-            (Some(COLLIDERS_VERSION), Some(defs)) => Self::from_defs(&defs),
+            (Some(COLLIDERS_VERSION), Some(mut defs)) => {
+                // ADR-0023 section 8.2: drop exactly the props listed as cleared.
+                let mut cleared = HashSet::new();
+                for id in &parsed.corridor_cleared_props {
+                    if !defs.iter().any(|d| &d.id == id) {
+                        return Err(format!(
+                            "corridor_cleared_props names unknown collider '{id}'"
+                        ));
+                    }
+                    cleared.insert(id.as_str());
+                }
+                defs.retain(|d| !cleared.contains(d.id.as_str()));
+                Self::from_defs(&defs)
+            }
             (Some(v), _) if v != COLLIDERS_VERSION => {
                 Err(format!("unsupported colliders_version {v}"))
             }

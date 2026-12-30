@@ -202,6 +202,11 @@
     }
   ],
   "colliders_version": 1,
+  "corridor_cleared_props": [
+    "z2_pine_047",
+    "z2_pine_106",
+    "z2_pine_130"
+  ],
   "colliders": [
     {"id": "z2_outpost_bench", "type": "obb", "x": -3.5, "z": -7.5, "half_w": 0.85, "half_d": 0.26, "yaw_deg": 0.0, "y_min": -0.5, "y_max": 0.93, "world_object_id": 3000101, "source": "outpost_bench"},
     {"id": "z2_campfire_stool", "type": "circle", "x": 3.5, "z": -7.5, "r": 0.28, "y_min": -0.5, "y_max": 0.4, "world_object_id": 3000102, "source": "campfire_stool"},
@@ -271,6 +276,7 @@
     {"id": "z2_pine_044", "type": "circle", "x": -84.904, "z": -60.226, "r": 0.246, "y_min": 17.7692, "y_max": 25.1732, "source": "scenery:pine"},
     {"id": "z2_pine_045", "type": "circle", "x": 32.883, "z": -58.879, "r": 0.2235, "y_min": 1.7781, "y_max": 8.6421, "source": "scenery:pine"},
     {"id": "z2_pine_046", "type": "circle", "x": 34.298, "z": 74.129, "r": 0.3255, "y_min": 3.2218, "y_max": 12.5338, "source": "scenery:pine"},
+    {"id": "z2_pine_047", "type": "circle", "x": -28.078, "z": -88.546, "r": 0.37, "y_min": 0.745, "y_max": 11.125, "source": "scenery:pine"},
     {"id": "z2_pine_048", "type": "circle", "x": -56.593, "z": 55.713, "r": 0.3683, "y_min": 1.9206, "y_max": 12.2586, "source": "scenery:pine"},
     {"id": "z2_pine_049", "type": "circle", "x": -43.368, "z": 20.496, "r": 0.286, "y_min": 3.2018, "y_max": 11.5658, "source": "scenery:pine"},
     {"id": "z2_pine_050", "type": "circle", "x": 6.274, "z": -24.59, "r": 0.2253, "y_min": 1.4705, "y_max": 8.3765, "source": "scenery:pine"},
@@ -329,6 +335,7 @@
     {"id": "z2_pine_103", "type": "circle", "x": -36.383, "z": 45.372, "r": 0.2365, "y_min": 1.6937, "y_max": 8.8697, "source": "scenery:pine"},
     {"id": "z2_pine_104", "type": "circle", "x": 89.997, "z": 24.761, "r": 0.254, "y_min": 9.6387, "y_max": 17.2347, "source": "scenery:pine"},
     {"id": "z2_pine_105", "type": "circle", "x": 22.28, "z": 71.111, "r": 0.2303, "y_min": 0.742, "y_max": 7.768, "source": "scenery:pine"},
+    {"id": "z2_pine_106", "type": "circle", "x": -81.532, "z": 3.965, "r": 0.3533, "y_min": 4.2482, "y_max": 14.2262, "source": "scenery:pine"},
     {"id": "z2_pine_107", "type": "circle", "x": 58.2, "z": 28.83, "r": 0.318, "y_min": 0.3151, "y_max": 9.4471, "source": "scenery:pine"},
     {"id": "z2_pine_108", "type": "circle", "x": -8.469, "z": 46.621, "r": 0.311, "y_min": 1.3247, "y_max": 10.2887, "source": "scenery:pine"},
     {"id": "z2_pine_109", "type": "circle", "x": -59.226, "z": -95.784, "r": 0.271, "y_min": 20.9498, "y_max": 28.9538, "source": "scenery:pine"},
@@ -352,6 +359,7 @@
     {"id": "z2_pine_127", "type": "circle", "x": 15.616, "z": 75.219, "r": 0.2823, "y_min": 1.4201, "y_max": 9.6941, "source": "scenery:pine"},
     {"id": "z2_pine_128", "type": "circle", "x": 31.12, "z": -93.494, "r": 0.2352, "y_min": 15.3088, "y_max": 22.4548, "source": "scenery:pine"},
     {"id": "z2_pine_129", "type": "circle", "x": 39.184, "z": -67.193, "r": 0.3535, "y_min": 2.6163, "y_max": 12.6003, "source": "scenery:pine"},
+    {"id": "z2_pine_130", "type": "circle", "x": -67.311, "z": 1.623, "r": 0.2555, "y_min": -0.1234, "y_max": 7.5086, "source": "scenery:pine"},
     {"id": "z2_pine_131", "type": "circle", "x": 3.25, "z": 41.929, "r": 0.2265, "y_min": 1.4486, "y_max": 8.3846, "source": "scenery:pine"},
     {"id": "z2_pine_132", "type": "circle", "x": -12.793, "z": 51.995, "r": 0.3252, "y_min": 0.6564, "y_max": 9.9624, "source": "scenery:pine"},
     {"id": "z2_pine_133", "type": "circle", "x": 45.121, "z": 38.027, "r": 0.2385, "y_min": 1.5621, "y_max": 8.7861, "source": "scenery:pine"},

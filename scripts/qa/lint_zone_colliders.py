@@ -442,7 +442,7 @@ def golden_cases(doc, terrain_dir=TERRAIN_DIR):
     for case in doc["cases"]:
         raw = case.get("colliders")
         if raw is None:
-            raw = json.loads((Path(terrain_dir) / f"zone_{case['zone']}.json").read_text())["colliders"]
+            raw = effective_colliders(json.loads((Path(terrain_dir) / f"zone_{case['zone']}.json").read_text()))
         opened = case.get("open_doors", [])
         shapes, errs = parse_shapes([c for c in raw if c.get("world_object_id") not in opened])
         if errs:
@@ -472,6 +472,25 @@ def check_placements(shapes, placements, consts, report, prefix="", bounds=None)
                         f"{prefix}patrol '{name}' segment {i} ({a.x:g}, {a.z:g}) -> ({b.x:g}, {b.z:g}) crosses {s.label}")
 
 
+def effective_colliders(zone, report=None, prefix=""):
+    """Colliders active at runtime: the colliders array minus corridor_cleared_props."""
+    raw = zone.get("colliders", [])
+    cleared = zone.get("corridor_cleared_props", [])
+    if not (isinstance(cleared, list) and all(isinstance(c, str) for c in cleared)):
+        if report is not None:
+            report.errors.append(f"{prefix}corridor_cleared_props must be an array of collider ids")
+        return raw
+    if not isinstance(raw, list):
+        return raw
+    ids = {c.get("id") for c in raw if isinstance(c, dict) and isinstance(c.get("id"), str)}
+    if report is not None:
+        for c in cleared:
+            if c not in ids:
+                report.errors.append(f"{prefix}corridor_cleared_props names unknown collider {c!r}")
+    cleared_set = set(cleared)
+    return [c for c in raw if not (isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] in cleared_set)]
+
+
 def lint_zone(path, consts, report, get_placements):
     path = Path(path)
     prefix = f"{path.name}: "
@@ -480,7 +499,7 @@ def lint_zone(path, consts, report, get_placements):
     except (OSError, ValueError) as e:
         report.errors.append(f"{prefix}cannot read: {e}")
         return
-    raw = zone.get("colliders", [])
+    raw = effective_colliders(zone, report, prefix)
     if raw == []:
         report.notices.append(f"{prefix}no shapes defined")
         return
@@ -634,7 +653,7 @@ def lint_zone_links(terrain_dir, consts, report):
             report.errors.append(f"zone_{zid}.json: missing world_origin")
             return
         origins[zid] = (float(origin[0]), float(origin[1]))
-        shapes, errors = parse_shapes(zdoc.get("colliders", []))
+        shapes, errors = parse_shapes(effective_colliders(zdoc))
         report.errors += [f"zone_{zid}.json: " + e for e in errors]
         height = load_heightmap(zid, terrain_dir)
         if height is None and "heightmap_file" in zdoc:

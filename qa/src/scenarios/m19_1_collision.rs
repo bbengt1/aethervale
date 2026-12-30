@@ -44,6 +44,8 @@ const PATH_CLEARANCE: f64 = 0.03;
 #[derive(Deserialize)]
 struct ZoneFile {
     colliders: Vec<ColliderDef>,
+    #[serde(default)]
+    corridor_cleared_props: Vec<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -200,7 +202,12 @@ impl Zone {
             }
         };
         let file: ZoneFile = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        let cols = file.colliders.iter().map(Col::from_def).collect();
+        let cols = file
+            .colliders
+            .iter()
+            .filter(|c| !file.corridor_cleared_props.contains(&c.id))
+            .map(Col::from_def)
+            .collect();
         let terrain = match id {
             1 => HeightmapTerrain::zone_1(),
             2 => HeightmapTerrain::zone_2(),
