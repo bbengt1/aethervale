@@ -229,7 +229,7 @@ Only the server initiates a border handoff.
      "last_processed_seq": 418
    }
    ```
-   Follow it with `WorldTimeSync`, destination spawns, `InventorySync`, `QuestSync` and `WorldObjectSync`.
+   Follow it with `WorldTimeSync`, destination `Spawn`s, `LootSpawn` for every active loot drop in the destination zone, `InventorySync`, `QuestSync` and `WorldObjectSync`.
 7. The client clears old-zone actors, shows the M20 loading transition, loads the destination, resets prediction and sends `ZoneTransferReady { transfer_epoch }`. Until a matching acknowledgement, ignore movement and reject interactions with `zone_loading`. After 30 s without acknowledgement, disconnect; reconnecting restores the saved destination.
 8. Show the existing zone banner (`SAethervaleZoneBanner`) once for that transfer, using the destination name. Logging in or reconnecting in a corridor restores the saved corridor position and shows the banner.
 
@@ -237,7 +237,17 @@ Walking back is a normal handoff in the other direction; borders have no cooldow
 
 Runestone Portals remain fast travel, including all six directed portals in the Zone 3 spec and their existing 4.5 m range and 2 s cooldown. In v12, portals send `transfer_reason: "portal"` and use the same epoch, acknowledgement and commit-before-transfer rules; today they use `spawn_save`.
 
-### 8.4 World map
+### 8.4 What other players see, and what carries over
+
+**Observers.** A crossing is a single move from one zone to another, never a copy. In the same `ZoneManager` step as the handoff commit (step 5), the source zone sends players who can see the crossing player one `Despawn { entity_id, reason: "zone_transfer" }`. In that step it also clears NPC aggro on that player and any targets other players held on them, as portals already do. The destination zone then sends its players one `Spawn` for that entity. Nobody ever receives two `Spawn`s for one entity without a `Despawn` between them, and the player never appears in both zones. The crossing player's own client gets the `ZoneTransfer` from step 6 instead of a `Despawn`.
+
+**Across the seam.** Each zone is still its own interest area, and the corridor does not change that. Players on opposite sides of the handoff line cannot see, target, trade with, or use `zone` chat with each other, even when they are a meter apart. Targeting someone on the other side returns `invalid_target`, and a trade attempt returns `out_of_range`. `party`, `guild` and whisper chat are already cross-zone and keep working. Party frames show the member's zone. Seeing across the seam is left for the seamless-streaming milestone.
+
+**Stale messages from the old zone.** v12 adds a top-level `zone_epoch` to every zone-scoped server message: `Spawn`, `Despawn`, `WorldSnapshot`, `CombatEvent`, `AbilityCooldown`, `LootSpawn`, `LootDespawn`, `WorldObjectSync`, NPC `ChatBroadcast` and `NpcVoice`, and `zone`-channel `ChatBroadcast`. `ZoneTransfer` carries the new epoch. When the client processes a `ZoneTransfer`, it sets its current epoch and then drops any zone-scoped message whose `zone_epoch` doesn't match, without applying it. Account-level messages such as `InventorySync`, `QuestSync`, `ProgressionUpdate`, `EconomyResult`, `MailNotice`, and `party`, `guild` and whisper chat carry no epoch and are always applied. The server keeps sending in order on one TCP connection, so this check is a safety net, not a substitute for ordering. QA covers it with a test that injects a late message from the source zone.
+
+**Carried over.** Everything on the character goes with them: health, resources, level and XP, gold, bags, equipment, quests, buffs such as `shield_wall` and `arcane_barrier` with their remaining time, ability cooldowns, and the portal cooldown. All of these are timed in server ticks on the shared clock. Players in combat can't cross (§8.3 step 2), so no damage-over-time, threat or open loot window has to transfer. The target is cleared, an open trade is canceled (step 5), and an open vendor or Auction House window closes.
+
+### 8.5 World map
 
 The World view of `SAethervaleWorldMap` draws the three links from `zone_links.json` and names the destination on hover. Zone views and the minimap mark corridor entrances. The player marker stays correct inside corridors.
 

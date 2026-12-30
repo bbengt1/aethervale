@@ -77,8 +77,19 @@ QA runs these with headless clients in new `--suite m20_economy` and `--suite m2
 27. **C2.** The headless World map model reads three links from `zone_links.json`, and the player's marker maps correctly within each corridor.
 28. **C3.** Agent or manual playtest: Brent walks from Zone 1 to Zone 2, continues to Kingsmarket, buys and sells through the Auction House, and collects mail in another zone.
 
+29. **B7.** Observers on each side of a crossing see exactly one `Despawn { reason: "zone_transfer" }` in the source zone and one `Spawn` in the destination zone. No observer ever has two live copies of the entity. Players on opposite sides of the seam can't target or trade with each other or hear each other on `zone` chat, but `party`, `guild` and whisper chat still work. A `LootSpawn` arrives for every active drop in the destination zone.
+30. **B8.** Messages from the old zone that are injected after `ZoneTransfer` with the old `zone_epoch` (snapshot, spawn, combat event, loot spawn, zone chat) are dropped by the headless client core and change nothing. Account-level messages such as `InventorySync` and party chat are still applied.
+31. **B9.** Health, resources, active buffs with their remaining time, ability cooldowns and the portal cooldown are the same right after a border crossing as right before it, give or take one tick. Target, open trade, vendor window and Auction House window are cleared.
+
+### Double-spend and crash safety
+These checks are required, and each one must finish with exactly one outcome. After each run, QA reconciles every character's gold and item counts against the economy ledger and the starting fixture, so nothing is created, duplicated or lost.
+
+32. **D1.** Using the same item stack or gold in two places at once: for each pair among trade offer and confirm, mail send, auction create or bid, vendor sell or buy, and item drop, send both requests in the same tick and in back-to-back ticks. At most one succeeds. The other returns `insufficient_items`, `insufficient_gold` or `stale_state`, and nothing changes for it.
+33. **D2.** Race against a crossing: send a trade's final confirmation, `MailSend`, `MailClaim` and an auction bid in the same tick as a border crossing and as a portal transfer, and once more while waiting for `ZoneTransferReady`. Each request either commits once in the source zone or is rejected (`zone_loading`, `stale_state` or `out_of_range`) with nothing changed. The player ends up in exactly one zone.
+34. **D3.** Crash after commit, before the reply: with the test-only fault hook, kill the server after `commit_economy` commits but before it sends `EconomyResult`. Do this for a trade, `MailSend`, `MailClaim`, `AuctionCreate`, `AuctionBid`, `AuctionBuyout`, a vendor buy and a border handoff. After restarting, the client reconnects and resends the same `request_id` with the same payload. It gets the stored result, and the ledger shows one application. Resending the id with a different payload returns `bad_message`.
+
 ### Performance
-29. **P1.** With 50 connected players and a mix of movement, trades and auction requests, record tick duration. Target: fewer than 1% of ticks exceed the existing tick interval over a 5-minute run, with no sustained growth in tick time.
+35. **P1.** With 50 connected players and a mix of movement, trades and auction requests, record tick duration. Target: fewer than 1% of ticks exceed the existing tick interval over a 5-minute run, with no sustained growth in tick time.
 
 ## Order of work
 
