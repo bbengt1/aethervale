@@ -16,5 +16,5 @@ struct AETHERVALECLIENT_API FAethervaleCollision
 	/** Colliders linked to a door block only while the door is closed. */
 	static void ApplyWorldObjectState(const FAethervaleWorldObjectEntry& Entry, aethervale::FCollisionWorld& World);
 	/** Draws the shapes when aethervale.Collision.Debug is 1. */
-	static void DrawDebugShapes(const UWorld* World, const aethervale::FCollisionWorld& Collision);
+	static void DrawDebugShapes(const UWorld* World, const aethervale::FCollisionWorld& Collision, const aethervale::WireVec3& Near);
 };

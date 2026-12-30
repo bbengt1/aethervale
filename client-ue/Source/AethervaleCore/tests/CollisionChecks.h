@@ -111,15 +111,16 @@ inline std::vector<FCheck> Run() {
 	cmd.seq = 1;
 	pred.ApplyLocalInput(cmd);
 	near_(pred.Position().z, 0.25, "open gate lets the player through");
+	ok(w.IsObjectOccupied(7, {0, 0}, 0) && !w.IsObjectOccupied(7, {0, 2}, 0), "doorway occupancy ignores active state");
 	w.SetObjectActive(7, true);
 	near_(pred.Reconcile(0, {0, 0, 0.6}, 0).position.z, 0.09 + R, "replay honors the closed gate");
 	pred.Reset({0, 0, 0.05}, 0);
 	pred.ApplyLocalInput(cmd);
-	ok(!w.IsOverlapping({pred.Position().x, pred.Position().z}, 0), "gate closed on a player pushes them out");
+	ok(!w.IsOverlapping({pred.Position().x, pred.Position().z}, 0), "a step starting inside a gate leaf pushes out");
 
 	// Scenery colliders have no world object link and always block.
 	ok(w.LoadFromZoneJson(R"({"colliders_version":1,"colliders":[
-		{"id":"tree_1","type":"circle","x":0,"z":0,"r":0.3,"y_min":-0.5,"y_max":4,"source":"tree"}]})", &err),
+		{"id":"tree_1","type":"circle","x":0,"z":0,"r":0.3,"y_min":-0.5,"y_max":4,"source":"scenery:tree"}]})", &err),
 		"scenery collider loads");
 	w.SetObjectActive(0, false);
 	near_(w.Resolve({0, 2}, 0, {0, -3}).z, 0.3 + R, "scenery collider blocks");

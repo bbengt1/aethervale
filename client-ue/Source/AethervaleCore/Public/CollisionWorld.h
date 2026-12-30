@@ -96,6 +96,8 @@ public:
 	/// Enables or disables every collider linked to `object_id`.
 	void SetObjectActive(uint64_t object_id, bool active) noexcept;
 	void SetAllActive() noexcept;
+	/// Whether a mover overlaps any collider linked to `object_id`, active or not.
+	bool IsObjectOccupied(uint64_t object_id, FCollisionVec2 p, double y, FCollisionBody body = {}) const noexcept;
 
 	bool IsOverlapping(FCollisionVec2 p, double y, FCollisionBody body = {}) const;
 	FCollisionVec2 PushOut(FCollisionVec2 p, double y, FCollisionBody body = {}) const;

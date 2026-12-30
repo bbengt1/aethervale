@@ -372,6 +372,13 @@ void FCollisionWorld::SetAllActive() noexcept {
 	for (FCollider& c : colliders_) c.active = true;
 }
 
+bool FCollisionWorld::IsObjectOccupied(uint64_t object_id, FCollisionVec2 p, double y, FCollisionBody body) const noexcept {
+	for (const FCollider& c : colliders_)
+		if (c.has_world_object && c.world_object_id == object_id && c.OverlapsBand(y, body.height)
+			&& c.Gap(p, body.radius).gap < -FCollisionConstants::PUSH_OUT_EPS) return true;
+	return false;
+}
+
 // Same candidate set, in the same (index) order, as the server's grid query.
 std::vector<size_t> FCollisionWorld::Query(FCollisionVec2 lo, FCollisionVec2 hi, double y, FCollisionBody body) const {
 	std::vector<size_t> out;
@@ -520,6 +527,25 @@ FCollisionGoldenReport RunCollisionGoldenFile(const std::string& terrain_dir) {
 			ok = world.LoadFromZoneFile(terrain_dir + "/zone_" + std::to_string(static_cast<int>(zone)) + ".json", &err);
 		} else {
 			ok = cd::Fail(&err, "no colliders or zone");
+		}
+		const cd::JValue* req = cs.Opt("close_request");
+		if (ok && req) {
+			const cd::JValue* door = req->Find("door");
+			const cd::JValue* occ = req->Find("occupants");
+			const cd::JValue* want_closed = req->Find("expected_closed");
+			if (!door || !cd::IsU64(*door) || !occ || occ->type != cd::JType::Array || !want_closed || want_closed->type != cd::JType::Bool) {
+				ok = cd::Fail(&err, "bad close_request");
+			} else {
+				const uint64_t id = static_cast<uint64_t>(door->n);
+				world.SetObjectActive(id, false);
+				bool occupied = false;
+				for (const cd::JValue& o : occ->arr) {
+					if (o.arr.size() != 3) { ok = cd::Fail(&err, "bad close_request occupant"); break; }
+					if (world.IsObjectOccupied(id, {o.arr[0].n, o.arr[2].n}, o.arr[1].n)) occupied = true;
+				}
+				if (ok && occupied == want_closed->b) ok = cd::Fail(&err, "close_request outcome differs");
+				world.SetObjectActive(id, !occupied);
+			}
 		}
 		if (ok) {
 			if (const cd::JValue* doors = cs.Opt("open_doors")) {

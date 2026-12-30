@@ -312,7 +312,7 @@ void AAethervalePlayerCharacter::SyncActorToVisualPose()
 void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	FAethervaleCollision::DrawDebugShapes(GetWorld(), CollisionWorld);
+	FAethervaleCollision::DrawDebugShapes(GetWorld(), CollisionWorld, Predictor.Position());
 
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (!PC || !bInputActive)

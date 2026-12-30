@@ -47,7 +47,7 @@ void FAethervaleCollision::ApplyWorldObjectState(const FAethervaleWorldObjectEnt
 	}
 }
 
-void FAethervaleCollision::DrawDebugShapes(const UWorld* World, const aethervale::FCollisionWorld& Collision)
+void FAethervaleCollision::DrawDebugShapes(const UWorld* World, const aethervale::FCollisionWorld& Collision, const aethervale::WireVec3& Near)
 {
 	using namespace AethervaleCollisionDetail;
 	if (!World || CVarCollisionDebug.GetValueOnGameThread() == 0)
@@ -56,6 +56,11 @@ void FAethervaleCollision::DrawDebugShapes(const UWorld* World, const aethervale
 	}
 	for (const aethervale::FCollider& C : Collision.Colliders())
 	{
+		// Zones hold hundreds of scenery shapes; draw only nearby ones.
+		if (FMath::Abs(C.x - Near.x) > 40.0 || FMath::Abs(C.z - Near.z) > 40.0)
+		{
+			continue;
+		}
 		const FColor Color = C.active ? FColor::Green : FColor(128, 128, 128);
 		const double MidY = 0.5 * (C.y_min + C.y_max);
 		const double HalfH = 50.0 * (C.y_max - C.y_min);
