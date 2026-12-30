@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "zone_id": 1,
-  "name": "Aethervale Starter Valley",
+  "name": "Aethervale Meadow",
   "tile_samples": 256,
   "vertex_spacing": 1,
   "format": "u16_le",

@@ -147,13 +147,13 @@ pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 5_000;
 /// Default maximum players in the starter zone.
 pub const DEFAULT_MAX_PLAYERS: usize = 100;
 
-/// Starter zone identifier ("Aethervale Starter Valley").
+/// Starter zone identifier ("Aethervale Meadow").
 pub const STARTER_ZONE_ID: u32 = 1;
 /// Zone 2 identifier ("Ashenwood Hollow").
 pub const ZONE_2_ID: u32 = 2;
 
 /// Canonical zone display names.
-pub const ZONE_1_NAME: &str = "Aethervale Starter Valley";
+pub const ZONE_1_NAME: &str = "Aethervale Meadow";
 pub const ZONE_2_NAME: &str = "Ashenwood Hollow";
 
 /// Returns the canonical display name for a known `zone_id`.
@@ -186,6 +186,12 @@ pub const RUN_SPEED: f32 = 7.0;
 pub const WALK_SPEED: f32 = 2.5;
 pub const BACKPEDAL_SPEED: f32 = 4.5;
 pub const TURN_RATE: f32 = PI;
+
+/// Prop collision body (meters, ADR-0022, `protocol/collision.md`).
+pub const PLAYER_COLLISION_RADIUS: f64 = 0.4;
+/// Body height above the feet (`position.y`) for height-band tests.
+pub const PLAYER_COLLISION_HEIGHT: f64 = 1.8;
+pub const NPC_COLLISION_RADIUS: f64 = 0.4;
 
 /// Starter zone playable bounds (meters).
 pub const ZONE_MIN_X: f32 = -100.0;

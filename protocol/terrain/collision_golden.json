@@ -1,0 +1,465 @@
+{
+  "version": 1,
+  "constants": {
+    "PLAYER_COLLISION_RADIUS": 0.4,
+    "PLAYER_COLLISION_HEIGHT": 1.8,
+    "NPC_COLLISION_RADIUS": 0.4,
+    "MAX_SUBSTEP": 0.25,
+    "MAX_SLIDE_ITERATIONS": 3,
+    "CONTACT_EPS": 0.0001,
+    "PUSH_OUT_EPS": 0.001,
+    "WALK_SPEED": 2.5,
+    "RUN_SPEED": 7,
+    "player_radius": 0.4,
+    "player_height": 1.8
+  },
+  "tolerance": 0.001,
+  "cases": [
+    {
+      "name": "free_move",
+      "colliders": [
+        {"id": "wall", "type": "obb", "x": 0, "z": 0, "half_w": 3, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,5],
+      "move": [0.35,0],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0.35,0,5]
+    },
+    {
+      "name": "head_on_box",
+      "colliders": [
+        {"id": "wall", "type": "obb", "x": 0, "z": 0, "half_w": 3, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,0.8],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,0,0.65]
+    },
+    {
+      "name": "head_on_box_resting",
+      "colliders": [
+        {"id": "wall", "type": "obb", "x": 0, "z": 0, "half_w": 3, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,0.65],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,0,0.65]
+    },
+    {
+      "name": "glancing_slide_wall",
+      "colliders": [
+        {"id": "wall", "type": "obb", "x": 0, "z": 0, "half_w": 3, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [-1,0,0.7],
+      "move": [0.31305,-0.156525],
+      "dt": 0.05,
+      "run": true,
+      "expected": [-0.68695,0,0.65]
+    },
+    {
+      "name": "slide_wall_walk",
+      "colliders": [
+        {"id": "wall", "type": "obb", "x": 0, "z": 0, "half_w": 3, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,0.65],
+      "move": [-0.088388,-0.088388],
+      "dt": 0.05,
+      "run": false,
+      "expected": [-0.088388,0,0.65]
+    },
+    {
+      "name": "inside_corner",
+      "colliders": [
+        {"id": "a", "type": "obb", "x": 0, "z": -0.25, "half_w": 3, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "b", "type": "obb", "x": 3.25, "z": 1, "half_w": 0.25, "half_d": 3, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [2.5,0,0.5],
+      "move": [0.247487,-0.247487],
+      "dt": 0.05,
+      "run": true,
+      "expected": [2.6,0,0.4]
+    },
+    {
+      "name": "outside_rounded_corner",
+      "colliders": [
+        {"id": "b", "type": "obb", "x": 0, "z": 0, "half_w": 1, "half_d": 1, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [1.6,0,1.2],
+      "move": [-0.35,0],
+      "dt": 0.05,
+      "run": true,
+      "expected": [1.322308,0,1.241747]
+    },
+    {
+      "name": "rounded_corner_clear",
+      "colliders": [
+        {"id": "b", "type": "obb", "x": 0, "z": 0, "half_w": 1, "half_d": 1, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [1.35,0,1.35],
+      "move": [0.088388,-0.088388],
+      "dt": 0.05,
+      "run": false,
+      "expected": [1.438388,0,1.261612]
+    },
+    {
+      "name": "rotated_box_slide",
+      "colliders": [
+        {"id": "b", "type": "obb", "x": 0, "z": 0, "half_w": 2, "half_d": 0.3, "yaw_deg": 30, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,0.9],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0.111843,0,0.743718]
+    },
+    {
+      "name": "circle_head_on",
+      "colliders": [
+        {"id": "c", "type": "circle", "x": 0, "z": 0, "r": 0.5, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,1.1],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,0,0.9]
+    },
+    {
+      "name": "circle_slide",
+      "colliders": [
+        {"id": "c", "type": "circle", "x": 0, "z": 0, "r": 0.5, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0.4,0,1],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0.462199,0,0.775366]
+    },
+    {
+      "name": "thin_gate_run_max_dt",
+      "colliders": [
+        {"id": "gate", "type": "obb", "x": 0, "z": 0, "half_w": 1, "half_d": 0.02, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,0.5],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [0,0,0.42]
+    },
+    {
+      "name": "thin_gate_fast_sweep",
+      "colliders": [
+        {"id": "gate", "type": "obb", "x": 0, "z": 0, "half_w": 1, "half_d": 0.02, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,3],
+      "move": [0,-7],
+      "dt": 1,
+      "run": true,
+      "expected": [0,0,0.42]
+    },
+    {
+      "name": "above_height_band",
+      "colliders": [
+        {"id": "low", "type": "obb", "x": 0, "z": 0, "half_w": 1, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 1}
+      ],
+      "start": [0,1.5,0.7],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,1.5,0.35]
+    },
+    {
+      "name": "exactly_at_band_top",
+      "colliders": [
+        {"id": "low", "type": "obb", "x": 0, "z": 0, "half_w": 1, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 1}
+      ],
+      "start": [0,1,0.7],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,1,0.35]
+    },
+    {
+      "name": "below_height_band",
+      "colliders": [
+        {"id": "high", "type": "obb", "x": 0, "z": 0, "half_w": 1, "half_d": 0.25, "yaw_deg": 0, "y_min": 1.8, "y_max": 3}
+      ],
+      "start": [0,0,0.7],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,0,0.35]
+    },
+    {
+      "name": "band_partial_overlap",
+      "colliders": [
+        {"id": "high", "type": "obb", "x": 0, "z": 0, "half_w": 1, "half_d": 0.25, "yaw_deg": 0, "y_min": 1.5, "y_max": 3}
+      ],
+      "start": [0,0,0.7],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,0,0.65]
+    },
+    {
+      "name": "ends_exactly_touching_box",
+      "colliders": [
+        {"id": "wall", "type": "obb", "x": 0, "z": 0, "half_w": 3, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,1],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,0,0.65]
+    },
+    {
+      "name": "ends_exactly_touching_circle",
+      "colliders": [
+        {"id": "c", "type": "circle", "x": 0, "z": 0, "r": 0.5, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,1.25],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,0,0.9]
+    },
+    {
+      "name": "gate_opening_pass",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,1],
+      "move": [0,-3.5],
+      "dt": 0.5,
+      "run": true,
+      "expected": [0,0,-2.5]
+    },
+    {
+      "name": "gate_closed_blocks",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "start": [0,0,1],
+      "move": [0,-3.5],
+      "dt": 0.5,
+      "run": true,
+      "expected": [0,0,0.49]
+    },
+    {
+      "name": "gate_open_passes",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "open_doors": [3000004],
+      "start": [0,0,1],
+      "move": [0,-3.5],
+      "dt": 0.5,
+      "run": true,
+      "expected": [0,0,-2.5]
+    },
+    {
+      "name": "start_inside_box_center",
+      "colliders": [
+        {"id": "wall", "type": "obb", "x": 0, "z": 0, "half_w": 3, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,0],
+      "move": [0.125,0],
+      "dt": 0.05,
+      "run": false,
+      "expected": [0.125,0,-0.65]
+    },
+    {
+      "name": "start_inside_box_offset",
+      "colliders": [
+        {"id": "wall", "type": "obb", "x": 0, "z": 0, "half_w": 3, "half_d": 0.25, "yaw_deg": 0, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,0.1],
+      "move": [0,0.125],
+      "dt": 0.05,
+      "run": false,
+      "expected": [0,0,0.775]
+    },
+    {
+      "name": "start_inside_circle",
+      "colliders": [
+        {"id": "c", "type": "circle", "x": 0, "z": 0, "r": 0.5, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0.2,0,0],
+      "move": [0.125,0],
+      "dt": 0.05,
+      "run": false,
+      "expected": [1.025,0,0]
+    },
+    {
+      "name": "start_inside_circle_center",
+      "colliders": [
+        {"id": "c", "type": "circle", "x": 0, "z": 0, "r": 0.5, "y_min": -0.5, "y_max": 2}
+      ],
+      "start": [0,0,0],
+      "move": [0,-0.125],
+      "dt": 0.05,
+      "run": false,
+      "expected": [0,0,-1.025]
+    },
+    {
+      "name": "zone1_bench_head_on",
+      "zone": 1,
+      "start": [-3,0,-6.7],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [-3,0,-6.84]
+    },
+    {
+      "name": "zone1_gate_closed",
+      "zone": 1,
+      "start": [0,0.08,-13],
+      "move": [0,-3.5],
+      "dt": 0.5,
+      "run": true,
+      "expected": [0,0.08,-13.51]
+    },
+    {
+      "name": "zone1_gate_open",
+      "zone": 1,
+      "open_doors": [3000004],
+      "start": [0,0.08,-13],
+      "move": [0,-3.5],
+      "dt": 0.5,
+      "run": true,
+      "expected": [0,0.08,-16.5]
+    },
+    {
+      "name": "zone1_alchemy_slide",
+      "zone": 1,
+      "start": [-7.5,0,-5.9],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [-7.202505,0,-6.246358]
+    },
+    {
+      "name": "zone2_stool_slide",
+      "zone": 2,
+      "start": [3.7,0,-6.7],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [3.757749,0,-6.868449]
+    },
+    {
+      "name": "zone2_gate_closed",
+      "zone": 2,
+      "start": [0,0,-12.5],
+      "move": [0,-3.5],
+      "dt": 0.5,
+      "run": true,
+      "expected": [0,0,-13.01]
+    },
+    {
+      "name": "zone2_gate_open",
+      "zone": 2,
+      "open_doors": [3000103],
+      "start": [0,0,-12.5],
+      "move": [0,-3.5],
+      "dt": 0.5,
+      "run": true,
+      "expected": [0,0,-16]
+    },
+    {
+      "name": "zone2_stand_up_from_bench",
+      "zone": 2,
+      "start": [-3.5,0,-7.5],
+      "move": [0,-0.125],
+      "dt": 0.05,
+      "run": false,
+      "expected": [-3.5,0,-8.285]
+    },
+    {
+      "name": "gate_close_refused_while_occupied",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "close_request": {"door": 3000004, "occupants": [[0,0,0.1]], "expected_closed": false},
+      "open_doors": [3000004],
+      "start": [0,0,0.1],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [0,0,-0.95]
+    },
+    {
+      "name": "gate_close_refused_other_occupant",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "close_request": {"door": 3000004, "occupants": [[0.3,0,-0.3]], "expected_closed": false},
+      "open_doors": [3000004],
+      "start": [0,0,1],
+      "move": [0,-3.5],
+      "dt": 0.5,
+      "run": true,
+      "expected": [0,0,-2.5]
+    },
+    {
+      "name": "gate_closes_after_occupant_leaves",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "close_request": {"door": 3000004, "occupants": [[0,0,0.6]], "expected_closed": true},
+      "start": [0,0,0.6],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [0,0,0.49]
+    },
+    {
+      "name": "zone1_gate_close_refused_while_occupied",
+      "zone": 1,
+      "close_request": {"door": 3000004, "occupants": [[0,0.08,-14]], "expected_closed": false},
+      "open_doors": [3000004],
+      "start": [0,0.08,-14],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [0,0.08,-15.05]
+    },
+    {
+      "name": "zone2_gate_closes_after_occupant_leaves",
+      "zone": 2,
+      "close_request": {"door": 3000103, "occupants": [[0,0,-12.9]], "expected_closed": true},
+      "start": [0,0,-12.9],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [0,0,-13.01]
+    },
+    {
+      "name": "gate_closed_one_tick_before_client_knew",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "client_predicted": {"open_doors": [3000004], "position": [0,0,0.25]},
+      "start": [0,0,0.6],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,0,0.49]
+    }
+  ]
+}

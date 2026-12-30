@@ -10,6 +10,12 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ---
 
+### Milestone 19.1 — Playtest Fixes: Interaction, Animation, Collision, NPC Behavior, Zone Banner & World Map
+
+**Status:** Proposed (ADR-0022, docs PR); applies to Zone 1 and Zone 2; `protocol_version = 10` and SQLite `user_version = 5` unchanged; spec in [ADR-0022](ADR-0022-collision-and-interaction.md) and [MILESTONE-19-1.md](MILESTONE-19-1.md).
+
+---
+
 ## Recently Completed
 
 ### Milestone 19 — Performance & Game Feel (Mac-First)
@@ -48,10 +54,12 @@ Active and planned milestones for Aethervale (`bbengt1/aethervale`).
 
 ## Planned Future Milestones
 
-### Milestone 20 (Candidate) — Player Economy: Direct Trade, Mail & Auction House
+### Milestone 20 (Candidate) — Player Economy: Direct Trade, Mail & Auction House, plus a City Zone
 
 **Status:** Candidate (backlog).
 
 **Scope:**
 - **Player-to-Player Direct Trade:** Secure two-party trade window with item/gold slots and mutual lock-in confirmation.
 - **In-Game Mail & Auction House:** Asynchronous item/gold mail and cross-zone Auction House listings with buyouts.
+- **New City Zone (Zone 3):** the Auction House naturally lives here.
+- **Linked Zones:** zones connected by walkable borders with server handoff, so players can walk or run between Zone 1, Zone 2 and the city. Fully seamless streaming comes later.
