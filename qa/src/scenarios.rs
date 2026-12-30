@@ -21,6 +21,29 @@ use tokio::time::Instant;
 mod m19_1;
 mod m19_1_collision;
 mod m20_relog_race;
+mod m20_v12;
+
+type V12Future = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+
+type V12Case = (&'static str, fn() -> V12Future);
+
+const V12_CASES: &[V12Case] = &[
+    ("m20_v12_handshake", || Box::pin(m20_v12::handshake())),
+    ("m20_v12_stale_epoch", || Box::pin(m20_v12::stale_epoch())),
+    ("m20_v12_epoch_filter", || Box::pin(m20_v12::epoch_filter())),
+    ("m20_v12_vendor_request_id", || {
+        Box::pin(m20_v12::vendor_request_id())
+    }),
+    ("m20_v12_migration_v6_v7", || {
+        Box::pin(m20_v12::migration_v6_v7())
+    }),
+    ("m20_v12_d1_competing_buys", || {
+        Box::pin(m20_v12::d1_competing_buys())
+    }),
+    ("m20_v12_missing_epoch", || {
+        Box::pin(m20_v12::missing_epoch())
+    }),
+];
 pub mod m20_tick_load;
 
 #[derive(Debug)]
@@ -6661,6 +6684,18 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         });
     }
 
+    // Protocol v12 suites (#217). Each starts its own isolated server.
+    for (name, case) in V12_CASES {
+        if run_all || suite == "m20_v12" || suite == *name {
+            let t = Instant::now();
+            let outcome = case().await;
+            results.push(ScenarioResult {
+                name,
+                outcome,
+                elapsed: t.elapsed(),
+            });
+        }
+    }
     // Strict reconnect regression test. This suite starts and restarts its own server.
     if run_all || suite == "m20_relog_race" {
         let t = Instant::now();
