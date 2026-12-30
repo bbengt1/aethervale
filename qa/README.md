@@ -53,4 +53,5 @@ The default command is `--suite smoke --addr 127.0.0.1:7777`. The container exit
 
 ### Milestone 19.1 Suite
 
+- `--suite m19_1_collision`: walks and runs into every collider in Zone 1, Zone 2 and Zone 3 (774 colliders), checking for inside-shape hits and pass-throughs. Also part of `--suite all`; adds about 4–5 minutes.
 - `--suite m19_1_interact`: `m19_1_interact_range_boundary` — NPC requests 0.1 m outside the 5.0 m interact range get `out_of_range` and 0.1 m inside are accepted, in Zone 1 and Zone 2. `m19_1_cross_zone_interact_rejected` (also in `negative`) — spoofed requests for an NPC in the other zone get `invalid_target`, in both directions. See `docs/qa/m19_1_acceptance.md`.

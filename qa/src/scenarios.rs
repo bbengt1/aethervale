@@ -6636,9 +6636,8 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         });
     }
 
-    // Not part of `all` yet: it currently fails on a known server bug (players
-    // end up inside grown boulder shapes on slopes, see docs/qa/m19_1_acceptance.md).
-    if suite == "m19_1_collision" {
+    // The slope bug (#211) is fixed by #212, so the walk over Zones 1-3 runs in `all`.
+    if run_all || suite == "m19_1_collision" {
         let t = Instant::now();
         let outcome = m19_1_collision::m19_1_collision(addr).await;
         results.push(ScenarioResult {
