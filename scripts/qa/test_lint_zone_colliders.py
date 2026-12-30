@@ -642,6 +642,67 @@ class ZoneLinksSchemaTest(unittest.TestCase):
                 self.assertTrue(any("schema mismatch" in e for e in errors), errors)
 
 
+class ScatterOverlapTest(unittest.TestCase):
+    def run_lint(self, colliders, cleared=()):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "zone_99.json"
+            path.write_text(json.dumps({"zone_id": 99, "colliders": colliders,
+                                        "corridor_cleared_props": list(cleared)}))
+
+            def no_placements(zone_id):
+                raise lint.NoPlacements("fixture")
+
+            report = Report()
+            lint.lint_zone(path, Constants(), report, no_placements)
+            return report
+
+    def test_overlapping_scatter_must_fail(self):
+        oak = {**RAW_CIRCLE, "id": "z99_oak_001", "source": "scenery:oak", "r": 0.3}
+        boulder = {**oak, "id": "z99_boulder_002", "source": "scenery:boulder", "x": 0.4, "r": 0.6}
+        near = {**boulder, "x": 1.2}  # 0.3 m gap: footprints do not touch, but player-radius margin does.
+        wall = {**RAW_BOX, "id": "z99_tent", "source": "scenery:tent", "x": 2.4, "yaw_deg": 0}
+        for other in (boulder, near, wall):
+            with self.subTest(other=other):
+                errors = self.run_lint([oak, other]).errors
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("overlapping colliders", errors[0])
+
+    def test_separated_and_cleared_scatter_pass(self):
+        oak = {**RAW_CIRCLE, "id": "z99_oak_001", "source": "scenery:oak", "r": 0.3}
+        # Gap exactly equals the player radius.
+        boulder = {**oak, "id": "z99_boulder_002", "source": "scenery:boulder", "x": 1.3, "r": 0.6}
+        self.assertEqual(self.run_lint([oak, boulder]).errors, [])
+        overlap = {**boulder, "x": 0.2}
+        self.assertEqual(self.run_lint([oak, overlap], [overlap["id"]]).errors, [])
+
+    def test_authored_compound_colliders_may_touch(self):
+        a = {**RAW_BOX, "id": "wall_a", "source": "gate"}
+        b = {**RAW_BOX, "id": "wall_b", "source": "gate"}
+        self.assertEqual(self.run_lint([a, b]).errors, [])
+
+    def test_full_east_approach_clearing_is_linted(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            for f in lint.TERRAIN_DIR.iterdir():
+                if f.is_file() and f.suffix in (".json", ".r16"):
+                    (tmp / f.name).symlink_to(f)
+            path = tmp / "zone_1.json"
+            zone = json.loads(path.read_text())
+            path.unlink()
+            zone["colliders"].append({**RAW_CIRCLE, "id": "fixture_tree", "source": "scenery:pine",
+                                      "x": 55.0, "z": 0.0, "r": 0.3})
+            path.write_text(json.dumps(zone))
+            report = Report()
+            lint.lint_zone_links(tmp, Constants(), report)
+            self.assertTrue(any("fixture_tree" in e and "corridor_cleared_props" in e
+                                for e in report.errors), report.errors)
+            zone["corridor_cleared_props"].append("fixture_tree")
+            path.write_text(json.dumps(zone))
+            report = Report()
+            lint.lint_zone_links(tmp, Constants(), report)
+            self.assertEqual(report.errors, [])
+
+
 class ZoneLinksSlopeTest(unittest.TestCase):
     def lint(self, x=None, z=None, rise=0.0, zone=1):
         """Lint a private copy, optionally raising one local heightmap vertex."""
@@ -697,6 +758,63 @@ class ZoneLinksSlopeTest(unittest.TestCase):
         errors, _ = self.lint(90 + 10, 90, 2.0, zone=3)
         self.assertTrue(any("'z2_z3' approach side band in zone 3" in e and "60°" in e
                             for e in errors), errors)
+
+
+    def test_slope_boundaries(self):
+        """Exact limits pass and values 0.1 degree above them fail."""
+        doc = json.loads((lint.TERRAIN_DIR / "zone_links.json").read_text())
+        origins = {z: tuple(json.loads((lint.TERRAIN_DIR / f"zone_{z}.json").read_text())["world_origin"])
+                   for z in (1, 2, 3)}
+        link = next(l for l in doc["links"] if l["id"] == "z1_z2")
+        doc = {**doc, "links": [link]}
+        for area in ("corridor", "approach", "side band"):
+            limit = 60.0 if area == "side band" else 35.0
+            for angle in (limit, limit + 0.1):
+                with self.subTest(area=area, angle=angle), tempfile.TemporaryDirectory() as d:
+                    tmp = Path(d)
+                    for z in (1, 2):
+                        meta_name = f"zone_{z}_heightmap.json"
+                        meta = json.loads((lint.TERRAIN_DIR / meta_name).read_text())
+                        # A floating-point scale lets the fixture hit the exact angle.
+                        meta["height_scale"] = math.tan(math.radians(angle)) * meta["vertex_spacing"]
+                        meta["min_height"] = 0.0
+                        (tmp / meta_name).write_text(json.dumps(meta))
+                        grid = bytearray(2 * meta["width"] * meta["height"])
+                        if z == 1:
+                            ox, oz = origins[z]
+                            # A planar step gives one row or column of cells the exact slope.
+                            for iz in range(meta["height"]):
+                                for ix in range(meta["width"]):
+                                    x = meta["origin_x"] + ix * meta["vertex_spacing"] + ox
+                                    z = meta["origin_z"] + iz * meta["vertex_spacing"] + oz
+                                    if area == "corridor":
+                                        high = x >= 108
+                                    elif area == "approach":
+                                        high = x >= 80
+                                    else:
+                                        high = z >= 12
+                                    if high:
+                                        struct.pack_into("<H", grid, 2 * (iz * meta["width"] + ix), 1)
+                        (tmp / meta["heightmap_file"]).write_bytes(grid)
+                    rows, _ = lint.zone_link_slopes(tmp, doc, origins)
+                    part = "corridor side band" if area == "side band" else area
+                    row = next(r for r in rows if r["zone"] == 1 and r["part"] == part)
+                    self.assertAlmostEqual(row["max_deg"], angle, places=8)
+                    self.assertEqual(row["violations"] > 0, angle > limit)
+
+                    # Run through the public zone-link lint as well.
+                    (tmp / "zone_links.json").write_text(json.dumps(doc))
+                    for f in lint.TERRAIN_DIR.iterdir():
+                        if f.is_file() and f.suffix in (".json", ".r16") and not (tmp / f.name).exists():
+                            (tmp / f.name).symlink_to(f)
+                    report = Report()
+                    lint.lint_zone_links(tmp, Constants(), report)
+                    errors = [e for e in report.errors if "slope" in e]
+                    if angle == limit:
+                        self.assertEqual(errors, [])
+                    else:
+                        self.assertTrue(any(f"'z1_z2' {part} in zone 1" in e and "slope" in e
+                                            for e in errors), errors)
 
 
 if __name__ == "__main__":

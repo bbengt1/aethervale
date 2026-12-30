@@ -810,6 +810,30 @@ def check_structure_and_reachability(shapes, placements, consts, report, prefix=
                 f"through walkable space and door gaps, with line of sight")
 
 
+def terrain_module(name):
+    terrain_src = str(REPO / "protocol" / "terrain")
+    if terrain_src not in sys.path:
+        sys.path.insert(0, terrain_src)
+    return __import__(name)
+
+
+def check_scatter_overlaps(raw, consts, report, prefix=""):
+    """Each scattered collider must leave the player radius between it and every
+    other active collider. Authored compound structures may touch each other."""
+    if not isinstance(raw, list):
+        return
+    generator = terrain_module("generate_zone_colliders")
+    valid = [c for c in raw if parse_shape(c, "collider")[0] is not None]
+    for i, a in enumerate(valid):
+        for b in valid[i + 1:]:
+            if a.get("source") not in generator.SCATTER_SOURCES and b.get("source") not in generator.SCATTER_SOURCES:
+                continue
+            if generator.scatter_overlaps(a, b, consts.radius):
+                report.errors.append(
+                    f"{prefix}overlapping colliders {a.get('id', '?')} and {b.get('id', '?')}: "
+                    f"gap {generator.collider_gap(a, b):.3f} m is less than player radius {consts.radius:g} m")
+
+
 def lint_zone(path, consts, report, get_placements):
     path = Path(path)
     prefix = f"{path.name}: "
@@ -832,6 +856,9 @@ def lint_zone(path, consts, report, get_placements):
             if isinstance(c, dict) and not isinstance(c.get("blocks_los"), bool):
                 label = f"colliders[{i}]" + (f" ({c['id']})" if "id" in c else "")
                 report.errors.append(f"{prefix}{label}: 'blocks_los' must be a boolean, got {c.get('blocks_los')!r}")
+
+
+    check_scatter_overlaps(raw, consts, report, prefix)
     if not shapes:
         return
     try:
@@ -1089,6 +1116,33 @@ def lint_zone_links(terrain_dir, consts, report):
                         report.errors.append(
                             f"zone_links.json: link {link['id']!r} road in zone {zid} is blocked by {s.label}")
                         break
+
+    # Every circular scenery collider on a corridor or its full graded approach
+    # must be cleared, including the east road's 50 m approach.
+    grading = terrain_module("grade_zone_borders")
+    for raw_link in doc["links"]:
+        raw_ids = raw_link["zone_ids"]
+        sx, sz = raw_link["start"]
+        ex, ez = raw_link["end"]
+        length = math.hypot(ex - sx, ez - sz)
+        ux, uz = (ex - sx) / length, (ez - sz) / length
+        approach = grading.approach_length(raw_link["id"])
+        for zid in raw_ids:
+            ox, oz = origins[zid]
+            for c in effective_colliders(zones[zid][2]):
+                if not (isinstance(c, dict) and str(c.get("source", "")).startswith("scenery:")
+                        and c.get("type") == "circle"):
+                    continue
+                shape, _ = parse_shape(c, "collider")
+                if shape is None:
+                    continue
+                dx, dz = shape.x + ox - sx, shape.z + oz - sz
+                u = max(-approach, min(length + approach, dx * ux + dz * uz))
+                dist = math.hypot(dx - ux * u, dz - uz * u)
+                if dist < raw_link["width"] / 2 + shape.r + consts.radius - EPS:
+                    report.errors.append(
+                        f"zone_links.json: link {raw_link['id']!r} in zone {zid}: "
+                        f"scenery {c.get('id', '?')} blocks the corridor or approach and is not in corridor_cleared_props")
 
     _, slope_errors = zone_link_slopes(terrain_dir, doc, origins)
     report.errors += slope_errors
