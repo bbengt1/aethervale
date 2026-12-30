@@ -2525,3 +2525,544 @@ async fn m7_text_only_mail_cannot_be_returned_but_can_be_deleted() {
     stop_server(srv).await;
     cleanup_db(&db);
 }
+
+struct N11Fixture {
+    db: PathBuf,
+    store: SqliteStore,
+    a: i64,
+    b: i64,
+    c: i64,
+    accounts: [i64; 3],
+}
+
+async fn n11_fixture(label: &str) -> N11Fixture {
+    let db = temp_db_path(label);
+    let store = SqliteStore::open(&db.to_string_lossy()).unwrap();
+    let mut accounts = [0; 3];
+    let mut ids = [0; 3];
+    for (i, name) in ["N11SenderWithTwentyX", "N11Recipient", "N11OtherSender"]
+        .iter()
+        .enumerate()
+    {
+        assert!(
+            aethervale_server::protocol::validate_display_name(name),
+            "{name}"
+        );
+        accounts[i] = mk_acc(&store, &format!("{label}-{i}@test.invalid")).await;
+        ids[i] = store
+            .create_character(
+                accounts[i],
+                (*name).into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
+            .await
+            .unwrap()
+            .character_id;
+    }
+    N11Fixture {
+        db,
+        store,
+        a: ids[0],
+        b: ids[1],
+        c: ids[2],
+        accounts,
+    }
+}
+
+fn n11_insert(db: &Path, recipient: i64, sender: Option<i64>, kind: &str, key: &str) -> i64 {
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO mail (recipient_id, sender_id, kind, subject, body, gold, source_key,
+                           status, is_read, created_at, expires_at)
+         VALUES (?1, ?2, ?3, 'seed', '', 1, ?4, 'open', 0, 1800000000, 1802592000)",
+        params![recipient, sender, kind, key],
+    )
+    .unwrap();
+    conn.last_insert_rowid()
+}
+
+fn n11_system(f: &N11Fixture, key: &str, recipients: &[i64]) {
+    let commit = EconomyCommit {
+        actor_character_id: None,
+        request_id: None,
+        kind: "system_test".into(),
+        payload: "{}".into(),
+        result_json: "{\"status\":\"ok\"}".into(),
+        now_unix: 1_800_000_000,
+        characters: vec![],
+        ledger: vec![],
+    };
+    let mails: Vec<_> = recipients
+        .iter()
+        .enumerate()
+        .map(
+            |(i, &recipient_id)| aethervale_server::persistence::SystemMailInsert {
+                recipient_id,
+                subject: "System".into(),
+                body: String::new(),
+                gold: 1,
+                items: vec![],
+                source_key: format!("system:{key}:{i}"),
+                ledger_from: "source:loot".into(),
+            },
+        )
+        .collect();
+    let out = f
+        .store
+        .commit_economy_extended(&commit, &[], &mails)
+        .unwrap();
+    assert!(matches!(out, EconomyCommitOutcome::Committed { .. }));
+}
+
+async fn n11_send(
+    f: &N11Fixture,
+    sender_index: usize,
+    recipient: &str,
+    key: &str,
+) -> MailSendOutcome {
+    let id = [f.a, f.b, f.c][sender_index];
+    let mut record = f
+        .store
+        .load_owned_character(f.accounts[sender_index], id)
+        .await
+        .unwrap()
+        .unwrap();
+    record.gold = 1;
+    let seq = f.store.next_save_seq(id);
+    f.store.save_seq(record.clone(), seq).await.unwrap();
+    record.gold = 0;
+    let seq = f.store.next_save_seq(id);
+    let base_seq = f.store.allocated_save_base(id, seq).unwrap_or(-1);
+    f.store
+        .commit_mail_send(&MailSendRequest {
+            sender_write: EconomyCharacterWrite {
+                record,
+                seq,
+                base_seq,
+                vendor_stock: None,
+            },
+            recipient_name_lower: recipient.to_ascii_lowercase(),
+            subject: "Player mail".into(),
+            body: String::new(),
+            gold: 1,
+            items: vec![],
+            request_id: key.into(),
+            payload: key.into(),
+            now_unix: 1_800_000_000,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn n11_system_and_returned_mail_bypass_recipient_cap() {
+    let f = n11_fixture("n11cap").await;
+
+    // More than 200 system and returned mails do not consume recipient capacity.
+    n11_system(&f, "initial", &vec![f.b; 201]);
+    for i in 0..60 {
+        n11_insert(
+            &f.db,
+            f.b,
+            Some(f.c),
+            "returned",
+            &format!("b-returned-{i}"),
+        );
+    }
+    let out = n11_send(&f, 0, "N11Recipient", "allowed").await;
+    assert!(matches!(out, MailSendOutcome::Sent { .. }), "{out:?}");
+
+    for i in 0..49 {
+        n11_insert(&f.db, f.b, Some(f.c), "player", &format!("b-player-{i}"));
+    }
+    let full = n11_send(&f, 2, "N11Recipient", "full").await;
+    assert!(
+        matches!(full, MailSendOutcome::RecipientMailboxFull),
+        "{full:?}"
+    );
+
+    // The full recipient still receives system mail.
+    n11_system(&f, "while-full", &[f.b]);
+
+    // Fill C with retained mail and return mail to C.
+    n11_system(&f, "c-system", &vec![f.c; 201]);
+    for i in 0..50 {
+        n11_insert(&f.db, f.c, Some(f.a), "player", &format!("c-player-{i}"));
+    }
+    let manual = n11_insert(&f.db, f.a, Some(f.c), "player", "manual-to-a");
+    let automatic = n11_insert(&f.db, f.a, Some(f.c), "player", "auto-to-a");
+    let before = f.store.list_mail(f.c, 0).unwrap().total_count;
+    let ret = f
+        .store
+        .commit_mail_return(f.a, manual, "n11-return", "n11-return", 1_800_000_001)
+        .unwrap();
+    assert!(
+        matches!(
+            ret,
+            aethervale_server::persistence::MailReturnOutcome::Returned { .. }
+        ),
+        "{ret:?}"
+    );
+    assert_eq!(f.store.list_mail(f.c, 0).unwrap().total_count, before + 1);
+
+    Connection::open(&f.db)
+        .unwrap()
+        .execute(
+            "UPDATE mail SET expires_at = 1800000002 WHERE id = ?1",
+            params![automatic],
+        )
+        .unwrap();
+    let expired = f.store.process_expired_mail(1_800_000_002, 20).unwrap();
+    assert_eq!(expired.returned_to, vec![f.c]);
+    assert_eq!(f.store.list_mail(f.c, 0).unwrap().total_count, before + 2);
+
+    let counts = f.store.list_mail(f.b, 0).unwrap();
+    assert_eq!(counts.total_count, 201 + 60 + 50 + 1);
+    assert_eq!(counts.mails.len(), 10);
+    cleanup_db(&f.db);
+}
+
+#[tokio::test]
+async fn n11_retained_mail_warns_once_per_crossing() {
+    use aethervale_server::persistence::MailReturnOutcome;
+    let f = n11_fixture("n11warn").await;
+
+    #[derive(Clone, Default)]
+    struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+        type Writer = LogBuf;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    let logs = LogBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(logs.clone())
+        .finish();
+    // Keep two dispatchers registered so callsite registration on parallel test
+    // threads also considers this thread-local subscriber.
+    let _secondary = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    let warnings = || -> Vec<String> {
+        String::from_utf8(logs.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("character has more than 200 open system or returned mails"))
+            .map(str::to_string)
+            .collect()
+    };
+
+    // Player mail and closed retained mail are excluded from the warning count.
+    for i in 0..10 {
+        n11_insert(&f.db, f.a, Some(f.b), "player", &format!("player-{i}"));
+    }
+    let closed = n11_insert(&f.db, f.a, None, "system", "closed");
+    let conn = Connection::open(&f.db).unwrap();
+    conn.execute(
+        "UPDATE mail SET status = 'claimed' WHERE id = ?1",
+        params![closed],
+    )
+    .unwrap();
+
+    for i in 0..100 {
+        n11_insert(&f.db, f.a, Some(f.b), "returned", &format!("returned-{i}"));
+    }
+    n11_system(&f, "to-200", &vec![f.a; 100]);
+    assert_eq!(warnings().len(), 0);
+
+    // A failed commit must not emit a crossing warning.
+    conn.execute_batch(
+        "CREATE TABLE n11_parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE n11_child (id INTEGER REFERENCES n11_parent(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER n11_fail AFTER INSERT ON mail
+         BEGIN
+             INSERT INTO n11_child (id) VALUES (1);
+         END;",
+    )
+    .unwrap();
+    let failed_commit = EconomyCommit {
+        actor_character_id: None,
+        request_id: None,
+        kind: "system_test".into(),
+        payload: "{}".into(),
+        result_json: "{\"status\":\"ok\"}".into(),
+        now_unix: 1_800_000_000,
+        characters: vec![],
+        ledger: vec![],
+    };
+    let failed = f.store.commit_economy_extended(
+        &failed_commit,
+        &[],
+        &[aethervale_server::persistence::SystemMailInsert {
+            recipient_id: f.a,
+            subject: "System".into(),
+            body: String::new(),
+            gold: 1,
+            items: vec![],
+            source_key: "system:failed".into(),
+            ledger_from: "source:loot".into(),
+        }],
+    );
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(warnings().len(), 0);
+    conn.execute_batch("DROP TRIGGER n11_fail;").unwrap();
+
+    // A batch crossing the threshold logs once for that character.
+    n11_system(&f, "cross", &[f.a, f.a, f.a, f.c]);
+    assert_eq!(warnings().len(), 1);
+    assert!(warnings()[0].contains("WARN"));
+    assert!(warnings()[0].contains(&format!("character_id={} ", f.a)));
+    assert!(warnings()[0].contains("open_count=203"));
+
+    n11_system(&f, "above", &[f.a]);
+    let m = n11_insert(&f.db, f.b, Some(f.a), "player", "manual-above");
+    assert!(matches!(
+        f.store
+            .commit_mail_return(f.b, m, "ret-above", "ret-above", 1_800_000_001)
+            .unwrap(),
+        MailReturnOutcome::Returned { .. }
+    ));
+    assert_eq!(warnings().len(), 1);
+
+    // Dropping back to 200 or fewer rearms the warning.
+    let reset_to = |character: i64, keep: i64| {
+        conn.execute(
+            "UPDATE mail SET status = 'claimed'
+             WHERE recipient_id = ?1 AND status = 'open' AND kind IN ('system', 'returned')
+               AND id NOT IN (
+                   SELECT id FROM mail
+                   WHERE recipient_id = ?1 AND status = 'open' AND kind IN ('system', 'returned')
+                   ORDER BY id LIMIT ?2
+               )",
+            params![character, keep],
+        )
+        .unwrap();
+    };
+    reset_to(f.a, 200);
+    let m = n11_insert(&f.db, f.b, Some(f.a), "player", "manual-cross");
+    assert!(matches!(
+        f.store
+            .commit_mail_return(f.b, m, "ret-cross", "ret-cross", 1_800_000_001)
+            .unwrap(),
+        MailReturnOutcome::Returned { .. }
+    ));
+    assert_eq!(warnings().len(), 2);
+    assert!(warnings()[1].contains("open_count=201"));
+
+    // Automatic expiry return also crosses the threshold; a batch logs once.
+    reset_to(f.a, 200);
+    for i in 0..3 {
+        let id = n11_insert(&f.db, f.b, Some(f.a), "player", &format!("auto-{i}"));
+        conn.execute(
+            "UPDATE mail SET expires_at = 1800000002 WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+    }
+    let expired = f.store.process_expired_mail(1_800_000_002, 20).unwrap();
+    assert_eq!(expired.returned_to.len(), 3);
+    assert_eq!(warnings().len(), 3);
+    assert!(warnings()[2].contains("open_count=203"));
+
+    // Restarting does not repeat a warning for a character already above the threshold.
+    let reopened = SqliteStore::open(&f.db.to_string_lossy()).unwrap();
+    reopened
+        .commit_economy_extended(
+            &failed_commit,
+            &[],
+            &[aethervale_server::persistence::SystemMailInsert {
+                recipient_id: f.a,
+                subject: "System".into(),
+                body: String::new(),
+                gold: 1,
+                items: vec![],
+                source_key: "system:reopened".into(),
+                ledger_from: "source:loot".into(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(warnings().len(), 3);
+
+    drop(conn);
+    drop(reopened);
+    cleanup_db(&f.db);
+}
+
+#[tokio::test]
+async fn m20_n11_mail_frame_and_storage_bounds() {
+    use aethervale_server::items::ITEM_CATALOG;
+    use aethervale_server::protocol::{
+        MailSummary, MAIL_PAGE_SIZE, MAX_GOLD, MAX_MAIL_ATTACHMENTS, MAX_MAIL_ATTACHMENT_UNITS,
+        MAX_MAIL_BODY_LEN, MAX_MAIL_SUBJECT_LEN,
+    };
+
+    let f = n11_fixture("n11size").await;
+    let conn = Connection::open(&f.db).unwrap();
+
+    // Start near the largest database IDs to maximize numeric field widths.
+    conn.execute(
+        "INSERT OR REPLACE INTO sqlite_sequence (name, seq) VALUES ('mail', ?1)",
+        params![i64::MAX - 100],
+    )
+    .unwrap();
+
+    let mut items: Vec<_> = ITEM_CATALOG.iter().filter(|i| i.tradable).collect();
+    items.sort_by_key(|i| std::cmp::Reverse(serde_json::to_vec(i.id).unwrap().len()));
+    let attachments: Vec<(String, u32)> = items
+        .iter()
+        .take(MAX_MAIL_ATTACHMENTS)
+        .map(|i| {
+            (
+                i.id.to_string(),
+                MAX_MAIL_ATTACHMENT_UNITS / MAX_MAIL_ATTACHMENTS as u32,
+            )
+        })
+        .collect();
+    assert_eq!(attachments.len(), 5);
+    assert_eq!(attachments.iter().map(|(_, q)| q).sum::<u32>(), 200);
+
+    let text = "🜨";
+    assert_eq!(text.len(), 4);
+    let subject = text.repeat(MAX_MAIL_SUBJECT_LEN);
+    let body = text.repeat(MAX_MAIL_BODY_LEN);
+    assert_eq!(subject.chars().count(), 60);
+    assert_eq!(body.chars().count(), 1000);
+
+    let batch = |key: &str, subject: &str, body: &str| {
+        let commit = EconomyCommit {
+            actor_character_id: None,
+            request_id: None,
+            kind: "system_test".into(),
+            payload: "{}".into(),
+            result_json: "{\"status\":\"ok\"}".into(),
+            now_unix: i64::MAX - MAIL_EXPIRY_SECS,
+            characters: vec![],
+            ledger: vec![],
+        };
+        let mails: Vec<_> = (0..11)
+            .map(|i| aethervale_server::persistence::SystemMailInsert {
+                recipient_id: f.b,
+                subject: subject.into(),
+                body: body.into(),
+                gold: MAX_GOLD,
+                items: attachments.clone(),
+                source_key: format!("system:{key}:{i}"),
+                ledger_from: "source:loot".into(),
+            })
+            .collect();
+        f.store
+            .commit_economy_extended(&commit, &[], &mails)
+            .unwrap();
+    };
+    batch("max", &subject, &body);
+
+    // Use a 20-character sender and the longest mail kind to bound every mail type.
+    conn.execute(
+        "UPDATE mail SET kind = 'returned', sender_id = ?1 WHERE recipient_id = ?2",
+        params![f.a, f.b],
+    )
+    .unwrap();
+
+    let list = f.store.list_mail(f.b, 0).unwrap();
+    assert_eq!(list.total_count, 11);
+    assert_eq!(list.mails.len(), MAIL_PAGE_SIZE as usize);
+    assert_eq!(f.store.list_mail(f.b, 1).unwrap().mails.len(), 1);
+
+    let mut largest_detail = 0;
+    let mut details = Vec::new();
+    for summary in &list.mails {
+        assert_eq!(summary.subject, subject);
+        assert_eq!(summary.attachment_count, 5);
+        assert_eq!(summary.sender_name.chars().count(), 20);
+        let row = f.store.read_mail(f.b, summary.mail_id).unwrap().unwrap();
+        assert_eq!(row.body, body);
+        assert_eq!(row.items, attachments);
+        let detail = ServerMessage::MailDetail {
+            mail_id: row.mail_id,
+            kind: row.kind,
+            sender_name: row.sender_name,
+            subject: row.subject,
+            body: row.body,
+            gold: row.gold,
+            items: row
+                .items
+                .into_iter()
+                .map(|(item_id, quantity)| EconomyItemEntry { item_id, quantity })
+                .collect(),
+            is_read: false,
+            can_return: false,
+            created_at: row.created_at,
+            expires_at: row.expires_at,
+        };
+        let frame = encode_frame(&detail).unwrap();
+        assert!(frame.len() <= 64 * 1024);
+        largest_detail = largest_detail.max(frame.len());
+        details.push(serde_json::to_value(&detail).unwrap());
+    }
+
+    let page = ServerMessage::MailPage {
+        page: 0,
+        total_count: list.total_count,
+        has_more: true,
+        mails: list.mails.clone(),
+    };
+    let frame = encode_frame(&page).unwrap();
+    assert_eq!(decode_server_payload(&frame[4..]).unwrap(), page);
+    assert!(frame.len() <= MAX_FRAME_LEN);
+    assert!(frame.len() <= 64 * 1024);
+
+    // Upper bound over every field: maximum numeric widths and false booleans.
+    let upper_summaries: Vec<MailSummary> = list
+        .mails
+        .iter()
+        .map(|m| MailSummary {
+            mail_id: i64::MIN,
+            is_read: false,
+            can_return: false,
+            created_at: i64::MIN,
+            expires_at: i64::MIN,
+            ..m.clone()
+        })
+        .collect();
+    let upper = ServerMessage::MailPage {
+        page: u32::MAX,
+        total_count: u32::MAX,
+        has_more: false,
+        mails: upper_summaries,
+    };
+    let upper_frame = encode_frame(&upper).unwrap();
+    assert!(upper_frame.len() <= 64 * 1024);
+
+    // Even if all ten full bodies and attachments were inlined in one page, they fit.
+    let inlined = serde_json::json!({
+        "type": "MailPage",
+        "page": u32::MAX,
+        "total_count": u32::MAX,
+        "has_more": false,
+        "mails": details,
+    });
+    let inlined_frame = encode_frame(&inlined).unwrap();
+    assert!(inlined_frame.len() <= 64 * 1024);
+
+    println!(
+        "N11 encoded sizes including 4-byte frame prefix: MailPage={} bytes, upper-bound MailPage={} bytes, MailDetail={} bytes, hypothetical inlined page={} bytes",
+        frame.len(),
+        upper_frame.len(),
+        largest_detail,
+        inlined_frame.len()
+    );
+    drop(conn);
+    cleanup_db(&f.db);
+}

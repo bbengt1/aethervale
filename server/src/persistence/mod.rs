@@ -2822,6 +2822,8 @@ impl CharacterStore for SqliteStore {
         let mail_expires_at = commit
             .now_unix
             .saturating_add(crate::protocol::MAIL_EXPIRY_SECS);
+        let monitor =
+            mail::RetainedMailMonitor::capture(&tx, system_mails.iter().map(|sm| sm.recipient_id));
         for sm in system_mails {
             tx.execute(
                 "INSERT INTO mail
@@ -2876,8 +2878,10 @@ impl CharacterStore for SqliteStore {
         } else {
             "commit_economy"
         };
+        let crossings = monitor.crossings(&tx);
         timed_sqlite_commit(op_label, || tx.commit())?;
         chain_guard.commit();
+        mail::warn_retained_mail(&crossings);
         Ok(EconomyCommitOutcome::Committed { operation_id })
     }
 

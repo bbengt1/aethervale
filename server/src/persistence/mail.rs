@@ -158,6 +158,71 @@ fn sender_display_name(
     sender_name.unwrap_or_else(|| "Deleted character".to_string())
 }
 
+/// Warn when a character has more than this many open system and returned mails.
+pub const RETAINED_MAIL_WARN_THRESHOLD: i64 = 200;
+
+/// Monitoring must never prevent delivery of system or returned mail.
+fn retained_mail_count(conn: &rusqlite::Connection, character_id: i64) -> Option<i64> {
+    match conn.query_row(
+        "SELECT COUNT(*) FROM mail
+         WHERE recipient_id = ?1 AND status = 'open' AND kind IN ('system', 'returned')",
+        params![character_id],
+        |row| row.get(0),
+    ) {
+        Ok(n) => Some(n),
+        Err(err) => {
+            tracing::error!(character_id, error = %err, "failed to count open system and returned mail");
+            None
+        }
+    }
+}
+
+pub(super) struct RetainedMailMonitor {
+    before: std::collections::BTreeMap<i64, i64>,
+}
+
+impl RetainedMailMonitor {
+    pub(super) fn capture(
+        conn: &rusqlite::Connection,
+        recipients: impl IntoIterator<Item = i64>,
+    ) -> Self {
+        let mut before = std::collections::BTreeMap::new();
+        for id in recipients {
+            if let std::collections::btree_map::Entry::Vacant(e) = before.entry(id) {
+                if let Some(n) = retained_mail_count(conn, id) {
+                    e.insert(n);
+                }
+            }
+        }
+        Self { before }
+    }
+
+    pub(super) fn crossings(&self, conn: &rusqlite::Connection) -> Vec<(i64, i64)> {
+        let mut out = Vec::new();
+        for (&id, &before) in &self.before {
+            if before <= RETAINED_MAIL_WARN_THRESHOLD {
+                if let Some(after) = retained_mail_count(conn, id) {
+                    if after > RETAINED_MAIL_WARN_THRESHOLD {
+                        out.push((id, after));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+pub(super) fn warn_retained_mail(crossings: &[(i64, i64)]) {
+    for &(character_id, open_count) in crossings {
+        tracing::warn!(
+            character_id,
+            open_count,
+            threshold = RETAINED_MAIL_WARN_THRESHOLD,
+            "character has more than 200 open system or returned mails"
+        );
+    }
+}
+
 impl SqliteStore {
     pub(super) fn mail_counts_impl(
         &self,
@@ -753,6 +818,7 @@ impl SqliteStore {
             return Ok(MailReturnOutcome::NotReturnable);
         }
 
+        let monitor = RetainedMailMonitor::capture(&tx, [original_sender_id]);
         let updated = tx.execute(
             "UPDATE mail SET status = 'returned' WHERE id = ?1 AND status = 'open'",
             params![mail_id],
@@ -818,7 +884,9 @@ impl SqliteStore {
             }
         }
 
+        let crossings = monitor.crossings(&tx);
         timed_sqlite_commit("commit_mail_return", || tx.commit())?;
+        warn_retained_mail(&crossings);
         Ok(MailReturnOutcome::Returned {
             new_mail_id,
             original_sender_id,
@@ -925,6 +993,7 @@ impl SqliteStore {
             return Ok(MailExpiryResult::default());
         }
 
+        let monitor = RetainedMailMonitor::capture(&tx, expired.iter().filter_map(|row| row.2));
         let mut result = MailExpiryResult::default();
         for (mail_id, orig_recipient_id, sender_id_opt, sender_deleted, subject, body, gold_i64) in
             expired
@@ -1017,7 +1086,9 @@ impl SqliteStore {
             }
         }
 
+        let crossings = monitor.crossings(&tx);
         timed_sqlite_commit("process_expired_mail", || tx.commit())?;
+        warn_retained_mail(&crossings);
         Ok(result)
     }
 
