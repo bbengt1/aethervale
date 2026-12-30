@@ -834,6 +834,177 @@ def find_zone_files(terrain_dir=TERRAIN_DIR):
     return sorted(p for p in Path(terrain_dir).glob("zone_*.json") if re.fullmatch(r"zone_\d+\.json", p.name))
 
 
+def _heightmap_from_meta(meta, terrain_dir):
+    data = array("H")
+    data.frombytes((Path(terrain_dir) / meta["heightmap_file"]).read_bytes())
+    if sys.byteorder != "little":
+        data.byteswap()
+    w, h, sp = meta["width"], meta["height"], meta["vertex_spacing"]
+
+    def height(x, z):
+        fx = min(max((x - meta["origin_x"]) / sp, 0.0), w - 1.0)
+        fz = min(max((z - meta["origin_z"]) / sp, 0.0), h - 1.0)
+        ix, iz = min(int(fx), w - 2), min(int(fz), h - 2)
+        tx, tz = fx - ix, fz - iz
+        g = lambda i, j: meta["min_height"] + data[j * w + i] * meta["height_scale"]
+        top = g(ix, iz) * (1 - tx) + g(ix + 1, iz) * tx
+        bot = g(ix, iz + 1) * (1 - tx) + g(ix + 1, iz + 1) * tx
+        return top * (1 - tz) + bot * tz
+
+    return height
+
+
+def lint_zone_links(terrain_dir, consts, report):
+    """ADR-0023 section 8.2: matching halves, nonoverlapping corridors,
+    continuous heights and reachable roads."""
+    terrain_dir = Path(terrain_dir)
+    links_path = terrain_dir / "zone_links.json"
+    if not links_path.exists():
+        report.errors.append("zone_links.json: missing")
+        return
+    try:
+        doc = json.loads(links_path.read_text())
+    except (OSError, ValueError) as e:
+        report.errors.append(f"zone_links.json: cannot read: {e}")
+        return
+    if doc.get("links_version") != 1:
+        report.errors.append(f"zone_links.json: unsupported links_version {doc.get('links_version')!r}")
+        return
+    origins = {}
+    zones = {}
+    for zid in (1, 2, 3):
+        zp = terrain_dir / f"zone_{zid}.json"
+        if not zp.exists():
+            report.errors.append(f"zone_{zid}.json: missing")
+            return
+        zdoc = json.loads(zp.read_text())
+        origin = zdoc.get("world_origin")
+        if not (isinstance(origin, list) and len(origin) == 2):
+            report.errors.append(f"zone_{zid}.json: missing world_origin")
+            return
+        origins[zid] = (float(origin[0]), float(origin[1]))
+        shapes, errors = parse_shapes(zdoc.get("colliders", []))
+        report.errors += [f"zone_{zid}.json: " + e for e in errors]
+        height = load_heightmap(zid, terrain_dir)
+        if height is None and "heightmap_file" in zdoc:
+            height = _heightmap_from_meta(zdoc, terrain_dir)
+        zones[zid] = (shapes, height, zdoc)
+
+    links = []
+    for raw in doc.get("links", []):
+        lid = raw.get("id", "?")
+        try:
+            ids = [int(v) for v in raw["zone_ids"]]
+            start = (float(raw["start"][0]), float(raw["start"][1]))
+            end = (float(raw["end"][0]), float(raw["end"][1]))
+            width = float(raw["width"])
+        except (KeyError, TypeError, ValueError, IndexError):
+            report.errors.append(f"zone_links.json: link {lid!r} is malformed")
+            continue
+        if len(ids) != 2 or ids[0] == ids[1] or any(i not in origins for i in ids):
+            report.errors.append(f"zone_links.json: link {lid!r} has invalid zone ids")
+            continue
+        length = math.hypot(end[0] - start[0], end[1] - start[1])
+        if abs(length - 40.0) > 1e-3:
+            report.errors.append(f"zone_links.json: link {lid!r} length {length:.3f} is not 40 m")
+            continue
+        if abs(width - 8.0) > 1e-6:
+            report.errors.append(f"zone_links.json: link {lid!r} width {width:g} is not 8.0")
+        if any(l["id"] == lid for l in links):
+            report.errors.append(f"zone_links.json: duplicate link id {lid!r}")
+        links.append({"id": lid, "zones": ids, "start": start, "end": end, "width": width,
+                      "dir": ((end[0] - start[0]) / length, (end[1] - start[1]) / length), "length": length})
+
+    def project(link, wx, wz):
+        dx, dz = wx - link["start"][0], wz - link["start"][1]
+        ux, uz = link["dir"]
+        return dx * ux + dz * uz, -dx * uz + dz * ux
+
+    def world_at(link, u, lat):
+        ux, uz = link["dir"]
+        return (link["start"][0] + ux * u - uz * lat, link["start"][1] + uz * u + ux * lat)
+
+    def local_height(zid, wx, wz):
+        ox, oz = origins[zid]
+        height = zones[zid][1]
+        if height is None:
+            return None
+        return height(wx - ox, wz - oz)
+
+    # Nonoverlapping corridors.
+    for i, a in enumerate(links):
+        for b in links[i + 1:]:
+            hit = False
+            for k in range(81):
+                u = b["length"] * k / 80
+                for lat in (-b["width"] / 2 + 0.01, 0.0, b["width"] / 2 - 0.01):
+                    wx, wz = world_at(b, u, lat)
+                    ua, la = project(a, wx, wz)
+                    if 0.01 < ua < a["length"] - 0.01 and abs(la) < a["width"] / 2 - 0.01:
+                        hit = True
+            if hit:
+                report.errors.append(f"zone_links.json: links {a['id']!r} and {b['id']!r} overlap")
+
+    for link in links:
+        a, b = link["zones"]
+        half = link["width"] / 2
+        # Matching halves: both zones agree on height across the seam.
+        for lat_i in range(-8, 9):
+            lat = half * lat_i / 8
+            wx, wz = world_at(link, link["length"] / 2, lat)
+            ha, hb = local_height(a, wx, wz), local_height(b, wx, wz)
+            if ha is None or hb is None:
+                report.errors.append(f"zone_links.json: link {link['id']!r} has no heightmap")
+                break
+            if abs(ha - hb) > 0.05:
+                report.errors.append(
+                    f"zone_links.json: link {link['id']!r} halves differ at seam lateral {lat:.2f}: "
+                    f"zone {a} {ha:.3f} m, zone {b} {hb:.3f} m")
+        # Continuous heights along the centerline, including each zone's approach.
+        prev = None
+        u = 0.0
+        while u <= link["length"] + 1e-9:
+            wx, wz = world_at(link, u, 0.0)
+            zid = a if u < link["length"] / 2 else b
+            h = local_height(zid, wx, wz)
+            if h is not None and prev is not None and abs(h - prev) > 0.35:
+                report.errors.append(
+                    f"zone_links.json: link {link['id']!r} height jumps {abs(h - prev):.3f} m at u={u:.1f}")
+            prev = h
+            u += 0.5
+        # Reachable roads: the centerline of each half, plus 10 m of approach, is clear
+        # of colliders grown by the player radius, and a zone path reaches each mouth.
+        for end_index, zid in enumerate((a, b)):
+            shapes = zones[zid][0]
+            height = zones[zid][1]
+            ox, oz = origins[zid]
+            u0, u1 = (0.0, link["length"] / 2) if end_index == 0 else (link["length"] / 2, link["length"])
+            steps = max(1, int((u1 - u0) / 0.5))
+            pts = []
+            for k in range(steps + 1):
+                u = u0 + (u1 - u0) * k / steps
+                wx, wz = world_at(link, u, 0.0)
+                lx, lz = wx - ox, wz - oz
+                y = height(lx, lz) if height else None
+                pts.append(Point(lx, lz, y))
+            for p, q in zip(pts, pts[1:]):
+                for s in shapes:
+                    if segment_crosses(s, p, q, consts.radius, consts.height):
+                        report.errors.append(
+                            f"zone_links.json: link {link['id']!r} road in zone {zid} is blocked by {s.label}")
+                        break
+            mouth = pts[0] if end_index == 0 else pts[-1]
+            paths = zones[zid][2].get("paths", [])
+            reached = any(
+                math.hypot(pt[0] - mouth.x, pt[1] - mouth.z) <= 1.0
+                for path in paths for pt in path.get("points", [])
+            )
+            if not reached:
+                report.errors.append(
+                    f"zone_links.json: link {link['id']!r} mouth in zone {zid} at "
+                    f"({mouth.x:.1f}, {mouth.z:.1f}) is not reached by a zone path")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("zones", nargs="*", type=Path)
@@ -858,6 +1029,8 @@ def main(argv=None):
         report.errors.append(f"no zone files in {TERRAIN_DIR}")
     for f in files:
         lint_zone(f, consts, report, get_placements)
+    if not args.zones:
+        lint_zone_links(TERRAIN_DIR, consts, report)
 
     for n in report.notices:
         print(f"NOTICE: {n}")

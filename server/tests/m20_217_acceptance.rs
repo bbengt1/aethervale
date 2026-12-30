@@ -1680,6 +1680,9 @@ async fn d3_vendor_request_id_dedup_survives_relog_and_zone_transfer() {
     c.recv_until(|m| matches!(m, ServerMessage::ZoneTransfer { .. }))
         .await;
     assert_eq!(c.zone_epoch, 1);
+    // #221: acknowledge the transfer so the loading gate opens.
+    c.send(ClientMessage::ZoneTransferReady { transfer_epoch: 1 })
+        .await;
 
     c.send(epoch_test_buy()).await;
     let replay = c

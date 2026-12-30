@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 fn print_usage() {
     eprintln!(
-        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|kingsmarket_reach|m20_relog_race|m20_tick_load|m20_v12|timeout] [--idle-timeout-ms MS] [--duration-secs SECS] [--server-log PATH] [--require-server-ticks] [--server-bin PATH]"
+        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|kingsmarket_reach|m20_relog_race|m20_221_borders|m20_tick_load|m20_v12|timeout] [--idle-timeout-ms MS] [--duration-secs SECS] [--server-log PATH] [--require-server-ticks] [--server-bin PATH]"
     );
 }
 
