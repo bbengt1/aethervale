@@ -315,10 +315,12 @@ QA tests:
 
 ### 7.4 Limits
 
-Quantity is from 1 to `max_stack` per request. The server works out every price itself and ignores any price the client sends. Coin is a `u64` capped at `MAX_GOLD` = 9,999,999 gold in the existing unit, using checked arithmetic. A sale that would go over the cap is rejected with `gold_cap`, and coin never wraps around.
+Quantity is from 1 to 200 per trade. Bought items spread across bag slots (topping up partial stacks first, then empty slots). If the whole quantity won't fit, the whole trade fails with `inventory_full` and nothing changes. The server works out every price itself and ignores any price the client sends. Coin is a `u64` capped at `MAX_GOLD` = 9,999,999 gold in the existing unit, using checked arithmetic. A sale that would go over the cap is rejected with `gold_cap`, and coin never wraps around.
 
 QA tests:
-- **E12.** `VendorBuy` with quantity 0, or above `max_stack`, returns `bad_message`. Same for `VendorSell`.
+- **E12.** `VendorBuy` with quantity 0, or 201, returns `bad_message`. Same for `VendorSell`. Quantity 200 is accepted when it fits.
+- **E12b.** With bag space for 30 `loaf_of_bread`, buy 25: they spread across slots and the buy succeeds. Buy 31: `inventory_full`, and gold and bags are unchanged.
+- **E12c.** `VendorSell` names one `bag_slot`; a quantity above that slot's count returns `bad_message`, as Mara's code does today.
 - **E13.** Send `VendorBuy` with an extra `"price": 0` field: the server charges the real price (unknown fields are ignored) or rejects the message; gold never drops by 0 for a paid item.
 - **E14.** Set gold to `MAX_GOLD − 1` and sell an item with buyback ≥ 2: `gold_cap`, gold unchanged, item still in the bag. Selling an item with buyback 1 succeeds and gold equals `MAX_GOLD`.
 - **E15.** Unit test: checked multiplication of price × quantity near `u64::MAX` returns an error instead of wrapping.
@@ -353,7 +355,7 @@ No new messages. Kingsmarket uses the existing `VendorCatalogRequest`, `VendorCa
 { "type": "VendorSell", "npc_entity_id": 1000203, "bag_slot": 0, "quantity": 2 }
 ```
 
-Quantity must be `1..=max_stack` of the item. Any price field from the client is ignored.
+Quantity must be `1..=200`. Bought items spread across bag slots; if they won't all fit, the whole trade fails with `inventory_full`. Any price field from the client is ignored.
 
 ### 8.3 Error codes and client messages
 
@@ -383,7 +385,7 @@ The client shows the server's code and never changes gold or bags until the serv
 | Phase | Owner | Work |
 | --- | --- | --- |
 | C1 Zone data | Server Dev | Load Zone 3: `ZONE_3_ID = 3`, `ZONE_3_NAME = "Kingsmarket"`, `zone_name()`, embed `zone_3` terrain, `build_zone_3_npcs`, register the zone in `ZoneManager`, add the four portals to `PORTALS`. Load `colliders` once ADR-0022's loader exists. |
-| C2 Vendor service | Server Dev | Per-NPC stock keyed by entity id; `base_price` and 25% buyback; limited stock per player with 15 min restock; one SQLite transaction per trade with memory updated after commit; `u64` gold with `MAX_GOLD`; quantity `1..=max_stack`; `sold_out` and `gold_cap`; CI price check. |
+| C2 Vendor service | Server Dev | Per-NPC stock keyed by entity id; `base_price` and 25% buyback; limited stock per player with 15 min restock; one SQLite transaction per trade with memory updated after commit; `u64` gold with `MAX_GOLD`; quantity `1..=200` with buys spread across bag slots (all or nothing); `sold_out` and `gold_cap`; CI price check. |
 | C3 Protocol | Server Dev | Protocol v0.11 text in `protocol/messages.md` per §8. |
 | C4 Buildings | Client Dev | Kingsmarket terrain, walls, gate, fountain, 8 buildings with open doorways, props; client prediction against `zone_3.json` colliders; zone 3 no longer clamped to zone 1. |
 | C5 Vendor UI and presentation | Client Dev | Vendor window shows that vendor's stock, prices, buyback, limited stock and restock time, the greeting, and the §8.3 messages; zone banner text "Kingsmarket"; Kingsmarket on the World map (§10). |
@@ -418,7 +420,7 @@ Kingsmarket sits north of both zones, so its south gate faces them. Links: 1–2
 1. **Currency.** The decision says copper; the code and protocol use a single unit called **gold** (`gold` field, `insufficient_gold`). This spec prices in gold. Copper would be a rename across server, client, protocol and database.
 2. **Gold type.** Gold is `u32` today. `MAX_GOLD` = 9,999,999 fits in `u32`, but the rule asks for `u64`, which is a type change in `ZonePlayer`, `CharacterRecord` and the wire.
 3. **Buyback.** Today vendors pay `sell_value`, about 40% of the vendor price. Moving to 25% of `base_price` changes what Mara and Bram pay unless they are excluded.
-4. **Quantity.** `VendorBuy` caps quantity at `MAX_VENDOR_QUANTITY = 20` as well as `max_stack`; the rule says `1..=max_stack`. For stackable items `max_stack` is 20 today, so they agree for now.
+4. **Quantity.** `VendorBuy` caps quantity at `MAX_VENDOR_QUANTITY = 20` as well as `max_stack`; the rule says 1 to 200 per trade, spreading across bag slots. `MAX_VENDOR_QUANTITY` must rise from 20 to 200, and the `max_stack` check on `VendorBuy` must go, with placement across slots instead.
 5. **Atomic saves.** Saves are asynchronous (`spawn_save`) and happen after memory changes. Rule 7.2 needs a synchronous transaction with memory updated after commit.
 6. **Stock per zone.** `vendor_stock_for_zone` must become per NPC.
 7. **Zone 3 unknown.** `zone_name`, `build_zone_npcs`, `build_zone_world_objects`, `ZoneManager` and the client's zone clamp know only zones 1 and 2. An unknown zone falls back to Zone 1 content.
