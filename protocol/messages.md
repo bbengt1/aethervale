@@ -1460,7 +1460,7 @@ The only exception is a portal position and that portal's own pillars. Arrival p
 - **`VendorBuy`** and **`VendorSell`** add a required `request_id: String` (1–64 non-control ASCII characters, unique per character):
   ```json
   { "type": "VendorBuy",  "zone_epoch": 0, "npc_entity_id": 1000007, "item_id": "minor_healing_potion", "quantity": 1, "request_id": "req-1" }
-  { "type": "VendorSell", "npc_entity_id": 1000007, "bag_slot": 0, "quantity": 1, "request_id": "req-2" }
+  { "type": "VendorSell", "zone_epoch": 0, "npc_entity_id": 1000007, "bag_slot": 0, "quantity": 1, "request_id": "req-2" }
   ```
   Retrying the same `request_id` with the identical payload returns the stored `EconomyResult` followed by the current `InventorySync`, without applying the mutation again. Reusing a `request_id` with a different payload returns `Error { "code": "bad_message" }`. A `request_id` is unique per character. The server stores committed requests across logouts, reconnections, zone transfers, and server restarts for 30 days after the commit. Within that window, retrying the same request after a relog or in another zone, using the current `zone_epoch`, returns the stored result without applying the mutation again, and reusing the id with a different payload is rejected. Different characters may use the same `request_id` independently.
 - **`ZoneTransferReady`** (new `C -> S`):
