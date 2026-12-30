@@ -111,6 +111,11 @@ struct FAethervaleVendorCatalogTestFixture
 		PC->PendingVendorCatalogNpcId = Npc->GetEntityId();
 	}
 
+	void BeginWithoutRequest(AAethervaleRemoteCharacter* Npc)
+	{
+		PC->BeginNpcInteraction(Npc);
+	}
+
 	void End()
 	{
 		PC->EndNpcInteraction();
@@ -198,7 +203,7 @@ bool FAethervaleVendorLateCatalogTest::RunTest(const FString& Parameters)
 	// Switching to a quest giver: the old catalog must not replace the quest dialog.
 	F.Begin(F.Vendor);
 	F.Hud->OpenQuestDialog(Fixture::QuestNpcId, TEXT("Test Quest Giver"));
-	F.PC->BeginNpcInteraction(F.QuestNpc);
+	F.BeginWithoutRequest(F.QuestNpc);
 	F.Deliver();
 	TestFalse(TEXT("Old catalog does not open over another NPC"), F.IsWindowOpen());
 	TestTrue(TEXT("Quest dialog remains open"), F.Hud->IsQuestDialogOpen());
