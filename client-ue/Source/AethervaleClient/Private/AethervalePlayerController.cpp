@@ -183,7 +183,7 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 					AAethervalePlayerCharacter* CraftChar = Cast<AAethervalePlayerCharacter>(GetPawn());
 					if (AAethervaleWorldObjectActor* Station = Found->Get(); Station && CraftChar)
 					{
-						// Use the live predicted pawn position (same source as the [F] interact check).
+						// Use the live predicted pawn position (same source as the [E] interact check).
 						// LocalSelfState.WirePosition is only set on enter-world/zone-transfer, so it was stale
 						// and closed the window the same frame it opened.
 						if (ShouldAutoCloseCrafting(Station->GetWirePosition(), CraftChar->GetPredictedWirePosition()))
@@ -819,39 +819,9 @@ void AAethervalePlayerController::RefreshInWorldHud()
 		ZoneChatWidget->UpdateMapState(PlayerXZ, PlayerYawDeg, MapBlips);
 	}
 
-	// Nearby Loot Prompt (within 6.0 m)
-	const int64 NearestLootId = FindNearestLootDropId(6.0);
-	if (NearestLootId > 0)
-	{
-		if (TWeakObjectPtr<AAethervaleLootActor>* Found = LootActors.Find(NearestLootId))
-		{
-			if (AAethervaleLootActor* DropActor = Found->Get())
-			{
-				const FAethervaleLootDropData& Drop = DropActor->GetDropData();
-				ZoneChatWidget->SetNearbyLoot(true, FString::Printf(TEXT("Loot #%lld: %dg, %d item(s)"), Drop.LootId, Drop.Gold, Drop.Items.Num()));
-			}
-		}
-	}
-	else
-	{
-		// ADR-0022 section 2: no proximity prompt for friendly NPCs. Talk to them by right-clicking,
-		// or by targeting them and pressing E.
-		FString PortalId;
-		FString DestName;
-		if (IsNearActivePortal(&PortalId, &DestName))
-		{
-			ZoneChatWidget->SetNearbyLoot(true, FString::Printf(TEXT("[E] Enter Runestone Portal -> %s"), *DestName));
-		}
-		else if (AAethervaleWorldObjectActor* NearbyObj = FindNearestWorldObject())
-		{
-			const FString Prompt = NearbyObj->GetInteractPromptText(LocalEntityId);
-			ZoneChatWidget->SetNearbyLoot(!Prompt.IsEmpty(), Prompt);
-		}
-		else
-		{
-			ZoneChatWidget->SetNearbyLoot(false, FString());
-		}
-	}
+	// Interaction prompt only for the currently targeted/selected thing, never just for being nearby.
+	const FString InteractionPrompt = BuildCurrentInteractionPrompt();
+	ZoneChatWidget->SetNearbyLoot(!InteractionPrompt.IsEmpty(), InteractionPrompt);
 
 	if (UWorld* World = GetWorld())
 	{
@@ -1641,6 +1611,57 @@ void AAethervalePlayerController::HandleUseAbilitySlot(int32 SlotIndex)
 	}
 }
 
+FString AAethervalePlayerController::BuildCurrentInteractionPrompt() const
+{
+	auto MakePrompt = [](bool bSelected, bool bUsable, const FString& Action) -> FString
+	{
+		if (!aethervale::interaction::ShouldShowSelectedPrompt(bSelected, bUsable) || Action.IsEmpty())
+		{
+			return FString();
+		}
+		return Action.StartsWith(TEXT("[E] ")) ? Action : FString(TEXT("[E] ")) + Action;
+	};
+
+	if (const AAethervaleLootActor* Loot = GetTargetedLoot())
+	{
+		const FAethervaleLootDropData& Drop = Loot->GetDropData();
+		return MakePrompt(true, true, FString::Printf(TEXT("Loot #%lld: %dg, %d item(s)"), Drop.LootId, Drop.Gold, Drop.Items.Num()));
+	}
+	if (bPortalTargeted)
+	{
+		const AAethervaleZonePropsActor* Props = FindZoneProps();
+		const FString DestName = Props ? Props->GetActivePortalDestinationName()
+			: FString((ActiveZoneId == 2) ? TEXT("Aethervale Meadow") : TEXT("Ashenwood Hollow"));
+		return MakePrompt(true, true, FString::Printf(TEXT("Enter Runestone Portal -> %s"), *DestName));
+	}
+	if (const AAethervaleWorldObjectActor* Obj = GetTargetedWorldObject())
+	{
+		return MakePrompt(true, Obj->IsInteractable(LocalEntityId), Obj->GetInteractPromptText(LocalEntityId));
+	}
+	if (CurrentTargetId > 0)
+	{
+		if (const TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(CurrentTargetId))
+		{
+			if (const AAethervaleRemoteCharacter* Npc = Found->Get())
+			{
+				if (!Npc->IsAlive())
+				{
+					return FString();
+				}
+				if (Npc->IsQuestGiver())
+				{
+					return MakePrompt(true, true, FString::Printf(TEXT("Talk to %s"), *Npc->GetDisplayName()));
+				}
+				if (Npc->IsVendor())
+				{
+					return MakePrompt(true, true, FString::Printf(TEXT("Browse %s"), *Npc->GetDisplayName()));
+				}
+			}
+		}
+	}
+	return FString();
+}
+
 void AAethervalePlayerController::HandleLootNearby()
 {
 	// Architect's M19.1 rulings: E and F behave the same. With a target set, the press interacts with
@@ -1663,14 +1684,14 @@ void AAethervalePlayerController::HandleLootNearby()
 		In.bHasTarget = true;
 		In.bTargetUsable = true;
 		In.TargetDistanceMeters = DistanceToLootMeters(TargetedLoot);
-		In.TargetRangeMeters = 6.0;
+		In.TargetRangeMeters = aethervale::interaction::kLootPickupRangeMeters;
 	}
 	else if (bPortalTargeted)
 	{
 		In.bHasTarget = true;
 		In.bTargetUsable = true;
 		In.TargetDistanceMeters = DistanceToPortalMeters();
-		In.TargetRangeMeters = 4.5;
+		In.TargetRangeMeters = aethervale::interaction::kPortalInteractRangeMeters;
 	}
 	else if (TargetedObj)
 	{
@@ -2864,8 +2885,8 @@ void AAethervalePlayerController::InteractTargetedLoot()
 		ClearLootTarget();
 		return;
 	}
-	// Existing loot pickup range is 6 m; beyond it, report too far and send nothing.
-	if (DistanceToLootMeters(Loot) > 6.0)
+	// Server LOOT_PICKUP_RANGE is 5 m; beyond it, report too far and send nothing.
+	if (DistanceToLootMeters(Loot) > aethervale::interaction::kLootPickupRangeMeters)
 	{
 		if (ZoneChatWidget.IsValid())
 		{
@@ -2886,7 +2907,7 @@ void AAethervalePlayerController::InteractTargetedLoot()
 void AAethervalePlayerController::InteractTargetedPortal()
 {
 	// Existing portal use range is 4.5 m.
-	if (DistanceToPortalMeters() > 4.5)
+	if (DistanceToPortalMeters() > aethervale::interaction::kPortalInteractRangeMeters)
 	{
 		if (ZoneChatWidget.IsValid())
 		{

@@ -544,8 +544,8 @@ static void TestNpcInteractionM191() {
 	Expect(DecideKeyInteract(true, true, 30.0) == EInteractDecision::TooFarAway, "m19.1 interact: E, targeted friendly NPC far away");
 	// E with no target, even standing next to an NPC -> no NPC interaction (no proximity interact).
 	Expect(DecideKeyInteract(false, false, 0.5) == EInteractDecision::None, "m19.1 interact: E, no target near NPC does nothing to NPCs");
-	// E with a non-friendly target (mob, player, guard) -> falls through to loot / portal.
-	Expect(DecideKeyInteract(true, false, 1.0) == EInteractDecision::None, "m19.1 interact: E, non-friendly target falls through");
+	// E with a non-friendly target (mob, player, guard) -> no interaction.
+	Expect(DecideKeyInteract(true, false, 1.0) == EInteractDecision::None, "m19.1 interact: E, non-friendly target does not interact");
 
 	// Right-click on a friendly NPC.
 	Expect(DecideRightClickInteract(true, 3.0) == EInteractDecision::Interact, "m19.1 interact: right-click friendly NPC in range");
@@ -616,6 +616,27 @@ static void TestNpcInteractionM191() {
 		Seat.TargetDistanceMeters = 4.0;
 		Seat.TargetRangeMeters = 2.5;
 		Expect(DecideKeyPress(Seat) == EKeyPressAction::TooFarAway, "m19.1 interact: second E on a focused seat beyond 2.5 m shows too far away");
+	}
+	// Prompts show only for the selected thing and always name [E].
+	{
+		const char* Actions[] = { "[E] Sit on Sanctuary Bench", "Loot #1: 5g, 1 item(s)", "Enter Runestone Portal -> Ashenwood Hollow", "Talk to Captain Aldric" };
+		for (const char* Action : Actions) {
+			Expect(BuildSelectedPrompt(false, true, Action).empty(), "m19.1 interact: no prompt for a nearby untargeted thing");
+			const std::string Shown = BuildSelectedPrompt(true, true, Action);
+			Expect(Shown.rfind("[E] ", 0) == 0 && Shown.find("[E] [E]") == std::string::npos, "m19.1 interact: selected thing shows an [E] prompt");
+			Expect(BuildSelectedPrompt(true, false, Action).empty(), "m19.1 interact: selected unusable thing shows no prompt");
+		}
+		Expect(BuildSelectedPrompt(false, true, "[E] Sit on Sanctuary Bench").empty(), "m19.1 interact: no prompt for a nearby untargeted object");
+		Expect(BuildSelectedPrompt(true, true, "[E] Sit on Sanctuary Bench") == "[E] Sit on Sanctuary Bench", "m19.1 interact: selected object prompt shows [E]");
+
+		FKeyPressInput Loot;
+		Loot.bHasTarget = true;
+		Loot.bTargetUsable = true;
+		Loot.TargetRangeMeters = kLootPickupRangeMeters;
+		Loot.TargetDistanceMeters = PlanarDistanceXZ(0.0, 0.0, 0.0, 5.5);
+		Expect(DecideKeyPress(Loot) == EKeyPressAction::TooFarAway, "m19.1 interact: loot 5.5 m away along Z is out of the server's 5 m range");
+		Loot.TargetDistanceMeters = PlanarDistanceXZ(0.0, 0.0, 0.0, 5.0);
+		Expect(DecideKeyPress(Loot) == EKeyPressAction::Interact, "m19.1 interact: loot exactly 5 m away along Z is in range");
 	}
 }
 

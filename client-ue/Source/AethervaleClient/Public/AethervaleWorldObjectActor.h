@@ -38,7 +38,7 @@ public:
 	/** True if this object can currently be interacted with by LocalEntityId. */
 	bool IsInteractable(int64 LocalEntityId) const;
 
-	/** Short HUD prompt text such as "[F] Sit on Sanctuary Bench" or "[F] Gather Silverleaf Herb". */
+	/** Short HUD prompt text such as "[E] Sit on Sanctuary Bench" or "[E] Gather Silverleaf Herb". */
 	FString GetInteractPromptText(int64 LocalEntityId) const;
 
 	/** Targeted objects show "> Name <" on their label, like targeted NPCs. */

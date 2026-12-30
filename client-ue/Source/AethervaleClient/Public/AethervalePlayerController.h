@@ -70,6 +70,12 @@ public:
 	static void DisconnectForLogout(UAethervaleNetSubsystem* Net);
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAethervaleSelectedInteractionPromptTest;
+#endif
+	/** Prompt for the current target only; empty when nothing usable is targeted. */
+	FString BuildCurrentInteractionPrompt() const;
+
 	void BindNetEvents(UAethervaleNetSubsystem* Net);
 	void ShowPhaseWidget(EAethervaleClientPhase NewPhase);
 	void ClearActiveWidget();

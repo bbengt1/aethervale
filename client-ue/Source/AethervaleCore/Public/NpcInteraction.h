@@ -11,11 +11,15 @@
 
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 namespace aethervale::interaction {
 
 /** Same radius as the server's INTERACT_RANGE for friendly NPCs (meters, planar). */
 inline constexpr double kNpcInteractRangeMeters = 5.0;
+/** Server LOOT_PICKUP_RANGE and PORTAL_INTERACT_RANGE (meters, planar). */
+inline constexpr double kLootPickupRangeMeters = 5.0;
+inline constexpr double kPortalInteractRangeMeters = 4.5;
 
 /** Right-click travel (screen px) at or below which a press/release counts as a click, not a camera drag. */
 inline constexpr double kRightClickDragTolerancePx = 8.0;
@@ -137,6 +141,22 @@ inline bool IsRightClickNotDrag(double PressX, double PressY, double ReleaseX, d
  */
 inline bool ShouldShowFriendlyNpcProximityPrompt(bool /*bFriendlyNpcWithinRange*/) {
 	return false;
+}
+
+/**
+ * HUD interaction prompt. Only the currently targeted/selected thing shows one, and only if it is
+ * usable. Proximity alone never shows a prompt. Every prompt names [E]; F is a silent alias.
+ * Action is the action text, optionally already prefixed with "[E] ".
+ */
+inline bool ShouldShowSelectedPrompt(bool bSelected, bool bUsable) {
+	return bSelected && bUsable;
+}
+
+inline std::string BuildSelectedPrompt(bool bSelected, bool bUsable, const std::string& Action) {
+	if (!ShouldShowSelectedPrompt(bSelected, bUsable) || Action.empty()) {
+		return std::string();
+	}
+	return Action.rfind("[E] ", 0) == 0 ? Action : "[E] " + Action;
 }
 
 }  // namespace aethervale::interaction
