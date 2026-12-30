@@ -613,7 +613,7 @@ const TArray<FAethervaleTownPortal>& FAethervaleKingsmarket::GetEntrances()
 {
 	// Server #202 PORTALS: arrival is inside the south gate, near (0, 60).
 	static const TArray<FAethervaleTownPortal> Entrances = {
-		{ TEXT("portal_z1_to_z3"), FAethervaleZones::Kingsmarket, FVector2D(-58.0, -52.0), FAethervaleZones::Starter },
+		{ TEXT("portal_z1_to_z3"), FAethervaleZones::Kingsmarket, FVector2D(-61.0, -52.0), FAethervaleZones::Starter },
 		{ TEXT("portal_z2_to_z3"), FAethervaleZones::Kingsmarket, FVector2D(14.0, 12.0), FAethervaleZones::Ashenwood },
 	};
 	return Entrances;

@@ -141,12 +141,12 @@ bool FAethervaleZone3AcceptedTest::RunTest(const FString& Parameters)
 	// Server #202: 4 portals, Zones 1 and 2 to Kingsmarket and back; arrival inside the south gate.
 	TestEqual(TEXT("Two return portals"), FAethervaleKingsmarket::GetPortals().Num(), 2);
 	TestEqual(TEXT("Two entrances"), FAethervaleKingsmarket::GetEntrances().Num(), 2);
-	const FAethervaleTownPortal* FromZ1 = FAethervaleKingsmarket::FindEntranceNear(1, FVector2D(-58.0, -48.0), 4.5);
+	const FAethervaleTownPortal* FromZ1 = FAethervaleKingsmarket::FindEntranceNear(1, FVector2D(-61.0, -48.0), 4.5);
 	TestTrue(TEXT("Zone 1 entrance found along Z"), FromZ1 && FromZ1->Id == TEXT("portal_z1_to_z3") && FromZ1->ToZoneId == 3);
 	const FAethervaleTownPortal* FromZ2 = FAethervaleKingsmarket::FindEntranceNear(2, FVector2D(14.0, 12.0), 4.5);
 	TestTrue(TEXT("Zone 2 entrance found"), FromZ2 && FromZ2->Id == TEXT("portal_z2_to_z3"));
-	TestNull(TEXT("Zone 1 entrance not offered in Zone 2"), FAethervaleKingsmarket::FindEntranceNear(2, FVector2D(-58.0, -52.0), 4.5));
-	TestNull(TEXT("Out of range along Z only"), FAethervaleKingsmarket::FindEntranceNear(1, FVector2D(-58.0, -46.0), 4.5));
+	TestNull(TEXT("Zone 1 entrance not offered in Zone 2"), FAethervaleKingsmarket::FindEntranceNear(2, FVector2D(-61.0, -52.0), 4.5));
+	TestNull(TEXT("Out of range along Z only"), FAethervaleKingsmarket::FindEntranceNear(1, FVector2D(-61.0, -46.0), 4.5));
 	TestNull(TEXT("Arrival point (-6, 60) is clear of portals"), FAethervaleKingsmarket::FindPortalNear(FVector2D(-6.0, 60.0), 4.5));
 	TestNull(TEXT("Arrival point (6, 60) is clear of portals"), FAethervaleKingsmarket::FindPortalNear(FVector2D(6.0, 60.0), 4.5));
 
