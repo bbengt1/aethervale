@@ -9,6 +9,7 @@
 // Plain C++20 with no Unreal dependency, so the same decision logic is covered by
 // the standalone "UE Core C++ & Python" job and by the UE automation tests.
 
+#include <cmath>
 #include <cstdint>
 
 namespace aethervale::interaction {
@@ -43,6 +44,26 @@ inline EInteractDecision DecideKeyInteract(bool bHasTarget, bool bTargetIsFriend
 		return EInteractDecision::None;
 	}
 	return IsWithinNpcInteractRange(TargetDistanceMeters) ? EInteractDecision::Interact : EInteractDecision::TooFarAway;
+}
+
+/**
+ * World objects (seats, gates/doors, harvest nodes, crafting stations), per the Architect's M19.1 ruling:
+ * right-click without drag, or E while the object is the current target. Each object keeps its own
+ * server-matching range (2.5 m seat/harvest, 3.0 m door, 4.0 m crafting station).
+ * bObjectInteractable: the object can currently be used (seat free or own, harvest node ready, ...).
+ */
+inline EInteractDecision DecideObjectInteract(bool bHasObject, bool bObjectInteractable, double DistanceMeters, double RangeMeters) {
+	if (!bHasObject || !bObjectInteractable) {
+		return EInteractDecision::None;
+	}
+	return DistanceMeters <= RangeMeters ? EInteractDecision::Interact : EInteractDecision::TooFarAway;
+}
+
+/** Planar ground distance in wire coordinates, which are Y-up meters (ground plane is X/Z). */
+inline double PlanarDistanceXZ(double Ax, double Az, double Bx, double Bz) {
+	const double Dx = Ax - Bx;
+	const double Dz = Az - Bz;
+	return std::sqrt(Dx * Dx + Dz * Dz);
 }
 
 /**

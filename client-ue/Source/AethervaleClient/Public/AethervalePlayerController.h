@@ -77,7 +77,21 @@ private:
 	/** Planar wire distance (meters) from the local player to Npc; a large value if either is missing. */
 	double DistanceToNpcMeters(const AAethervaleRemoteCharacter* Npc) const;
 	/** Entity under the mouse cursor using the same ray pick as left-click targeting, or 0. */
-	int64 PickEntityUnderCursor() const;
+	/**
+	 * Nearest entity or world object under the cursor along the left-click targeting ray.
+	 * Sets OutEntityId or OutObjectId (0 when none). Returns false when nothing is under the cursor.
+	 */
+	bool PickUnderCursor(int64& OutEntityId, int64& OutObjectId) const;
+	/** Left-click landed on a world object: make it the current target (clears any entity target). */
+	void SelectWorldObjectTarget(int64 ObjectId);
+	void ClearWorldObjectTarget();
+	AAethervaleWorldObjectActor* GetTargetedWorldObject() const;
+	/** Planar wire distance (meters, X/Z ground plane) from the local player to a world object. */
+	double DistanceToWorldObjectMeters(const AAethervaleWorldObjectActor* Obj) const;
+	/** Interacts with one specific world object (same request and side effects as F on the nearest one). */
+	void InteractWorldObject(AAethervaleWorldObjectActor* TargetObj);
+	/** Right-click / targeted-E decision for a world object: interact, or show "too far away". */
+	void ApplyWorldObjectInteractDecision(AAethervaleWorldObjectActor* Obj, aethervale::interaction::EInteractDecision Decision);
 	/** Right-click released without dragging: targets and interacts with a friendly NPC under the cursor. */
 	void HandleRightClickInteract();
 	/** Opens the NPC dialog / requests the vendor catalog, or shows the "too far away" error. */
@@ -196,6 +210,8 @@ private:
 	bool bLmbTrackingClick = false;
 	FVector2D RmbPressScreenPos = FVector2D::ZeroVector;
 	bool bRmbTrackingClick = false;
+	/** World object selected as the current target by left- or right-click (0 = none). Mutually exclusive with CurrentTargetId. */
+	int64 TargetedWorldObjectId = 0;
 	FAethervaleEntityState LocalSelfState;
 	TArray<FAethervaleQuestEntry> CachedQuests;
 	FAethervalePartySyncData CachedPartyState;

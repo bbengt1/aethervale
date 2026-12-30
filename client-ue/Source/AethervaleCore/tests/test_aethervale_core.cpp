@@ -559,6 +559,19 @@ static void TestNpcInteractionM191() {
 
 	// Walking close no longer shows the NPC prompt.
 	Expect(!ShouldShowFriendlyNpcProximityPrompt(true), "m19.1 interact: no proximity prompt near a friendly NPC");
+
+	// World objects (Architect's M19.1 ruling): right-click or targeted E, each with its own range.
+	Expect(DecideObjectInteract(true, true, 2.0, 2.5) == EInteractDecision::Interact, "m19.1 interact: targeted seat in range");
+	Expect(DecideObjectInteract(true, true, 2.5, 2.5) == EInteractDecision::Interact, "m19.1 interact: seat exactly at 2.5 m");
+	Expect(DecideObjectInteract(true, true, 2.6, 2.5) == EInteractDecision::TooFarAway, "m19.1 interact: targeted seat out of range");
+	Expect(DecideObjectInteract(true, true, 3.0, 3.0) == EInteractDecision::Interact, "m19.1 interact: gate at 3.0 m");
+	Expect(DecideObjectInteract(true, true, 3.5, 3.0) == EInteractDecision::TooFarAway, "m19.1 interact: gate out of range");
+	Expect(DecideObjectInteract(true, true, 4.0, 4.0) == EInteractDecision::Interact, "m19.1 interact: crafting station at 4.0 m");
+	Expect(DecideObjectInteract(true, true, 4.2, 4.0) == EInteractDecision::TooFarAway, "m19.1 interact: crafting station out of range");
+	Expect(DecideObjectInteract(true, false, 1.0, 2.5) == EInteractDecision::None, "m19.1 interact: unusable object (occupied seat, depleted node) is not used");
+	Expect(DecideObjectInteract(false, true, 1.0, 2.5) == EInteractDecision::None, "m19.1 interact: no targeted object -> no object interaction");
+	// Wire coordinates are Y-up: planar distance uses X and Z.
+	Expect(std::fabs(PlanarDistanceXZ(0.0, 0.0, 3.0, 4.0) - 5.0) < 1e-9, "m19.1 interact: planar X/Z distance");
 }
 
 static void TestLyraNpcCore() {

@@ -4235,6 +4235,15 @@ bool FAethervaleTargetedNpcInteractionTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Right-click within 8 px counts as a click"), IsRightClickNotDrag(10.0, 10.0, 15.0, 14.0));
 	TestFalse(TEXT("Right-click drag beyond 8 px is camera steering"), IsRightClickNotDrag(10.0, 10.0, 30.0, 10.0));
 	TestFalse(TEXT("No proximity prompt when a friendly NPC is near"), ShouldShowFriendlyNpcProximityPrompt(true));
+	TestTrue(TEXT("Targeted seat in range interacts"),
+		DecideObjectInteract(true, true, 2.0, 2.5) == EInteractDecision::Interact);
+	TestTrue(TEXT("Targeted gate out of range shows too far away"),
+		DecideObjectInteract(true, true, 3.5, 3.0) == EInteractDecision::TooFarAway);
+	TestTrue(TEXT("Unusable world object is not interacted with"),
+		DecideObjectInteract(true, false, 1.0, 2.5) == EInteractDecision::None);
+	TestTrue(TEXT("No targeted object means no object interaction from E"),
+		DecideObjectInteract(false, true, 1.0, 2.5) == EInteractDecision::None);
+	TestEqual(TEXT("Planar distance uses wire X/Z"), PlanarDistanceXZ(0.0, 0.0, 3.0, 4.0), 5.0);
 	return true;
 }
 
