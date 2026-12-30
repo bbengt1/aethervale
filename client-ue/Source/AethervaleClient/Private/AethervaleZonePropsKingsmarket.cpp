@@ -366,8 +366,11 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 			{
 				// A binding with a value but no recorded source is a hand-written explicit override.
 				const TCHAR* Path = GateSlot->OpeningSource == TEXT("measured") ? TEXT("measured") : TEXT("override");
-				UE_LOG(LogTemp, Log, TEXT("Kingsmarket kit: slot %s gate opening %s; fitted kit gate inner opening %.2f m (server gap %.2f m)"),
-					*GateSlot->SlotId, Path, GatePlace->GateOpeningM, TownLayout.Gate.Width);
+				const FVector GateSize = GateSlot->Bounds.Size();
+				const double UnscaledOpeningCm = FAethervaleKingsmarketKit::GateOpeningLocalCm(*GateSlot);
+				const double GateSpanCm = FMath::Max(GateSize.X, GateSize.Y);
+				UE_LOG(LogTemp, Log, TEXT("Kingsmarket kit: slot %s gate opening %s; opening_fraction %.4f, unscaled inner opening %.2f cm, uniform scale %.4f, scaled inner opening %.2f m (server gap %.2f m)"),
+					*GateSlot->SlotId, Path, UnscaledOpeningCm / GateSpanCm, UnscaledOpeningCm, GatePlace->Scale, GatePlace->GateOpeningM, TownLayout.Gate.Width);
 			}
 			else
 			{

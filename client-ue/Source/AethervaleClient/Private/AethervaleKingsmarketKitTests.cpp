@@ -75,6 +75,110 @@ namespace AethervaleKitTest
 	}
 }
 
+namespace AethervaleGateGeometryTest
+{
+	/** Solid box of a stand-in gate, in mesh-local cm. */
+	struct FPiece
+	{
+		FVector Min;
+		FVector Max;
+	};
+
+	/** Free passage between the solid piers, in meters (world) or cm (local, identity transform). */
+	struct FPassage
+	{
+		bool bValid = false;
+		double Lo = 0.0;
+		double Hi = 0.0;
+		double Width() const { return bValid ? Hi - Lo : 0.0; }
+	};
+
+	/** Two piers and a lintel. Lo/Hi are along the arch span; the geometry itself defines the opening. */
+	TArray<FPiece> MakeGate(bool bSpanX, double SpanLo, double LeftInner, double RightInner, double SpanHi, double Height)
+	{
+		auto Piece = [bSpanX](double A, double B, double Z0, double Z1)
+		{
+			FPiece P;
+			P.Min = bSpanX ? FVector(A, -60.0, 0.0) : FVector(-60.0, A, 0.0);
+			P.Max = bSpanX ? FVector(B, 140.0, Z1) : FVector(140.0, B, Z1);
+			P.Min.Z = Z0;
+			return P;
+		};
+		TArray<FPiece> Out;
+		Out.Add(Piece(SpanLo, LeftInner, 0.0, Height - 100.0));
+		Out.Add(Piece(RightInner, SpanHi, 0.0, Height - 100.0));
+		Out.Add(Piece(SpanLo, SpanHi, Height - 100.0, Height));
+		return Out;
+	}
+
+	FAethervaleKitMeshBounds Bounds(const TArray<FPiece>& Pieces)
+	{
+		FAethervaleKitMeshBounds B;
+		B.bValid = Pieces.Num() > 0;
+		if (Pieces.Num() > 0)
+		{
+			B.Min = Pieces[0].Min;
+			B.Max = Pieces[0].Max;
+			for (const FPiece& P : Pieces)
+			{
+				B.Min = FVector(FMath::Min(B.Min.X, P.Min.X), FMath::Min(B.Min.Y, P.Min.Y), FMath::Min(B.Min.Z, P.Min.Z));
+				B.Max = FVector(FMath::Max(B.Max.X, P.Max.X), FMath::Max(B.Max.Y, P.Max.Y), FMath::Max(B.Max.Z, P.Max.Z));
+			}
+		}
+		return B;
+	}
+
+	/**
+	 * Projects the transformed pieces that reach down to walking height onto the wall run and returns the
+	 * largest free interval between them. Uses only the pieces and the transform, never the binding's opening.
+	 */
+	FPassage MeasureWorld(const TArray<FPiece>& Pieces, const FTransform& Transform, bool bWireAlongX)
+	{
+		TArray<FVector2D> Solid;
+		double Ground = TNumericLimits<double>::Max();
+		for (const FPiece& P : Pieces)
+		{
+			Ground = FMath::Min(Ground, Transform.TransformPosition(P.Min).Z);
+		}
+		for (const FPiece& P : Pieces)
+		{
+			FVector2D Range(TNumericLimits<double>::Max(), -TNumericLimits<double>::Max());
+			double Bottom = TNumericLimits<double>::Max();
+			for (int32 i = 0; i < 8; ++i)
+			{
+				const FVector Local((i & 1) ? P.Max.X : P.Min.X, (i & 2) ? P.Max.Y : P.Min.Y, (i & 4) ? P.Max.Z : P.Min.Z);
+				const FVector W = Transform.TransformPosition(Local);
+				const double Along = bWireAlongX ? W.Y / 100.0 : -W.X / 100.0;
+				Range.X = FMath::Min(Range.X, Along);
+				Range.Y = FMath::Max(Range.Y, Along);
+				Bottom = FMath::Min(Bottom, W.Z);
+			}
+			if (Bottom - Ground < 200.0)
+			{
+				Solid.Add(Range);
+			}
+		}
+		Solid.Sort([](const FVector2D& A, const FVector2D& B) { return A.X < B.X; });
+		FPassage Best;
+		if (Solid.Num() == 0)
+		{
+			return Best;
+		}
+		double End = Solid[0].Y;
+		for (int32 i = 1; i < Solid.Num(); ++i)
+		{
+			if (Solid[i].X > End && (!Best.bValid || Solid[i].X - End > Best.Width()))
+			{
+				Best.bValid = true;
+				Best.Lo = End;
+				Best.Hi = Solid[i].X;
+			}
+			End = FMath::Max(End, Solid[i].Y);
+		}
+		return Best;
+	}
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitFootprintFitTest, "Aethervale.Kingsmarket.Kit.FootprintFit",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -775,16 +879,18 @@ bool FAethervaleKitGateFitTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	// Stand-in arch: long axis along mesh X, like a modular arch piece.
-	for (const FVector& Size : { FVector(900.0, 200.0, 1000.0), FVector(200.0, 900.0, 1000.0) })
+	// Stand-in arch made of two piers and a lintel; the piers' inner faces are 405 cm apart on a 900 cm span.
+	for (const FVector& Size : { FVector(900.0, 200.0, 700.0), FVector(200.0, 900.0, 700.0) })
 	{
 		TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots();
 		for (FAethervaleKitSlot& S : Slots)
 		{
 			if (S.SlotId == TEXT("km_arch_gate"))
 			{
-				S.Bounds.Min = FVector(-0.5 * Size.X, -0.5 * Size.Y, 0.0);
-				S.Bounds.Max = FVector(0.5 * Size.X, 0.5 * Size.Y, Size.Z);
+				S.Bounds = AethervaleGateGeometryTest::Bounds(AethervaleGateGeometryTest::MakeGate(Size.X >= Size.Y, -450.0, -202.5, 202.5, 450.0, 700.0));
+				S.bHasOpeningFraction = true;
+				S.OpeningFraction = 0.45;
+				S.OpeningSource = TEXT("override");
 			}
 		}
 		const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, Slots);
@@ -807,9 +913,11 @@ bool FAethervaleKitGateFitTest::RunTest(const FString& Parameters)
 		double Delta = FMath::Abs(FRotator::NormalizeAxis(SpanYaw - WallRunYaw));
 		Delta = FMath::Min(Delta, 180.0 - Delta);
 		TestTrue(FString::Printf(TEXT("Gate arch runs along the wall (delta %.1f deg)"), Delta), Delta <= 5.0);
-		const double Span = L.Gate.bAlongX ? Gate->PlacedMaxX - Gate->PlacedMinX : Gate->PlacedMaxZ - Gate->PlacedMinZ;
-		const double Inner = Span * 0.7;
-		TestTrue(TEXT("Gate inner opening spans the server opening width"), Inner >= 8.0 - 1e-4 && FMath::IsNearlyEqual(Inner, L.Gate.Width, 0.05));
+		const AethervaleGateGeometryTest::FPassage Passage = AethervaleGateGeometryTest::MeasureWorld(
+			AethervaleGateGeometryTest::MakeGate(bLongX, -450.0, -202.5, 202.5, 450.0, 700.0), Gate->Transform, L.Gate.bAlongX);
+		const double Inner = Passage.Width();
+		TestTrue(FString::Printf(TEXT("Gate piers leave %.3f m, at least the 8.0 m server opening"), Inner),
+			Passage.bValid && Inner >= 8.0 - 1e-4 && Inner >= L.Gate.Width - 1e-4);
 		const double CX = 0.5 * (Gate->PlacedMinX + Gate->PlacedMaxX);
 		const double CZ = 0.5 * (Gate->PlacedMinZ + Gate->PlacedMaxZ);
 		TestTrue(TEXT("Gate centered on the opening"), FMath::IsNearlyEqual(CX, L.Gate.X, 0.05) && FMath::IsNearlyEqual(CZ, L.Gate.Z, 0.05));
@@ -1346,16 +1454,30 @@ bool FAethervaleKitGateInnerOpeningTest::RunTest(const FString& Parameters)
 		{
 			continue;
 		}
-		// The stand-in arch runs along mesh Y; its inner edges are at +/- half the inner opening.
-		const double InnerCm = 900.0 * Fraction;
+		// Actual stand-in geometry for this case, written out independently of the binding values.
+		TArray<AethervaleGateGeometryTest::FPiece> Pieces;
 		const FVector Center = S.Bounds.Center();
-		const FVector A = P->Transform.TransformPosition(FVector(Center.X, Center.Y + S.OpeningCenterOffsetCm - 0.5 * InnerCm, S.Bounds.Min.Z));
-		const FVector B = P->Transform.TransformPosition(FVector(Center.X, Center.Y + S.OpeningCenterOffsetCm + 0.5 * InnerCm, S.Bounds.Min.Z));
-		// Unreal (x, y) cm -> wire (y, -x) m.
-		const double AAlong = G.bAlongX ? A.Y / 100.0 : -A.X / 100.0;
-		const double BAlong = G.bAlongX ? B.Y / 100.0 : -B.X / 100.0;
+		double LeftInner = 0.0;
+		double RightInner = 0.0;
+		if (Case == 0) { LeftInner = -315.0; RightInner = 315.0; }
+		else if (Case == 1) { LeftInner = -337.5; RightInner = 337.5; }
+		else { LeftInner = -252.5; RightInner = 332.5; }
+		Pieces = AethervaleGateGeometryTest::MakeGate(false, Center.Y - 450.0, Center.Y + LeftInner, Center.Y + RightInner, Center.Y + 450.0, 800.0);
+		// Shift the generated depth so the pieces sit on the slot's mesh; depth does not affect the opening.
+		for (AethervaleGateGeometryTest::FPiece& Piece : Pieces)
+		{
+			Piece.Min.X += Center.X - 40.0;
+			Piece.Max.X += Center.X - 40.0;
+			const double DZ = S.Bounds.Min.Z;
+			Piece.Min.Z += DZ;
+			Piece.Max.Z += DZ;
+		}
+		const AethervaleGateGeometryTest::FPassage Passage = AethervaleGateGeometryTest::MeasureWorld(Pieces, P->Transform, G.bAlongX);
+		const double AAlong = Passage.Lo;
+		const double BAlong = Passage.Hi;
 		const double GAlong = G.bAlongX ? G.X : G.Z;
-		const double Visible = FMath::Abs(BAlong - AAlong);
+		const double Visible = Passage.Width();
+		TestTrue(Label + TEXT(" has a passage between its piers"), Passage.bValid);
 		TestTrue(FString::Printf(TEXT("%s: visible opening %.3f m >= server gap %.3f m"), *Label, Visible, G.Width), Visible >= G.Width - 1e-4);
 		TestTrue(Label + TEXT(" visible opening is at least 8.0 m"), Visible >= 8.0 - 1e-4);
 		TestTrue(Label + TEXT(" inner piers stay outside the server gap"),
@@ -1624,6 +1746,117 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 		}
 	}
 	TestEqual(TEXT("8 buildings, 2 mismatches each"), Checked, 16);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitGateGeometryTest, "Aethervale.Kingsmarket.Kit.GateOpeningFromGeometry",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitGateGeometryTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleGateGeometryTest;
+	FAethervaleTownLayout L;
+	if (!AethervaleKitTest::LoadTown(L) || !TestTrue(TEXT("Layout has a gate"), L.bHasGate))
+	{
+		return false;
+	}
+	// 1000 cm span. Inner pier faces at -225 and 225: the real opening is 450 cm, 45% of the span.
+	for (const bool bSpanX : { true, false })
+	{
+		const TArray<FPiece> Pieces = MakeGate(bSpanX, -500.0, -225.0, 225.0, 500.0, 700.0);
+		const FAethervaleKitMeshBounds MeshBounds = Bounds(Pieces);
+
+		// Measure the untransformed stand-in itself, as the binder measures the mesh.
+		double LocalLeftEnd = -TNumericLimits<double>::Max();
+		double LocalRightStart = TNumericLimits<double>::Max();
+		{
+			double CenterAlong = bSpanX ? MeshBounds.Center().X : MeshBounds.Center().Y;
+			for (const FPiece& P : Pieces)
+			{
+				if (P.Min.Z > MeshBounds.Min.Z + 1.0)
+				{
+					continue; // lintel above the passage
+				}
+				const double Lo = bSpanX ? P.Min.X : P.Min.Y;
+				const double Hi = bSpanX ? P.Max.X : P.Max.Y;
+				if (Hi <= CenterAlong) { LocalLeftEnd = FMath::Max(LocalLeftEnd, Hi); }
+				if (Lo >= CenterAlong) { LocalRightStart = FMath::Min(LocalRightStart, Lo); }
+			}
+		}
+		const double LocalOpening = LocalRightStart - LocalLeftEnd;
+		const double LocalSpan = bSpanX ? MeshBounds.Size().X : MeshBounds.Size().Y;
+		TestTrue(TEXT("Stand-in geometry has a 450 cm opening"), FMath::IsNearlyEqual(LocalOpening, 450.0, 1e-6));
+
+		// 0: measured width, 1: override fraction, 2: binding wrongly claims 0.60, 3: unknown.
+		for (int32 Case = 0; Case < 4; ++Case)
+		{
+			FAethervaleKitSlot S;
+			S.SlotId = TEXT("km_arch_gate");
+			S.bBound = true;
+			S.Bounds = MeshBounds;
+			if (Case == 0)
+			{
+				S.bHasOpeningWidth = true;
+				S.OpeningWidthCm = LocalOpening;
+				S.bHasOpeningFraction = true;
+				S.OpeningFraction = LocalOpening / LocalSpan;
+				S.OpeningSource = TEXT("measured");
+			}
+			else if (Case == 1)
+			{
+				S.bHasOpeningFraction = true;
+				S.OpeningFraction = 0.45;
+				S.OpeningSource = TEXT("override");
+			}
+			else if (Case == 2)
+			{
+				S.bHasOpeningFraction = true;
+				S.OpeningFraction = 0.60;
+				S.OpeningSource = TEXT("override");
+			}
+			const FString Label = FString::Printf(TEXT("Geometry gate axis %s case %d"), bSpanX ? TEXT("X") : TEXT("Y"), Case);
+			TArray<FAethervaleKitSlot> Slots;
+			Slots.Add(S);
+			const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, Slots);
+			const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([](const FAethervaleKitPlacement& Q)
+			{
+				return Q.SlotId == TEXT("km_arch_gate");
+			});
+			if (Case == 3)
+			{
+				TestNull(Label + TEXT(" unknown opening is not placed"), P);
+				TestEqual(Label + TEXT(" keeps the CC0 gate"), Plan.NumHidden(), 0);
+				continue;
+			}
+			if (!TestNotNull(Label + TEXT(" placed"), P))
+			{
+				continue;
+			}
+			const FPassage Passage = MeasureWorld(Pieces, P->Transform, L.Gate.bAlongX);
+			if (!TestTrue(Label + TEXT(" passage found in transformed geometry"), Passage.bValid))
+			{
+				continue;
+			}
+			AddInfo(FString::Printf(TEXT("%s: transformed piers leave %.3f m"), *Label, Passage.Width()));
+			const double GAlong = L.Gate.bAlongX ? L.Gate.X : L.Gate.Z;
+			if (Case == 2)
+			{
+				// The slot claims 0.60, but these piers leave 0.45: 8.0 * 0.45 / 0.60 = 6.0 m.
+				TestTrue(FString::Printf(TEXT("%s wrong fraction is detected: %.3f m < 8.0 m"), *Label, Passage.Width()),
+					Passage.Width() < 8.0);
+				TestTrue(Label + TEXT(" wrong fraction leaves about 6.0 m"), FMath::IsNearlyEqual(Passage.Width(), 6.0, 0.001));
+				TestTrue(Label + TEXT(" wrong fraction puts a pier inside the server gap"),
+					Passage.Lo > GAlong - 4.0 || Passage.Hi < GAlong + 4.0);
+			}
+			else
+			{
+				TestTrue(FString::Printf(TEXT("%s geometry leaves %.3f m >= 8.0 m"), *Label, Passage.Width()),
+					Passage.Width() >= 8.0 - 1e-4);
+				TestTrue(Label + TEXT(" neither pier enters the server gap"),
+					Passage.Lo <= GAlong - 0.5 * L.Gate.Width + 1e-4 && Passage.Hi >= GAlong + 0.5 * L.Gate.Width - 1e-4);
+			}
+		}
+	}
 	return true;
 }
 
