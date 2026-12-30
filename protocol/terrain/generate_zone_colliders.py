@@ -215,22 +215,20 @@ def _seg_dist(px, pz, a, b):
     return math.hypot(px - ax - t * dx, pz - az - t * dz)
 
 
-def clear_border_roads(zone_id, scenery):
-    """ADR-0023 section 8.2: clear only scenery blocking the approaches and mouths."""
+def cleared_border_props(zone_id, scenery):
+    """ADR-0023 section 8.2: ids of scenery blocking the approaches and mouths.
+    Written to the zone file as corridor_cleared_props; server and client drop these."""
     origins, roads = _link_roads()
-    kept = []
+    cleared = []
     for e in scenery:
-        blocked = False
         if str(e.get("source", "")).startswith("scenery:") and "r" in e:
             ox, oz = origins[zone_id]
             wx, wz = e["x"] + ox, e["z"] + oz
             for zones, a, b, half in roads:
                 if zone_id in zones and _seg_dist(wx, wz, a, b) < half + e["r"] + PLAYER_RADIUS_FOR_ROADS:
-                    blocked = True
-        if not blocked:
-            kept.append(e)
-    return kept
-
+                    cleared.append(e["id"])
+                    break
+    return cleared
 
 
 def build_scenery(zone_id, height):
@@ -318,14 +316,17 @@ def build(zone_id):
             entry["source"] = template
             entry["blocks_los"] = blocks_los
             out.append(entry)
-    return out + clear_border_roads(zone_id, build_scenery(zone_id, height))
+    return out + build_scenery(zone_id, height)
 
 
 def render(zone_id, meta):
-    meta = {k: v for k, v in meta.items() if k not in ("colliders_version", "colliders")}
+    meta = {k: v for k, v in meta.items()
+            if k not in ("colliders_version", "colliders", "corridor_cleared_props")}
     meta["colliders_version"] = COLLIDERS_VERSION
+    colliders = build(zone_id)
+    meta["corridor_cleared_props"] = cleared_border_props(zone_id, build_scenery(zone_id, load_height(zone_id)))
     head = json.dumps(meta, indent=2)[:-2]
-    rows = ",\n".join("    " + json.dumps(c) for c in build(zone_id))
+    rows = ",\n".join("    " + json.dumps(c) for c in colliders)
     return f'{head},\n  "colliders": [\n{rows}\n  ]\n}}\n'
 
 
