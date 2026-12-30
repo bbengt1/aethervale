@@ -216,7 +216,7 @@ Each corridor is straight and 40 m long. Zone 1 overlaps Kingsmarket's X range o
 
 ### 8.2 Data, terrain and collision
 
-Add `protocol/terrain/zone_links.json` with `links_version: 1` and each link's id, two zone ids, two world endpoints and width `8.0`. Server, client, World map and lint read this one file. All zones need `world_origin`: `[0, 0]`, `[240, 0]`, `[120, -240]`; the first two are added by PR #194.
+Add `protocol/terrain/zone_links.json` with `links_version: 1` and each link's id, two zone ids, two world endpoints and width `8.0`. The file has top-level `version: 1`, and each link uses the keys `id`, `zone_ids`, `start`, `end`, `width` (`start` and `end` are world coordinates). `protocol/terrain/zone_links.schema.json` defines the format; `scripts/qa/lint_zone_colliders.py` fails if the file does not match it, and the server refuses to start unless `version` is 1. Server, client, World map and lint read this one file. All zones need `world_origin`: `[0, 0]`, `[240, 0]`, `[120, -240]`; the first two are added by PR #194.
 
 - **Ownership:** for distance `u` from the first endpoint, the first zone owns `0 < u < 20` and the second owns `20 ≤ u < 40`. Core areas, including their edges, belong to their own zone.
 - **1–2 height:** interpolate along X between the two edge heights at the same lateral offset.

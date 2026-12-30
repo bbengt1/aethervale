@@ -24,6 +24,7 @@ const EPS: f64 = 1e-6;
 
 #[derive(Debug, Clone, Deserialize)]
 struct LinksFile {
+    version: u32,
     links_version: u32,
     links: Vec<LinkDef>,
 }
@@ -239,6 +240,12 @@ fn parse_origin(json: &str, zone: u32) -> Result<(u32, [f64; 2]), String> {
 pub fn parse_zone_links(json: &str) -> Result<ZoneLinks, String> {
     let file: LinksFile =
         serde_json::from_str(json).map_err(|e| format!("zone_links.json: {e}"))?;
+    if file.version != 1 {
+        return Err(format!(
+            "zone_links.json: unsupported version {}",
+            file.version
+        ));
+    }
     if file.links_version != 1 {
         return Err(format!(
             "zone_links.json: unsupported links_version {}",
@@ -374,9 +381,13 @@ mod tests {
 
     #[test]
     fn invalid_links_are_rejected() {
-        let bad = r#"{"links_version":2,"links":[]}"#;
+        let bad = r#"{"version":1,"links_version":2,"links":[]}"#;
         assert!(parse_zone_links(bad).is_err());
-        let bad = r#"{"links_version":1,"links":[{"id":"a","zone_ids":[1,2],"start":[100,0],"end":[130,0],"width":8}]}"#;
+        let bad = r#"{"version":2,"links_version":1,"links":[]}"#;
+        assert!(parse_zone_links(bad).is_err());
+        let bad = r#"{"links_version":1,"links":[]}"#;
+        assert!(parse_zone_links(bad).is_err());
+        let bad = r#"{"version":1,"links_version":1,"links":[{"id":"a","zone_ids":[1,2],"start":[100,0],"end":[130,0],"width":8}]}"#;
         assert!(parse_zone_links(bad).is_err());
     }
 }

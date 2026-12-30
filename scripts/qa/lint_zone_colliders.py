@@ -854,6 +854,77 @@ def _heightmap_from_meta(meta, terrain_dir):
     return height
 
 
+def _json_equal(a, b):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    return a == b
+
+
+def validate_json_schema(value, schema, root=None, path="$"):
+    """Validate the JSON Schema keywords used by zone_links.schema.json.
+    Unknown keywords fail so a schema change cannot silently weaken the lint."""
+    root = schema if root is None else root
+    known = {"$schema", "$defs", "$ref", "title", "description", "type", "const", "enum",
+             "required", "properties", "additionalProperties", "items", "minItems",
+             "maxItems", "uniqueItems", "minLength"}
+    unknown = set(schema) - known
+    if unknown:
+        return [f"{path}: unsupported schema keyword(s) {', '.join(sorted(unknown))}"]
+    errors = []
+    if "$ref" in schema:
+        ref = schema["$ref"]
+        if not ref.startswith("#/$defs/") or ref[len("#/$defs/"):] not in root.get("$defs", {}):
+            return [f"{path}: unsupported schema reference {ref!r}"]
+        errors += validate_json_schema(value, root["$defs"][ref[len("#/$defs/"):]], root, path)
+    is_num = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    types = {
+        "object": isinstance(value, dict),
+        "array": isinstance(value, list),
+        "string": isinstance(value, str),
+        "number": is_num,
+        "integer": is_num and float(value).is_integer(),
+        "boolean": isinstance(value, bool),
+        "null": value is None,
+    }
+    if "type" in schema:
+        if schema["type"] not in types:
+            return errors + [f"{path}: unsupported schema type {schema['type']!r}"]
+        if not types[schema["type"]]:
+            return errors + [f"{path}: expected {schema['type']}, got {value!r}"]
+    if "const" in schema and not _json_equal(value, schema["const"]):
+        errors.append(f"{path}: expected {schema['const']!r}, got {value!r}")
+    if "enum" in schema and not any(_json_equal(value, e) for e in schema["enum"]):
+        errors.append(f"{path}: {value!r} is not one of {schema['enum']!r}")
+    if isinstance(value, dict):
+        for k in schema.get("required", []):
+            if k not in value:
+                errors.append(f"{path}: missing required field {k!r}")
+        props = schema.get("properties", {})
+        for k, v in value.items():
+            if k in props:
+                errors += validate_json_schema(v, props[k], root, f"{path}.{k}")
+            elif schema.get("additionalProperties") is False:
+                errors.append(f"{path}: unexpected field {k!r}")
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            errors.append(f"{path}: expected at least {schema['minItems']} item(s)")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            errors.append(f"{path}: expected at most {schema['maxItems']} item(s)")
+        if schema.get("uniqueItems"):
+            if any(_json_equal(value[i], value[j]) for i in range(len(value)) for j in range(i)):
+                errors.append(f"{path}: items are not unique")
+        if "items" in schema:
+            for i, v in enumerate(value):
+                errors += validate_json_schema(v, schema["items"], root, f"{path}[{i}]")
+    if isinstance(value, str) and len(value) < schema.get("minLength", 0):
+        errors.append(f"{path}: expected at least {schema['minLength']} character(s)")
+    return errors
+
+
 def lint_zone_links(terrain_dir, consts, report):
     """ADR-0023 section 8.2: matching halves, nonoverlapping corridors,
     continuous heights and reachable roads."""
@@ -867,8 +938,15 @@ def lint_zone_links(terrain_dir, consts, report):
     except (OSError, ValueError) as e:
         report.errors.append(f"zone_links.json: cannot read: {e}")
         return
-    if doc.get("links_version") != 1:
-        report.errors.append(f"zone_links.json: unsupported links_version {doc.get('links_version')!r}")
+    schema_path = terrain_dir / "zone_links.schema.json"
+    try:
+        schema = json.loads(schema_path.read_text())
+    except (OSError, ValueError) as e:
+        report.errors.append(f"zone_links.schema.json: cannot read: {e}")
+        return
+    schema_errors = validate_json_schema(doc, schema)
+    if schema_errors:
+        report.errors += [f"zone_links.json: schema mismatch: {e}" for e in schema_errors]
         return
     origins = {}
     zones = {}
