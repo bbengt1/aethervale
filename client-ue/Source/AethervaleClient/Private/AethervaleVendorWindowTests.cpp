@@ -161,7 +161,11 @@ bool FAethervaleVendorStockTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Remaining"), VState::FormatStockText(true, 3, 0), FString(TEXT("3 left")));
 	TestEqual(TEXT("Sold out"), VState::FormatStockText(true, 0, 900), FString(TEXT("Sold out, restocks in 15 min")));
 	TestEqual(TEXT("Rounds up"), VState::FormatStockText(true, 0, 61), FString(TEXT("Sold out, restocks in 2 min")));
-	TestEqual(TEXT("Under a minute"), VState::FormatStockText(true, 0, 1), FString(TEXT("Sold out, restocks in 1 min")));
+	TestEqual(TEXT("Under a minute"), VState::FormatStockText(true, 0, 1), FString(TEXT("Sold out, restocks in <1 min")));
+	TestEqual(TEXT("59 s is under a minute"), VState::FormatStockText(true, 0, 59), FString(TEXT("Sold out, restocks in <1 min")));
+	TestEqual(TEXT("Exactly 60 s"), VState::FormatStockText(true, 0, 60), FString(TEXT("Sold out, restocks in 1 min")));
+	TestEqual(TEXT("540 s from the server is 9 min"), VState::FormatStockText(true, 0, 540), FString(TEXT("Sold out, restocks in 9 min")));
+	TestEqual(TEXT("sold_out reason under a minute"), VState::ReasonToMessage(TEXT("sold_out"), 30), FString(TEXT("Sold out, restocks in <1 min.")));
 	TestEqual(TEXT("No timer"), VState::FormatStockText(true, 0, 0), FString(TEXT("Sold out")));
 
 	VState Window;

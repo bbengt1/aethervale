@@ -84,6 +84,11 @@ FString FAethervaleVendorWindowState::FormatStockText(bool bLimited, int32 Stock
 	{
 		return TEXT("Sold out");
 	}
+	// The server sends seconds (#202). Round up to whole minutes; under a minute reads "<1 min".
+	if (RestockSeconds < 60)
+	{
+		return TEXT("Sold out, restocks in <1 min");
+	}
 	return FString::Printf(TEXT("Sold out, restocks in %d min"), RestockMinutes(RestockSeconds));
 }
 
@@ -362,7 +367,7 @@ bool FAethervaleVendorWindowState::Tick(float DeltaSeconds)
 			{
 				continue;
 			}
-			if (RestockMinutes(Item.RestockSeconds - Before) != RestockMinutes(Item.RestockSeconds - After))
+			if (FormatStockText(true, 0, Item.RestockSeconds - Before) != FormatStockText(true, 0, Item.RestockSeconds - After))
 			{
 				bChanged = true;
 			}
