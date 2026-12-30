@@ -15,6 +15,7 @@ enum class ECharacterRejectDecision {
 	Retry,
 	Exhausted,
 	JoinFailed,
+	LoadFailed,
 	Ignored
 };
 
@@ -88,19 +89,23 @@ public:
 		outstanding_.clear();
 	}
 
-	/// Generic gateway error that answers the oldest outstanding enter-world request.
-	/// Returns true if that request had been superseded.
+	/// Legacy generic gateway error for a failed character load. New servers report this
+	/// as CharacterActionReject with reason "character_load_failed".
+	/// TODO: Remove this legacy fallback after #217.
+	/// Returns true if the error belongs to a superseded request.
 	bool OnEnterError() {
-		if (outstanding_.empty()) {
-			return false;
+		if (!outstanding_.empty()) {
+			const FOutstandingRequest request = outstanding_.front();
+			outstanding_.pop_front();
+			const bool current = current_sequence_.has_value() && *current_sequence_ == request.sequence;
+			if (!current && request.superseded) {
+				return true;
+			}
 		}
-		const FOutstandingRequest request = outstanding_.front();
-		outstanding_.pop_front();
-		const bool current = current_sequence_.has_value() && *current_sequence_ == request.sequence;
-		if (current) {
-			current_sequence_.reset();
-		}
-		return !current && request.superseded;
+		// Final failure: cancel any retry and forget the character.
+		Cancel();
+		cancelled_ = true;
+		return false;
 	}
 
 	size_t OutstandingCount() const { return outstanding_.size(); }
@@ -115,6 +120,9 @@ public:
 					return ECharacterRejectDecision::Ignored;
 				}
 				// Preserve the existing error for a terminal rejection after cancellation.
+				if (IsLoadFailed(reason)) {
+					return ECharacterRejectDecision::LoadFailed;
+				}
 				return IsJoinFailed(reason) ? ECharacterRejectDecision::JoinFailed : ECharacterRejectDecision::Other;
 			}
 			current_sequence_.reset();
@@ -131,6 +139,12 @@ private:
 			Cancel();
 			cancelled_ = true;
 			return ECharacterRejectDecision::JoinFailed;
+		}
+		if (action == "enter_world" && IsLoadFailed(reason)) {
+			// The character could not be loaded: terminal, regardless of any retry_after_ms.
+			Cancel();
+			cancelled_ = true;
+			return ECharacterRejectDecision::LoadFailed;
 		}
 		if (!Matches(action, reason)) {
 			if (action == "enter_world") {
@@ -206,6 +220,7 @@ public:
 
 private:
 	static bool IsJoinFailed(std::string_view reason) { return reason == "zone_join_failed"; }
+	static bool IsLoadFailed(std::string_view reason) { return reason == "character_load_failed"; }
 
 	struct FOutstandingRequest {
 		uint64_t sequence = 0;

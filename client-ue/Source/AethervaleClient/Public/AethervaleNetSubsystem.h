@@ -122,6 +122,8 @@ public:
 	bool HasPendingCharacterEnterRetry() const { return EnterRetry.IsPending(); }
 	double GetCharacterEnterRetryRemainingMs() const { return EnterRetry.RemainingMs(); }
 	int32 GetCharacterEnterRetryCount() const { return EnterRetry.RetryCount(); }
+	/** Whether an enter-world attempt still holds a character that could be retried. */
+	bool HasEnterWorldCharacter() const { return EnterRetry.Character().has_value(); }
 
 	// --- Delegates ---
 	FAethervaleSimpleNetEvent OnConnected;
