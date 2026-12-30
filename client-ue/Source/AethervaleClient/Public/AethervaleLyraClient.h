@@ -18,13 +18,20 @@ struct OpusDecoder;
  *
  * The Lyra client features (the /talk chat-box cap, the local range hint, the
  * thinking line, NPC-colored replies, the speech bubble, voice playback and the
- * NPC Voice slider) are OFF by default, so the game is unchanged until the
- * server side is live. Turn them on with "-AethervaleLyra" on the command line
- * or "[Aethervale.Lyra] Enabled=True" in GameUserSettings.ini.
+ * NPC Voice slider) are ON by default. Turn them off with "-NoAethervaleLyra"
+ * on the command line or "[Aethervale.Lyra] Enabled=False" in GameUserSettings.ini.
+ * Precedence: command line, then an explicit ini value, then the default (on).
+ * "-AethervaleLyra" is still accepted and forces the features on.
  */
 struct AETHERVALECLIENT_API FAethervaleLyraFeature
 {
 	static bool IsEnabled();
+	/**
+	 * Pure decision used by IsEnabled (exposed for tests).
+	 * CmdLine is the full command line, or null for none. bHasIniValue is true when
+	 * [Aethervale.Lyra] Enabled is present in GameUserSettings.ini; bIniEnabled is its value.
+	 */
+	static bool ResolveEnabled(const TCHAR* CmdLine, bool bHasIniValue, bool bIniEnabled);
 	/** Test override: 1 = force on, 0 = force off, -1 = no override. */
 	static void SetOverrideForTests(int32 Value);
 };

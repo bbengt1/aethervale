@@ -83,6 +83,15 @@ public:
 		int32& OutStrafe,
 		int32& OutTurn);
 
+	/**
+	 * Issue #186: target horizontal speed (cm/s) the local character feeds to its locomotion animation.
+	 * While translating, the measured speed is floored at the gait's shared movement speed
+	 * (FMovementSim::RUN_SPEED or WALK_SPEED, m/s, converted to cm/s) so the clip doesn't stall
+	 * between 20 Hz simulation steps. Walk mode floors at WALK_SPEED (250 cm/s), below the rig's
+	 * run threshold, so walking forward, backward, or strafing plays the walk clip.
+	 */
+	static float ComputeLocomotionAnimTargetSpeedCm(float InstantSpeedCmPerSec, bool bTranslating, bool bRunEnabled);
+
 	FAethervaleMoveInputDelegate OnMoveInputReady;
 
 protected:
