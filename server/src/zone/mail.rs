@@ -91,17 +91,30 @@ impl WorldState {
             );
             return Err(());
         }
-        let near = self.world_objects.values().any(|obj| {
-            obj.kind == WorldObjectKind::Mailbox
+        let mut in_range = false;
+        let mut near = false;
+        for obj in self.world_objects.values() {
+            if obj.kind == WorldObjectKind::Mailbox
                 && player.position.planar_distance(obj.position) <= MAILBOX_INTERACT_RANGE
-        });
+            {
+                in_range = true;
+                if self.has_interaction_line_of_sight(
+                    player.position,
+                    obj.position,
+                    Some(obj.object_id),
+                ) {
+                    near = true;
+                    break;
+                }
+            }
+        }
         if !near {
-            self.send_mail_error(
-                entity_id,
-                ErrorCode::OutOfRange,
-                "must be within 5.0m of a mailbox",
-                request_id,
-            );
+            let message = if in_range {
+                "mailbox is out of range (line of sight blocked)"
+            } else {
+                "must be within 5.0m of a mailbox"
+            };
+            self.send_mail_error(entity_id, ErrorCode::OutOfRange, message, request_id);
             return Err(());
         }
         Ok(player.character_id)
