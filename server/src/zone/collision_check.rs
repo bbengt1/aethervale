@@ -116,7 +116,10 @@ pub(super) fn validate_zone(
     // Drift between the generated colliders and the server's world objects.
     for c in world.colliders() {
         let source = c.source.as_deref().unwrap_or("");
-        if c.world_object_id.is_none() && source.starts_with("scenery:") {
+        // Kingsmarket (Zone 3) has no server world objects yet: its unlinked colliders
+        // (walls, buildings, stalls, fountain) are static city structure, kept as
+        // authored in the spec's zone_3.json.
+        if c.world_object_id.is_none() && (source.starts_with("scenery:") || zone_id == ZONE_3_ID) {
             continue;
         }
         // Unlinked parts (gate posts and fences) belong to the one object of that template.
