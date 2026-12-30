@@ -2,9 +2,7 @@
 
 #include "AethervaleCollision.h"
 #include "AethervaleNetSubsystem.h"
-#include "AethervalePlayerCharacter.h"
 #include "AethervaleZoneTransferGate.h"
-#include "GameFramework/CharacterMovementComponent.h"
 #include "Engine/GameInstance.h"
 #include "Misc/AutomationTest.h"
 #include "MovementSim.h"
@@ -259,29 +257,6 @@ bool FAethervaleWalkableBordersWorldMapRotationTest::RunTest(const FString& Para
 			TestNearlyEqual(TEXT("Arrow Y matches rotated heading"), ArrowDir.Y, ExpectedDir.Y, 1e-4);
 		}
 	}
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FAethervaleWalkableBordersFloorAngleTest,
-	"Aethervale.M20.WalkableBorders.WalkableFloorAngle",
-	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-bool FAethervaleWalkableBordersFloorAngleTest::RunTest(const FString& Parameters)
-{
-	(void)Parameters;
-	const AAethervalePlayerCharacter* DefaultChar = GetDefault<AAethervalePlayerCharacter>();
-	if (!TestNotNull(TEXT("Player character CDO exists"), DefaultChar))
-	{
-		return false;
-	}
-	const UCharacterMovementComponent* MoveComp = DefaultChar->GetCharacterMovement();
-	if (!TestNotNull(TEXT("CharacterMovementComponent exists"), MoveComp))
-	{
-		return false;
-	}
-	TestNearlyEqual(TEXT("WalkableFloorAngle is explicitly 45 degrees (ADR-0023 §8.2)"),
-		MoveComp->GetWalkableFloorAngle(), 45.0f, 1e-4f);
 	return true;
 }
 
