@@ -176,30 +176,42 @@ class CliTest(unittest.TestCase):
     def test_constants_from_golden_header(self):
         report = Report()
         self.assertEqual(lint.load_constants(self.dir / "none.json", report), Constants(0.4, 1.8))
-        path = self.write("g.json", {"header": {"player_radius": 0.5, "player_height": 2.0}})
+        path = self.write("g.json", {"constants": {"player_radius": 0.5, "player_height": 2.0}})
         self.assertEqual(lint.load_constants(path, report), Constants(0.5, 2.0))
-        path = self.write("g.json", {"player_radius": 0.3, "player_height": 1.7})
+        path = self.write("g.json", {"constants": {"PLAYER_COLLISION_RADIUS": 0.3, "PLAYER_COLLISION_HEIGHT": 1.7}})
         self.assertEqual(lint.load_constants(path, report), Constants(0.3, 1.7))
-        path = self.write("g.json", {"player_radius": -1})
+        path = self.write("g.json", {"constants": {"player_radius": -1}})
         with self.assertRaises(ValueError):
             lint.load_constants(path, report)
 
+    def test_zone_without_placements_warns(self):
+        code, out, _ = self.run_cli(self.write("zone_99.json", {"zone_id": 99, "colliders": [RAW_CIRCLE]}))
+        self.assertEqual(code, 0)
+        self.assertIn("only the collider schema was checked", out)
+        code, _, _ = self.run_cli(self.write("zone_99.json", {"zone_id": 99, "colliders_version": 2, "colliders": [RAW_CIRCLE]}))
+        self.assertEqual(code, 1)
+
     def test_golden_case_reader(self):
-        doc = {"player_radius": 0.4, "cases": [
-            {"name": "pt", "collider": RAW_CIRCLE, "point": [1.2, 0], "expected": True},
-            {"name": "seg", "colliders": [RAW_BOX], "from": [0, -5], "to": [0, 5], "hit": True, "radius": 0},
-            {"name": "move", "colliders": [RAW_BOX], "start": [0, 0], "delta": [1, 0], "expected": [0, 1]},
+        door = {**RAW_BOX, "world_object_id": 7}
+        doc = {"cases": [
+            {"name": "blocked", "colliders": [door], "start": [0, 0, 2], "move": [0, -4], "expected": [0, 0, 0.9]},
+            {"name": "open", "colliders": [door], "open_doors": [7], "start": [0, 0, 2], "move": [0, -4], "expected": [0, 0, -2]},
         ]}
         cases = list(lint.golden_cases(doc))
-        self.assertEqual([c[0] for c in cases], ["pt", "seg"])
-        for _, shapes, a, b, expected, grow in cases:
-            self.assertEqual(golden_hit(shapes, a, b, grow, 1.8), expected)
+        self.assertEqual(len(cases), 2)
+        for case in cases:
+            assert_golden(self, case, Constants(), 0.001)
 
 
-def golden_hit(shapes, a, b, grow, height):
-    if b is None:
-        return any(lint.point_in_shape(s, a, grow, height) for s in shapes)
-    return any(lint.segment_crosses(s, a, b, grow, height) for s in shapes)
+def assert_golden(test, case, consts, tol):
+    """Golden cases are moves. The resolved end is never inside a grown shape,
+    and a move is deflected exactly when its straight path crosses one."""
+    _, shapes, start, target, end = case
+    r, h = consts.radius, consts.height
+    test.assertFalse([s.label for s in shapes if lint.point_in_shape(s, end, r - tol, h)], "end inside a shape")
+    deflected = math.hypot(end.x - target.x, end.z - target.z) > tol
+    crossed = any(lint.segment_crosses(s, start, target, r, h) for s in shapes)
+    test.assertEqual(crossed, deflected)
 
 
 class RepoDataTest(unittest.TestCase):
@@ -221,12 +233,12 @@ class RepoDataTest(unittest.TestCase):
     @unittest.skipUnless(lint.GOLDEN_PATH.exists(), "collision_golden.json not in the repo yet")
     def test_agrees_with_golden_cases(self):
         consts = lint.load_constants(lint.GOLDEN_PATH, Report())
-        cases = list(lint.golden_cases(json.loads(lint.GOLDEN_PATH.read_text())))
-        if not cases:
-            self.skipTest("no point or segment cases in collision_golden.json")
-        for name, shapes, a, b, expected, grow in cases:
-            with self.subTest(case=name):
-                self.assertEqual(golden_hit(shapes, a, b, grow, consts.height), expected)
+        doc = json.loads(lint.GOLDEN_PATH.read_text())
+        cases = list(lint.golden_cases(doc))
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case=case[0]):
+                assert_golden(self, case, consts, doc.get("tolerance", 0.001))
 
 
 if __name__ == "__main__":

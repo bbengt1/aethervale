@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lint M19.1 collision shapes in protocol/terrain/zone_<n>.json.
 
-Collider schema (ADR-0022):
+Collider schema (ADR-0022, protocol/collision.md):
   circle: {"type": "circle", "x", "z", "r", "y_min", "y_max"}
   obb:    {"type": "obb", "x", "z", "half_w", "half_d", "yaw_deg", "y_min", "y_max"}
 
@@ -44,13 +44,13 @@ SERVER_ZONE_SRC = REPO / "server" / "src" / "zone" / "mod.rs"
 PLAYER_RADIUS = 0.4
 PLAYER_HEIGHT = 1.8
 INTERACT_RANGE = 5.0
-# Contact exactly on a surface is not an overlap.
-EPS = 1e-6
+# Overlap tolerance, matching PUSH_OUT_EPS in the server's validation.
+EPS = 0.001
 
-# The golden file's key names are not published yet; accept the likely ones.
-RADIUS_KEYS = ("player_radius", "radius", "mover_radius", "collision_radius", "agent_radius")
-HEIGHT_KEYS = ("player_height", "height", "mover_height", "collision_height", "agent_height")
-HEADER_KEYS = ("header", "constants", "config", "player", "mover")
+# Keys in the "constants" header of collision_golden.json.
+RADIUS_KEYS = ("player_radius", "PLAYER_COLLISION_RADIUS")
+HEIGHT_KEYS = ("player_height", "PLAYER_COLLISION_HEIGHT")
+COLLIDERS_VERSION = 1
 
 GROWN_KINDS = ("spawn", "respawn")
 RAW_KINDS = ("npc", "quest_giver", "portal")
@@ -278,6 +278,10 @@ _BUILDERS = {1: "build_starter_npcs", 2: "build_zone_2_npcs"}
 _ZONES = {"STARTER_ZONE_ID": 1, "ZONE_2_ID": 2}
 
 
+class NoPlacements(Exception):
+    """The server has no placement tables for this zone yet."""
+
+
 def _fn_body(src, name):
     m = re.search(r"fn " + name + r"\(.*?\n}\n", src, re.S)
     if not m:
@@ -299,7 +303,7 @@ def _rel(sign, num):
 def placements_from_server(src, zone_id):
     out = Placements()
     if zone_id not in _BUILDERS:
-        raise ValueError(f"no known placements for zone {zone_id}; pass --placements")
+        raise NoPlacements(f"no known placements for zone {zone_id}")
     body = _fn_body(src, _BUILDERS[zone_id])
     loops = {n: _literal_points(t, n) for n, t in re.findall(r"let (\w+) = vec!\[(.*?)\];", body, re.S)}
 
@@ -394,15 +398,12 @@ def ground(placements, height):
 # --- Golden file ------------------------------------------------------------
 
 def _find_const(doc, keys):
-    scopes = [doc.get(k) for k in HEADER_KEYS if isinstance(doc.get(k), dict)] + [doc]
-    for scope in list(scopes):
-        scopes += [scope[k] for k in HEADER_KEYS if isinstance(scope.get(k), dict) and scope[k] not in scopes]
-    for scope in scopes:
-        for k in keys:
-            if k in scope:
-                if not _is_num(scope[k]) or scope[k] <= 0:
-                    raise ValueError(f"golden constant '{k}' must be a positive number, got {scope[k]!r}")
-                return float(scope[k])
+    header = doc.get("constants") if isinstance(doc, dict) else None
+    for k in keys:
+        if isinstance(header, dict) and k in header:
+            if not _is_num(header[k]) or header[k] <= 0:
+                raise ValueError(f"golden constant '{k}' must be a positive number, got {header[k]!r}")
+            return float(header[k])
     return None
 
 
@@ -424,48 +425,23 @@ def load_constants(path, report):
     return Constants(*values)
 
 
-def _first(d, keys):
-    return next((d[k] for k in keys if k in d), None)
+def golden_cases(doc, terrain_dir=TERRAIN_DIR):
+    """Yield (name, shapes, start, target, expected) for each golden movement case.
 
-
-def golden_cases(doc):
-    """Yield (name, shapes, a, b or None, expected_hit, grow) for point/segment cases.
-
-    Movement cases (inputs, deltas, resolved positions) are not overlap cases
-    and are skipped.
+    target is where the move would end unobstructed. The server resolves with
+    the height at the start, so all three points keep start.y.
     """
-    consts_r = _find_const(doc, RADIUS_KEYS) if isinstance(doc, dict) else None
-    consts_r = PLAYER_RADIUS if consts_r is None else consts_r
-    groups = [("cases", doc)] if isinstance(doc, list) else [
-        (k, doc.get(k)) for k in ("cases", "point_cases", "segment_cases", "overlap_cases")]
-    for group, cases in groups:
-        for i, case in enumerate(cases if isinstance(cases, list) else []):
-            if not isinstance(case, dict):
-                continue
-            expected = _first(case, ("expected_hit", "expected_overlap", "expected_inside", "expected_blocked",
-                                     "hit", "hits", "overlaps", "inside", "blocked", "collides", "intersects", "expected"))
-            if not isinstance(expected, bool):
-                continue
-            raw = _first(case, ("colliders", "shapes"))
-            if raw is None:
-                one = _first(case, ("collider", "shape"))
-                raw = [one] if one is not None else (doc.get("colliders") if isinstance(doc, dict) else None)
-            if raw is None:
-                continue
-            point = _first(case, ("point", "pos", "position"))
-            a, b = _first(case, ("from", "start", "a")), _first(case, ("to", "end", "b"))
-            if a is not None and b is not None:
-                a, b = parse_point(a), parse_point(b)
-            elif point is not None:
-                a, b = parse_point(point), None
-            else:
-                continue
-            shapes, errs = parse_shapes(raw)
-            if errs:
-                raise ValueError("; ".join(errs))
-            grow = _first(case, ("radius", "grow", "inflate"))
-            grow = float(grow) if _is_num(grow) else consts_r
-            yield str(case.get("name", case.get("id", f"{group}[{i}]"))), shapes, a, b, expected, grow
+    for case in doc["cases"]:
+        raw = case.get("colliders")
+        if raw is None:
+            raw = json.loads((Path(terrain_dir) / f"zone_{case['zone']}.json").read_text())["colliders"]
+        opened = case.get("open_doors", [])
+        shapes, errs = parse_shapes([c for c in raw if c.get("world_object_id") not in opened])
+        if errs:
+            raise ValueError(f"{case['name']}: " + "; ".join(errs))
+        start, end = parse_point(case["start"]), parse_point(case["expected"])
+        dx, dz = case["move"]
+        yield case["name"], shapes, start, Point(start.x + dx, start.z + dz, start.y), Point(end.x, end.z, start.y)
 
 
 # --- Linting ----------------------------------------------------------------
@@ -500,12 +476,18 @@ def lint_zone(path, consts, report, get_placements):
     if raw == []:
         report.notices.append(f"{prefix}no shapes defined")
         return
+    if zone.get("colliders_version", COLLIDERS_VERSION) != COLLIDERS_VERSION:
+        report.errors.append(f"{prefix}unsupported colliders_version {zone['colliders_version']!r}")
+        return
     shapes, errors = parse_shapes(raw)
     report.errors += [prefix + e for e in errors]
     if not shapes:
         return
     try:
         placements = get_placements(zone.get("zone_id"))
+    except NoPlacements as e:
+        report.warnings.append(f"{prefix}{e}; only the collider schema was checked")
+        return
     except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError) as e:
         report.errors.append(f"{prefix}cannot load placements: {e!r}")
         return

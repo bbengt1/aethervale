@@ -42,8 +42,8 @@ Player capsule: radius 0.4 m, height 1.8 m, feet at `position.y`. Moves are swep
 - [ ] 3.2 **Z1+Z2** `harness` Repeat 3.1 at run speed and with bursts of queued inputs. Nothing slips through.
 - [ ] 3.3 **Z1+Z2** `server` + `ue` Large time steps aimed through the thinnest shape do not tunnel.
 - [ ] 3.4 **Z1+Z2** `ue` + `harness` A scripted path that hugs a wall produces zero server corrections.
-- [ ] 3.5 **Z1+Z2** `server` + `ue` Both sides pass every case in `protocol/terrain/collision_golden.json` within 1 mm. `lint` agrees with any point or segment cases.
-- [ ] 3.6 **Z1+Z2** `lint` Fails if a spawn or respawn point is within 0.4 m of a shape, or an NPC, quest giver or portal is inside one. Warns if an NPC has no free spot within 5 m.
+- [ ] 3.5 **Z1+Z2** `server` + `ue` Both sides pass every case in `protocol/terrain/collision_golden.json` within 1 mm. `lint` agrees with each case: the end point is clear and a move is deflected only when its path crosses a shape.
+- [ ] 3.6 **Z1+Z2** `lint` **[live]** Fails if a spawn or respawn point is within 0.4 m of a shape, or an NPC, quest giver or portal is inside one. Warns if an NPC has no free spot within 5 m.
 - [ ] 3.7 **Z1+Z2** `server` Per-tick update time does not regress: at most 0.2 ms added per tick with 50 players moving in one zone.
 - [ ] 3.8 **Z1+Z2** `harness` Angled movement slides along an edge. Gates block when closed and pass when open. Standing up from a seat doesn't trap the player.
 
@@ -56,7 +56,7 @@ Player capsule: radius 0.4 m, height 1.8 m, feet at `position.y`. Moves are swep
 ## 4. Scout Kael (and Guard Rowan in Z1)
 
 ### Automated
-- [ ] 4.1 **Z1+Z2** `lint` No patrol segment, including the closing one, crosses a shape grown by 0.4 m.
+- [ ] 4.1 **Z1+Z2** `lint` **[live]** No patrol segment, including the closing one, crosses a shape grown by 0.4 m.
 - [ ] 4.2 **Z1+Z2** `server` The server refuses to start if a patrol segment crosses a shape.
 - [ ] 4.3 **Z2** `harness` Over a 10-minute run, Kael never overlaps a shape and keeps completing his loop.
 - [ ] 4.4 **Z1** `harness` The same 10-minute run for Guard Rowan.
@@ -137,4 +137,4 @@ python3 scripts/qa/lint_zone_colliders.py
 python3 -m unittest scripts/qa/test_lint_zone_colliders.py
 ```
 
-The lint is not wired into CI yet. It reads `{type: "circle", x, z, r, y_min, y_max}` and `{type: "obb", x, z, half_w, half_d, yaw_deg, y_min, y_max}`, and takes spawn, NPC, portal and patrol positions from `server/src/zone/mod.rs`. Wire it into the `UE Core C++ & Python` job once the collider data and golden file have landed and their field names are confirmed.
+The lint and its tests run in the `UE Core C++ & Python` CI job. It reads the `colliders` schema in `protocol/collision.md` and takes spawn, NPC, portal and patrol positions from `server/src/zone/mod.rs`. For a zone the server has no placements for, it checks only the schema and warns.

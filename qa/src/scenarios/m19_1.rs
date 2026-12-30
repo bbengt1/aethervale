@@ -282,6 +282,10 @@ async fn login(addr: &str, prefix: &str) -> Result<(HeadlessClient, u64, Vec<Npc
 }
 
 async fn go_to_zone_2(client: &mut HeadlessClient, self_id: u64) -> Result<Vec<NpcSpawn>, String> {
+    // Leave the hub south of its props so the walk to the portal is clear.
+    client
+        .walk_within_range(self_id, at(12.0, 0.0), 1.0, 200)
+        .await?;
     let mut nonce = 0;
     m18_transfer_zone(client, self_id, ZONE_2_ID, &mut [], &mut nonce).await?;
     client
