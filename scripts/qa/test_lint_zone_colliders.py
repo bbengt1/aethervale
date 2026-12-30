@@ -464,6 +464,23 @@ class ReachabilityFixturesTest(unittest.TestCase):
                 c["blocks_los"] = False
         self.assertEqual(self.run_case(self.data, case)[0], 0)
 
+    def test_line_of_sight_ignores_grazing_faces_and_corners(self):
+        wall = Shape("obb", 0, 0, 0, 3, half_w=2, half_d=0.5, blocks_los=True)
+        cases = [
+            ("long face", (-3, 0.5), (3, 0.5), False),
+            ("opposite long face", (-3, -0.5), (3, -0.5), False),
+            ("short face", (2, -2), (2, 2), False),
+            ("corner", (1, 1.5), (3, -0.5), False),
+            ("opposite corner", (-1, -1.5), (-3, 0.5), False),
+            ("interior", (0, -2), (0, 2), True),
+            ("interior near corner", (1, 1), (3, -1), True),
+        ]
+        for name, (ax, az), (bx, bz), blocked in cases:
+            a, b = Point(ax, az, 0), Point(bx, bz, 0)
+            with self.subTest(name=name):
+                self.assertEqual(lint.interaction_los_blocked(wall, a, b), blocked)
+                self.assertEqual(lint.interaction_los_blocked(wall, b, a), blocked)
+
     def test_line_of_sight_uses_only_blocks_los_field(self):
         a, b = Point(-2, 0, 0), Point(2, 0, 0)
         prop = Shape("circle", 0, 0, 0, 6.0, r=0.5, collider_id="named_wall", source="house")

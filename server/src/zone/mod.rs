@@ -4305,13 +4305,31 @@ impl WorldState {
             .filter(|o| o.kind == WorldObjectKind::Seat && o.occupied_by.is_none())
             .filter_map(|o| {
                 let d = pos.planar_distance(o.position);
-                if d <= SEAT_INTERACT_RANGE {
+                if d <= SEAT_INTERACT_RANGE
+                    && self.has_interaction_line_of_sight(pos, o.position, Some(o.object_id))
+                {
                     Some((o.object_id, d))
                 } else {
                     None
                 }
             })
             .min_by(|a, b| a.1.total_cmp(&b.1));
+
+        if nearest_seat.is_none()
+            && self.world_objects.values().any(|o| {
+                o.kind == WorldObjectKind::Seat
+                    && o.occupied_by.is_none()
+                    && pos.planar_distance(o.position) <= SEAT_INTERACT_RANGE
+            })
+        {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    "seat is out of range (line of sight blocked)",
+                ));
+            }
+            return;
+        }
 
         if let Some((seat_id, _)) = nearest_seat {
             self.seat_player_on_object(entity_id, seat_id);
@@ -5233,6 +5251,13 @@ impl WorldState {
                     "loot drop is out of range ({dist:.2} m > {:.2} m)",
                     LOOT_PICKUP_RANGE
                 ),
+            ));
+            return;
+        }
+        if !self.has_interaction_line_of_sight(player_pos, drop.position, None) {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::OutOfRange,
+                "loot drop is out of range (line of sight blocked)",
             ));
             return;
         }
@@ -8194,6 +8219,23 @@ impl ZoneManager {
                     ErrorCode::OutOfRange,
                     format!(
                         "too far from portal '{}' ({dist:.2}m > {PORTAL_INTERACT_RANGE:.1}m)",
+                        portal.portal_id
+                    ),
+                ));
+                return;
+            }
+            let portal_pos = Vec3::new(
+                portal.portal_x,
+                source_zone
+                    .terrain
+                    .height_at(portal.portal_x, portal.portal_z),
+                portal.portal_z,
+            );
+            if !source_zone.has_interaction_line_of_sight(player.position, portal_pos, None) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    format!(
+                        "portal '{}' is out of range (line of sight blocked)",
                         portal.portal_id
                     ),
                 ));
@@ -11753,6 +11795,34 @@ mod tests {
             }
         ));
 
+        // A portal behind a wall cannot be used.
+        {
+            let data = serde_json::json!({
+                "colliders_version": 1,
+                "colliders": [{
+                    "id": "portal_test_wall", "type": "obb",
+                    "x": 56.5, "z": -52.0, "half_w": 0.2, "half_d": 4.0,
+                    "yaw_deg": 0.0, "y_min": -100.0, "y_max": 100.0,
+                    "blocks_los": true
+                }]
+            });
+            let zone = mgr.zones.get_mut(&STARTER_ZONE_ID).unwrap();
+            let original = std::mem::replace(
+                &mut zone.collision,
+                CollisionWorld::from_zone_json(&data.to_string()).unwrap(),
+            );
+            let player = zone.players.get_mut(&1).unwrap();
+            let original_position = player.position;
+            player.position.x = 55.0;
+            player.position.z = -52.0;
+            mgr.handle_portal_use(1, PORTAL_Z1_TO_Z2.to_string()).await;
+            followup_assert_blocked(&drain(&mut rx1));
+            assert_eq!(mgr.entity_zones[&1], STARTER_ZONE_ID);
+            let zone = mgr.zones.get_mut(&STARTER_ZONE_ID).unwrap();
+            zone.collision = original;
+            zone.players.get_mut(&1).unwrap().position = original_position;
+        }
+
         // Valid transfer Zone 1 -> Zone 2.
         mgr.handle_portal_use(1, PORTAL_Z1_TO_Z2.to_string()).await;
         assert_eq!(mgr.entity_zones[&1], ZONE_2_ID);
@@ -13216,6 +13286,234 @@ mod tests {
                 "zone {zone}: {msgs:?}"
             );
         }
+    }
+
+    async fn followup_world(
+        zone: u32,
+        bag: Vec<BagSlotEntry>,
+    ) -> (WorldState, mpsc::Receiver<ServerMessage>) {
+        let (_, _, sqlite, mut rec) =
+            km_world("followup@test.invalid", "Followup", 0.0, 60.0, 0, bag).await;
+        rec.zone_id = zone;
+        rec.pos_x = 70.0;
+        rec.pos_z = 0.0;
+        let store: Arc<dyn crate::persistence::CharacterStore> = sqlite;
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(zone, 1.0, store, terrain);
+        let (tx, mut rx) = mpsc::channel(128);
+        world.handle_join(1, "Followup".to_string(), rec, false, tx);
+        drain(&mut rx);
+        world.collision = followup_room(0.0, 0.0);
+        (world, rx)
+    }
+
+    /// A test room centered on (x, z), with a solid west wall and an east door.
+    fn followup_room(x: f32, z: f32) -> CollisionWorld {
+        let wall = |id: &str, dx: f32, dz: f32, hw: f32, hd: f32| {
+            serde_json::json!({
+                "id": id, "type": "obb", "x": x + dx, "z": z + dz,
+                "half_w": hw, "half_d": hd, "yaw_deg": 0.0,
+                "y_min": -1.0, "y_max": 4.0, "blocks_los": true
+            })
+        };
+        let data = serde_json::json!({
+            "colliders_version": 1,
+            "colliders": [
+                wall("west", -1.5, 0.0, 0.2, 4.0),
+                wall("north", 1.0, -4.0, 2.7, 0.2),
+                wall("south", 1.0, 4.0, 2.7, 0.2),
+                wall("east_north", 3.5, -2.6, 0.2, 1.4),
+                wall("east_south", 3.5, 2.6, 0.2, 1.4)
+            ]
+        });
+        CollisionWorld::from_zone_json(&data.to_string()).unwrap()
+    }
+
+    fn followup_assert_blocked(msgs: &[ServerMessage]) {
+        assert!(
+            msgs.iter().any(|m| matches!(m, ServerMessage::Error {
+                code: ErrorCode::OutOfRange, message, ..
+            } if message.contains("line of sight blocked"))),
+            "{msgs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn quest_accept_and_turn_in_require_line_of_sight() {
+        let (mut world, mut rx) = followup_world(STARTER_ZONE_ID, vec![]).await;
+        let giver = 1_000_006; // Captain Aldric
+        assert_eq!(world.npcs[&giver].archetype, ARCHETYPE_QUEST_GIVER);
+        world.npcs.get_mut(&giver).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+        let quest = "training_grounds".to_string();
+
+        los_set_player(&mut world, -3.0, 0.0);
+        world.handle_quest_accept(1, giver, quest.clone());
+        followup_assert_blocked(&drain(&mut rx));
+        assert!(!world.players[&1].quests.contains_key(&quest));
+
+        los_set_player(&mut world, 3.5, 0.0);
+        world.handle_quest_accept(1, giver, quest.clone());
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert_eq!(
+            world.players[&1].quests[&quest].status,
+            QuestStatus::InProgress
+        );
+
+        world
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .quests
+            .get_mut(&quest)
+            .unwrap()
+            .status = QuestStatus::Ready;
+        let gold = world.players[&1].assets.gold();
+
+        los_set_player(&mut world, -3.0, 0.0);
+        world.handle_quest_turn_in(1, giver, quest.clone());
+        followup_assert_blocked(&drain(&mut rx));
+        assert_eq!(world.players[&1].quests[&quest].status, QuestStatus::Ready);
+        assert_eq!(world.players[&1].assets.gold(), gold);
+
+        los_set_player(&mut world, 3.5, 0.0);
+        world.handle_quest_turn_in(1, giver, quest.clone());
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert_eq!(
+            world.players[&1].quests[&quest].status,
+            QuestStatus::Completed
+        );
+        assert!(world.players[&1].assets.gold() > gold);
+    }
+
+    #[tokio::test]
+    async fn crafting_stations_require_line_of_sight() {
+        let mut forge = crate::crafting::CRAFT_RECIPES
+            .iter()
+            .filter(|r| r.station_kind == STATION_BLACKSMITHING);
+        let forge = forge.next().unwrap().recipe_id;
+        for (zone, alchemy_id, forge_id) in [
+            (STARTER_ZONE_ID, 3_000_008, 3_000_009),
+            (ZONE_2_ID, 3_000_108, 3_000_109),
+        ] {
+            for (station_id, recipe_id) in [
+                (alchemy_id, "craft_minor_healing_potion"),
+                (forge_id, forge),
+            ] {
+                let recipe = crate::crafting::lookup_recipe(recipe_id).unwrap();
+                let bag = recipe
+                    .ingredients
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| BagSlotEntry {
+                        slot: i as u8,
+                        item_id: item.item_id.to_string(),
+                        quantity: item.quantity,
+                    })
+                    .collect();
+                let (mut world, mut rx) = followup_world(zone, bag).await;
+                let station = &world.world_objects[&station_id];
+                assert_eq!(station.kind, WorldObjectKind::CraftingStation);
+                let pos = station.position;
+                world.collision = followup_room(pos.x, pos.z);
+
+                world.players.get_mut(&1).unwrap().position = Vec3::new(pos.x - 3.0, pos.y, pos.z);
+                let before = world.players[&1].assets.bag().clone();
+                world.handle_world_object_interact(1, station_id);
+                let msgs = drain(&mut rx);
+                followup_assert_blocked(&msgs);
+                assert!(!msgs
+                    .iter()
+                    .any(|m| matches!(m, ServerMessage::CraftRecipesSync { .. })));
+
+                world.handle_craft_request(1, station_id, recipe_id.to_string());
+                let msgs = drain(&mut rx);
+                followup_assert_blocked(&msgs);
+                assert!(msgs
+                    .iter()
+                    .any(|m| matches!(m, ServerMessage::CraftResult { success: false, .. })));
+                assert_eq!(*world.players[&1].assets.bag(), before);
+
+                world.players.get_mut(&1).unwrap().position = Vec3::new(pos.x + 3.5, pos.y, pos.z);
+                world.handle_world_object_interact(1, station_id);
+                let msgs = drain(&mut rx);
+                assert!(error_code(&msgs).is_none(), "{msgs:?}");
+                assert!(msgs
+                    .iter()
+                    .any(|m| matches!(m, ServerMessage::CraftRecipesSync { .. })));
+
+                world.handle_craft_request(1, station_id, recipe_id.to_string());
+                let msgs = drain(&mut rx);
+                assert!(error_code(&msgs).is_none(), "{msgs:?}");
+                assert!(
+                    msgs.iter()
+                        .any(|m| matches!(m, ServerMessage::CraftResult { success: true, .. })),
+                    "zone {zone}, {recipe_id}: {msgs:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn emote_sit_requires_line_of_sight() {
+        let (mut world, mut rx) = followup_world(STARTER_ZONE_ID, vec![]).await;
+        let seat = 3_000_001;
+        let pos = Vec3::new(0.0, 0.0, 0.0);
+        world.world_objects.get_mut(&seat).unwrap().position = pos;
+
+        los_set_player(&mut world, -2.2, 0.0);
+        world.handle_emote_sit(1);
+        followup_assert_blocked(&drain(&mut rx));
+        assert_eq!(world.world_objects[&seat].occupied_by, None);
+        assert_eq!(world.players[&1].seated_object_id, None);
+        assert_eq!(world.players[&1].posture, EntityPosture::Standing);
+
+        // A farther visible seat is used instead of a nearer seat behind a wall.
+        let visible = 3_000_002;
+        world.world_objects.get_mut(&visible).unwrap().position = Vec3::new(-4.5, 0.0, 0.0);
+        world.handle_emote_sit(1);
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert_eq!(world.players[&1].seated_object_id, Some(visible));
+        assert_eq!(world.world_objects[&seat].occupied_by, None);
+        world.handle_emote_sit(1);
+        drain(&mut rx);
+
+        los_set_player(&mut world, 1.0, 0.0);
+        world.handle_emote_sit(1);
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert_eq!(world.players[&1].seated_object_id, Some(seat));
+        assert_eq!(world.world_objects[&seat].occupied_by, Some(1));
+    }
+
+    #[tokio::test]
+    async fn loot_pickup_requires_line_of_sight() {
+        let (mut world, mut rx) = followup_world(STARTER_ZONE_ID, vec![]).await;
+        let loot_id = 9_999_001;
+        world.loot_drops.insert(
+            loot_id,
+            WorldLoot {
+                loot_id,
+                owner_entity_id: 1,
+                position: Vec3::new(0.0, 0.0, 0.0),
+                gold: 5,
+                items: Vec::new(),
+                exclusive_until_tick: 0,
+                expires_at_tick: world.tick + 1000,
+            },
+        );
+        los_set_player(&mut world, -3.0, 0.0);
+        world.handle_loot_pickup(1, loot_id);
+        followup_assert_blocked(&drain(&mut rx));
+        assert!(world.loot_drops.contains_key(&loot_id));
+
+        los_set_player(&mut world, 3.5, 0.0);
+        world.handle_loot_pickup(1, loot_id);
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert!(!world.loot_drops.contains_key(&loot_id));
     }
 
     #[tokio::test]
