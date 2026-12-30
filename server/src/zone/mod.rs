@@ -12512,6 +12512,152 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn km_player_walks_through_doors_to_garrick_and_hobb_and_trades() {
+        struct Trip {
+            npc: u64,
+            item: &'static str,
+            door: (f32, f32),
+            // A point on the solid east/west wall, reached from outside.
+            wall_start: (f32, f32),
+            route: &'static [(f32, f32)],
+        }
+        let trips = [
+            Trip {
+                npc: 1_000_200, // Garrick Ironhand, Blacksmith, east door
+                item: "copper_dagger",
+                door: (-26.0, -14.0),
+                wall_start: (-24.0, -19.0),
+                route: &[
+                    (0.0, 10.0),
+                    (-10.0, 10.0),
+                    (-10.0, -14.0),
+                    (-24.0, -14.0),
+                    (-28.0, -14.0),
+                    (-38.0, -14.0), // customer point in front of the counter
+                    (-38.0, -8.5),
+                    (-42.0, -8.5),
+                    (-42.0, -12.5),
+                ],
+            },
+            Trip {
+                npc: 1_000_205, // Hobb Barrelwick, Provisioner, west door
+                item: "loaf_of_bread",
+                door: (12.0, 39.0),
+                wall_start: (10.0, 45.0),
+                route: &[
+                    (2.0, 39.0),
+                    (10.0, 39.0),
+                    (14.0, 39.0),
+                    (24.0, 39.0),
+                    (24.0, 34.0),
+                    (28.0, 34.0),
+                    (28.0, 37.5),
+                ],
+            },
+        ];
+
+        fn walk(
+            world: &mut WorldState,
+            rx: &mut mpsc::Receiver<ServerMessage>,
+            seq: &mut u32,
+            target: (f32, f32),
+            max_ticks: u32,
+        ) {
+            for _ in 0..max_ticks {
+                let pos = world.players[&1].position;
+                let (dx, dz) = (target.0 - pos.x, target.1 - pos.z);
+                let dist = dx.hypot(dz);
+                if dist < 0.2 {
+                    return;
+                }
+                *seq += 1;
+                world.handle_move_input(
+                    1,
+                    MoveInputData {
+                        seq: *seq,
+                        forward: 1,
+                        strafe: 0,
+                        turn: 0,
+                        yaw: (-dx).atan2(-dz),
+                        run: dist > 1.0,
+                    },
+                );
+                world.step_tick();
+                drain(rx);
+            }
+        }
+
+        for trip in trips {
+            // Trying to cross the solid wall beside the door must fail.
+            let (mut blocked, mut blocked_rx, _, _) = km_world(
+                "blocked@test.invalid",
+                "BlockedWalker",
+                trip.wall_start.0,
+                trip.wall_start.1,
+                1_000,
+                vec![],
+            )
+            .await;
+            let mut seq = 0;
+            let inward = if trip.door.0 < 0.0 { -4.0 } else { 4.0 };
+            walk(
+                &mut blocked,
+                &mut blocked_rx,
+                &mut seq,
+                (trip.wall_start.0 + inward, trip.wall_start.1),
+                80,
+            );
+            let p = blocked.players[&1].position;
+            assert!(
+                (p.x - trip.door.0) * inward < 0.0,
+                "player crossed a solid wall near NPC {}: {p:?}",
+                trip.npc
+            );
+
+            let (mut world, mut rx, _, _) = km_world(
+                "door@test.invalid",
+                "DoorWalker",
+                ZONE_3_PLAYER_SPAWN.0,
+                ZONE_3_PLAYER_SPAWN.1,
+                1_000,
+                vec![],
+            )
+            .await;
+            world.handle_vendor_buy(1, trip.npc, trip.item.to_string(), 1, next_test_req_id());
+            assert_eq!(
+                error_code(&drain(&mut rx)).map(|e| e.0),
+                Some(ErrorCode::OutOfRange)
+            );
+
+            let mut seq = 0;
+            for &target in trip.route {
+                walk(&mut world, &mut rx, &mut seq, target, 400);
+                let p = world.players[&1].position;
+                assert!(
+                    (p.x - target.0).hypot(p.z - target.1) < 0.2,
+                    "walk to NPC {} stopped at {p:?}, wanted {target:?}",
+                    trip.npc
+                );
+            }
+
+            let p = world.players[&1].position;
+            let npc = world.npcs[&trip.npc].position;
+            assert!((p.x - npc.x).hypot(p.z - npc.z) <= INTERACT_RANGE);
+            world.handle_vendor_catalog_request(1, trip.npc);
+            let msgs = drain(&mut rx);
+            assert!(error_code(&msgs).is_none(), "{msgs:?}");
+            world.handle_vendor_buy(1, trip.npc, trip.item.to_string(), 1, next_test_req_id());
+            let msgs = drain(&mut rx);
+            assert!(error_code(&msgs).is_none(), "{msgs:?}");
+            assert!(
+                world.players[&1].gold < 1_000,
+                "purchase from {} failed",
+                trip.npc
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn km_out_of_range_vendor_is_rejected() {
         let (mut world, mut rx, _s, _r) =
             km_world("range@test.invalid", "RangeTest", 0.0, 60.0, 1_000, vec![]).await;

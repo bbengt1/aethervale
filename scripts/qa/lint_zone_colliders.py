@@ -13,6 +13,11 @@ Checks:
   spawn, respawn, patrol segments -> shapes grown by the player radius
   npc, quest_giver, portal        -> raw shapes
   npc, quest_giver                -> warning if no free spot within interact range
+  npc, quest_giver, mailbox       -> error if the body overlaps a wall, building or tower
+  npc, quest_giver, mailbox,
+  interaction                     -> error unless an interaction point is reachable from
+                                     the zone entry (flood fill, 4-connected, no corner cutting)
+The flood fill starts from one entry: the zone's first spawn (or portal arrival).
 
 A zone with no "colliders" (or an empty list) passes with a notice.
 
@@ -27,6 +32,7 @@ Exit code: 0 clean, 1 errors found.
 """
 
 import argparse
+import bisect
 import json
 import math
 import re
@@ -80,6 +86,8 @@ class Shape:
     half_d: float = 0.0
     yaw_deg: float = 0.0
     label: str = ""
+    collider_id: str = ""
+    source: str = ""
 
 
 @dataclass(frozen=True)
@@ -101,6 +109,7 @@ class Placement:
 class Placements:
     points: list = field(default_factory=list)
     patrols: list = field(default_factory=list)  # (name, [Point], [extra (Point, Point)])
+    interactions: list = field(default_factory=list)  # world objects; exempt from their own colliders
 
 
 @dataclass
@@ -226,7 +235,8 @@ def parse_shape(raw, label):
         errors.append(f"{label}: y_min ({raw['y_min']}) must be < y_max ({raw['y_max']})")
     if errors:
         return None, errors
-    return Shape(kind, label=label, **{n: float(raw[n]) for n in names}), []
+    return Shape(kind, label=label, collider_id=str(raw.get("id", "")), source=str(raw.get("source", "")),
+                 **{n: float(raw[n]) for n in names}), []
 
 
 def parse_shapes(raw_list):
@@ -261,7 +271,7 @@ def placements_from_json(data):
     out = Placements()
     for raw in data.get("points", []):
         kind = raw.get("kind")
-        if kind not in GROWN_KINDS + RAW_KINDS:
+        if kind not in GROWN_KINDS + RAW_KINDS + ("mailbox", "interaction"):
             raise ValueError(f"unknown placement kind {kind!r}")
         out.points.append(Placement(kind, str(raw.get("name", kind)), parse_point(raw), float(raw.get("area", 0.0))))
     for raw in data.get("patrols", []):
@@ -343,6 +353,7 @@ def placements_from_server(src, zone_id):
 
     if zone_id == 1:
         out.points.append(Placement("spawn", "new character spawn area", Point(0.0, 0.0), SPAWN_AREA_RADIUS))
+    out.interactions = world_objects_from_server(src, zone_id)
     m = re.search(r"respawn_at_tick \{\s*player\.position = Vec3::new\(" + _NUM + r",.*,\s*" + _NUM + r"\);", src)
     if not m:
         raise ValueError("cannot parse player respawn position")
@@ -400,6 +411,7 @@ def ground(placements, height):
     return Placements(
         [Placement(p.kind, p.name, g(p.pos), p.area) for p in placements.points],
         [(n, [g(p) for p in r], [(g(a), g(b)) for a, b in extra]) for n, r, extra in placements.patrols],
+        [Placement(p.kind, p.name, g(p.pos), p.area) for p in placements.interactions],
     )
 
 
@@ -472,6 +484,236 @@ def check_placements(shapes, placements, consts, report, prefix="", bounds=None)
                         f"{prefix}patrol '{name}' segment {i} ({a.x:g}, {a.z:g}) -> ({b.x:g}, {b.z:g}) crosses {s.label}")
 
 
+# --- NPC spawns in walls and reachability from the zone entry ---------------
+
+FLOOD_STEP = 0.25
+INTERACTION_KINDS = ("npc", "quest_giver", "mailbox", "interaction")
+_STRUCTURE_TOKEN = re.compile(r"(?:^|[^a-z])(walls?|buildings?|towers?|house|hut|gatehouse)(?:$|[^a-z])")
+_OBJECT_BUILDERS = {1: "build_zone_1_world_objects", 2: "build_zone_2_world_objects", 3: "build_zone_3_world_objects"}
+
+
+def is_structure(shape):
+    """Building walls, city walls, towers and other structural colliders."""
+    return bool(_STRUCTURE_TOKEN.search(shape.collider_id.lower()) or _STRUCTURE_TOKEN.search(shape.source.lower()))
+
+
+def world_objects_from_server(src, zone_id):
+    """Interactive world objects; they may overlap their own prop colliders."""
+    body = _fn_body(src, _OBJECT_BUILDERS[zone_id])
+    out = []
+    blocks = body.split("WorldObject {")[1:]
+    for block in blocks:
+        name = re.search(r"name: \"(.*?)\"", block)
+        kind = re.search(r"kind: WorldObjectKind::(\w+)", block)
+        pos = re.search(r"position: (.*),", block)
+        if not (name and kind and pos):
+            raise ValueError(f"cannot parse world object in {_OBJECT_BUILDERS[zone_id]}")
+        pts = _literal_points(pos.group(1), name.group(1))
+        k = "mailbox" if kind.group(1).lower() == "mailbox" or "mailbox" in name.group(1).lower() else "interaction"
+        out.append(Placement(k, name.group(1), pts[0]))
+    return out
+
+
+def _distance(shape, x, z):
+    if shape.kind == "circle":
+        return math.hypot(x - shape.x, z - shape.z) - shape.r
+    lx, lz = to_local(shape, x, z)
+    ex, ez = abs(lx) - shape.half_w, abs(lz) - shape.half_d
+    if ex <= 0 and ez <= 0:
+        return max(ex, ez)
+    return math.hypot(max(ex, 0.0), max(ez, 0.0))
+
+
+def _extents(shape):
+    if shape.kind == "circle":
+        return shape.r, shape.r
+    a = math.radians(shape.yaw_deg)
+    c, s = abs(math.cos(a)), abs(math.sin(a))
+    return c * shape.half_w + s * shape.half_d, s * shape.half_w + c * shape.half_d
+
+
+class WalkableGrid:
+    """Four-connected flood fill over a grid blocked by colliders grown by the player radius."""
+
+    def __init__(self, shapes, bounds, entry, radius):
+        self.step = FLOOD_STEP
+        # Anchor the grid on the entry so the entry itself is a grid point.
+        i0 = math.ceil((bounds["min_x"] - entry.x) / self.step - 1e-9)
+        j0 = math.ceil((bounds["min_z"] - entry.z) / self.step - 1e-9)
+        self.x0 = entry.x + i0 * self.step
+        self.z0 = entry.z + j0 * self.step
+        self.w = math.floor((bounds["max_x"] - self.x0) / self.step + 1e-9) + 1
+        self.h = math.floor((bounds["max_z"] - self.z0) / self.step + 1e-9) + 1
+        self.reached = [0] * max(self.h, 0)
+        try:
+            import numpy as np
+        except ImportError:
+            np = None
+        if self.w <= 0 or self.h <= 0:
+            return
+        free_rows = self._free_numpy(np, shapes, radius) if np is not None else self._free_python(shapes, radius)
+        ei, ej = self.cell(entry.x, entry.z)
+        if 0 <= ei < self.w and 0 <= ej < self.h and (free_rows[ej] >> ei) & 1:
+            self._flood(free_rows, ei, ej)
+
+    def cell(self, x, z):
+        return int(round((x - self.x0) / self.step)), int(round((z - self.z0) / self.step))
+
+    def point(self, i, j):
+        return self.x0 + i * self.step, self.z0 + j * self.step
+
+    def at(self, i, j):
+        return 0 <= i < self.w and 0 <= j < self.h and bool((self.reached[j] >> i) & 1)
+
+    def _range(self, s, radius):
+        ex, ez = _extents(s)
+        lo_i = max(0, math.floor((s.x - ex - radius - self.x0) / self.step))
+        hi_i = min(self.w - 1, math.ceil((s.x + ex + radius - self.x0) / self.step))
+        lo_j = max(0, math.floor((s.z - ez - radius - self.z0) / self.step))
+        hi_j = min(self.h - 1, math.ceil((s.z + ez + radius - self.z0) / self.step))
+        return lo_i, hi_i, lo_j, hi_j
+
+    def _free_numpy(self, np, shapes, radius):
+        blocked = np.zeros((self.h, self.w), dtype=bool)
+        for s in shapes:
+            a, b, c, d = self._range(s, radius)
+            if a > b or c > d:
+                continue
+            dx = self.x0 + np.arange(a, b + 1)[None, :] * self.step - s.x
+            dz = self.z0 + np.arange(c, d + 1)[:, None] * self.step - s.z
+            if s.kind == "circle":
+                dist = np.hypot(dx, dz) - s.r
+                hit = dist < radius - EPS
+            else:
+                ang = math.radians(s.yaw_deg)
+                co, si = math.cos(ang), math.sin(ang)
+                lx, lz = dx * co - dz * si, dx * si + dz * co
+                ex, ez = np.abs(lx) - s.half_w, np.abs(lz) - s.half_d
+                hit = np.hypot(np.maximum(ex, 0), np.maximum(ez, 0)) < radius - EPS
+                hit |= (ex <= 0) & (ez <= 0)
+            blocked[c:d + 1, a:b + 1] |= hit
+        packed = np.packbits(~blocked, axis=1, bitorder="little")
+        return [int.from_bytes(row.tobytes(), "little") for row in packed]
+
+    def _free_python(self, shapes, radius):
+        rows = [(1 << self.w) - 1] * self.h
+        for s in shapes:
+            a, b, c, d = self._range(s, radius)
+            for j in range(c, d + 1):
+                z = self.z0 + j * self.step
+                mask = 0
+                for i in range(a, b + 1):
+                    dist = _distance(s, self.x0 + i * self.step, z)
+                    if dist < radius - EPS or dist <= 0:
+                        mask |= 1 << i
+                rows[j] &= ~mask
+        return rows
+
+    def _flood(self, free, ei, ej):
+        # Scanline flood fill: fill whole horizontal runs, then visit touching runs above and below.
+        reached = self.reached
+        mask = (1 << self.w) - 1
+        runs = []
+        for f in free:
+            row = []
+            starts = f & ~(f << 1) & mask
+            while starts:
+                start = (starts & -starts).bit_length() - 1
+                rest = ~(f >> start)
+                end = min(self.w, start + (rest & -rest).bit_length() - 1)
+                row.append((start, end))
+                starts &= ~((1 << end) - 1)
+            runs.append(row)
+        first = [[a for a, _ in row] for row in runs]
+        work = []
+
+        def visit(j, a, b):
+            if not ((reached[j] >> a) & 1):
+                reached[j] |= ((1 << b) - 1) ^ ((1 << a) - 1)
+                work.append((j, a, b))
+
+        k = bisect.bisect_right(first[ej], ei) - 1
+        visit(ej, *runs[ej][k])
+        while work:
+            j, a, b = work.pop()
+            for nj in (j - 1, j + 1):
+                if 0 <= nj < self.h:
+                    row = runs[nj]
+                    k = max(0, bisect.bisect_right(first[nj], a) - 1)
+                    while k < len(row) and row[k][0] < b:
+                        na, nb = row[k]
+                        if nb > a:
+                            visit(nj, na, nb)
+                        k += 1
+
+
+def _derived_bounds(shapes, placements):
+    xs, zs = [], []
+    for s in shapes:
+        ex, ez = _extents(s)
+        xs += [s.x - ex, s.x + ex]
+        zs += [s.z - ez, s.z + ez]
+    for p in placements.points + placements.interactions:
+        xs.append(p.pos.x)
+        zs.append(p.pos.z)
+    return {"min_x": min(xs) - 2, "max_x": max(xs) + 2, "min_z": min(zs) - 2, "max_z": max(zs) + 2}
+
+
+def check_structure_and_reachability(shapes, placements, consts, report, prefix="", bounds=None):
+    """NPCs must stand clear of walls; every NPC needs an interaction point reachable from zone entry."""
+    structures = [s for s in shapes if is_structure(s)]
+    targets = [p for p in placements.points if p.kind in INTERACTION_KINDS] + list(placements.interactions)
+    for p in targets:
+        for s in structures:
+            if p.kind in ("npc", "quest_giver", "mailbox"):
+                hit = point_in_shape(s, p.pos, consts.radius, consts.height)
+                what = f"overlaps {s.label} (wall or building, grown by {consts.radius:g} m)"
+            else:
+                # World objects may overlap their own props, but not a structural wall.
+                hit = point_in_shape(s, p.pos, 0.0, consts.height)
+                what = f"is inside {s.label} (wall or building)"
+            if hit:
+                report.errors.append(f"{prefix}{p.kind} '{p.name}' at ({p.pos.x:g}, {p.pos.z:g}) {what}")
+    if not targets:
+        return
+    entry = next((p for p in placements.points if p.kind == "spawn"), None)
+    if entry is None:
+        report.errors.append(f"{prefix}no zone entry (spawn or arrival) to start the reachability flood fill")
+        return
+    bounds = bounds or _derived_bounds(shapes, placements)
+    grid = WalkableGrid(shapes, bounds, entry.pos, consts.radius)
+    for p in targets:
+        limit = INTERACT_RANGE
+        n = int(math.ceil(limit / grid.step)) + 1
+        ci, cj = grid.cell(p.pos.x, p.pos.z)
+        candidates = []
+        for j in range(max(0, cj - n), min(grid.h, cj + n + 1)):
+            row = grid.reached[j]
+            if not row:
+                continue
+            for i in range(max(0, ci - n), min(grid.w, ci + n + 1)):
+                if (row >> i) & 1:
+                    x, z = grid.point(i, j)
+                    d = math.hypot(x - p.pos.x, z - p.pos.z)
+                    if d <= limit:
+                        candidates.append((d, x, z))
+        candidates.sort()
+        local_walls = [s for s in structures
+                       if abs(s.x - p.pos.x) <= _extents(s)[0] + limit and abs(s.z - p.pos.z) <= _extents(s)[1] + limit]
+        found = False
+        for _, x, z in candidates:
+            q = Point(x, z, p.pos.y)
+            if not any(segment_hits(s, x, z, p.pos.x, p.pos.z) and band_overlaps(s, q.y, consts.height)
+                       for s in local_walls):
+                found = True
+                break
+        if not found:
+            report.errors.append(
+                f"{prefix}{p.kind} '{p.name}' at ({p.pos.x:g}, {p.pos.z:g}) has no interaction point within "
+                f"{limit:g} m reachable from '{entry.name}' at ({entry.pos.x:g}, {entry.pos.z:g}) "
+                f"through walkable space and door gaps")
+
+
 def lint_zone(path, consts, report, get_placements):
     path = Path(path)
     prefix = f"{path.name}: "
@@ -500,6 +742,7 @@ def lint_zone(path, consts, report, get_placements):
         report.errors.append(f"{prefix}cannot load placements: {e!r}")
         return
     check_placements(shapes, placements, consts, report, prefix, zone.get("bounds"))
+    check_structure_and_reachability(shapes, placements, consts, report, prefix, zone.get("bounds"))
 
 
 def find_zone_files(terrain_dir=TERRAIN_DIR):

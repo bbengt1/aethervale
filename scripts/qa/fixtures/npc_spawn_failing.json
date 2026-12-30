@@ -1,0 +1,123 @@
+{
+  "zone": {
+    "zone_id": 3,
+    "bounds": {
+      "min_x": -12,
+      "max_x": 12,
+      "min_z": -12,
+      "max_z": 12
+    },
+    "colliders_version": 1,
+    "colliders": [
+      {
+        "id": "house_wall_north",
+        "type": "obb",
+        "x": 0,
+        "z": -4.7,
+        "half_w": 5,
+        "half_d": 0.3,
+        "yaw_deg": 0,
+        "y_min": 0,
+        "y_max": 4,
+        "source": "house"
+      },
+      {
+        "id": "house_wall_south",
+        "type": "obb",
+        "x": 0,
+        "z": 4.7,
+        "half_w": 5,
+        "half_d": 0.3,
+        "yaw_deg": 0,
+        "y_min": 0,
+        "y_max": 4,
+        "source": "house"
+      },
+      {
+        "id": "house_wall_west",
+        "type": "obb",
+        "x": -4.7,
+        "z": 0,
+        "half_w": 0.3,
+        "half_d": 5,
+        "yaw_deg": 0,
+        "y_min": 0,
+        "y_max": 4,
+        "source": "house"
+      },
+      {
+        "id": "house_wall_east_a",
+        "type": "obb",
+        "x": 4.7,
+        "z": -3.1,
+        "half_w": 0.3,
+        "half_d": 1.9,
+        "yaw_deg": 0,
+        "y_min": 0,
+        "y_max": 4,
+        "source": "house"
+      },
+      {
+        "id": "house_wall_east_b",
+        "type": "obb",
+        "x": 4.7,
+        "z": 3.1,
+        "half_w": 0.3,
+        "half_d": 1.9,
+        "yaw_deg": 0,
+        "y_min": 0,
+        "y_max": 4,
+        "source": "house"
+      },
+      {
+        "id": "city_wall_west",
+        "type": "obb",
+        "x": -11,
+        "z": 0,
+        "half_w": 0.75,
+        "half_d": 10,
+        "yaw_deg": 0,
+        "y_min": 0,
+        "y_max": 4,
+        "source": "city_wall"
+      }
+    ]
+  },
+  "placements": {
+    "3": {
+      "points": [
+        {
+          "kind": "spawn",
+          "name": "entry",
+          "x": 9,
+          "z": 9
+        },
+        {
+          "kind": "npc",
+          "name": "NPC in east wall",
+          "x": 4.7,
+          "z": -3
+        },
+        {
+          "kind": "quest_giver",
+          "name": "NPC scraping north wall",
+          "x": 0,
+          "z": -4.2
+        },
+        {
+          "kind": "mailbox",
+          "name": "Mailbox in city wall",
+          "x": -11,
+          "z": 0
+        },
+        {
+          "kind": "interaction",
+          "name": "Interaction point",
+          "x": 0,
+          "z": 4.7
+        }
+      ],
+      "patrols": []
+    }
+  }
+}

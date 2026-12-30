@@ -5,6 +5,7 @@ import math
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -284,6 +285,116 @@ class RepoDataTest(unittest.TestCase):
                         terrains[zone] = lint.load_heightmap(zone)
                     height = terrains[zone]
                 assert_golden(self, case, consts, doc.get("tolerance", 0.001), height)
+
+
+class NpcSpawnLintTest(unittest.TestCase):
+    fixture = Path(__file__).resolve().parent / "fixtures" / "npc_spawn_failing.json"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.data = json.loads(self.fixture.read_text())
+
+    def run_cli(self, points=None, seal=False):
+        data = json.loads(json.dumps(self.data))
+        if points is not None:
+            data["placements"]["3"]["points"] = [{"kind": "spawn", "name": "entry", "x": 9, "z": 9}] + points
+        if seal:
+            data["zone"]["colliders"].append(
+                {"id": "house_wall_east_door", "type": "obb", "x": 4.7, "z": 0, "half_w": 0.3,
+                 "half_d": 1.2, "yaw_deg": 0, "y_min": 0, "y_max": 4, "source": "house"})
+        zone = self.dir / "zone_3.json"
+        placements = self.dir / "placements.json"
+        zone.write_text(json.dumps(data["zone"]))
+        placements.write_text(json.dumps(data["placements"]))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = lint.main(["--golden", str(self.dir / "golden.json"), str(zone),
+                              "--placements", str(placements)])
+        return code, err.getvalue()
+
+    def test_failing_fixture_reports_walls_and_interaction_points(self):
+        code, err = self.run_cli()
+        self.assertEqual(code, 1)
+        for name, wall in (
+            ("NPC in east wall", "house_wall_east_a"),
+            ("NPC scraping north wall", "house_wall_north"),
+            ("Mailbox in city wall", "city_wall_west"),
+            ("Interaction point", "house_wall_south"),
+        ):
+            with self.subTest(name=name):
+                lines = [line for line in err.splitlines() if f"'{name}'" in line and "wall or building" in line]
+                self.assertTrue(any(wall in line for line in lines), err)
+
+    def test_interior_npc_is_valid_when_reached_through_door(self):
+        points = [
+            {"kind": "npc", "name": "vendor", "x": 3.0, "z": 0},
+            {"kind": "mailbox", "name": "mailbox", "x": 7, "z": 2},
+        ]
+        self.assertEqual(self.run_cli(points), (0, ""))
+
+    def test_sealed_building_fails_even_near_an_outer_wall(self):
+        # The player can stand just outside the north wall, less than 5 m from
+        # the NPC, but that is not an interaction point inside the building.
+        points = [{"kind": "npc", "name": "sealed vendor", "x": 0, "z": -3}]
+        for use_numpy in (True, False):
+            with self.subTest(numpy=use_numpy):
+                modules = {} if use_numpy else {"numpy": None}
+                with unittest.mock.patch.dict(sys.modules, modules):
+                    code, err = self.run_cli(points, seal=True)
+                    self.assertEqual(code, 1)
+                    self.assertIn("'sealed vendor'", err)
+                    self.assertIn("no interaction point", err)
+                    self.assertEqual(self.run_cli(points), (0, ""))
+
+    def test_door_narrower_than_player_is_unreachable(self):
+        points = [{"kind": "npc", "name": "vendor", "x": 0, "z": 0}]
+        # Extend both door-side walls so only a 0.6 m gap remains.
+        for c in self.data["zone"]["colliders"]:
+            if c["id"] == "house_wall_east_a":
+                c.update(z=-2.65, half_d=2.35)
+            elif c["id"] == "house_wall_east_b":
+                c.update(z=2.65, half_d=2.35)
+        code, err = self.run_cli(points)
+        self.assertEqual(code, 1)
+        self.assertIn("no interaction point", err)
+
+    def test_missing_entry_fails(self):
+        shapes, _ = lint.parse_shapes(self.data["zone"]["colliders"])
+        report = Report()
+        lint.check_structure_and_reachability(
+            shapes, Placements([Placement("npc", "vendor", Point(8, 8))]), Constants(), report)
+        self.assertTrue(any("no zone entry" in e for e in report.errors))
+
+    def test_server_world_objects_are_parsed(self):
+        src = lint.SERVER_ZONE_SRC.read_text()
+        self.assertEqual(len(lint.world_objects_from_server(src, 1)), 9)
+        self.assertEqual(len(lint.world_objects_from_server(src, 2)), 9)
+        self.assertEqual(lint.world_objects_from_server(src, 3), [])
+        mailbox = (
+            "fn build_zone_3_world_objects(_terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {\n"
+            "    WorldObject {\n"
+            "        kind: WorldObjectKind::Mailbox,\n"
+            "        name: \"Kingsmarket Mailbox\",\n"
+            "        position: at(12.3, 30.3),\n"
+            "    }\n"
+            "}\n"
+        )
+        parsed = lint.world_objects_from_server(mailbox, 3)
+        self.assertEqual([(p.kind, p.pos.x, p.pos.z) for p in parsed], [("mailbox", 12.3, 30.3)])
+
+    def test_repository_hobb_moved_into_wall_fails(self):
+        src = lint.SERVER_ZONE_SRC.read_text()
+        body = lint._fn_body(src, "build_zone_3_npcs")
+        changed = body.replace("at(28.0, 39.0)", "at(33.7, 39.0)")
+        self.assertNotEqual(body, changed)
+        placements = lint.ground(lint.placements_from_server(src.replace(body, changed), 3),
+                                 lint.load_heightmap(3))
+        report = Report()
+        lint.lint_zone(lint.TERRAIN_DIR / "zone_3.json", Constants(), report, lambda _: placements)
+        self.assertTrue(any("Hobb Barrelwick" in e and "z3_provisioner_wall_east" in e for e in report.errors),
+                        report.errors)
 
 
 if __name__ == "__main__":
