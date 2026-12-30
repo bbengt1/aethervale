@@ -1247,15 +1247,17 @@ void UAethervaleCharacterRigComponent::UpdateAnimation(float DeltaSeconds, float
 			{
 				OptionalSkeletalMesh->SetRelativeRotation(FRotator(0.0f, FabBaseYawDeg, 0.0f));
 				OptionalSkeletalMesh->SetRelativeLocation(FVector(0.0f, 0.0f, FabBaseZOffsetCm));
-				OptionalSkeletalMesh->SetPlayRate(1.0f);
+				// M19.1 item 2: match the clip rate to ground speed.
+				OptionalSkeletalMesh->SetPlayRate(ComputeCurrentLocomotionPlayRate());
 			}
 		}
-		else if (!bUsingLocalFabRig && UsesUniversalCharacter(VisualArchetype) && OptionalSkeletalMesh)
+		else if (OptionalSkeletalMesh)
 		{
 			// UAL1 has no backward walk clip, so walking backward plays the walk in reverse
 			// instead of the forward walk sliding backward (the moonwalk).
-			const bool bReverse = bMovingBackward && !bIsDead && CurrentAnimState == EAethervaleAnimState::Walk;
-			OptionalSkeletalMesh->SetPlayRate(bReverse ? -1.0f : 1.0f);
+			// M19.1 item 2: walk/run/backpedal clips play at ground speed / authored clip speed
+			// for players, remote players, NPCs and creatures alike.
+			OptionalSkeletalMesh->SetPlayRate(ComputeCurrentLocomotionPlayRate());
 		}
 		ApplySkeletalBehaviorOverlay();
 		return;
@@ -2921,6 +2923,47 @@ void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
 	OptionalSkeletalMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
 	OptionalSkeletalMesh->PlayAnimation(Sequence, bLoop);
 	PlayingSkeletalClip = ClipPath;
+}
+
+float UAethervaleCharacterRigComponent::GetLocomotionClipReferenceSpeedCm(EAethervaleVisualArchetype InArchetype, EAethervaleAnimState InState)
+{
+	const bool bRun = InState == EAethervaleAnimState::Run;
+	switch (InArchetype)
+	{
+	case EAethervaleVisualArchetype::NpcTimberWolf:
+		// SK_TimberWolfWalk / SK_TimberWolfGallop, mesh scaled to 100 cm tall (about 0.373).
+		return bRun ? 348.0f : 144.0f;
+	case EAethervaleVisualArchetype::NpcWildBoar:
+		// SK_WildBoarWalk / SK_WildBoarRun, mesh scaled to 95 cm tall (about 0.207).
+		return bRun ? 398.0f : 103.0f;
+	default:
+		// UAL1_StandardJog_Fwd_Loop / UAL1_StandardWalk_Loop root motion.
+		return bRun ? 535.7f : 97.5f;
+	}
+}
+
+float UAethervaleCharacterRigComponent::ComputeLocomotionPlayRate(float GroundSpeedCmPerSec, float ReferenceSpeedCmPerSec)
+{
+	if (!FMath::IsFinite(GroundSpeedCmPerSec) || !FMath::IsFinite(ReferenceSpeedCmPerSec) || ReferenceSpeedCmPerSec <= KINDA_SMALL_NUMBER)
+	{
+		return 1.0f;
+	}
+	const float Rate = FMath::Max(GroundSpeedCmPerSec, 0.0f) / ReferenceSpeedCmPerSec;
+	return FMath::Clamp(Rate, MinLocomotionPlayRate, MaxLocomotionPlayRate);
+}
+
+float UAethervaleCharacterRigComponent::ComputeCurrentLocomotionPlayRate() const
+{
+	const bool bLocomotion = CurrentAnimState == EAethervaleAnimState::Walk || CurrentAnimState == EAethervaleAnimState::Run;
+	const bool bReverseWalk = bMovingBackward && !bIsDead && CurrentAnimState == EAethervaleAnimState::Walk
+		&& !bUsingLocalFabRig && UsesUniversalCharacter(VisualArchetype);
+	if (bIsDead || !bLocomotion || ActionTimerSec > 0.0f || HitReactTimerSec > 0.0f || bIsAuthoritativeSeated)
+	{
+		return bReverseWalk ? -1.0f : 1.0f;
+	}
+	const float ReferenceSpeed = GetLocomotionClipReferenceSpeedCm(VisualArchetype, CurrentAnimState);
+	const float Rate = ComputeLocomotionPlayRate(CurrentSpeedCmPerSec, ReferenceSpeed);
+	return bReverseWalk ? -Rate : Rate;
 }
 
 bool UAethervaleCharacterRigComponent::ShouldApplyUniversalBoneOverlay() const

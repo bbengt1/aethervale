@@ -299,6 +299,35 @@ public:
 		EAethervaleEmote InEmote = EAethervaleEmote::None,
 		bool bInTalkingEngaged = false);
 	int32 GetBuiltPartCount() const { return BuiltParts.Num(); }
+
+	// --- M19.1 item 2: locomotion play rate matched to ground speed ---
+
+	/** Play-rate clamp so matched clips never look silly (slow motion or frantic). */
+	static constexpr float MinLocomotionPlayRate = 0.5f;
+	static constexpr float MaxLocomotionPlayRate = 1.5f;
+
+	/**
+	 * Authored ground speed (cm/s) of the locomotion clip this archetype plays for InState, at the
+	 * scale the rig draws it. UAL1 values come from the root-motion versions of the clips
+	 * (UAL1_StandardWalk_Loop 1.3 m / 1.333 s, UAL1_StandardJog_Fwd_Loop 5.0 m / 0.933 s).
+	 * Creature clips are in place, so their values come from the planted-foot backward speed in the
+	 * source glTF, multiplied by the rig's creature mesh scale (target height / imported height).
+	 * Backpedaling plays the walk clip in reverse, so it uses the walk reference speed.
+	 */
+	static float GetLocomotionClipReferenceSpeedCm(EAethervaleVisualArchetype InArchetype, EAethervaleAnimState InState);
+
+	/**
+	 * Unsigned play rate = ground speed / clip reference speed, clamped to [MinLocomotionPlayRate,
+	 * MaxLocomotionPlayRate]. Returns 1 when the reference speed is not positive or inputs are invalid.
+	 */
+	static float ComputeLocomotionPlayRate(float GroundSpeedCmPerSec, float ReferenceSpeedCmPerSec);
+
+	/**
+	 * Signed play rate for the clip currently shown: the matched rate for walk/run while alive and not
+	 * in a combat action or hit react, negative when backpedaling on the reversed walk clip, else 1
+	 * (or -1 for a reversed walk outside locomotion matching).
+	 */
+	float ComputeCurrentLocomotionPlayRate() const;
 	bool IsDead() const { return bIsDead; }
 
 	/** Distance-based animation update rate (ADR-0020). 0 restores full rate and cloth simulation. */
