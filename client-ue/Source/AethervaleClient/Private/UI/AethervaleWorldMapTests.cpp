@@ -140,7 +140,8 @@ bool FAethervaleWorldMapLayoutTest::RunTest(const FString& Parameters)
 	if (RZ2)
 	{
 		const FVector2D RS = RZ2->MaxPx - RZ2->MinPx;
-		TestTrue(TEXT("90 degree rotation swaps width and height"), RS.Y > RS.X);
+		// Local extent is 150 m wide (X) by 200 m deep (Z); rotated 90 degrees it is 200 m wide by 150 m tall.
+		TestTrue(TEXT("90 degree rotation swaps width and height"), FMath::IsNearlyEqual(RS.X / RS.Y, 200.0 / 150.0, 0.01));
 	}
 
 	// DPI / UI scale: layout is in canvas-local units, so scaling the canvas scales the result linearly.
