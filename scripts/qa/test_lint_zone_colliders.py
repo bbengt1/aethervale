@@ -646,7 +646,7 @@ class ScatterOverlapTest(unittest.TestCase):
     def run_lint(self, colliders, cleared=()):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "zone_99.json"
-            path.write_text(json.dumps({"zone_id": 99, "colliders": colliders,
+            path.write_text(json.dumps({"zone_id": 99, "colliders": [{"blocks_los": False, **c} for c in colliders],
                                         "corridor_cleared_props": list(cleared)}))
 
             def no_placements(zone_id):

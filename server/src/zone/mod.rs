@@ -17339,10 +17339,6 @@ mod tests {
                 self.inner.peek_restored_memory(character_id)
             }
 
-            fn economy_in_flight(&self, character_id: i64) -> bool {
-                self.inner.economy_in_flight(character_id)
-            }
-
             fn take_restored_memory(
                 &self,
                 character_id: i64,

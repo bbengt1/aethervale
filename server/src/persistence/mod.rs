@@ -2522,14 +2522,6 @@ impl CharacterStore for SqliteStore {
             .and_then(|c| c.restored_for_zone.clone())
     }
 
-    fn economy_in_flight(&self, character_id: i64) -> bool {
-        self.save_chains
-            .lock()
-            .expect("save chain mutex poisoned")
-            .economy_in_flight
-            .contains_key(&character_id)
-    }
-
     fn take_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {
         self.save_chains
             .lock()
