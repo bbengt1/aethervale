@@ -115,6 +115,10 @@ void UAethervaleNetSubsystem::Disconnect()
 	bConnected = false;
 	CancelCharacterEnterRetry();
 	EnterRetry.ClearConnection();
+	CurrentZoneEpoch = 0;
+	LocalEntityId = 0;
+	VendorRequestTracker.Clear();
+	LastVendorRequestId.Empty();
 	RecvBuffer.clear();
 
 	if (Socket)
@@ -342,9 +346,14 @@ bool UAethervaleNetSubsystem::SendReturnToCharacterSelect()
 	return SendJsonPayload(aethervale::FProtocolV5::MakeReturnToCharacterSelect());
 }
 
+void UAethervaleNetSubsystem::MarkVendorRequestRetryable()
+{
+	VendorRequestTracker.MarkRetryableFailure();
+}
+
 bool UAethervaleNetSubsystem::SendMoveInput(uint32 Seq, int32 Forward, int32 Strafe, int32 Turn, double YawRad, bool bRun)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeMoveInput(Seq, Forward, Strafe, Turn, YawRad, bRun));
+	return SendJsonPayload(aethervale::FProtocolV5::MakeMoveInput(Seq, Forward, Strafe, Turn, YawRad, bRun, CurrentZoneEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendTargetSelect(TOptional<int64> TargetId)
@@ -354,7 +363,7 @@ bool UAethervaleNetSubsystem::SendTargetSelect(TOptional<int64> TargetId)
 	{
 		TargetOpt = static_cast<uint64_t>(TargetId.GetValue());
 	}
-	return SendJsonPayload(aethervale::FProtocolV5::MakeTargetSelect(TargetOpt));
+	return SendJsonPayload(aethervale::FProtocolV5::MakeTargetSelect(TargetOpt, CurrentZoneEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendAbilityUse(const FString& AbilityId, TOptional<int64> TargetId)
@@ -367,89 +376,127 @@ bool UAethervaleNetSubsystem::SendAbilityUse(const FString& AbilityId, TOptional
 	}
 	return SendJsonPayload(aethervale::FProtocolV5::MakeAbilityUse(
 		std::string_view(AbilityUtf8.Get(), AbilityUtf8.Length()),
-		TargetOpt
+		TargetOpt,
+		CurrentZoneEpoch
 	));
 }
 
 bool UAethervaleNetSubsystem::SendLootPickup(int64 LootId)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeLootPickup(static_cast<uint64_t>(LootId)));
+	return SendJsonPayload(aethervale::FProtocolV5::MakeLootPickup(static_cast<uint64_t>(LootId), CurrentZoneEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendItemEquip(int32 BagSlot)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeItemEquip(static_cast<uint32_t>(FMath::Max(0, BagSlot))));
+	return SendJsonPayload(aethervale::FProtocolV5::MakeItemEquip(static_cast<uint32_t>(FMath::Max(0, BagSlot)), CurrentZoneEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendItemUnequip(const FString& EquipSlot)
 {
 	const FTCHARToUTF8 SlotUtf8(*EquipSlot);
 	return SendJsonPayload(aethervale::FProtocolV5::MakeItemUnequip(
-		std::string_view(SlotUtf8.Get(), SlotUtf8.Length())
+		std::string_view(SlotUtf8.Get(), SlotUtf8.Length()),
+		CurrentZoneEpoch
 	));
 }
 
 bool UAethervaleNetSubsystem::SendItemUse(int32 BagSlot)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeItemUse(static_cast<uint32_t>(FMath::Max(0, BagSlot))));
+	return SendJsonPayload(aethervale::FProtocolV5::MakeItemUse(static_cast<uint32_t>(FMath::Max(0, BagSlot)), CurrentZoneEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendItemDrop(int32 BagSlot)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeItemDrop(static_cast<uint32_t>(FMath::Max(0, BagSlot))));
+	return SendJsonPayload(aethervale::FProtocolV5::MakeItemDrop(static_cast<uint32_t>(FMath::Max(0, BagSlot)), CurrentZoneEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendQuestAccept(int64 NpcEntityId, const FString& QuestId)
 {
 	return SendJsonPayload(aethervale::FProtocolV5::MakeQuestAccept(
 		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
-		TCHAR_TO_UTF8(*QuestId)
+		TCHAR_TO_UTF8(*QuestId),
+		CurrentZoneEpoch
 	));
 }
 
 bool UAethervaleNetSubsystem::SendQuestAbandon(const FString& QuestId)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeQuestAbandon(TCHAR_TO_UTF8(*QuestId)));
+	return SendJsonPayload(aethervale::FProtocolV5::MakeQuestAbandon(TCHAR_TO_UTF8(*QuestId), CurrentZoneEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendQuestTurnIn(int64 NpcEntityId, const FString& QuestId)
 {
 	return SendJsonPayload(aethervale::FProtocolV5::MakeQuestTurnIn(
 		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
-		TCHAR_TO_UTF8(*QuestId)
+		TCHAR_TO_UTF8(*QuestId),
+		CurrentZoneEpoch
 	));
 }
 
 bool UAethervaleNetSubsystem::SendVendorCatalogRequest(int64 NpcEntityId)
 {
 	return SendJsonPayload(aethervale::FProtocolV5::MakeVendorCatalogRequest(
-		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId))
+		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
+		CurrentZoneEpoch
 	));
 }
 
 bool UAethervaleNetSubsystem::SendVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeVendorBuy(
-		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
-		TCHAR_TO_UTF8(*ItemId),
-		static_cast<uint32_t>(FMath::Max(1, Quantity))
+	const uint64_t SafeNpcId = static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId));
+	const uint32_t SafeQty = static_cast<uint32_t>(FMath::Max(1, Quantity));
+	const FTCHARToUTF8 ItemUtf8(*ItemId);
+	const std::string ItemStr(ItemUtf8.Get(), static_cast<size_t>(ItemUtf8.Length()));
+	const aethervale::FVendorRequestKey Key{aethervale::EVendorActionKind::Buy, SafeNpcId, ItemStr, 0, SafeQty};
+	const std::string RequestId = VendorRequestTracker.AcquireRequestId(Key);
+	LastVendorRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeVendorBuy(
+		SafeNpcId,
+		ItemStr,
+		SafeQty,
+		RequestId,
+		CurrentZoneEpoch
 	));
+	if (!bSent)
+	{
+		VendorRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
 }
 
 bool UAethervaleNetSubsystem::SendVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeVendorSell(
-		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
-		static_cast<uint32_t>(FMath::Max(0, BagSlot)),
-		static_cast<uint32_t>(FMath::Max(1, Quantity))
+	const uint64_t SafeNpcId = static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId));
+	const uint32_t SafeSlot = static_cast<uint32_t>(FMath::Max(0, BagSlot));
+	const uint32_t SafeQty = static_cast<uint32_t>(FMath::Max(1, Quantity));
+	const aethervale::FVendorRequestKey Key{aethervale::EVendorActionKind::Sell, SafeNpcId, std::string(), SafeSlot, SafeQty};
+	const std::string RequestId = VendorRequestTracker.AcquireRequestId(Key);
+	LastVendorRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeVendorSell(
+		SafeNpcId,
+		SafeSlot,
+		SafeQty,
+		RequestId,
+		CurrentZoneEpoch
 	));
+	if (!bSent)
+	{
+		VendorRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
 }
 
 bool UAethervaleNetSubsystem::SendPortalUse(const FString& PortalId)
 {
 	const FTCHARToUTF8 PortalUtf8(*PortalId);
 	return SendJsonPayload(aethervale::FProtocolV5::MakePortalUse(
-		std::string_view(PortalUtf8.Get(), PortalUtf8.Length())));
+		std::string_view(PortalUtf8.Get(), PortalUtf8.Length()),
+		CurrentZoneEpoch));
+}
+
+bool UAethervaleNetSubsystem::SendZoneTransferReady(uint64 TransferEpoch)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeZoneTransferReady(TransferEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendWorldObjectInteract(int64 ObjectId)
@@ -458,12 +505,12 @@ bool UAethervaleNetSubsystem::SendWorldObjectInteract(int64 ObjectId)
 	{
 		return false;
 	}
-	return SendJsonPayload(aethervale::FProtocolV5::MakeWorldObjectInteract(static_cast<uint64_t>(ObjectId)));
+	return SendJsonPayload(aethervale::FProtocolV5::MakeWorldObjectInteract(static_cast<uint64_t>(ObjectId), CurrentZoneEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendEmoteSit()
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeEmoteSit());
+	return SendJsonPayload(aethervale::FProtocolV5::MakeEmoteSit(CurrentZoneEpoch));
 }
 
 bool UAethervaleNetSubsystem::SendPartyInvite(const FString& TargetName)
@@ -597,7 +644,8 @@ bool UAethervaleNetSubsystem::SendCraftRequest(int64 StationObjectId, const FStr
 	const FTCHARToUTF8 RecipeUtf8(*RecipeId);
 	return SendJsonPayload(aethervale::FProtocolV5::MakeCraftRequest(
 		static_cast<uint64_t>(StationObjectId),
-		std::string_view(RecipeUtf8.Get(), RecipeUtf8.Length())
+		std::string_view(RecipeUtf8.Get(), RecipeUtf8.Length()),
+		CurrentZoneEpoch
 	));
 }
 
@@ -607,7 +655,8 @@ bool UAethervaleNetSubsystem::SendChatSend(const FString& Text, const FString& C
 	const FTCHARToUTF8 ChanUtf8(*Channel);
 	return SendJsonPayload(aethervale::FProtocolV5::MakeChatSend(
 		std::string_view(TextUtf8.Get(), TextUtf8.Length()),
-		std::string_view(ChanUtf8.Get(), ChanUtf8.Length())
+		std::string_view(ChanUtf8.Get(), ChanUtf8.Length()),
+		CurrentZoneEpoch
 	));
 }
 
@@ -842,6 +891,74 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 	{
 		CancelCharacterEnterRetry();
 	}
+	if (MsgType == TEXT("AuthOk") || MsgType == TEXT("AuthLoggedOut") || MsgType == TEXT("ReturnedToCharacterSelect"))
+	{
+		CurrentZoneEpoch = 0;
+		LocalEntityId = 0;
+		VendorRequestTracker.Clear();
+		LastVendorRequestId.Empty();
+	}
+
+	// Protocol v12 (ADR-0023 §8.4): classify & filter incoming messages by zone_epoch.
+	{
+		std::optional<uint64_t> MsgEpoch;
+		const TSharedPtr<FJsonValue> EpochVal = Root->TryGetField(TEXT("zone_epoch"));
+		if (EpochVal.IsValid() && EpochVal->Type != EJson::Null)
+		{
+			double EpochNum = 0.0;
+			if (EpochVal->Type == EJson::Number && EpochVal->TryGetNumber(EpochNum)
+				&& FMath::IsFinite(EpochNum) && EpochNum >= 0.0 && FMath::FloorToDouble(EpochNum) == EpochNum)
+			{
+				MsgEpoch = static_cast<uint64_t>(EpochNum);
+			}
+			else
+			{
+				++ProtocolWarningCount;
+				UE_LOG(LogTemp, Warning, TEXT("AethervaleNet: Protocol warning — dropped %s with invalid zone_epoch"), *MsgType);
+				return true;
+			}
+		}
+
+		aethervale::FServerEpochContext EpochCtx;
+		EpochCtx.local_entity_id = LocalEntityId;
+		FString ChatChanForEpoch;
+		if (MsgType == TEXT("EquipmentUpdate"))
+		{
+			double EntNum = 0.0;
+			if (Root->TryGetNumberField(TEXT("entity_id"), EntNum))
+			{
+				EpochCtx.entity_id = static_cast<int64_t>(EntNum);
+			}
+		}
+		else if (MsgType == TEXT("ChatBroadcast"))
+		{
+			Root->TryGetStringField(TEXT("channel"), ChatChanForEpoch);
+		}
+		const FTCHARToUTF8 ChatChanUtf8(*ChatChanForEpoch);
+		if (!ChatChanForEpoch.IsEmpty())
+		{
+			EpochCtx.chat_channel = std::string_view(ChatChanUtf8.Get(), static_cast<size_t>(ChatChanUtf8.Length()));
+		}
+		const FTCHARToUTF8 MsgTypeUtf8(*MsgType);
+		const aethervale::EEpochFilterAction FilterAction = aethervale::FProtocolV5::EvaluateServerMessageEpoch(
+			std::string_view(MsgTypeUtf8.Get(), static_cast<size_t>(MsgTypeUtf8.Length())),
+			MsgEpoch,
+			CurrentZoneEpoch,
+			EpochCtx
+		);
+		if (FilterAction == aethervale::EEpochFilterAction::DropStale)
+		{
+			++StaleEpochDropCount;
+			return true;
+		}
+		if (FilterAction == aethervale::EEpochFilterAction::RejectMissingEpoch)
+		{
+			++ProtocolWarningCount;
+			UE_LOG(LogTemp, Warning, TEXT("AethervaleNet: Protocol warning — dropped %s missing required zone_epoch (current epoch %llu)"),
+				*MsgType, CurrentZoneEpoch);
+			return true;
+		}
+	}
 
 	if (MsgType == TEXT("HelloAck"))
 	{
@@ -938,6 +1055,11 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		case aethervale::ECharacterRejectDecision::Other:
 			break;
 		}
+		if (Action == TEXT("delete") && Reason == TEXT("character_has_economy"))
+		{
+			OnServerError.Broadcast(TEXT("This character has active auctions or mail with items or gold. Clear them before deleting."));
+			return true;
+		}
 		OnServerError.Broadcast(FString::Printf(TEXT("%s rejected: %s"), *Action, *Reason));
 		return true;
 	}
@@ -946,7 +1068,18 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 	{
 		CancelCharacterEnterRetry();
 		EnterRetry.OnLoginOk();
+		double EpochNum = 0.0;
+		if (Root->TryGetNumberField(TEXT("transfer_epoch"), EpochNum) && FMath::IsFinite(EpochNum) && EpochNum >= 0.0)
+		{
+			CurrentZoneEpoch = static_cast<uint64>(EpochNum);
+		}
+		else
+		{
+			CurrentZoneEpoch = 0;
+		}
+		VendorRequestTracker.Clear();
 		const FAethervaleEntityState SelfState = ParseEntityJson(Root);
+		LocalEntityId = SelfState.EntityId;
 		OnEnterWorldOk.Broadcast(SelfState.EntityId, SelfState);
 		return true;
 	}
@@ -1251,6 +1384,18 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		if (Root->TryGetNumberField(TEXT("yaw"), Num)) { Transfer.WireYawRad = Num; }
 		if (Root->TryGetNumberField(TEXT("world_time_hours"), Num)) { Transfer.WorldTimeHours = static_cast<float>(Num); }
 		if (Root->TryGetNumberField(TEXT("day_length_seconds"), Num)) { Transfer.DayLengthSeconds = static_cast<float>(Num); }
+		Root->TryGetStringField(TEXT("transfer_reason"), Transfer.TransferReason);
+		Transfer.bHasLinkId = Root->TryGetStringField(TEXT("link_id"), Transfer.LinkId);
+		if (Root->TryGetNumberField(TEXT("transfer_epoch"), Num) && FMath::IsFinite(Num) && Num >= 0.0)
+		{
+			Transfer.TransferEpoch = static_cast<int64>(Num);
+			CurrentZoneEpoch = static_cast<uint64>(Num);
+		}
+		if (Root->TryGetNumberField(TEXT("last_processed_seq"), Num) && FMath::IsFinite(Num) && Num >= 0.0)
+		{
+			Transfer.LastProcessedSeq = static_cast<int64>(Num);
+		}
+		VendorRequestTracker.Complete();
 		OnZoneTransfer.Broadcast(Transfer);
 		return true;
 	}
@@ -1517,30 +1662,48 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		return true;
 	}
 
+	if (MsgType == TEXT("EconomyResult"))
+	{
+		FAethervaleEconomyResultData Result;
+		Root->TryGetStringField(TEXT("request_id"), Result.RequestId);
+		Root->TryGetStringField(TEXT("status"), Result.Status);
+		const FTCHARToUTF8 ReqIdUtf8(*Result.RequestId);
+		VendorRequestTracker.Complete(std::string_view(ReqIdUtf8.Get(), static_cast<size_t>(ReqIdUtf8.Length())));
+		OnEconomyResult.Broadcast(Result);
+		return true;
+	}
+
 	if (MsgType == TEXT("Error"))
 	{
 		FString Message;
 		Root->TryGetStringField(TEXT("message"), Message);
-		// Legacy fallback only, for servers that have not yet deployed the
-		// CharacterActionReject reason "character_load_failed" (the primary detection above).
-		// This gateway error also answers an enter-world request and must keep the FIFO aligned.
-		// TODO: Remove this legacy text match and FCharacterEnterRetry::OnEnterError() after #217.
-		if (Message.Equals(TEXT("failed to load character"), ESearchCase::CaseSensitive))
-		{
-			if (EnterRetry.OnEnterError())
-			{
-				return true;
-			}
-		}
-		if (Message.IsEmpty())
-		{
-			Root->TryGetStringField(TEXT("code"), Message);
-		}
 		FString ErrorCode;
 		Root->TryGetStringField(TEXT("code"), ErrorCode);
 		double RestockNum = 0.0;
 		Root->TryGetNumberField(TEXT("restock_seconds"), RestockNum);
-		OnServerErrorCode.Broadcast(ErrorCode, static_cast<int32>(FMath::Clamp(RestockNum, 0.0, 1000000.0)));
+		const int32 RestockSecs = static_cast<int32>(FMath::Clamp(RestockNum, 0.0, 1000000.0));
+
+		if (ErrorCode == TEXT("stale_state"))
+		{
+			// Protocol v12: handle stale_state quietly (clear pending action, no error toast/chat spam).
+			VendorRequestTracker.Complete();
+			OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
+			return true;
+		}
+		if (ErrorCode == TEXT("persistence_failed"))
+		{
+			VendorRequestTracker.MarkRetryableFailure();
+			OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
+			OnServerError.Broadcast(TEXT("Couldn't save your change. Nothing was changed; please try again."));
+			return true;
+		}
+
+		VendorRequestTracker.Complete();
+		if (Message.IsEmpty())
+		{
+			Message = ErrorCode;
+		}
+		OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
 		OnServerError.Broadcast(Message);
 		return true;
 	}

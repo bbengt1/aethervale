@@ -387,6 +387,7 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnVendorCatalog.AddUObject(this, &AAethervalePlayerController::OnNetVendorCatalog);
 	Net->OnServerErrorCode.AddUObject(this, &AAethervalePlayerController::OnNetServerErrorCode);
 	Net->OnZoneTransfer.AddUObject(this, &AAethervalePlayerController::OnNetZoneTransfer);
+	Net->OnEconomyResult.AddUObject(this, &AAethervalePlayerController::OnNetEconomyResult);
 	Net->OnWorldTimeSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldTimeSync);
 	Net->OnWorldObjectSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectSync);
 	Net->OnWorldObjectUpdate.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectUpdate);
@@ -2451,7 +2452,9 @@ void AAethervalePlayerController::OnNetServerError(const FString& Message)
 	{
 		if (Message.Equals(TEXT("Your character is still saving. Please try again in a moment."), ESearchCase::CaseSensitive)
 			|| Message.Equals(TEXT("Couldn't enter the world. Please try again."), ESearchCase::CaseSensitive)
-			|| Message.Equals(TEXT("Couldn't load your character. Please try again."), ESearchCase::CaseSensitive))
+			|| Message.Equals(TEXT("Couldn't load your character. Please try again."), ESearchCase::CaseSensitive)
+			|| Message.Equals(TEXT("This character has active auctions or mail with items or gold. Clear them before deleting."), ESearchCase::CaseSensitive)
+			|| Message.Equals(TEXT("Couldn't save your change. Nothing was changed; please try again."), ESearchCase::CaseSensitive))
 		{
 			CharSelectWidget->SetStatusText(Message);
 		}
@@ -3555,6 +3558,14 @@ void AAethervalePlayerController::OnNetVendorCatalog(const FAethervaleVendorCata
 	ZoneChatWidget->OpenVendorPanel(Catalog);
 }
 
+void AAethervalePlayerController::OnNetEconomyResult(const FAethervaleEconomyResultData& Result)
+{
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid())
+	{
+		ZoneChatWidget->GetVendorWindow()->ApplyEconomyResult(Result.RequestId, Result.Status);
+	}
+}
+
 void AAethervalePlayerController::OnNetServerErrorCode(const FString& Code, int32 RestockSeconds)
 {
 	// A catalog request to the placeholder Auctioneer comes back invalid_target: say his line instead.
@@ -3566,6 +3577,12 @@ void AAethervalePlayerController::OnNetServerErrorCode(const FString& Code, int3
 		}
 		PendingVendorCatalogNpcId = 0;
 		return;
+	}
+	if (Code == TEXT("stale_state") || Code == TEXT("persistence_failed"))
+	{
+		PendingLootPickupId = 0;
+		PendingVendorCatalogNpcId = 0;
+		PendingVendorRefreshNpcId = 0;
 	}
 	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid())
 	{
@@ -3591,6 +3608,16 @@ void AAethervalePlayerController::TickVendorWindow(float DeltaSeconds)
 	// UpdateNpcInteraction closes this window when the player leaves or the vendor is gone.
 	const int64 NpcId = Window->GetState().GetNpcEntityId();
 	Window->AdvanceTime(DeltaSeconds);
+	if (Window->ConsumeTradeTimeout())
+	{
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+			{
+				Net->MarkVendorRequestRetryable();
+			}
+		}
+	}
 	if (Window->ConsumeRefreshRequest())
 	{
 		UGameInstance* GI = GetGameInstance();
@@ -3617,7 +3644,13 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	ClearRemoteEntities();
 	ClearLootActors();
 	ClearWorldObjectActors();
-	if (ZoneChatWidget.IsValid()) { ZoneChatWidget->CloseCraftingStation(); }
+	PendingVendorCatalogNpcId = 0;
+	PendingVendorRefreshNpcId = 0;
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->CloseVendorPanel();
+		ZoneChatWidget->CloseCraftingStation();
+	}
 
 	LocalSelfState.ZoneId = Data.ToZoneId;
 	LocalSelfState.WirePosition = Data.WirePosition;
@@ -3661,6 +3694,15 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 			TEXT("[System] Entered Zone %d: %s."),
 			Data.ToZoneId,
 			*DisplayZoneName));
+	}
+
+	// Protocol v12: acknowledge destination zone load with ZoneTransferReady.
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendZoneTransferReady(static_cast<uint64>(FMath::Max<int64>(0, Data.TransferEpoch)));
+		}
 	}
 }
 

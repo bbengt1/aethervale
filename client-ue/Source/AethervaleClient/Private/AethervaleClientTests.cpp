@@ -262,7 +262,7 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 	FAethervaleWorldSnapshotData GotSnap;
 	Net->OnWorldSnapshot.AddLambda([&GotSnap](const FAethervaleWorldSnapshotData& Snap) { GotSnap = Snap; });
 	TestTrue(TEXT("WorldSnapshot parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"WorldSnapshot\",\"server_tick\":55,\"last_processed_seq\":12,\"entities\":[{\"entity_id\":101,\"position\":{\"x\":2.0,\"y\":2.0,\"z\":-3.0},\"yaw\":0.25,\"speed\":7.0,\"hp\":120,\"max_hp\":120}]}")
+		TEXT("{\"type\":\"WorldSnapshot\",\"zone_epoch\":0,\"server_tick\":55,\"last_processed_seq\":12,\"entities\":[{\"entity_id\":101,\"position\":{\"x\":2.0,\"y\":2.0,\"z\":-3.0},\"yaw\":0.25,\"speed\":7.0,\"hp\":120,\"max_hp\":120}]}")
 	));
 	TestEqual(TEXT("WorldSnapshot server_tick == 55"), GotSnap.ServerTick, int64(55));
 	TestEqual(TEXT("WorldSnapshot last_processed_seq == 12"), GotSnap.AckSeq, 12);
@@ -272,7 +272,7 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 	FAethervaleEntityState GotSpawn;
 	Net->OnEntitySpawn.AddLambda([&GotSpawn](const FAethervaleEntityState& State) { GotSpawn = State; });
 	TestTrue(TEXT("Spawn parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"Spawn\",\"entity_id\":202,\"kind\":\"player\",\"archetype\":\"player\",\"name\":\"Lyra\",\"class_id\":\"mage\",\"appearance\":{\"primary_color\":3,\"accent_color\":1},\"position\":{\"x\":5.0,\"y\":1.0,\"z\":4.0},\"yaw\":1.0,\"hp\":80,\"max_hp\":80,\"level\":1,\"state\":\"alive\"}")
+		TEXT("{\"type\":\"Spawn\",\"zone_epoch\":0,\"entity_id\":202,\"kind\":\"player\",\"archetype\":\"player\",\"name\":\"Lyra\",\"class_id\":\"mage\",\"appearance\":{\"primary_color\":3,\"accent_color\":1},\"position\":{\"x\":5.0,\"y\":1.0,\"z\":4.0},\"yaw\":1.0,\"hp\":80,\"max_hp\":80,\"level\":1,\"state\":\"alive\"}")
 	));
 	TestEqual(TEXT("Spawn entity_id == 202"), GotSpawn.EntityId, int64(202));
 	TestEqual(TEXT("Spawn primary_color == 3"), GotSpawn.PrimaryColor, 3);
@@ -282,7 +282,7 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 	int64 GotDespawnId = 0;
 	Net->OnEntityDespawn.AddLambda([&GotDespawnId](int64 Id) { GotDespawnId = Id; });
 	TestTrue(TEXT("Despawn parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"Despawn\",\"entity_id\":202,\"reason\":\"left_zone\"}")
+		TEXT("{\"type\":\"Despawn\",\"zone_epoch\":0,\"entity_id\":202,\"reason\":\"left_zone\"}")
 	));
 	TestEqual(TEXT("Despawn entity_id == 202"), GotDespawnId, int64(202));
 
@@ -290,7 +290,7 @@ bool FAethervaleNetJsonParsingTest::RunTest(const FString& Parameters)
 	FAethervaleChatEntry GotChat;
 	Net->OnChatMessage.AddLambda([&GotChat](const FAethervaleChatEntry& Entry) { GotChat = Entry; });
 	TestTrue(TEXT("ChatBroadcast parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"zone\",\"from_entity_id\":101,\"from_name\":\"Aldric\",\"text\":\"Hello UE 5.9!\",\"server_tick\":60}")
+		TEXT("{\"type\":\"ChatBroadcast\",\"zone_epoch\":0,\"channel\":\"zone\",\"from_entity_id\":101,\"from_name\":\"Aldric\",\"text\":\"Hello UE 5.9!\",\"server_tick\":60}")
 	));
 	TestEqual(TEXT("ChatBroadcast from_name"), GotChat.SenderName, TEXT("Aldric"));
 	TestEqual(TEXT("ChatBroadcast text"), GotChat.Text, TEXT("Hello UE 5.9!"));
@@ -332,7 +332,7 @@ bool FAethervaleCombatLootInventoryTest::RunTest(const FString& Parameters)
 	FAethervaleCombatEventData GotEv;
 	Net->OnCombatEvent.AddLambda([&GotEv](const FAethervaleCombatEventData& Ev) { GotEv = Ev; });
 	TestTrue(TEXT("CombatEvent parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"CombatEvent\",\"server_tick\":101,\"source_id\":101,\"target_id\":1000001,\"ability_id\":\"heroic_strike\",\"kind\":\"damage\",\"amount\":18,\"target_hp\":42,\"target_max_hp\":60}")
+		TEXT("{\"type\":\"CombatEvent\",\"zone_epoch\":0,\"server_tick\":101,\"source_id\":101,\"target_id\":1000001,\"ability_id\":\"heroic_strike\",\"kind\":\"damage\",\"amount\":18,\"target_hp\":42,\"target_max_hp\":60}")
 	));
 	TestEqual(TEXT("CombatEvent amount == 18"), GotEv.Amount, 18);
 	TestEqual(TEXT("CombatEvent target_hp == 42"), GotEv.TargetHp, 42);
@@ -361,7 +361,7 @@ bool FAethervaleCombatLootInventoryTest::RunTest(const FString& Parameters)
 	FAethervaleLootDropData GotDrop;
 	Net->OnLootSpawn.AddLambda([&GotDrop](const FAethervaleLootDropData& Drop) { GotDrop = Drop; });
 	TestTrue(TEXT("LootSpawn parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"LootSpawn\",\"loot_id\":501,\"owner_entity_id\":101,\"position\":{\"x\":4.5,\"y\":0.0,\"z\":-2.5},\"gold\":12,\"items\":[{\"item_id\":\"direwolf_fang_blade\",\"quantity\":1}]}")
+		TEXT("{\"type\":\"LootSpawn\",\"zone_epoch\":0,\"loot_id\":501,\"owner_entity_id\":101,\"position\":{\"x\":4.5,\"y\":0.0,\"z\":-2.5},\"gold\":12,\"items\":[{\"item_id\":\"direwolf_fang_blade\",\"quantity\":1}]}")
 	));
 	TestEqual(TEXT("LootSpawn loot_id == 501"), GotDrop.LootId, int64(501));
 	TestEqual(TEXT("LootSpawn gold == 12"), GotDrop.Gold, 12);
@@ -374,7 +374,7 @@ bool FAethervaleCombatLootInventoryTest::RunTest(const FString& Parameters)
 		DespawnReason = Reason;
 	});
 	TestTrue(TEXT("LootDespawn parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"LootDespawn\",\"loot_id\":501,\"reason\":\"looted\"}")
+		TEXT("{\"type\":\"LootDespawn\",\"zone_epoch\":0,\"loot_id\":501,\"reason\":\"looted\"}")
 	));
 	TestEqual(TEXT("LootDespawn loot_id == 501"), DespawnedLootId, int64(501));
 	TestEqual(TEXT("LootDespawn reason == looted"), DespawnReason, TEXT("looted"));
@@ -789,7 +789,7 @@ bool FAethervaleQuestsAndVendorsM10Test::RunTest(const FString& Parameters)
 			TestEqual(TEXT("RewardItems count"), ReceivedQuests[0].RewardItems.Num(), 1);
 		}
 
-		const FString VendorJson = TEXT("{\"type\":\"VendorCatalog\",\"npc_entity_id\":1000007,\"npc_name\":\"Merchant Mara\",\"items\":[{\"item_id\":\"minor_healing_potion\",\"buy_price\":8,\"sell_price\":3},{\"item_id\":\"wolfhide_jerkin\",\"buy_price\":36,\"sell_price\":15}]}");
+		const FString VendorJson = TEXT("{\"type\":\"VendorCatalog\",\"zone_epoch\":0,\"npc_entity_id\":1000007,\"npc_name\":\"Merchant Mara\",\"items\":[{\"item_id\":\"minor_healing_potion\",\"buy_price\":8,\"sell_price\":3},{\"item_id\":\"wolfhide_jerkin\",\"buy_price\":36,\"sell_price\":15}]}");
 		TestTrue(TEXT("ProcessServerPayload VendorCatalog"), Net->ProcessServerPayload(VendorJson));
 		TestEqual(TEXT("Vendor entity id decoded"), ReceivedCatalog.NpcEntityId, static_cast<int64>(1000007));
 		TestEqual(TEXT("Vendor name decoded"), ReceivedCatalog.NpcName, TEXT("Merchant Mara"));
@@ -1636,7 +1636,7 @@ bool FAethervaleEquipmentWireParseTest::RunTest(const FString& Parameters)
 	Net->OnEntitySpawn.AddLambda([&GotSpawn, &SpawnCount](const FAethervaleEntityState& S) { GotSpawn = S; ++SpawnCount; });
 
 	TestTrue(TEXT("Spawn with equipment parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"Spawn\",\"entity_id\":43,\"kind\":\"player\",\"class_id\":\"mage\",\"equipment\":{\"weapon\":\"runed_frost_staff\",\"head\":null,\"chest\":\"wolfhide_jerkin\",\"trinket\":null}}")));
+		TEXT("{\"type\":\"Spawn\",\"zone_epoch\":0,\"entity_id\":43,\"kind\":\"player\",\"class_id\":\"mage\",\"equipment\":{\"weapon\":\"runed_frost_staff\",\"head\":null,\"chest\":\"wolfhide_jerkin\",\"trinket\":null}}")));
 	TestEqual(TEXT("Spawn broadcast once"), SpawnCount, 1);
 	TestTrue(TEXT("Spawn reports equipment present"), GotSpawn.bHasEquipment);
 	TestEqual(TEXT("Spawn weapon"), GotSpawn.Equipment.Weapon, TEXT("runed_frost_staff"));
@@ -1644,14 +1644,14 @@ bool FAethervaleEquipmentWireParseTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Spawn chest"), GotSpawn.Equipment.Chest, TEXT("wolfhide_jerkin"));
 
 	TestTrue(TEXT("Spawn without equipment parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"Spawn\",\"entity_id\":44,\"kind\":\"player\",\"class_id\":\"warrior\"}")));
+		TEXT("{\"type\":\"Spawn\",\"zone_epoch\":0,\"entity_id\":44,\"kind\":\"player\",\"class_id\":\"warrior\"}")));
 	TestFalse(TEXT("Missing equipment => unknown"), GotSpawn.bHasEquipment);
 
 	FAethervaleEquipmentUpdateData GotUpdate;
 	int32 UpdateCount = 0;
 	Net->OnEquipmentUpdate.AddLambda([&GotUpdate, &UpdateCount](const FAethervaleEquipmentUpdateData& U) { GotUpdate = U; ++UpdateCount; });
 	TestTrue(TEXT("EquipmentUpdate accepted"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"EquipmentUpdate\",\"entity_id\":43,\"equipment\":{\"weapon\":null,\"head\":\"boarhide_helm\",\"chest\":\"wolfhide_jerkin\",\"trinket\":\"aether_charm\"},\"server_tick\":1042}")));
+		TEXT("{\"type\":\"EquipmentUpdate\",\"zone_epoch\":0,\"entity_id\":43,\"equipment\":{\"weapon\":null,\"head\":\"boarhide_helm\",\"chest\":\"wolfhide_jerkin\",\"trinket\":\"aether_charm\"},\"server_tick\":1042}")));
 	TestEqual(TEXT("EquipmentUpdate broadcast once"), UpdateCount, 1);
 	TestEqual(TEXT("EquipmentUpdate entity"), GotUpdate.EntityId, static_cast<int64>(43));
 	TestTrue(TEXT("EquipmentUpdate bare hands weapon"), GotUpdate.Equipment.Weapon.IsEmpty());
@@ -1700,7 +1700,7 @@ bool FAethervaleBehaviorEmoteParsingTest::RunTest(const FString& Parameters)
 		SeenText = Entry.Text;
 	});
 	TestTrue(TEXT("ChatBroadcast parsed"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"zone\",\"from_entity_id\":42,\"from_name\":\"Brent\",\"text\":\"/wave\",\"server_tick\":10}")));
+		TEXT("{\"type\":\"ChatBroadcast\",\"zone_epoch\":0,\"channel\":\"zone\",\"from_entity_id\":42,\"from_name\":\"Brent\",\"text\":\"/wave\",\"server_tick\":10}")));
 	TestEqual(TEXT("from_entity_id captured"), SeenFrom, static_cast<int64>(42));
 	TestEqual(TEXT("emote text unchanged on wire"), SeenText, FString(TEXT("/wave")));
 	return true;
@@ -3683,7 +3683,7 @@ bool FAethervalePhase17BProtocolV8AndWorldObjectsTest::RunTest(const FString& Pa
 	});
 
 	const FString SyncJson = TEXT(
-		"{\"type\":\"WorldObjectSync\",\"zone_id\":1,\"objects\":["
+		"{\"type\":\"WorldObjectSync\",\"zone_epoch\":0,\"zone_id\":1,\"objects\":["
 		"{\"object_id\":3000001,\"kind\":\"seat\",\"template_id\":\"sanctuary_bench\",\"name\":\"Sanctuary Bench\",\"position\":{\"x\":4.0,\"y\":0.0,\"z\":1.0},\"yaw\":0.0,\"state\":\"ready\"},"
 		"{\"object_id\":3000004,\"kind\":\"door\",\"template_id\":\"sanctuary_gate\",\"name\":\"Sanctuary Gate\",\"position\":{\"x\":0.0,\"y\":0.0,\"z\":-12.0},\"yaw\":0.0,\"state\":\"closed\"},"
 		"{\"object_id\":3000005,\"kind\":\"harvest_node\",\"template_id\":\"silverleaf_herb\",\"name\":\"Silverleaf Herb\",\"position\":{\"x\":14.0,\"y\":0.0,\"z\":8.0},\"yaw\":0.0,\"state\":\"ready\"}"
@@ -3701,7 +3701,7 @@ bool FAethervalePhase17BProtocolV8AndWorldObjectsTest::RunTest(const FString& Pa
 		UpdatedOccupiedBy = Entry.OccupiedBy;
 	});
 	const FString UpdateJson = TEXT(
-		"{\"type\":\"WorldObjectUpdate\",\"object\":{"
+		"{\"type\":\"WorldObjectUpdate\",\"zone_epoch\":0,\"object\":{"
 		"\"object_id\":3000001,\"kind\":\"seat\",\"template_id\":\"sanctuary_bench\",\"name\":\"Sanctuary Bench\","
 		"\"position\":{\"x\":4.0,\"y\":0.0,\"z\":1.0},\"yaw\":0.0,\"state\":\"ready\",\"occupied_by\":42}}");
 	TestTrue(TEXT("WorldObjectUpdate decoded"), Net->ProcessServerPayload(UpdateJson));
@@ -3717,7 +3717,7 @@ bool FAethervalePhase17BProtocolV8AndWorldObjectsTest::RunTest(const FString& Pa
 		}
 	});
 	const FString SnapJson = TEXT(
-		"{\"type\":\"WorldSnapshot\",\"server_tick\":10,\"ack_seq\":1,\"entities\":["
+		"{\"type\":\"WorldSnapshot\",\"zone_epoch\":0,\"server_tick\":10,\"ack_seq\":1,\"entities\":["
 		"{\"entity_id\":42,\"position\":{\"x\":4.0,\"y\":0.0,\"z\":1.0},\"yaw\":0.0,\"hp\":100,\"max_hp\":100,\"resource\":0,\"max_resource\":100,\"state\":\"alive\",\"posture\":\"seated\",\"effects\":[]}"
 		"]}");
 	TestTrue(TEXT("WorldSnapshot with posture decoded"), Net->ProcessServerPayload(SnapJson));
@@ -4031,7 +4031,7 @@ bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
 	FAethervaleWorldSnapshotData GotSnap;
 	Net->OnWorldSnapshot.AddLambda([&](const FAethervaleWorldSnapshotData& S) { GotSnap = S; });
 	TestTrue(TEXT("Decode WorldSnapshot with guild_name"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"WorldSnapshot\",\"server_tick\":42,\"ack_seq\":1,\"entities\":[{\"entity_id\":10,\"name\":\"LeaderA\",\"kind\":\"player\",\"class_id\":\"warrior\",\"guild_name\":\"Silver Order\",\"position\":{\"x\":0,\"y\":0,\"z\":0},\"yaw\":0,\"hp\":100,\"max_hp\":100,\"level\":5,\"state\":\"alive\"}]}")));
+		TEXT("{\"type\":\"WorldSnapshot\",\"zone_epoch\":0,\"server_tick\":42,\"ack_seq\":1,\"entities\":[{\"entity_id\":10,\"name\":\"LeaderA\",\"kind\":\"player\",\"class_id\":\"warrior\",\"guild_name\":\"Silver Order\",\"position\":{\"x\":0,\"y\":0,\"z\":0},\"yaw\":0,\"hp\":100,\"max_hp\":100,\"level\":5,\"state\":\"alive\"}]}")));
 	TestEqual(TEXT("Snapshot entity count"), GotSnap.Entities.Num(), 1);
 	if (GotSnap.Entities.Num() == 1)
 	{
@@ -4041,7 +4041,7 @@ bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
 	FAethervaleWorldObjectSyncData GotWoSync;
 	Net->OnWorldObjectSync.AddLambda([&](const FAethervaleWorldObjectSyncData& W) { GotWoSync = W; });
 	TestTrue(TEXT("Decode WorldObjectSync with station_kind"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"WorldObjectSync\",\"zone_id\":1,\"objects\":[{\"object_id\":3000008,\"kind\":\"crafting_station\",\"template_id\":\"alchemy_table\",\"name\":\"Sanctuary Alchemy Table\",\"station_kind\":\"alchemy\",\"position\":{\"x\":2,\"y\":0,\"z\":3},\"yaw\":0,\"state\":\"ready\"}]}")));
+		TEXT("{\"type\":\"WorldObjectSync\",\"zone_epoch\":0,\"zone_id\":1,\"objects\":[{\"object_id\":3000008,\"kind\":\"crafting_station\",\"template_id\":\"alchemy_table\",\"name\":\"Sanctuary Alchemy Table\",\"station_kind\":\"alchemy\",\"position\":{\"x\":2,\"y\":0,\"z\":3},\"yaw\":0,\"state\":\"ready\"}]}")));
 	TestEqual(TEXT("WorldObjectSync 1 object"), GotWoSync.Objects.Num(), 1);
 	if (GotWoSync.Objects.Num() == 1)
 	{

@@ -7,6 +7,7 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "AethervaleClientTypes.h"
 #include "CharacterEnterRetry.h"
+#include "ProtocolV5.h"
 #include "AethervaleNetSubsystem.generated.h"
 
 class FSocket;
@@ -35,6 +36,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleQuestSyncEvent, const TArray<FAet
 DECLARE_MULTICAST_DELEGATE_TwoParams(FAethervaleServerErrorCodeEvent, const FString& /*Code*/, int32 /*RestockSeconds*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleVendorCatalogEvent, const FAethervaleVendorCatalogData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleZoneTransferEvent, const FAethervaleZoneTransferData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleEconomyResultEvent, const FAethervaleEconomyResultData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWorldTimeSyncEvent, const FAethervaleWorldTimeSyncData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWorldObjectSyncEvent, const FAethervaleWorldObjectSyncData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleWorldObjectUpdateEvent, const FAethervaleWorldObjectEntry&);
@@ -91,6 +93,7 @@ public:
 	bool SendVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity);
 	bool SendVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity);
 	bool SendPortalUse(const FString& PortalId);
+	bool SendZoneTransferReady(uint64 TransferEpoch);
 	bool SendWorldObjectInteract(int64 ObjectId);
 	bool SendEmoteSit();
 	bool SendPartyInvite(const FString& TargetName);
@@ -165,8 +168,15 @@ public:
 	FAethervaleGuildSyncEvent OnGuildSync;
 	FAethervaleCraftRecipesSyncEvent OnCraftRecipesSync;
 	FAethervaleCraftResultEvent OnCraftResult;
+	FAethervaleEconomyResultEvent OnEconomyResult;
 
 	double GetLastRttMs() const { return LastRttMs; }
+	uint64 GetCurrentZoneEpoch() const { return CurrentZoneEpoch; }
+	int64 GetLocalEntityId() const { return LocalEntityId; }
+	uint64 GetProtocolWarningCount() const { return ProtocolWarningCount; }
+	uint64 GetStaleEpochDropCount() const { return StaleEpochDropCount; }
+	const FString& GetLastVendorRequestId() const { return LastVendorRequestId; }
+	void MarkVendorRequestRetryable();
 	const TArray<FAethervaleCraftRecipe>& GetCachedCraftRecipes() const { return CachedCraftRecipes; }
 
 private:
@@ -186,4 +196,10 @@ private:
 	TArray<FAethervaleCraftRecipe> CachedCraftRecipes;
 	aethervale::FCharacterEnterRetry EnterRetry;
 	uint64 EnterRetryScheduleSeq = 0;
+	uint64 CurrentZoneEpoch = 0;
+	int64 LocalEntityId = 0;
+	uint64 ProtocolWarningCount = 0;
+	uint64 StaleEpochDropCount = 0;
+	aethervale::FVendorRequestTracker VendorRequestTracker;
+	FString LastVendorRequestId;
 };

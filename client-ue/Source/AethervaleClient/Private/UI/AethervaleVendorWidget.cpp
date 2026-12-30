@@ -32,6 +32,7 @@ namespace AethervaleVendorUi
 		{ TEXT("gold_cap"), TEXT("You can't carry any more gold.") },
 		{ TEXT("inventory_full"), TEXT("Your bags are full.") },
 		{ TEXT("empty_slot"), TEXT("That bag slot is empty.") },
+		{ TEXT("persistence_failed"), TEXT("Couldn't save that trade. Nothing changed; please try again.") },
 	};
 
 	const aethervale::FItemDef* FindDef(const FString& ItemId)
@@ -214,6 +215,7 @@ void FAethervaleVendorWindowState::Close()
 	bInFlight = false;
 	bLimitedBuyInFlight = false;
 	bRefreshWanted = false;
+	bTradeTimedOut = false;
 	InFlightSeconds = 0.0f;
 }
 
@@ -315,11 +317,34 @@ void FAethervaleVendorWindowState::ApplyInventory(const FAethervaleInventoryData
 	}
 }
 
+bool FAethervaleVendorWindowState::ApplyEconomyResult(const FString& RequestId, const FString& ResultStatus)
+{
+	(void)RequestId;
+	if (!bOpen || !bInFlight)
+	{
+		return false;
+	}
+	bRefreshWanted = bRefreshWanted || bLimitedBuyInFlight;
+	if (ResultStatus.Equals(TEXT("ok"), ESearchCase::IgnoreCase))
+	{
+		EndTrade(TEXT("Trade complete."), false);
+		return true;
+	}
+	EndTrade(ReasonToMessageFor(Catalog.NpcEntityId, Catalog.NpcName, ResultStatus, 0), true);
+	return true;
+}
+
 bool FAethervaleVendorWindowState::ApplyError(const FString& Code, int32 RestockSeconds)
 {
 	if (!bOpen || !bInFlight)
 	{
 		return false;
+	}
+	if (Code == TEXT("stale_state"))
+	{
+		// Handle stale_state quietly: release the lock without surfacing an error banner.
+		EndTrade(FString(), false);
+		return true;
 	}
 	// Unknown codes also release the lock: the spec leaves the failed-commit code unnamed.
 	if (Code == TEXT("sold_out") || bLimitedBuyInFlight)
@@ -351,6 +376,7 @@ bool FAethervaleVendorWindowState::Tick(float DeltaSeconds)
 		if (InFlightSeconds >= TradeTimeoutSeconds)
 		{
 			bRefreshWanted = bRefreshWanted || bLimitedBuyInFlight;
+			bTradeTimedOut = true;
 			EndTrade(TEXT("No answer from the server. Check your bags before trying again."), true);
 			bChanged = true;
 		}
@@ -386,6 +412,13 @@ bool FAethervaleVendorWindowState::ConsumeRefreshRequest()
 	const bool bWanted = bOpen && bRefreshWanted;
 	bRefreshWanted = false;
 	return bWanted;
+}
+
+bool FAethervaleVendorWindowState::ConsumeTradeTimeout()
+{
+	const bool bTimedOut = bTradeTimedOut;
+	bTradeTimedOut = false;
+	return bTimedOut;
 }
 
 void SAethervaleVendorWidget::Construct(const FArguments& InArgs)
@@ -755,6 +788,16 @@ void SAethervaleVendorWidget::ApplyInventory(const FAethervaleInventoryData& Inv
 	{
 		RebuildRows();
 	}
+}
+
+bool SAethervaleVendorWidget::ApplyEconomyResult(const FString& RequestId, const FString& ResultStatus)
+{
+	if (!State.ApplyEconomyResult(RequestId, ResultStatus))
+	{
+		return false;
+	}
+	RebuildRows();
+	return true;
 }
 
 bool SAethervaleVendorWidget::ApplyError(const FString& Code, int32 RestockSeconds)
