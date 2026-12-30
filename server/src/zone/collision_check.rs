@@ -11,9 +11,10 @@ fn p3(v: Vec3) -> [f64; 3] {
 /// to boot when this fails.
 pub fn validate_all_zones() -> Result<(), String> {
     let mut errors = Vec::new();
-    let zones: [(u32, &dyn TerrainSampler); 2] = [
+    let zones: [(u32, &dyn TerrainSampler); 3] = [
         (STARTER_ZONE_ID, HeightmapTerrain::zone_1()),
         (ZONE_2_ID, HeightmapTerrain::zone_2()),
+        (ZONE_3_ID, HeightmapTerrain::zone_3()),
     ];
     for (zone_id, terrain) in zones {
         let world = CollisionWorld::for_zone(zone_id)?;
@@ -63,7 +64,12 @@ pub(super) fn validate_zone(
             },
         ..Body::PLAYER
     };
-    point("spawn/respawn area".into(), at(0.0, 0.0), disc);
+    let (sx, sz) = if zone_id == ZONE_3_ID {
+        ZONE_3_PLAYER_SPAWN
+    } else {
+        (0.0, 0.0)
+    };
+    point("spawn/respawn area".into(), at(sx, sz), disc);
     for p in PORTALS {
         if p.from_zone_id == zone_id {
             point(

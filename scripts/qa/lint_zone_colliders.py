@@ -274,8 +274,8 @@ def placements_from_json(data):
 _NUM = r"(-?\d+(?:\.\d+)?)"
 _AT = re.compile(r"at\(\s*" + _NUM + r"\s*,\s*" + _NUM + r"\s*\)")
 _REL = re.compile(r"at\(\s*h\.x\s*(?:([+-])\s*" + _NUM + r")?\s*,\s*h\.z\s*(?:([+-])\s*" + _NUM + r")?\s*\)")
-_BUILDERS = {1: "build_starter_npcs", 2: "build_zone_2_npcs"}
-_ZONES = {"STARTER_ZONE_ID": 1, "ZONE_2_ID": 2}
+_BUILDERS = {1: "build_starter_npcs", 2: "build_zone_2_npcs", 3: "build_zone_3_npcs"}
+_ZONES = {"STARTER_ZONE_ID": 1, "ZONE_2_ID": 2, "ZONE_3_ID": 3}
 
 
 class NoPlacements(Exception):
@@ -346,7 +346,15 @@ def placements_from_server(src, zone_id):
     m = re.search(r"respawn_at_tick \{\s*player\.position = Vec3::new\(" + _NUM + r",.*,\s*" + _NUM + r"\);", src)
     if not m:
         raise ValueError("cannot parse player respawn position")
-    out.points.append(Placement("respawn", "player respawn", Point(float(m.group(1)), float(m.group(2)))))
+    respawn = Point(float(m.group(1)), float(m.group(2)))
+    if zone_id == 3:
+        # Kingsmarket spawns and respawns inside its south gate (ZONE_3_PLAYER_SPAWN).
+        k = re.search(r"const ZONE_3_PLAYER_SPAWN: \(f32, f32\) = \(" + _NUM + r",\s*" + _NUM + r"\);", src)
+        if not k:
+            raise ValueError("cannot parse ZONE_3_PLAYER_SPAWN")
+        respawn = Point(float(k.group(1)), float(k.group(2)))
+        out.points.append(Placement("spawn", "Kingsmarket spawn area", respawn, SPAWN_AREA_RADIUS))
+    out.points.append(Placement("respawn", "player respawn", respawn))
 
     portals = re.search(r"const PORTALS.*?\n\];", src, re.S)
     if not portals:

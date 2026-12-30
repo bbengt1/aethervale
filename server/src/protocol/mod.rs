@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
 /// Locked v0.10 protocol version (Side Quest 21: AI-voiced NPC, ADR-0021).
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// Maximum decoded `audio_b64` length of one `NpcVoice` chunk.
 pub const NPC_VOICE_MAX_CHUNK_BYTES: usize = 8192;
@@ -151,16 +151,21 @@ pub const DEFAULT_MAX_PLAYERS: usize = 100;
 pub const STARTER_ZONE_ID: u32 = 1;
 /// Zone 2 identifier ("Ashenwood Hollow").
 pub const ZONE_2_ID: u32 = 2;
+/// Zone 3 identifier ("Kingsmarket").
+pub const ZONE_3_ID: u32 = 3;
 
 /// Canonical zone display names.
 pub const ZONE_1_NAME: &str = "Aethervale Meadow";
 pub const ZONE_2_NAME: &str = "Ashenwood Hollow";
+/// Zone 3 display name.
+pub const ZONE_3_NAME: &str = "Kingsmarket";
 
 /// Returns the canonical display name for a known `zone_id`.
 pub fn zone_name(zone_id: u32) -> Option<&'static str> {
     match zone_id {
         STARTER_ZONE_ID => Some(ZONE_1_NAME),
         ZONE_2_ID => Some(ZONE_2_NAME),
+        ZONE_3_ID => Some(ZONE_3_NAME),
         _ => None,
     }
 }
@@ -180,6 +185,11 @@ pub const PORTAL_COOLDOWN_MS: u64 = 2_000;
 pub const PORTAL_COOLDOWN_TICKS: u64 = 40; // 2.0 s at 20 Hz
 pub const PORTAL_Z1_TO_Z2: &str = "portal_z1_to_z2";
 pub const PORTAL_Z2_TO_Z1: &str = "portal_z2_to_z1";
+/// Kingsmarket portals (Zone 3 spec, PR #197).
+pub const PORTAL_Z1_TO_Z3: &str = "portal_z1_to_z3";
+pub const PORTAL_Z3_TO_Z1: &str = "portal_z3_to_z1";
+pub const PORTAL_Z2_TO_Z3: &str = "portal_z2_to_z3";
+pub const PORTAL_Z3_TO_Z2: &str = "portal_z3_to_z2";
 
 /// Movement speeds (m/s).
 pub const RUN_SPEED: f32 = 7.0;
@@ -286,8 +296,12 @@ pub const ARCHETYPE_HOLLOW_RAVAGER: &str = "hollow_ravager";
 /// Friendly NPC interaction range in meters (`ADR-0011`, `protocol/messages.md` v0.6).
 pub const INTERACT_RANGE: f32 = 5.0;
 
-/// Maximum quantity allowed per single vendor buy/sell message (`ADR-0011`).
-pub const MAX_VENDOR_QUANTITY: u32 = 20;
+/// Maximum quantity allowed per single vendor buy/sell trade (Protocol v0.11).
+/// Quantity must be `1..=200`; bought items spread across bag slots.
+pub const MAX_VENDOR_QUANTITY: u32 = 200;
+
+/// Maximum gold a character can hold (Protocol v0.11). Gold is a single unit stored as `u32`.
+pub const MAX_GOLD: u32 = 9_999_999;
 
 /// XP required to advance from `level` to `level + 1`.
 pub fn xp_to_next(level: u32) -> u32 {
@@ -537,6 +551,10 @@ pub enum ErrorCode {
     QuestNotReady,
     InsufficientGold,
     UnknownItem,
+    /// A limited vendor item is exhausted for this player (v0.11).
+    SoldOut,
+    /// A sale would take gold above `MAX_GOLD` (v0.11).
+    GoldCap,
     InvalidPortal,
     Dead,
     ObjectNotFound,
@@ -707,6 +725,13 @@ pub struct VendorCatalogItem {
     pub item_id: String,
     pub buy_price: u32,
     pub sell_price: u32,
+    /// Limited items only (v0.11): units this player can still buy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_remaining: Option<u32>,
+    /// Limited items only (v0.11): seconds until this player's stock refills
+    /// (0 unless sold out for this player).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restock_seconds: Option<u32>,
 }
 
 /// Authoritative entity posture inside `EntitySnapshot` (`ADR-0018`, v0.8).
@@ -1255,6 +1280,9 @@ pub enum ServerMessage {
     Error {
         code: ErrorCode,
         message: String,
+        /// Present only on `sold_out` (v0.11): seconds until the item restocks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restock_seconds: Option<u32>,
     },
 }
 
@@ -1263,6 +1291,7 @@ impl ServerMessage {
         Self::Error {
             code,
             message: message.into(),
+            restock_seconds: None,
         }
     }
 }
@@ -1767,6 +1796,8 @@ mod tests {
                 item_id: "minor_healing_potion".to_string(),
                 buy_price: 8,
                 sell_price: 3,
+                stock_remaining: None,
+                restock_seconds: None,
             }],
         };
         let encoded = encode_frame(&catalog).unwrap();
@@ -1906,7 +1937,7 @@ mod tests {
 
     #[test]
     fn protocol_v9_social_and_crafting_round_trip_and_validators() {
-        assert_eq!(PROTOCOL_VERSION, 10);
+        assert_eq!(PROTOCOL_VERSION, 11);
         assert_eq!(
             validate_chat("guild", "  For the Vale!  ").unwrap(),
             "For the Vale!"
@@ -1953,7 +1984,7 @@ mod tests {
 
     #[test]
     fn protocol_v10_npc_voice_wire_format() {
-        assert_eq!(PROTOCOL_VERSION, 10);
+        assert_eq!(PROTOCOL_VERSION, 11);
         let voice = r#"{"type":"NpcVoice","npc_entity_id":1000100,"utterance_id":42,"codec":"opus","sample_rate":24000,"chunk_index":0,"final":true,"audio_b64":"AwCqu8w="}"#;
         let m: ServerMessage = serde_json::from_str(voice).unwrap();
         assert!(matches!(

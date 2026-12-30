@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -1185,7 +1185,7 @@ mod tests {
                 serde_json::from_str(&encoded).expect("deserialize v0.9 client message");
             assert_eq!(decoded, msg);
         }
-        assert_eq!(PROTOCOL_VERSION, 10);
+        assert_eq!(PROTOCOL_VERSION, 11);
     }
 
     #[test]
@@ -1421,7 +1421,7 @@ mod tests {
 
     #[test]
     fn protocol_v10_npc_voice_wire_format() {
-        assert_eq!(PROTOCOL_VERSION, 10);
+        assert_eq!(PROTOCOL_VERSION, 11);
         let voice = r#"{"type":"NpcVoice","npc_entity_id":1000100,"utterance_id":42,"codec":"opus","sample_rate":24000,"chunk_index":0,"final":true,"audio_b64":"AwCqu8w="}"#;
         let m: ServerMessage = serde_json::from_str(voice).unwrap();
         assert!(matches!(

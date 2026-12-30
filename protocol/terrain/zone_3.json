@@ -305,7 +305,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 8.0,
-      "source": "city_wall"
+      "source": "scenery:city_wall"
     },
     {
       "id": "z3_city_wall_west",
@@ -317,7 +317,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 8.0,
-      "source": "city_wall"
+      "source": "scenery:city_wall"
     },
     {
       "id": "z3_city_wall_east",
@@ -329,7 +329,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 8.0,
-      "source": "city_wall"
+      "source": "scenery:city_wall"
     },
     {
       "id": "z3_city_wall_south_west",
@@ -341,7 +341,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 8.0,
-      "source": "city_wall"
+      "source": "scenery:city_wall"
     },
     {
       "id": "z3_city_wall_south_east",
@@ -353,7 +353,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 8.0,
-      "source": "city_wall"
+      "source": "scenery:city_wall"
     },
     {
       "id": "z3_gate_tower_west",
@@ -365,7 +365,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 12.0,
-      "source": "gate_tower"
+      "source": "scenery:gate_tower"
     },
     {
       "id": "z3_gate_tower_east",
@@ -377,7 +377,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 12.0,
-      "source": "gate_tower"
+      "source": "scenery:gate_tower"
     },
     {
       "id": "z3_auction_house_wall_north",
@@ -389,7 +389,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 10.0,
-      "source": "Kingsmarket Auction House"
+      "source": "scenery:Kingsmarket Auction House"
     },
     {
       "id": "z3_auction_house_wall_south_a",
@@ -401,7 +401,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 10.0,
-      "source": "Kingsmarket Auction House"
+      "source": "scenery:Kingsmarket Auction House"
     },
     {
       "id": "z3_auction_house_wall_south_b",
@@ -413,7 +413,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 10.0,
-      "source": "Kingsmarket Auction House"
+      "source": "scenery:Kingsmarket Auction House"
     },
     {
       "id": "z3_auction_house_wall_west",
@@ -425,7 +425,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 10.0,
-      "source": "Kingsmarket Auction House"
+      "source": "scenery:Kingsmarket Auction House"
     },
     {
       "id": "z3_auction_house_wall_east",
@@ -437,7 +437,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 10.0,
-      "source": "Kingsmarket Auction House"
+      "source": "scenery:Kingsmarket Auction House"
     },
     {
       "id": "z3_blacksmith_wall_north",
@@ -449,7 +449,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Blacksmith"
+      "source": "scenery:Blacksmith"
     },
     {
       "id": "z3_blacksmith_wall_south",
@@ -461,7 +461,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Blacksmith"
+      "source": "scenery:Blacksmith"
     },
     {
       "id": "z3_blacksmith_wall_west",
@@ -473,7 +473,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Blacksmith"
+      "source": "scenery:Blacksmith"
     },
     {
       "id": "z3_blacksmith_wall_east_a",
@@ -485,7 +485,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Blacksmith"
+      "source": "scenery:Blacksmith"
     },
     {
       "id": "z3_blacksmith_wall_east_b",
@@ -497,7 +497,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Blacksmith"
+      "source": "scenery:Blacksmith"
     },
     {
       "id": "z3_armorer_wall_north",
@@ -509,7 +509,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Armorer"
+      "source": "scenery:Armorer"
     },
     {
       "id": "z3_armorer_wall_south",
@@ -521,7 +521,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Armorer"
+      "source": "scenery:Armorer"
     },
     {
       "id": "z3_armorer_wall_west_a",
@@ -533,7 +533,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Armorer"
+      "source": "scenery:Armorer"
     },
     {
       "id": "z3_armorer_wall_west_b",
@@ -545,7 +545,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Armorer"
+      "source": "scenery:Armorer"
     },
     {
       "id": "z3_armorer_wall_east",
@@ -557,7 +557,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Armorer"
+      "source": "scenery:Armorer"
     },
     {
       "id": "z3_tailor_wall_north",
@@ -569,7 +569,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Tailor and Leatherworker"
+      "source": "scenery:Tailor and Leatherworker"
     },
     {
       "id": "z3_tailor_wall_south",
@@ -581,7 +581,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Tailor and Leatherworker"
+      "source": "scenery:Tailor and Leatherworker"
     },
     {
       "id": "z3_tailor_wall_west",
@@ -593,7 +593,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Tailor and Leatherworker"
+      "source": "scenery:Tailor and Leatherworker"
     },
     {
       "id": "z3_tailor_wall_east_a",
@@ -605,7 +605,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Tailor and Leatherworker"
+      "source": "scenery:Tailor and Leatherworker"
     },
     {
       "id": "z3_tailor_wall_east_b",
@@ -617,7 +617,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Tailor and Leatherworker"
+      "source": "scenery:Tailor and Leatherworker"
     },
     {
       "id": "z3_alchemist_wall_north",
@@ -629,7 +629,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Alchemist"
+      "source": "scenery:Alchemist"
     },
     {
       "id": "z3_alchemist_wall_south",
@@ -641,7 +641,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Alchemist"
+      "source": "scenery:Alchemist"
     },
     {
       "id": "z3_alchemist_wall_west_a",
@@ -653,7 +653,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Alchemist"
+      "source": "scenery:Alchemist"
     },
     {
       "id": "z3_alchemist_wall_west_b",
@@ -665,7 +665,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Alchemist"
+      "source": "scenery:Alchemist"
     },
     {
       "id": "z3_alchemist_wall_east",
@@ -677,7 +677,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Alchemist"
+      "source": "scenery:Alchemist"
     },
     {
       "id": "z3_bowyer_wall_north",
@@ -689,7 +689,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Bowyer and Fletcher"
+      "source": "scenery:Bowyer and Fletcher"
     },
     {
       "id": "z3_bowyer_wall_south_a",
@@ -701,7 +701,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Bowyer and Fletcher"
+      "source": "scenery:Bowyer and Fletcher"
     },
     {
       "id": "z3_bowyer_wall_south_b",
@@ -713,7 +713,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Bowyer and Fletcher"
+      "source": "scenery:Bowyer and Fletcher"
     },
     {
       "id": "z3_bowyer_wall_west",
@@ -725,7 +725,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Bowyer and Fletcher"
+      "source": "scenery:Bowyer and Fletcher"
     },
     {
       "id": "z3_bowyer_wall_east",
@@ -737,7 +737,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "Bowyer and Fletcher"
+      "source": "scenery:Bowyer and Fletcher"
     },
     {
       "id": "z3_general_goods_wall_north",
@@ -749,7 +749,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "General Goods"
+      "source": "scenery:General Goods"
     },
     {
       "id": "z3_general_goods_wall_south",
@@ -761,7 +761,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "General Goods"
+      "source": "scenery:General Goods"
     },
     {
       "id": "z3_general_goods_wall_west",
@@ -773,7 +773,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "General Goods"
+      "source": "scenery:General Goods"
     },
     {
       "id": "z3_general_goods_wall_east_a",
@@ -785,7 +785,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "General Goods"
+      "source": "scenery:General Goods"
     },
     {
       "id": "z3_general_goods_wall_east_b",
@@ -797,7 +797,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 6.0,
-      "source": "General Goods"
+      "source": "scenery:General Goods"
     },
     {
       "id": "z3_provisioner_wall_north",
@@ -809,7 +809,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 7.0,
-      "source": "Provisioner (Inn and Tavern)"
+      "source": "scenery:Provisioner (Inn and Tavern)"
     },
     {
       "id": "z3_provisioner_wall_south",
@@ -821,7 +821,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 7.0,
-      "source": "Provisioner (Inn and Tavern)"
+      "source": "scenery:Provisioner (Inn and Tavern)"
     },
     {
       "id": "z3_provisioner_wall_west_a",
@@ -833,7 +833,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 7.0,
-      "source": "Provisioner (Inn and Tavern)"
+      "source": "scenery:Provisioner (Inn and Tavern)"
     },
     {
       "id": "z3_provisioner_wall_west_b",
@@ -845,7 +845,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 7.0,
-      "source": "Provisioner (Inn and Tavern)"
+      "source": "scenery:Provisioner (Inn and Tavern)"
     },
     {
       "id": "z3_provisioner_wall_east",
@@ -857,7 +857,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 7.0,
-      "source": "Provisioner (Inn and Tavern)"
+      "source": "scenery:Provisioner (Inn and Tavern)"
     },
     {
       "id": "z3_fountain",
@@ -867,7 +867,7 @@
       "r": 3.0,
       "y_min": 0.0,
       "y_max": 1.2,
-      "source": "fountain"
+      "source": "scenery:fountain"
     },
     {
       "id": "z3_auction_house_counter",
@@ -879,7 +879,7 @@
       "yaw_deg": 0.0,
       "y_min": 0.0,
       "y_max": 1.1,
-      "source": "counter"
+      "source": "scenery:counter"
     },
     {
       "id": "z3_blacksmith_counter",
@@ -891,7 +891,7 @@
       "yaw_deg": 0.0,
       "y_min": 0.0,
       "y_max": 1.1,
-      "source": "counter"
+      "source": "scenery:counter"
     },
     {
       "id": "z3_armorer_counter",
@@ -903,7 +903,7 @@
       "yaw_deg": 0.0,
       "y_min": 0.0,
       "y_max": 1.1,
-      "source": "counter"
+      "source": "scenery:counter"
     },
     {
       "id": "z3_tailor_counter",
@@ -915,7 +915,7 @@
       "yaw_deg": 0.0,
       "y_min": 0.0,
       "y_max": 1.1,
-      "source": "counter"
+      "source": "scenery:counter"
     },
     {
       "id": "z3_alchemist_counter",
@@ -927,7 +927,7 @@
       "yaw_deg": 0.0,
       "y_min": 0.0,
       "y_max": 1.1,
-      "source": "counter"
+      "source": "scenery:counter"
     },
     {
       "id": "z3_bowyer_counter",
@@ -939,7 +939,7 @@
       "yaw_deg": 0.0,
       "y_min": 0.0,
       "y_max": 1.1,
-      "source": "counter"
+      "source": "scenery:counter"
     },
     {
       "id": "z3_general_goods_counter",
@@ -951,7 +951,7 @@
       "yaw_deg": 0.0,
       "y_min": 0.0,
       "y_max": 1.1,
-      "source": "counter"
+      "source": "scenery:counter"
     },
     {
       "id": "z3_provisioner_counter",
@@ -963,7 +963,7 @@
       "yaw_deg": 0.0,
       "y_min": 0.0,
       "y_max": 1.1,
-      "source": "counter"
+      "source": "scenery:counter"
     },
     {
       "id": "z3_provisioner_table_1",
@@ -975,7 +975,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 0.8,
-      "source": "tavern_table"
+      "source": "scenery:tavern_table"
     },
     {
       "id": "z3_provisioner_table_2",
@@ -987,7 +987,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 0.8,
-      "source": "tavern_table"
+      "source": "scenery:tavern_table"
     },
     {
       "id": "z3_provisioner_stool_1",
@@ -997,7 +997,7 @@
       "r": 0.28,
       "y_min": 0,
       "y_max": 0.46,
-      "source": "tavern_stool"
+      "source": "scenery:tavern_stool"
     },
     {
       "id": "z3_provisioner_stool_2",
@@ -1007,7 +1007,7 @@
       "r": 0.28,
       "y_min": 0,
       "y_max": 0.46,
-      "source": "tavern_stool"
+      "source": "scenery:tavern_stool"
     },
     {
       "id": "z3_provisioner_stool_3",
@@ -1017,7 +1017,7 @@
       "r": 0.28,
       "y_min": 0,
       "y_max": 0.46,
-      "source": "tavern_stool"
+      "source": "scenery:tavern_stool"
     },
     {
       "id": "z3_provisioner_stool_4",
@@ -1027,7 +1027,7 @@
       "r": 0.28,
       "y_min": 0,
       "y_max": 0.46,
-      "source": "tavern_stool"
+      "source": "scenery:tavern_stool"
     },
     {
       "id": "z3_blacksmith_forge",
@@ -1039,7 +1039,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 2.5,
-      "source": "forge"
+      "source": "scenery:forge"
     },
     {
       "id": "z3_blacksmith_anvil",
@@ -1049,7 +1049,7 @@
       "r": 0.5,
       "y_min": 0,
       "y_max": 0.9,
-      "source": "anvil"
+      "source": "scenery:anvil"
     },
     {
       "id": "z3_alchemist_table",
@@ -1061,7 +1061,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 0.9,
-      "source": "alchemy_table"
+      "source": "scenery:alchemy_table"
     },
     {
       "id": "z3_bowyer_rack_west",
@@ -1073,7 +1073,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 2.0,
-      "source": "bow_rack"
+      "source": "scenery:bow_rack"
     },
     {
       "id": "z3_bowyer_rack_east",
@@ -1085,7 +1085,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 2.0,
-      "source": "bow_rack"
+      "source": "scenery:bow_rack"
     },
     {
       "id": "z3_auction_house_bench_west",
@@ -1097,7 +1097,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 0.5,
-      "source": "bench"
+      "source": "scenery:bench"
     },
     {
       "id": "z3_auction_house_bench_east",
@@ -1109,7 +1109,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 0.5,
-      "source": "bench"
+      "source": "scenery:bench"
     },
     {
       "id": "z3_market_stall_west_north",
@@ -1121,7 +1121,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 2.6,
-      "source": "market_stall"
+      "source": "scenery:market_stall"
     },
     {
       "id": "z3_market_stall_west_south",
@@ -1133,7 +1133,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 2.6,
-      "source": "market_stall"
+      "source": "scenery:market_stall"
     },
     {
       "id": "z3_market_stall_east_north",
@@ -1145,7 +1145,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 2.6,
-      "source": "market_stall"
+      "source": "scenery:market_stall"
     },
     {
       "id": "z3_market_stall_east_south",
@@ -1157,7 +1157,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 2.6,
-      "source": "market_stall"
+      "source": "scenery:market_stall"
     },
     {
       "id": "z3_well",
@@ -1167,7 +1167,7 @@
       "r": 0.9,
       "y_min": 0,
       "y_max": 1.0,
-      "source": "well"
+      "source": "scenery:well"
     },
     {
       "id": "z3_notice_board",
@@ -1179,7 +1179,7 @@
       "yaw_deg": 0.0,
       "y_min": 0,
       "y_max": 2.2,
-      "source": "notice_board"
+      "source": "scenery:notice_board"
     },
     {
       "id": "z3_lamp_post_1",
@@ -1189,7 +1189,7 @@
       "r": 0.2,
       "y_min": 0,
       "y_max": 3.5,
-      "source": "lamp_post"
+      "source": "scenery:lamp_post"
     },
     {
       "id": "z3_lamp_post_2",
@@ -1199,7 +1199,7 @@
       "r": 0.2,
       "y_min": 0,
       "y_max": 3.5,
-      "source": "lamp_post"
+      "source": "scenery:lamp_post"
     },
     {
       "id": "z3_lamp_post_3",
@@ -1209,7 +1209,7 @@
       "r": 0.2,
       "y_min": 0,
       "y_max": 3.5,
-      "source": "lamp_post"
+      "source": "scenery:lamp_post"
     },
     {
       "id": "z3_lamp_post_4",
@@ -1219,7 +1219,7 @@
       "r": 0.2,
       "y_min": 0,
       "y_max": 3.5,
-      "source": "lamp_post"
+      "source": "scenery:lamp_post"
     },
     {
       "id": "z3_wall_brazier_1",
@@ -1229,7 +1229,7 @@
       "r": 0.45,
       "y_min": 0,
       "y_max": 1.2,
-      "source": "brazier"
+      "source": "scenery:brazier"
     },
     {
       "id": "z3_wall_brazier_2",
@@ -1239,7 +1239,7 @@
       "r": 0.45,
       "y_min": 0,
       "y_max": 1.2,
-      "source": "brazier"
+      "source": "scenery:brazier"
     },
     {
       "id": "z3_wall_brazier_3",
@@ -1249,7 +1249,7 @@
       "r": 0.45,
       "y_min": 0,
       "y_max": 1.2,
-      "source": "brazier"
+      "source": "scenery:brazier"
     },
     {
       "id": "z3_wall_brazier_4",
@@ -1259,7 +1259,7 @@
       "r": 0.45,
       "y_min": 0,
       "y_max": 1.2,
-      "source": "brazier"
+      "source": "scenery:brazier"
     },
     {
       "id": "z3_wall_brazier_5",
@@ -1269,7 +1269,7 @@
       "r": 0.45,
       "y_min": 0,
       "y_max": 1.2,
-      "source": "brazier"
+      "source": "scenery:brazier"
     },
     {
       "id": "z3_wall_brazier_6",
@@ -1279,7 +1279,7 @@
       "r": 0.45,
       "y_min": 0,
       "y_max": 1.2,
-      "source": "brazier"
+      "source": "scenery:brazier"
     },
     {
       "id": "z3_wall_brazier_7",
@@ -1289,7 +1289,7 @@
       "r": 0.45,
       "y_min": 0,
       "y_max": 1.2,
-      "source": "brazier"
+      "source": "scenery:brazier"
     },
     {
       "id": "z3_wall_brazier_8",
@@ -1299,7 +1299,7 @@
       "r": 0.45,
       "y_min": 0,
       "y_max": 1.2,
-      "source": "brazier"
+      "source": "scenery:brazier"
     }
   ],
   "world_origin": [
