@@ -894,7 +894,7 @@ async fn transfer_to_zone_3(bot: &mut Bot) -> Result<(), String> {
             ServerMessage::ZoneTransfer { to_zone_id, .. } if to_zone_id == ZONE_3_ID => {
                 Some(Ok::<(), String>(()))
             }
-            ServerMessage::Error { code, message } => {
+            ServerMessage::Error { code, message, .. } => {
                 last_error = Some(format!("{code}: {message}"));
                 None
             }

@@ -7,6 +7,8 @@
 All messages are UTF-8 JSON objects framed per [README.md](README.md) (`[u32 BE length][JSON]`).
 Numeric types below indicate wire precision and bounds (`u32`, `u64`, `f32`, `i8`).
 
+> **Current version:** `protocol_version = 12`. The final v12 wire changes are in **Protocol v12 — Economy Foundation & `zone_epoch`** at the end of this document; where earlier sections disagree, that section takes precedence.
+
 ---
 
 ## Coordinates, Movement & Zone Constants (v0.2)
@@ -1460,13 +1462,41 @@ The only exception is a portal position and that portal's own pillars. Arrival p
   { "type": "VendorBuy",  "npc_entity_id": 1000007, "item_id": "minor_healing_potion", "quantity": 1, "request_id": "req-1" }
   { "type": "VendorSell", "npc_entity_id": 1000007, "bag_slot": 0, "quantity": 1, "request_id": "req-2" }
   ```
-  Retrying the same `request_id` with the identical payload returns the stored `EconomyResult` without applying the mutation again. Reusing a `request_id` with a different payload returns `Error { "code": "bad_message" }`. Committed request records are retained for 30 days.
+  Retrying the same `request_id` with the identical payload returns the stored `EconomyResult` followed by the current `InventorySync`, without applying the mutation again. Reusing a `request_id` with a different payload returns `Error { "code": "bad_message" }`. Committed request records are retained for 30 days.
 - **`ZoneTransferReady`** (new `C -> S`):
   ```json
   { "type": "ZoneTransferReady", "transfer_epoch": 1 }
   ```
   Sent by the client after loading the destination zone. (The blocking `zone_loading` gate and 30 s timeout are enforced with walkable borders in `#221`.)
-- **Optional top-level `zone_epoch` on gameplay `C -> S` messages:** When a client includes top-level `"zone_epoch": <u64>` on a zone-scoped gameplay message and it does not match the player's current epoch, the server discards it (silently for `MoveInput`, or with `Error { "code": "stale_state" }` for interactions).
+#### Client gameplay `zone_epoch` and `stale_state`
+
+v12 clients include a top-level `"zone_epoch": <u64>` on every gameplay command sent while in the world. Its value is the current epoch from the latest `LoginOk.transfer_epoch` or `ZoneTransfer.transfer_epoch`. The server checks it for:
+
+- `MoveInput`, `TargetSelect`, `AbilityUse`, `LootPickup`, `EmoteSit`
+- `ItemEquip`, `ItemUnequip`, `ItemUse`, `ItemDrop`
+- `QuestAccept`, `QuestAbandon`, `QuestTurnIn`
+- `VendorCatalogRequest`, `VendorBuy`, `VendorSell`
+- `PortalUse`, `WorldObjectInteract`, `CraftRequest`
+- `ChatSend` on zone-scoped channels (`zone`, and any channel other than `party` or `guild`)
+
+```json
+{ "type": "VendorBuy", "zone_epoch": 1, "npc_entity_id": 1000007, "item_id": "minor_healing_potion", "quantity": 1, "request_id": "req-1" }
+```
+
+- The field is a non-negative 64-bit integer (`0` is valid on login). If it is present but is not such an integer (including `null`), the server discards the command and returns `Error { "code": "bad_message" }`.
+- For compatibility with the existing QA harness, the server still accepts a gameplay command that omits `zone_epoch` and applies it to the current zone. Current clients must still send the field.
+- Account-level client messages (handshake, authentication, character management, `Ping`, party, guild, friends, whispers, and `party`/`guild` chat) are not checked against `zone_epoch`. `ZoneTransferReady` uses its own `transfer_epoch`.
+- If the supplied epoch differs from the server's current epoch, the server discards the command without changing anything. This check happens before a vendor `request_id` replay. Stale `MoveInput` is discarded silently. Any other stale gameplay command returns:
+
+```json
+{ "type": "Error", "zone_epoch": 1, "code": "stale_state", "message": "stale zone_epoch" }
+```
+
+The error's `zone_epoch` is the server's **current** epoch. On `stale_state`, the client clears any pending state for the rejected action and does not automatically resend it with the new epoch. It waits for or uses the current `ZoneTransfer` and resumes with new input under the current epoch. `stale_state` is also reserved for outdated trade revisions and auction versions in later work.
+
+#### Persistence failures
+
+`persistence_failed` (Rust `ErrorCode::PersistenceFailed`) means the server could not save or check the requested change. For a failed vendor transaction, inventory or equipment change, loot pickup, harvest, craft, quest turn-in, or portal transfer, nothing was applied. After a failed portal transfer, the player remains in the original zone. The client clears the pending action, shows the error, and keeps the last authoritative state. A later explicit retry of a vendor action should follow the `request_id` rules above.
 
 ### `EconomyResult` (New Account-Level `S -> C`)
 

@@ -220,7 +220,7 @@ Add `protocol/terrain/zone_links.json` with `links_version: 1` and each link's i
 
 Only the server initiates a border handoff.
 
-1. `LoginOk` adds `transfer_epoch: 0`. Every v12 client gameplay message includes top-level `zone_epoch`, read by the gateway and checked by `ZoneManager`. A mismatch is discarded with `stale_state`.
+1. `LoginOk` adds `transfer_epoch: 0`. Every v12 client gameplay message includes top-level `zone_epoch`, read by the gateway and checked by `ZoneManager`. A mismatch is discarded with `stale_state`. See the Protocol v12 section of `protocol/messages.md` for the exact list of checked commands; for compatibility, the #217 server still accepts an omitted field.
 2. When a movement sub-step enters the other owner's area, stop consuming that player's queued movement. If the player is dead or in combat, keep them at the last valid source position and send `dead` or `in_combat`.
 3. Preserve world position and yaw: `destination_local = source_local + source.world_origin - destination.world_origin`. Set Y from destination terrain.
 4. Commit destination zone and position in one SQLite transaction with a new `save_seq`. If this fails, keep the player at the last valid source position and send `persistence_failed`; the next snapshot restores their predicted position.

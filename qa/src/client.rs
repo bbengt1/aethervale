@@ -1,5 +1,13 @@
 //! Async headless TCP client for black-box testing against `aethervale-server`.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static QA_REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_qa_request_id(prefix: &str) -> String {
+    let n = QA_REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("qa-{prefix}-{n}")
+}
 use crate::protocol::{
     encode_client_message, encode_frame, BagSlot, CharacterAppearance, CharacterSummary,
     ClientMessage, CraftRecipeDef, DerivedStats, EntitySnapshot, EquipmentSlots, FriendEntry,
@@ -354,6 +362,7 @@ impl HeadlessClient {
             npc_entity_id,
             item_id: item_id.to_string(),
             quantity,
+            request_id: next_qa_request_id("buy"),
         })
         .await
     }
@@ -369,6 +378,7 @@ impl HeadlessClient {
             npc_entity_id,
             bag_slot,
             quantity,
+            request_id: next_qa_request_id("sell"),
         })
         .await
     }
@@ -428,7 +438,9 @@ impl HeadlessClient {
         wait: Duration,
     ) -> Result<(u32, Vec<crate::protocol::WorldObjectEntry>), String> {
         self.recv_until(wait, |msg| match msg {
-            ServerMessage::WorldObjectSync { zone_id, objects } => Some((zone_id, objects)),
+            ServerMessage::WorldObjectSync {
+                zone_id, objects, ..
+            } => Some((zone_id, objects)),
             _ => None,
         })
         .await
@@ -454,6 +466,7 @@ impl HeadlessClient {
                 npc_entity_id: id,
                 npc_name,
                 items,
+                ..
             } if id == npc_entity_id => Some((npc_name, items)),
             _ => None,
         })
@@ -938,6 +951,7 @@ impl HeadlessClient {
                 level,
                 xp,
                 xp_to_next,
+                ..
             } => Ok(SessionInfo {
                 character_id,
                 entity_id,
@@ -1253,7 +1267,7 @@ impl HeadlessClient {
         wait: Duration,
     ) -> Result<Vec<CraftRecipeDef>, String> {
         self.recv_until(wait, |msg| match msg {
-            ServerMessage::CraftRecipesSync { recipes } => Some(recipes),
+            ServerMessage::CraftRecipesSync { recipes, .. } => Some(recipes),
             _ => None,
         })
         .await
@@ -1281,7 +1295,7 @@ impl HeadlessClient {
     /// Wait for the next `Error` frame, returning `(code, message)`.
     pub async fn expect_error(&mut self, wait: Duration) -> Result<(String, String), String> {
         self.recv_until(wait, |msg| match msg {
-            ServerMessage::Error { code, message } => Some((code, message)),
+            ServerMessage::Error { code, message, .. } => Some((code, message)),
             _ => None,
         })
         .await

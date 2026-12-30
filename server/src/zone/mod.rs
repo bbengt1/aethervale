@@ -135,16 +135,38 @@ pub enum ZoneCommand {
         npc_entity_id: u64,
         item_id: String,
         quantity: u32,
+        request_id: String,
     },
     VendorSell {
         entity_id: u64,
         npc_entity_id: u64,
         bag_slot: u8,
         quantity: u32,
+        request_id: String,
     },
     PortalUse {
         entity_id: u64,
         portal_id: String,
+    },
+    ZoneTransferReady {
+        entity_id: u64,
+        transfer_epoch: u64,
+    },
+    /// Routes `CharacterDelete` through `ZoneManager` so it never races with
+    /// an active session or pending save barrier (ADR-0023 §9).
+    DeleteCharacter {
+        account_id: i64,
+        character_id: i64,
+        reply: oneshot::Sender<
+            Result<crate::persistence::CharacterDeleteResult, crate::persistence::PersistenceError>,
+        >,
+    },
+    /// Wraps a gameplay command with a client-supplied top-level `zone_epoch`
+    /// to reject stale-epoch requests with `stale_state` (ADR-0023 §8.3).
+    WithEpoch {
+        entity_id: u64,
+        zone_epoch: u64,
+        inner: Box<ZoneCommand>,
     },
     WorldObjectInteract {
         entity_id: u64,
@@ -263,16 +285,61 @@ impl ZoneCommand {
     }
 }
 
+/// Sender that attaches the client's epoch to every gameplay command.
+#[derive(Clone)]
+struct ZoneSender {
+    inner: mpsc::Sender<ZoneCommand>,
+    epoch: Option<(u64, u64)>,
+}
+
+impl From<mpsc::Sender<ZoneCommand>> for ZoneSender {
+    fn from(inner: mpsc::Sender<ZoneCommand>) -> Self {
+        Self { inner, epoch: None }
+    }
+}
+
+impl ZoneSender {
+    async fn send(&self, cmd: ZoneCommand) -> Result<(), mpsc::error::SendError<ZoneCommand>> {
+        let pass_through = matches!(
+            cmd,
+            ZoneCommand::Join { .. }
+                | ZoneCommand::EnsureSaveBarrierCleared { .. }
+                | ZoneCommand::DeleteCharacter { .. }
+                | ZoneCommand::ZoneTransferReady { .. }
+                | ZoneCommand::AiNpcReply(_)
+                | ZoneCommand::Leave { .. }
+                | ZoneCommand::LeaveInBackground { .. }
+                | ZoneCommand::WithEpoch { .. }
+        );
+        let cmd = match self.epoch {
+            Some((entity_id, zone_epoch)) if !pass_through => ZoneCommand::WithEpoch {
+                entity_id,
+                zone_epoch,
+                inner: Box::new(cmd),
+            },
+            _ => cmd,
+        };
+        self.inner.send(cmd).await
+    }
+}
+
 /// Cloneable handle used by the Gateway to talk to a Zone worker.
 #[derive(Clone)]
 pub struct ZoneHandle {
     zone_id: u32,
-    tx: mpsc::Sender<ZoneCommand>,
+    tx: ZoneSender,
     current_tick: Arc<AtomicU64>,
     voice: Option<crate::ai_npc::voice::VoiceService>,
 }
 
 impl ZoneHandle {
+    /// Returns a handle that checks the supplied epoch before applying gameplay commands.
+    pub fn with_client_epoch(&self, entity_id: u64, zone_epoch: u64) -> Self {
+        let mut scoped = self.clone();
+        scoped.tx.epoch = Some((entity_id, zone_epoch));
+        scoped
+    }
+
     pub fn zone_id(&self) -> u32 {
         self.zone_id
     }
@@ -339,7 +406,7 @@ impl ZoneHandle {
         });
         ZoneHandle {
             zone_id: self.zone_id,
-            tx,
+            tx: tx.into(),
             current_tick: Arc::clone(&self.current_tick),
             voice: None,
         }
@@ -538,6 +605,7 @@ impl ZoneHandle {
         npc_entity_id: u64,
         item_id: String,
         quantity: u32,
+        request_id: String,
     ) {
         if self
             .tx
@@ -546,6 +614,7 @@ impl ZoneHandle {
                 npc_entity_id,
                 item_id,
                 quantity,
+                request_id,
             })
             .await
             .is_err()
@@ -560,6 +629,7 @@ impl ZoneHandle {
         npc_entity_id: u64,
         bag_slot: u8,
         quantity: u32,
+        request_id: String,
     ) {
         if self
             .tx
@@ -568,11 +638,73 @@ impl ZoneHandle {
                 npc_entity_id,
                 bag_slot,
                 quantity,
+                request_id,
             })
             .await
             .is_err()
         {
             warn!(entity_id, "failed to forward VendorSell: zone closed");
+        }
+    }
+
+    pub async fn send_zone_transfer_ready(&self, entity_id: u64, transfer_epoch: u64) {
+        if self
+            .tx
+            .send(ZoneCommand::ZoneTransferReady {
+                entity_id,
+                transfer_epoch,
+            })
+            .await
+            .is_err()
+        {
+            warn!(
+                entity_id,
+                "failed to forward ZoneTransferReady: zone closed"
+            );
+        }
+    }
+
+    pub async fn delete_character(
+        &self,
+        account_id: i64,
+        character_id: i64,
+    ) -> Result<crate::persistence::CharacterDeleteResult, crate::persistence::PersistenceError>
+    {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ZoneCommand::DeleteCharacter {
+                account_id,
+                character_id,
+                reply: tx,
+            })
+            .await
+            .is_err()
+        {
+            return Err(crate::persistence::PersistenceError::Join(
+                "zone manager closed".into(),
+            ));
+        }
+        rx.await.map_err(|_| {
+            crate::persistence::PersistenceError::Join("zone manager dropped delete reply".into())
+        })?
+    }
+
+    pub async fn send_with_epoch(&self, entity_id: u64, zone_epoch: u64, inner: ZoneCommand) {
+        if self
+            .tx
+            .send(ZoneCommand::WithEpoch {
+                entity_id,
+                zone_epoch,
+                inner: Box::new(inner),
+            })
+            .await
+            .is_err()
+        {
+            warn!(
+                entity_id,
+                "failed to forward epoch-checked command: zone closed"
+            );
         }
     }
 
@@ -968,8 +1100,9 @@ struct WorldLoot {
 }
 
 impl WorldLoot {
-    fn to_spawn_message(&self) -> ServerMessage {
+    fn to_spawn_message(&self, zone_epoch: u64) -> ServerMessage {
         ServerMessage::LootSpawn {
+            zone_epoch,
             loot_id: self.loot_id,
             owner_entity_id: self.owner_entity_id,
             position: self.position,
@@ -1082,6 +1215,7 @@ struct ZonePlayer {
     respawn_at_tick: u64,
     guild_id: Option<i64>,
     guild_name: Option<String>,
+    zone_epoch: u64,
     dirty: bool,
     outbound: mpsc::Sender<ServerMessage>,
 }
@@ -1471,8 +1605,9 @@ impl ZoneNpc {
         }
     }
 
-    fn to_spawn_message(&self) -> ServerMessage {
+    fn to_spawn_message(&self, zone_epoch: u64) -> ServerMessage {
         ServerMessage::Spawn {
+            zone_epoch,
             entity_id: self.entity_id,
             kind: EntityKind::Npc,
             archetype: self.archetype.to_string(),
@@ -3047,8 +3182,9 @@ impl WorldState {
         }
     }
 
-    fn build_world_object_sync(&self) -> ServerMessage {
+    fn build_world_object_sync(&self, zone_epoch: u64) -> ServerMessage {
         ServerMessage::WorldObjectSync {
+            zone_epoch,
             zone_id: self.zone_id,
             objects: self
                 .world_objects
@@ -3072,7 +3208,9 @@ impl WorldState {
 
     fn broadcast(&self, msg: &ServerMessage) {
         for player in self.players.values() {
-            let _ = player.outbound.try_send(msg.clone());
+            let _ = player
+                .outbound
+                .try_send(msg.stamped_for_recipient(player.entity_id, player.zone_epoch));
         }
     }
 
@@ -3147,6 +3285,7 @@ impl WorldState {
             level,
             xp,
             xp_to_next: xp_to_next(level),
+            transfer_epoch: 0,
         });
 
         // 1b. Immediately send InventorySync to the joining player (protocol v0.5).
@@ -3164,11 +3303,12 @@ impl WorldState {
         });
 
         // 1d. Immediately send WorldObjectSync to the joining player (protocol v0.8).
-        let _ = outbound.try_send(self.build_world_object_sync());
+        let _ = outbound.try_send(self.build_world_object_sync(0));
 
         // 2. Send Spawn for every existing player to the newcomer.
         for existing in self.players.values() {
             let _ = outbound.try_send(ServerMessage::Spawn {
+                zone_epoch: 0,
                 entity_id: existing.entity_id,
                 kind: EntityKind::Player,
                 archetype: ARCHETYPE_PLAYER.to_string(),
@@ -3190,16 +3330,17 @@ impl WorldState {
 
         // 3. Send Spawn for every zone NPC to the newcomer.
         for npc in self.npcs.values() {
-            let _ = outbound.try_send(npc.to_spawn_message());
+            let _ = outbound.try_send(npc.to_spawn_message(0));
         }
 
         // 3b. Send LootSpawn for every active world loot drop to the newcomer.
         for drop in self.loot_drops.values() {
-            let _ = outbound.try_send(drop.to_spawn_message());
+            let _ = outbound.try_send(drop.to_spawn_message(0));
         }
 
         // 4. Broadcast newcomer's Spawn to all existing players.
         let newcomer_spawn = ServerMessage::Spawn {
+            zone_epoch: 0,
             entity_id,
             kind: EntityKind::Player,
             archetype: ARCHETYPE_PLAYER.to_string(),
@@ -3265,6 +3406,7 @@ impl WorldState {
                 respawn_at_tick: 0,
                 guild_id: None,
                 guild_name: None,
+                zone_epoch: 0,
                 dirty: is_new_character,
                 outbound,
             },
@@ -3377,6 +3519,7 @@ impl WorldState {
         };
 
         self.broadcast(&ServerMessage::CombatEvent {
+            zone_epoch: 0,
             server_tick: self.tick,
             source_id,
             target_id: npc_id,
@@ -3393,6 +3536,7 @@ impl WorldState {
 
         if npc_died {
             self.broadcast(&ServerMessage::CombatEvent {
+                zone_epoch: 0,
                 server_tick: self.tick,
                 source_id,
                 target_id: npc_id,
@@ -3429,6 +3573,7 @@ impl WorldState {
             (target.hp, target.max_hp)
         };
         self.broadcast(&ServerMessage::CombatEvent {
+            zone_epoch: 0,
             server_tick: self.tick,
             source_id,
             target_id,
@@ -3453,6 +3598,7 @@ impl WorldState {
             (npc.hp, npc.max_hp)
         };
         self.broadcast(&ServerMessage::CombatEvent {
+            zone_epoch: 0,
             server_tick: self.tick,
             source_id,
             target_id: npc_id,
@@ -3489,6 +3635,7 @@ impl WorldState {
                     obj.occupied_by = None;
                     obj.state = "ready";
                     let update = ServerMessage::WorldObjectUpdate {
+                        zone_epoch: 0,
                         object: obj.to_entry(),
                     };
                     self.broadcast(&update);
@@ -3508,6 +3655,7 @@ impl WorldState {
                     obj.position,
                     obj.yaw,
                     ServerMessage::WorldObjectUpdate {
+                        zone_epoch: 0,
                         object: obj.to_entry(),
                     },
                 )
@@ -3618,6 +3766,7 @@ impl WorldState {
                     }
                     let closed = obj.state == "closed";
                     let update = ServerMessage::WorldObjectUpdate {
+                        zone_epoch: 0,
                         object: obj.to_entry(),
                     };
                     self.broadcast(&update);
@@ -3659,7 +3808,7 @@ impl WorldState {
                 if !self.commit_character_mutation(&record, "harvest") {
                     self.send_error_to(
                         entity_id,
-                        ErrorCode::BadMessage,
+                        ErrorCode::PersistenceFailed,
                         "harvest could not be saved",
                     );
                     return;
@@ -3674,6 +3823,7 @@ impl WorldState {
                     obj.state = "depleted";
                     obj.reset_at_tick = self.tick + respawn_ticks;
                     let update = ServerMessage::WorldObjectUpdate {
+                        zone_epoch: 0,
                         object: obj.to_entry(),
                     };
                     self.broadcast(&update);
@@ -3682,6 +3832,7 @@ impl WorldState {
             WorldObjectKind::CraftingStation => {
                 if let Some(p) = self.players.get(&entity_id) {
                     let _ = p.outbound.try_send(ServerMessage::CraftRecipesSync {
+                        zone_epoch: Some(p.zone_epoch),
                         recipes: all_recipe_defs(),
                     });
                 }
@@ -3801,7 +3952,7 @@ impl WorldState {
 
         if !self.commit_character_mutation(&record, "craft") {
             send_fail(
-                ErrorCode::BadMessage,
+                ErrorCode::PersistenceFailed,
                 "craft could not be saved".to_string(),
             );
             return;
@@ -3912,6 +4063,7 @@ impl WorldState {
                         obj.reset_at_tick = 0;
                         closed_doors.push(obj.object_id);
                         updates.push(ServerMessage::WorldObjectUpdate {
+                            zone_epoch: 0,
                             object: obj.to_entry(),
                         });
                     }
@@ -3921,6 +4073,7 @@ impl WorldState {
                         obj.state = "ready";
                         obj.reset_at_tick = 0;
                         updates.push(ServerMessage::WorldObjectUpdate {
+                            zone_epoch: 0,
                             object: obj.to_entry(),
                         });
                     }
@@ -4008,7 +4161,9 @@ impl WorldState {
                 let mut drop_gold: u32 = 0;
                 if gold > 0 {
                     let gold_share = (gold / count).max(1);
-                    let mut commits: Vec<(CharacterRecord, i64)> = Vec::new();
+                    let mut char_writes: Vec<crate::persistence::EconomyCharacterWrite> =
+                        Vec::new();
+                    let mut ledger: Vec<crate::persistence::EconomyLedgerEntry> = Vec::new();
                     let mut updates: Vec<(u64, u32)> = Vec::new();
                     let mut pending_excess: u32 = 0;
                     for &(eid, _) in &eligible {
@@ -4025,21 +4180,41 @@ impl WorldState {
                                 let mut rec = member.to_character_record(self.zone_id);
                                 rec.gold = new_gold;
                                 let seq = self.store.next_save_seq(rec.id);
-                                commits.push((rec, seq));
+                                ledger.push(crate::persistence::EconomyLedgerEntry {
+                                    from_location: "source:loot".to_string(),
+                                    to_location: format!("character:{}", rec.id),
+                                    asset: "gold".to_string(),
+                                    quantity: take,
+                                });
+                                char_writes.push(crate::persistence::EconomyCharacterWrite {
+                                    record: rec,
+                                    seq,
+                                    vendor_stock: None,
+                                });
                                 updates.push((eid, new_gold));
                             }
                         }
                     }
-                    let committed = if commits.is_empty() {
+                    let committed = if char_writes.is_empty() {
                         true
                     } else {
-                        match self.store.commit_characters(&commits) {
-                            Ok(true) => true,
-                            Ok(false) => {
+                        let commit = crate::persistence::EconomyCommit {
+                            actor_character_id: None,
+                            request_id: None,
+                            kind: "party_loot_gold".to_string(),
+                            payload: format!("{{\"npc_entity_id\":{}}}", kill.npc_entity_id),
+                            result_json: "{\"status\":\"ok\"}".to_string(),
+                            now_unix: self.vendor_now_unix(),
+                            characters: char_writes,
+                            ledger,
+                        };
+                        match self.store.commit_economy(&commit) {
+                            Ok(crate::persistence::EconomyCommitOutcome::Committed { .. }) => true,
+                            Ok(other) => {
                                 tracing::error!(
                                     zone_id = self.zone_id,
                                     npc_entity_id = kill.npc_entity_id,
-                                    error = "newer snapshot saved or character missing",
+                                    outcome = ?other,
                                     "party gold commit failed"
                                 );
                                 false
@@ -4099,7 +4274,7 @@ impl WorldState {
                         exclusive_until_tick: self.tick + LOOT_OWNER_EXCLUSIVITY_TICKS,
                         expires_at_tick: self.tick + LOOT_DESPAWN_TICKS,
                     };
-                    let msg = drop.to_spawn_message();
+                    let msg = drop.to_spawn_message(0);
                     self.loot_drops.insert(loot_id, drop);
                     self.broadcast(&msg);
                 }
@@ -4211,6 +4386,7 @@ impl WorldState {
                             (player.hp, player.max_hp)
                         };
                         self.broadcast(&ServerMessage::CombatEvent {
+                            zone_epoch: 0,
                             server_tick: self.tick,
                             source_id: entity_id,
                             target_id: entity_id,
@@ -4228,6 +4404,7 @@ impl WorldState {
                             (player.hp, player.max_hp)
                         };
                         self.broadcast(&ServerMessage::CombatEvent {
+                            zone_epoch: 0,
                             server_tick: self.tick,
                             source_id: entity_id,
                             target_id: entity_id,
@@ -4311,6 +4488,7 @@ impl WorldState {
                             (target.hp, target.max_hp)
                         };
                         self.broadcast(&ServerMessage::CombatEvent {
+                            zone_epoch: 0,
                             server_tick: self.tick,
                             source_id: entity_id,
                             target_id: heal_target_id,
@@ -4516,6 +4694,7 @@ impl WorldState {
                             player.hp = (player.hp + heal_amt).min(player.max_hp);
                             player.dirty = true;
                             events.push(ServerMessage::CombatEvent {
+                                zone_epoch: 0,
                                 server_tick: tick,
                                 source_id: src,
                                 target_id: player.entity_id,
@@ -4532,6 +4711,7 @@ impl WorldState {
                 if player.effects[i].remaining_ticks == 0 {
                     let expired = player.effects.remove(i);
                     events.push(ServerMessage::CombatEvent {
+                        zone_epoch: 0,
                         server_tick: tick,
                         source_id: expired.source_entity_id,
                         target_id: player.entity_id,
@@ -4606,6 +4786,7 @@ impl WorldState {
                     let max_hp = npc.max_hp;
                     for (eff_id, src_id) in expired_list {
                         events.push(ServerMessage::CombatEvent {
+                            zone_epoch: 0,
                             server_tick: tick,
                             source_id: src_id,
                             target_id: npc_id,
@@ -4653,7 +4834,7 @@ impl WorldState {
             exclusive_until_tick: self.tick + LOOT_OWNER_EXCLUSIVITY_TICKS,
             expires_at_tick: self.tick + LOOT_DESPAWN_TICKS,
         };
-        let msg = drop.to_spawn_message();
+        let msg = drop.to_spawn_message(0);
         self.loot_drops.insert(loot_id, drop);
         self.broadcast(&msg);
     }
@@ -4670,6 +4851,7 @@ impl WorldState {
         for loot_id in expired {
             self.loot_drops.remove(&loot_id);
             self.broadcast(&ServerMessage::LootDespawn {
+                zone_epoch: 0,
                 loot_id,
                 reason: LootDespawnReason::Expired,
             });
@@ -4789,10 +4971,11 @@ impl WorldState {
         }
 
         if !self.commit_character_mutation(&record, "loot_pickup") {
-            let _ = outbound.try_send(ServerMessage::error(
-                ErrorCode::BadMessage,
+            self.send_error_to(
+                entity_id,
+                ErrorCode::PersistenceFailed,
                 "loot pickup could not be saved",
-            ));
+            );
             return;
         }
 
@@ -4806,6 +4989,7 @@ impl WorldState {
         if remaining_items.is_empty() && remaining_gold == 0 {
             self.loot_drops.remove(&loot_id);
             self.broadcast(&ServerMessage::LootDespawn {
+                zone_epoch: 0,
                 loot_id,
                 reason: LootDespawnReason::Looted,
             });
@@ -4903,7 +5087,7 @@ impl WorldState {
         if !self.commit_character_mutation(&record, "item_equip") {
             self.send_error_to(
                 entity_id,
-                ErrorCode::BadMessage,
+                ErrorCode::PersistenceFailed,
                 "equipment change could not be saved",
             );
             return;
@@ -4923,14 +5107,14 @@ impl WorldState {
     }
 
     fn broadcast_equipment_update(&self, entity_id: u64, equipment: EquipmentLoadout) {
-        let msg = ServerMessage::EquipmentUpdate {
-            entity_id,
-            equipment,
-            server_tick: self.tick,
-        };
         for (&other_id, other) in &self.players {
             if other_id != entity_id {
-                let _ = other.outbound.try_send(msg.clone());
+                let _ = other.outbound.try_send(ServerMessage::EquipmentUpdate {
+                    zone_epoch: Some(other.zone_epoch),
+                    entity_id,
+                    equipment: equipment.clone(),
+                    server_tick: self.tick,
+                });
             }
         }
     }
@@ -4990,7 +5174,7 @@ impl WorldState {
         if !self.commit_character_mutation(&record, "item_unequip") {
             self.send_error_to(
                 entity_id,
-                ErrorCode::BadMessage,
+                ErrorCode::PersistenceFailed,
                 "equipment change could not be saved",
             );
             return;
@@ -5105,7 +5289,7 @@ impl WorldState {
         if !self.commit_character_mutation(&record, "item_use") {
             self.send_error_to(
                 entity_id,
-                ErrorCode::BadMessage,
+                ErrorCode::PersistenceFailed,
                 "item use could not be saved",
             );
             return;
@@ -5126,6 +5310,7 @@ impl WorldState {
             if def.heal_hp > 0 {
                 player.hp = (player.hp.saturating_add(def.heal_hp)).min(player.max_hp);
                 heal_event = Some(ServerMessage::CombatEvent {
+                    zone_epoch: 0,
                     server_tick: self.tick,
                     source_id: entity_id,
                     target_id: entity_id,
@@ -5174,22 +5359,31 @@ impl WorldState {
             return;
         }
 
-        if player.bag[idx].is_none() {
-            let _ = player.outbound.try_send(ServerMessage::error(
+        let Some(dropped) = player.bag[idx].as_ref() else {
+            self.send_error_to(
+                entity_id,
                 ErrorCode::EmptySlot,
                 format!("bag slot {bag_slot} is empty"),
-            ));
+            );
             return;
-        }
+        };
+        let dropped_item_id = dropped.item_id.clone();
+        let dropped_qty = dropped.quantity;
 
         let mut next = player.clone_trade_state();
         next.bag[idx] = None;
         let record = next.to_record_like(player, self.zone_id);
 
-        if !self.commit_character_mutation(&record, "item_drop") {
+        let ledger = vec![crate::persistence::EconomyLedgerEntry {
+            from_location: format!("character:{}", record.id),
+            to_location: "sink:item_drop".to_string(),
+            asset: format!("item:{dropped_item_id}"),
+            quantity: dropped_qty,
+        }];
+        if !self.commit_character_mutation_with_ledger(&record, "item_drop", ledger) {
             self.send_error_to(
                 entity_id,
-                ErrorCode::BadMessage,
+                ErrorCode::PersistenceFailed,
                 "item drop could not be saved",
             );
             return;
@@ -5475,7 +5669,7 @@ impl WorldState {
         if !self.commit_character_mutation(&record, "quest_turn_in") {
             self.send_error_to(
                 entity_id,
-                ErrorCode::BadMessage,
+                ErrorCode::PersistenceFailed,
                 "quest turn-in could not be saved",
             );
             return;
@@ -5511,9 +5705,11 @@ impl WorldState {
     /// Sends an error to one player.
     fn send_error_to(&self, entity_id: u64, code: ErrorCode, message: impl Into<String>) {
         if let Some(player) = self.players.get(&entity_id) {
-            let _ = player
-                .outbound
-                .try_send(ServerMessage::error(code, message));
+            let _ = player.outbound.try_send(ServerMessage::zone_error(
+                code,
+                message,
+                player.zone_epoch,
+            ));
         }
     }
 
@@ -5536,6 +5732,7 @@ impl WorldState {
                     && dx * dx + dz * dz <= INTERACT_RANGE * INTERACT_RANGE
                 {
                     let _ = player.outbound.try_send(ServerMessage::ChatBroadcast {
+                        zone_epoch: Some(player.zone_epoch),
                         channel: "npc".to_string(),
                         from_entity_id: npc.entity_id,
                         from_name: npc.name.to_string(),
@@ -5596,61 +5793,50 @@ impl WorldState {
         })
     }
 
-    /// Commits one character asset mutation synchronously as one SQLite transaction.
+    /// Commits one character asset mutation synchronously through `commit_economy`.
     /// Returns `true` on success; logs `error!` and returns `false` on failure.
     fn commit_character_mutation(&self, record: &CharacterRecord, action: &'static str) -> bool {
-        let seq = self.store.next_save_seq(record.id);
-        match self.store.commit_character(record, seq) {
-            Ok(true) => true,
-            Ok(false) => {
-                tracing::error!(
-                    character_id = record.id,
-                    action,
-                    error = "newer snapshot saved or character missing",
-                    "character asset commit failed"
-                );
-                false
-            }
-            Err(err) => {
-                tracing::error!(
-                    character_id = record.id,
-                    action,
-                    error = %err,
-                    "character asset commit failed"
-                );
-                false
-            }
-        }
+        self.commit_character_mutation_with_ledger(record, action, Vec::new())
     }
 
-    /// Commits a trade synchronously as one SQLite transaction. Returns true on success.
-    fn commit_trade(
+    fn commit_character_mutation_with_ledger(
         &self,
         record: &CharacterRecord,
-        npc_entity_id: u64,
-        item_id: &str,
-        stock: Option<&crate::persistence::VendorStockWrite>,
+        action: &'static str,
+        ledger: Vec<crate::persistence::EconomyLedgerEntry>,
     ) -> bool {
         let seq = self.store.next_save_seq(record.id);
-        match self.store.commit_vendor_trade(record, seq, stock) {
-            Ok(true) => true,
-            Ok(false) => {
+        let commit = crate::persistence::EconomyCommit {
+            actor_character_id: Some(record.id),
+            request_id: None,
+            kind: action.to_string(),
+            payload: format!("{{\"character_id\":{}}}", record.id),
+            result_json: "{\"status\":\"ok\"}".to_string(),
+            now_unix: self.vendor_now_unix(),
+            characters: vec![crate::persistence::EconomyCharacterWrite {
+                record: record.clone(),
+                seq,
+                vendor_stock: None,
+            }],
+            ledger,
+        };
+        match self.store.commit_economy(&commit) {
+            Ok(crate::persistence::EconomyCommitOutcome::Committed { .. }) => true,
+            Ok(other) => {
                 tracing::error!(
                     character_id = record.id,
-                    vendor_npc_id = npc_entity_id,
-                    item_id,
-                    error = "newer snapshot saved or character missing",
-                    "vendor trade commit failed"
+                    action,
+                    outcome = ?other,
+                    "character asset commit failed"
                 );
                 false
             }
             Err(err) => {
                 tracing::error!(
                     character_id = record.id,
-                    vendor_npc_id = npc_entity_id,
-                    item_id,
+                    action,
                     error = %err,
-                    "vendor trade commit failed"
+                    "character asset commit failed"
                 );
                 false
             }
@@ -5676,6 +5862,7 @@ impl WorldState {
                 .unwrap_or((per_player, 0))
         });
         let _ = player.outbound.try_send(ServerMessage::VendorCatalog {
+            zone_epoch: player.zone_epoch,
             npc_entity_id,
             npc_name: npc_name.to_string(),
             items,
@@ -5691,7 +5878,61 @@ impl WorldState {
         npc_entity_id: u64,
         item_id: String,
         quantity: u32,
+        request_id: String,
     ) {
+        if !crate::protocol::is_valid_request_id(&request_id) {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                "request_id must be 1..=64 non-control ASCII characters",
+            );
+            return;
+        }
+
+        let payload = format!(
+            "{{\"kind\":\"vendor_buy\",\"npc_entity_id\":{npc_entity_id},\"item_id\":{},\"quantity\":{quantity}}}",
+            serde_json::to_string(&item_id).unwrap_or_else(|_| "\"\"".to_string())
+        );
+
+        // Check idempotency record before re-validating live state (ADR-0023 §3.1, D3).
+        if let Some(player) = self.players.get(&entity_id) {
+            match self
+                .store
+                .lookup_economy_request(player.character_id, &request_id, &payload)
+            {
+                Ok(Some(crate::persistence::EconomyCommitOutcome::Replayed { .. })) => {
+                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
+                        request_id,
+                        status: "ok".to_string(),
+                    });
+                    player.send_inventory_sync();
+                    return;
+                }
+                Ok(Some(crate::persistence::EconomyCommitOutcome::ConflictingRequestId)) => {
+                    self.send_error_to(
+                        entity_id,
+                        ErrorCode::BadMessage,
+                        "request_id reused with different payload",
+                    );
+                    return;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(
+                        character_id = player.character_id,
+                        error = %err,
+                        "failed to check vendor_buy request_id"
+                    );
+                    self.send_error_to(
+                        entity_id,
+                        ErrorCode::PersistenceFailed,
+                        "trade could not be checked",
+                    );
+                    return;
+                }
+            }
+        }
+
         if self
             .validate_vendor_interaction(entity_id, npc_entity_id)
             .is_err()
@@ -5770,6 +6011,7 @@ impl WorldState {
                         restock_seconds
                     };
                     let _ = player.outbound.try_send(ServerMessage::Error {
+                        zone_epoch: Some(player.zone_epoch),
                         code: ErrorCode::SoldOut,
                         message: "sold out".to_string(),
                         restock_seconds: Some(secs),
@@ -5832,15 +6074,95 @@ impl WorldState {
         let rem = next.try_add_item(entry.item_id, quantity);
         debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
         let record = next.to_record_like(player, self.zone_id);
-        if !self.commit_trade(&record, npc_entity_id, entry.item_id, stock_write.as_ref()) {
-            self.send_error_to(entity_id, ErrorCode::BadMessage, "trade could not be saved");
-            return;
+        let seq = self.store.next_save_seq(record.id);
+        let mut ledger = Vec::new();
+        if cost_u32 > 0 {
+            ledger.push(crate::persistence::EconomyLedgerEntry {
+                from_location: format!("character:{character_id}"),
+                to_location: format!("sink:vendor:{npc_entity_id}"),
+                asset: "gold".to_string(),
+                quantity: cost_u32,
+            });
         }
-        if let Some(player) = self.players.get_mut(&entity_id) {
-            player.gold = next.gold;
-            player.bag = next.bag;
-            player.send_inventory_sync();
-            player.dirty = false;
+        ledger.push(crate::persistence::EconomyLedgerEntry {
+            from_location: format!("source:vendor:{npc_entity_id}"),
+            to_location: format!("character:{character_id}"),
+            asset: format!("item:{}", entry.item_id),
+            quantity,
+        });
+        let commit = crate::persistence::EconomyCommit {
+            actor_character_id: Some(character_id),
+            request_id: Some(request_id.clone()),
+            kind: "vendor_buy".to_string(),
+            payload,
+            result_json: "{\"status\":\"ok\"}".to_string(),
+            now_unix: now,
+            characters: vec![crate::persistence::EconomyCharacterWrite {
+                record,
+                seq,
+                vendor_stock: stock_write,
+            }],
+            ledger,
+        };
+        match self.store.commit_economy(&commit) {
+            Ok(crate::persistence::EconomyCommitOutcome::Committed { .. }) => {
+                if let Some(player) = self.players.get_mut(&entity_id) {
+                    player.gold = next.gold;
+                    player.bag = next.bag;
+                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
+                        request_id,
+                        status: "ok".to_string(),
+                    });
+                    player.send_inventory_sync();
+                    player.dirty = false;
+                }
+            }
+            Ok(crate::persistence::EconomyCommitOutcome::Replayed { .. }) => {
+                if let Some(player) = self.players.get(&entity_id) {
+                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
+                        request_id,
+                        status: "ok".to_string(),
+                    });
+                    player.send_inventory_sync();
+                }
+            }
+            Ok(crate::persistence::EconomyCommitOutcome::ConflictingRequestId) => {
+                self.send_error_to(
+                    entity_id,
+                    ErrorCode::BadMessage,
+                    "request_id reused with different payload",
+                );
+            }
+            Ok(crate::persistence::EconomyCommitOutcome::GoldCap) => {
+                self.send_error_to(entity_id, ErrorCode::GoldCap, "gold cap exceeded");
+            }
+            Ok(crate::persistence::EconomyCommitOutcome::StaleSave) => {
+                tracing::error!(
+                    character_id,
+                    vendor_npc_id = npc_entity_id,
+                    item_id = entry.item_id,
+                    "vendor_buy commit failed: stale save"
+                );
+                self.send_error_to(
+                    entity_id,
+                    ErrorCode::PersistenceFailed,
+                    "trade could not be saved",
+                );
+            }
+            Err(err) => {
+                tracing::error!(
+                    character_id,
+                    vendor_npc_id = npc_entity_id,
+                    item_id = entry.item_id,
+                    error = %err,
+                    "vendor trade commit failed"
+                );
+                self.send_error_to(
+                    entity_id,
+                    ErrorCode::PersistenceFailed,
+                    "trade could not be saved",
+                );
+            }
         }
     }
 
@@ -5853,7 +6175,60 @@ impl WorldState {
         npc_entity_id: u64,
         bag_slot: u8,
         quantity: u32,
+        request_id: String,
     ) {
+        if !crate::protocol::is_valid_request_id(&request_id) {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                "request_id must be 1..=64 non-control ASCII characters",
+            );
+            return;
+        }
+
+        let payload = format!(
+            "{{\"kind\":\"vendor_sell\",\"npc_entity_id\":{npc_entity_id},\"bag_slot\":{bag_slot},\"quantity\":{quantity}}}"
+        );
+
+        // Check idempotency record before re-validating live state (ADR-0023 §3.1, D3).
+        if let Some(player) = self.players.get(&entity_id) {
+            match self
+                .store
+                .lookup_economy_request(player.character_id, &request_id, &payload)
+            {
+                Ok(Some(crate::persistence::EconomyCommitOutcome::Replayed { .. })) => {
+                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
+                        request_id,
+                        status: "ok".to_string(),
+                    });
+                    player.send_inventory_sync();
+                    return;
+                }
+                Ok(Some(crate::persistence::EconomyCommitOutcome::ConflictingRequestId)) => {
+                    self.send_error_to(
+                        entity_id,
+                        ErrorCode::BadMessage,
+                        "request_id reused with different payload",
+                    );
+                    return;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(
+                        character_id = player.character_id,
+                        error = %err,
+                        "failed to check vendor_sell request_id"
+                    );
+                    self.send_error_to(
+                        entity_id,
+                        ErrorCode::PersistenceFailed,
+                        "trade could not be checked",
+                    );
+                    return;
+                }
+            }
+        }
+
         if self
             .validate_vendor_interaction(entity_id, npc_entity_id)
             .is_err()
@@ -5924,16 +6299,101 @@ impl WorldState {
             return;
         };
         next.gold = next_gold;
+        let character_id = player.character_id;
+        let gold_credit = next_gold.saturating_sub(player.gold);
         let record = next.to_record_like(player, self.zone_id);
-        if !self.commit_trade(&record, npc_entity_id, &sold_item_id, None) {
-            self.send_error_to(entity_id, ErrorCode::BadMessage, "trade could not be saved");
-            return;
+        let seq = self.store.next_save_seq(record.id);
+        let mut ledger = vec![crate::persistence::EconomyLedgerEntry {
+            from_location: format!("character:{character_id}"),
+            to_location: format!("sink:vendor:{npc_entity_id}"),
+            asset: format!("item:{sold_item_id}"),
+            quantity,
+        }];
+        if gold_credit > 0 {
+            ledger.push(crate::persistence::EconomyLedgerEntry {
+                from_location: format!("source:vendor:{npc_entity_id}"),
+                to_location: format!("character:{character_id}"),
+                asset: "gold".to_string(),
+                quantity: gold_credit,
+            });
         }
-        if let Some(player) = self.players.get_mut(&entity_id) {
-            player.gold = next.gold;
-            player.bag = next.bag;
-            player.send_inventory_sync();
-            player.dirty = false;
+        let commit = crate::persistence::EconomyCommit {
+            actor_character_id: Some(character_id),
+            request_id: Some(request_id.clone()),
+            kind: "vendor_sell".to_string(),
+            payload,
+            result_json: "{\"status\":\"ok\"}".to_string(),
+            now_unix: self.vendor_now_unix(),
+            characters: vec![crate::persistence::EconomyCharacterWrite {
+                record,
+                seq,
+                vendor_stock: None,
+            }],
+            ledger,
+        };
+        match self.store.commit_economy(&commit) {
+            Ok(crate::persistence::EconomyCommitOutcome::Committed { .. }) => {
+                if let Some(player) = self.players.get_mut(&entity_id) {
+                    player.gold = next.gold;
+                    player.bag = next.bag;
+                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
+                        request_id,
+                        status: "ok".to_string(),
+                    });
+                    player.send_inventory_sync();
+                    player.dirty = false;
+                }
+            }
+            Ok(crate::persistence::EconomyCommitOutcome::Replayed { .. }) => {
+                if let Some(player) = self.players.get(&entity_id) {
+                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
+                        request_id,
+                        status: "ok".to_string(),
+                    });
+                    player.send_inventory_sync();
+                }
+            }
+            Ok(crate::persistence::EconomyCommitOutcome::ConflictingRequestId) => {
+                self.send_error_to(
+                    entity_id,
+                    ErrorCode::BadMessage,
+                    "request_id reused with different payload",
+                );
+            }
+            Ok(crate::persistence::EconomyCommitOutcome::GoldCap) => {
+                self.send_error_to(
+                    entity_id,
+                    ErrorCode::GoldCap,
+                    format!("sale would exceed the gold cap of {MAX_GOLD}"),
+                );
+            }
+            Ok(crate::persistence::EconomyCommitOutcome::StaleSave) => {
+                tracing::error!(
+                    character_id,
+                    vendor_npc_id = npc_entity_id,
+                    item_id = sold_item_id,
+                    "vendor_sell commit failed: stale save"
+                );
+                self.send_error_to(
+                    entity_id,
+                    ErrorCode::PersistenceFailed,
+                    "trade could not be saved",
+                );
+            }
+            Err(err) => {
+                tracing::error!(
+                    character_id,
+                    vendor_npc_id = npc_entity_id,
+                    item_id = sold_item_id,
+                    error = %err,
+                    "vendor trade commit failed"
+                );
+                self.send_error_to(
+                    entity_id,
+                    ErrorCode::PersistenceFailed,
+                    "trade could not be saved",
+                );
+            }
         }
     }
 
@@ -5946,6 +6406,7 @@ impl WorldState {
             return;
         };
         let broadcast = ServerMessage::ChatBroadcast {
+            zone_epoch: Some(sender.zone_epoch),
             channel: "zone".to_string(),
             from_entity_id: sender.entity_id,
             from_name: sender.name.clone(),
@@ -5985,7 +6446,11 @@ impl WorldState {
                 }
             }
 
-            let despawn = ServerMessage::Despawn { entity_id, reason };
+            let despawn = ServerMessage::Despawn {
+                zone_epoch: 0,
+                entity_id,
+                reason,
+            };
             self.broadcast(&despawn);
             return Some(record);
         }
@@ -6032,6 +6497,7 @@ impl WorldState {
                         npc.patrol_index = 0;
                         npc.patrol_pause_until_tick = tick + npc.patrol_pause_ticks;
                         events.push(ServerMessage::CombatEvent {
+                            zone_epoch: 0,
                             server_tick: tick,
                             source_id: npc.entity_id,
                             target_id: npc.entity_id,
@@ -6150,6 +6616,7 @@ impl WorldState {
                                 let p_max_hp = player.max_hp;
 
                                 events.push(ServerMessage::CombatEvent {
+                                    zone_epoch: 0,
                                     server_tick: tick,
                                     source_id: npc_entity_id,
                                     target_id: target_pid,
@@ -6171,6 +6638,7 @@ impl WorldState {
                                     player.effects.clear();
                                     player.respawn_at_tick = tick + player_respawn_ticks;
                                     events.push(ServerMessage::CombatEvent {
+                                        zone_epoch: 0,
                                         server_tick: tick,
                                         source_id: npc_entity_id,
                                         target_id: target_pid,
@@ -6267,6 +6735,7 @@ impl WorldState {
                     player.state = EntityState::Alive;
                     player.dirty = true;
                     respawn_events.push(ServerMessage::CombatEvent {
+                        zone_epoch: 0,
                         server_tick: tick,
                         source_id: player.entity_id,
                         target_id: player.entity_id,
@@ -6445,6 +6914,7 @@ impl WorldState {
 
         for player in self.players.values() {
             let snapshot = ServerMessage::WorldSnapshot {
+                zone_epoch: player.zone_epoch,
                 server_tick: self.tick,
                 last_processed_seq: player.last_processed_seq,
                 entities: entities.clone(),
@@ -6473,6 +6943,7 @@ impl WorldState {
             }
         }
         self.broadcast(&ServerMessage::Despawn {
+            zone_epoch: 0,
             entity_id,
             reason: DespawnReason::ZoneTransfer,
         });
@@ -6506,8 +6977,8 @@ impl WorldState {
         player.move_input_overflowed = false;
         player.dirty = false;
 
-        let rec = player.to_character_record(self.zone_id);
-        self.spawn_save(rec);
+        player.zone_epoch = player.zone_epoch.saturating_add(1);
+        let dest_epoch = player.zone_epoch;
 
         let dest_zone_name = zone_name(self.zone_id)
             .unwrap_or("Unknown Zone")
@@ -6522,6 +6993,10 @@ impl WorldState {
             yaw: player.yaw,
             world_time_hours,
             day_length_seconds,
+            transfer_reason: "portal".to_string(),
+            link_id: None,
+            transfer_epoch: dest_epoch,
+            last_processed_seq: player.last_processed_seq,
         });
         let _ = player.outbound.try_send(ServerMessage::WorldTimeSync {
             time_of_day_hours: world_time_hours,
@@ -6532,6 +7007,7 @@ impl WorldState {
         // 2. Send Spawn for every existing player in destination zone.
         for existing in self.players.values() {
             let _ = player.outbound.try_send(ServerMessage::Spawn {
+                zone_epoch: dest_epoch,
                 entity_id: existing.entity_id,
                 kind: EntityKind::Player,
                 archetype: ARCHETYPE_PLAYER.to_string(),
@@ -6553,21 +7029,24 @@ impl WorldState {
 
         // 3. Send Spawn for every NPC in destination zone.
         for npc in self.npcs.values() {
-            let _ = player.outbound.try_send(npc.to_spawn_message());
+            let _ = player.outbound.try_send(npc.to_spawn_message(dest_epoch));
         }
 
         // 4. Send LootSpawn for every active loot drop in destination zone.
         for drop in self.loot_drops.values() {
-            let _ = player.outbound.try_send(drop.to_spawn_message());
+            let _ = player.outbound.try_send(drop.to_spawn_message(dest_epoch));
         }
 
         // 5. Confirm InventorySync, QuestSync, and WorldObjectSync after transfer.
         player.send_inventory_sync();
         player.send_quest_sync();
-        let _ = player.outbound.try_send(self.build_world_object_sync());
+        let _ = player
+            .outbound
+            .try_send(self.build_world_object_sync(dest_epoch));
 
         // 6. Broadcast transferring player's Spawn to existing players in destination zone.
         let newcomer_spawn = ServerMessage::Spawn {
+            zone_epoch: dest_epoch,
             entity_id: player.entity_id,
             kind: EntityKind::Player,
             archetype: ARCHETYPE_PLAYER.to_string(),
@@ -6620,7 +7099,7 @@ pub fn spawn_zone(
 
     let handle = ZoneHandle {
         zone_id,
-        tx,
+        tx: tx.into(),
         current_tick,
         voice: None,
     };
@@ -6650,6 +7129,27 @@ pub fn spawn_zone(
                     }
                 }
                 Some(cmd) = rx.recv() => {
+                    let cmd = match cmd {
+                        ZoneCommand::WithEpoch {
+                            entity_id,
+                            zone_epoch,
+                            inner,
+                        } => match world.players.get(&entity_id) {
+                            Some(p) if p.zone_epoch == zone_epoch => *inner,
+                            Some(_) => {
+                                if !matches!(*inner, ZoneCommand::MoveInput { .. }) {
+                                    world.send_error_to(
+                                        entity_id,
+                                        ErrorCode::StaleState,
+                                        "stale zone_epoch",
+                                    );
+                                }
+                                continue;
+                            }
+                            None => continue,
+                        },
+                        other => other,
+                    };
                     let (cmd, background) = cmd.into_leave_mode();
                     match cmd {
                         ZoneCommand::Join { entity_id, name, record, is_new_character, outbound, reply } => {
@@ -6725,16 +7225,30 @@ pub fn spawn_zone(
                             npc_entity_id,
                             item_id,
                             quantity,
+                            request_id,
                         } => {
-                            world.handle_vendor_buy(entity_id, npc_entity_id, item_id, quantity);
+                            world.handle_vendor_buy(
+                                entity_id,
+                                npc_entity_id,
+                                item_id,
+                                quantity,
+                                request_id,
+                            );
                         }
                         ZoneCommand::VendorSell {
                             entity_id,
                             npc_entity_id,
                             bag_slot,
                             quantity,
+                            request_id,
                         } => {
-                            world.handle_vendor_sell(entity_id, npc_entity_id, bag_slot, quantity);
+                            world.handle_vendor_sell(
+                                entity_id,
+                                npc_entity_id,
+                                bag_slot,
+                                quantity,
+                                request_id,
+                            );
                         }
                         ZoneCommand::PortalUse { entity_id, .. } => {
                             if let Some(player) = world.players.get(&entity_id) {
@@ -6833,6 +7347,33 @@ pub fn spawn_zone(
                             };
                             if let Some(tx) = reply {
                                 let _ = tx.send(outcome);
+                            }
+                        }
+                        ZoneCommand::ZoneTransferReady { .. } => {}
+                        ZoneCommand::DeleteCharacter {
+                            account_id,
+                            character_id,
+                            reply,
+                        } => {
+                            let res = world
+                                .store
+                                .delete_character_checked(account_id, character_id)
+                                .await;
+                            let _ = reply.send(res);
+                        }
+                        ZoneCommand::WithEpoch {
+                            entity_id,
+                            zone_epoch,
+                            ..
+                        } => {
+                            if let Some(p) = world.players.get(&entity_id) {
+                                if p.zone_epoch != zone_epoch {
+                                    world.send_error_to(
+                                        entity_id,
+                                        ErrorCode::StaleState,
+                                        "stale zone_epoch",
+                                    );
+                                }
                             }
                         }
                     }
@@ -7051,6 +7592,7 @@ impl ZoneManager {
                 server_tick: self.tick,
             });
             let _ = outbound.try_send(ServerMessage::CraftRecipesSync {
+                zone_epoch: None,
                 recipes: all_recipe_defs(),
             });
             self.entity_zones.insert(entity_id, target_zone_id);
@@ -7118,6 +7660,35 @@ impl ZoneManager {
             }
             portal
         };
+
+        // 1b. Commit destination zone and position before transferring (ADR-0023 §8.3, F4).
+        {
+            let Some(dest_zone) = self.zones.get(&portal.to_zone_id) else {
+                return;
+            };
+            let dest_y = dest_zone
+                .terrain
+                .height_at(portal.arrival_x, portal.arrival_z);
+            let Some(source_zone) = self.zones.get(&from_zone_id) else {
+                return;
+            };
+            let Some(player) = source_zone.players.get(&entity_id) else {
+                return;
+            };
+            let mut dest_rec = player.to_character_record(portal.to_zone_id);
+            dest_rec.pos_x = portal.arrival_x;
+            dest_rec.pos_y = dest_y;
+            dest_rec.pos_z = portal.arrival_z;
+            dest_rec.yaw = normalize_yaw(portal.arrival_yaw);
+            if !source_zone.commit_character_mutation(&dest_rec, "portal_transfer") {
+                source_zone.send_error_to(
+                    entity_id,
+                    ErrorCode::PersistenceFailed,
+                    "zone transfer could not be saved",
+                );
+                return;
+            }
+        }
 
         // 2. Remove from source zone.
         let Some(player) = self
@@ -7359,6 +7930,7 @@ impl ZoneManager {
             return;
         };
         let broadcast = ServerMessage::ChatBroadcast {
+            zone_epoch: None,
             channel: "party".to_string(),
             from_entity_id: sender.entity_id,
             from_name: sender.name.clone(),
@@ -8205,6 +8777,7 @@ impl ZoneManager {
             return;
         };
         let broadcast = ServerMessage::ChatBroadcast {
+            zone_epoch: None,
             channel: "guild".to_string(),
             from_entity_id: entity_id,
             from_name: sender.name.clone(),
@@ -8518,10 +9091,17 @@ impl ZoneManager {
                 npc_entity_id,
                 item_id,
                 quantity,
+                request_id,
             } => {
                 if let Some(&zid) = self.entity_zones.get(&entity_id) {
                     if let Some(z) = self.zones.get_mut(&zid) {
-                        z.handle_vendor_buy(entity_id, npc_entity_id, item_id, quantity);
+                        z.handle_vendor_buy(
+                            entity_id,
+                            npc_entity_id,
+                            item_id,
+                            quantity,
+                            request_id,
+                        );
                     }
                 }
             }
@@ -8530,12 +9110,62 @@ impl ZoneManager {
                 npc_entity_id,
                 bag_slot,
                 quantity,
+                request_id,
             } => {
                 if let Some(&zid) = self.entity_zones.get(&entity_id) {
                     if let Some(z) = self.zones.get_mut(&zid) {
-                        z.handle_vendor_sell(entity_id, npc_entity_id, bag_slot, quantity);
+                        z.handle_vendor_sell(
+                            entity_id,
+                            npc_entity_id,
+                            bag_slot,
+                            quantity,
+                            request_id,
+                        );
                     }
                 }
+            }
+            ZoneCommand::ZoneTransferReady {
+                entity_id,
+                transfer_epoch,
+            } => {
+                if let Some((_, p)) = self.find_player_by_entity_id(entity_id) {
+                    debug!(
+                        entity_id,
+                        transfer_epoch,
+                        current_epoch = p.zone_epoch,
+                        "received ZoneTransferReady"
+                    );
+                }
+            }
+            ZoneCommand::DeleteCharacter {
+                account_id,
+                character_id,
+                reply,
+            } => {
+                let res = self
+                    .store
+                    .delete_character_checked(account_id, character_id)
+                    .await;
+                let _ = reply.send(res);
+            }
+            ZoneCommand::WithEpoch {
+                entity_id,
+                zone_epoch,
+                inner,
+            } => {
+                if let Some((_, player)) = self.find_player_by_entity_id(entity_id) {
+                    if player.zone_epoch != zone_epoch {
+                        if !matches!(*inner, ZoneCommand::MoveInput { .. }) {
+                            let _ = player.outbound.try_send(ServerMessage::zone_error(
+                                ErrorCode::StaleState,
+                                "stale zone_epoch",
+                                player.zone_epoch,
+                            ));
+                        }
+                        return;
+                    }
+                }
+                Box::pin(self.handle_command(*inner)).await;
             }
             ZoneCommand::Chat {
                 entity_id,
@@ -8735,7 +9365,7 @@ pub fn spawn_zone_manager_with_ai(
 
     let handle = ZoneHandle {
         zone_id: STARTER_ZONE_ID,
-        tx,
+        tx: tx.into(),
         current_tick,
         voice: ai_handle.voice().cloned(),
     };
@@ -8800,6 +9430,13 @@ pub fn spawn_zone_manager_with_ai(
 
 #[cfg(test)]
 mod tests {
+    fn next_test_req_id() -> String {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        format!(
+            "test-req-{}",
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
     use super::*;
     use crate::persistence::SqliteCharacterStore;
     use std::f32::consts::FRAC_PI_2;
@@ -9074,6 +9711,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::UnknownAbility,
                 ..
             }
@@ -9084,6 +9722,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::UnknownAbility,
                 ..
             }
@@ -9094,6 +9733,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InsufficientResource,
                 ..
             }
@@ -9118,6 +9758,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::OnCooldown,
                 ..
             }
@@ -9129,6 +9770,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::CasterDead,
                 ..
             }
@@ -9241,6 +9883,7 @@ mod tests {
         assert!(matches!(
             rx_c.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InvalidTarget,
                 ..
             }
@@ -9253,6 +9896,7 @@ mod tests {
         assert!(matches!(
             rx_c.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::OutOfRange,
                 ..
             }
@@ -9329,6 +9973,7 @@ mod tests {
         assert!(matches!(
             rx2.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::NotLootOwner,
                 ..
             }
@@ -9341,6 +9986,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::OutOfRange,
                 ..
             }
@@ -9361,6 +10007,7 @@ mod tests {
                 ServerMessage::LootDespawn {
                     loot_id: id,
                     reason: LootDespawnReason::Looted,
+                    ..
                 } if id == loot_id => saw_despawn = true,
                 _ => {}
             }
@@ -9391,6 +10038,7 @@ mod tests {
             if matches!(
                 msg,
                 ServerMessage::Error {
+                    zone_epoch: None,
                     code: ErrorCode::InventoryFull,
                     ..
                 }
@@ -9410,6 +10058,7 @@ mod tests {
             ServerMessage::LootDespawn {
                 loot_id: id,
                 reason: LootDespawnReason::Expired,
+                ..
             } if id == full_loot_id
         ));
     }
@@ -9466,6 +10115,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::CannotEquip,
                 ..
             }
@@ -9521,6 +10171,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::CannotUseItem,
                 ..
             }
@@ -9536,6 +10187,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::OnCooldown,
                 ..
             }
@@ -9590,6 +10242,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InvalidTarget,
                 ..
             }
@@ -9607,6 +10260,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::OutOfRange,
                 ..
             }
@@ -9618,6 +10272,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InvalidTarget,
                 ..
             }
@@ -9664,6 +10319,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::QuestNotAvailable,
                 ..
             }
@@ -9707,6 +10363,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InventoryFull,
                 ..
             }
@@ -9751,6 +10408,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::QuestNotReady,
                 ..
             }
@@ -9806,6 +10464,7 @@ mod tests {
                 npc_entity_id,
                 npc_name,
                 items,
+                ..
             } => {
                 assert_eq!(npc_entity_id, 1_000_007);
                 assert_eq!(npc_name, "Merchant Mara");
@@ -9815,7 +10474,11 @@ mod tests {
         }
 
         // Sell 2 of 3 wolf_pelts (4g each = +8g -> 28g).
-        world.handle_vendor_sell(1, 1_000_007, 0, 2);
+        world.handle_vendor_sell(1, 1_000_007, 0, 2, next_test_req_id());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::EconomyResult { status, .. } if status == "ok"
+        ));
         match rx.try_recv().unwrap() {
             ServerMessage::InventorySync { gold, bag, .. } => {
                 assert_eq!(gold, 28);
@@ -9826,27 +10489,39 @@ mod tests {
         }
 
         // Over-selling slot 0 (qty 2 > 1 remaining) -> bad_message.
-        world.handle_vendor_sell(1, 1_000_007, 0, 2);
+        world.handle_vendor_sell(1, 1_000_007, 0, 2, next_test_req_id());
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: Some(0),
                 code: ErrorCode::BadMessage,
                 ..
             }
         ));
 
         // Selling empty slot 5 -> empty_slot.
-        world.handle_vendor_sell(1, 1_000_007, 5, 1);
+        world.handle_vendor_sell(1, 1_000_007, 5, 1, next_test_req_id());
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: Some(0),
                 code: ErrorCode::EmptySlot,
                 ..
             }
         ));
 
         // Buy 2 minor_healing_potion (8g each = 16g -> 12g remaining).
-        world.handle_vendor_buy(1, 1_000_007, "minor_healing_potion".to_string(), 2);
+        world.handle_vendor_buy(
+            1,
+            1_000_007,
+            "minor_healing_potion".to_string(),
+            2,
+            next_test_req_id(),
+        );
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMessage::EconomyResult { status, .. } if status == "ok"
+        ));
         match rx.try_recv().unwrap() {
             ServerMessage::InventorySync { gold, bag, .. } => {
                 assert_eq!(gold, 12);
@@ -9858,20 +10533,28 @@ mod tests {
         }
 
         // Buy iron_broadsword (30g > 12g) -> insufficient_gold.
-        world.handle_vendor_buy(1, 1_000_007, "iron_broadsword".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_007,
+            "iron_broadsword".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: Some(0),
                 code: ErrorCode::InsufficientGold,
                 ..
             }
         ));
 
         // Buy unknown item -> unknown_item.
-        world.handle_vendor_buy(1, 1_000_007, "wolf_pelt".to_string(), 1);
+        world.handle_vendor_buy(1, 1_000_007, "wolf_pelt".to_string(), 1, next_test_req_id());
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: Some(0),
                 code: ErrorCode::UnknownItem,
                 ..
             }
@@ -9879,10 +10562,17 @@ mod tests {
 
         // Buy 2 iron_broadsword (max_stack 1): v0.11 spreads across slots, so the
         // quantity is valid and the buy fails on gold (60 > 12).
-        world.handle_vendor_buy(1, 1_000_007, "iron_broadsword".to_string(), 2);
+        world.handle_vendor_buy(
+            1,
+            1_000_007,
+            "iron_broadsword".to_string(),
+            2,
+            next_test_req_id(),
+        );
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: Some(0),
                 code: ErrorCode::InsufficientGold,
                 ..
             }
@@ -10143,6 +10833,7 @@ mod tests {
                 entity_id,
                 equipment,
                 server_tick,
+                ..
             } => {
                 assert_eq!(entity_id, 1);
                 assert_eq!(server_tick, 100);
@@ -10179,6 +10870,7 @@ mod tests {
                 entity_id,
                 equipment,
                 server_tick,
+                ..
             } => {
                 assert_eq!(entity_id, 1);
                 assert_eq!(server_tick, 105);
@@ -10231,6 +10923,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::QuestNotAvailable,
                 ..
             }
@@ -10258,13 +10951,14 @@ mod tests {
 
     #[tokio::test]
     async fn m14_bidirectional_portal_transfer_isolation_and_cooldown() {
+        let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
         let mut mgr = ZoneManager::new(
             1.0,
             WorldClockConfig::Synthetic {
                 day_length_secs: 1200.0,
                 start_time_hours: 18.5,
             },
-            Arc::new(SqliteCharacterStore::open(":memory:").unwrap()),
+            store.clone(),
             Arc::new(HeightmapTerrain::from_zone_1_spec()),
             Arc::new(HeightmapTerrain::from_zone_2_spec()),
         );
@@ -10272,22 +10966,22 @@ mod tests {
         let (tx1, mut rx1) = mpsc::channel(256);
         let (tx2, mut rx2) = mpsc::channel(256);
 
-        let mut r1 = CharacterRecord::new_starter(
-            1,
-            1,
-            "Traveler".into(),
+        let mut r1 = create_test_persisted_character(
+            &store,
+            "traveler@test.invalid",
+            "Traveler",
             CharacterClass::Warrior,
-            CharacterAppearance::default(),
-        );
+        )
+        .await;
         r1.pos_x = 58.0;
         r1.pos_z = -52.0;
-        let mut r2 = CharacterRecord::new_starter(
-            2,
-            2,
-            "Watcher".into(),
+        let mut r2 = create_test_persisted_character(
+            &store,
+            "watcher@test.invalid",
+            "Watcher",
             CharacterClass::Mage,
-            CharacterAppearance::default(),
-        );
+        )
+        .await;
         r2.pos_x = 0.0;
         r2.pos_z = 0.0;
 
@@ -10316,6 +11010,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InvalidPortal,
                 ..
             }
@@ -10326,6 +11021,7 @@ mod tests {
         assert!(matches!(
             rx2.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::OutOfRange,
                 ..
             }
@@ -10373,7 +11069,8 @@ mod tests {
                 msg,
                 ServerMessage::Despawn {
                     entity_id: 1,
-                    reason: DespawnReason::ZoneTransfer
+                    reason: DespawnReason::ZoneTransfer,
+                    ..
                 }
             ) {
                 watcher_saw_despawn = true;
@@ -10413,6 +11110,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::OnCooldown,
                 ..
             }
@@ -10565,7 +11263,10 @@ mod tests {
         // Both players receive WorldObjectSync on join with seats, door, and harvest nodes.
         let mut saw_sync = false;
         while let Ok(msg) = rx1.try_recv() {
-            if let ServerMessage::WorldObjectSync { zone_id, objects } = msg {
+            if let ServerMessage::WorldObjectSync {
+                zone_id, objects, ..
+            } = msg
+            {
                 assert_eq!(zone_id, STARTER_ZONE_ID);
                 assert!(objects.len() >= 7);
                 saw_sync = true;
@@ -10594,6 +11295,7 @@ mod tests {
         assert!(matches!(
             err,
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::ObjectUnavailable,
                 ..
             }
@@ -10663,6 +11365,7 @@ mod tests {
         assert!(matches!(
             full_err,
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InventoryFull,
                 ..
             }
@@ -10967,14 +11670,26 @@ mod tests {
         let (mut world, mut rx, _s, _r) =
             km_world("q@test.invalid", "QtyTest", -42.0, -12.0, 100_000, vec![]).await;
         for q in [0u32, 201] {
-            world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), q);
+            world.handle_vendor_buy(
+                1,
+                1_000_200,
+                "copper_dagger".to_string(),
+                q,
+                next_test_req_id(),
+            );
             assert_eq!(
                 error_code(&drain(&mut rx)).map(|e| e.0),
                 Some(ErrorCode::BadMessage)
             );
         }
         // 200 loaves (stack 20) spread across 10 slots.
-        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "copper_dagger".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert!(error_code(&drain(&mut rx)).is_none());
     }
 
@@ -10999,7 +11714,13 @@ mod tests {
             km_world("fit@test.invalid", "FitTest", -42.0, -12.0, 5_000, bag).await;
         world.vendor_clock_unix = Some(1_900_000_000);
         // Part of a limited item already bought from Garrick.
-        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert!(error_code(&drain(&mut rx)).is_none());
         let row_before = store
             .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
@@ -11012,7 +11733,13 @@ mod tests {
 
         // Walk to Hobb Barrelwick and try 200 loaves.
         world.players.get_mut(&1).unwrap().position = Vec3::new(28.0, 0.0, 37.0);
-        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".to_string(), 200);
+        world.handle_vendor_buy(
+            1,
+            1_000_205,
+            "loaf_of_bread".to_string(),
+            200,
+            next_test_req_id(),
+        );
         let msgs = drain(&mut rx);
         assert_eq!(
             error_code(&msgs).map(|e| e.0),
@@ -11035,7 +11762,13 @@ mod tests {
         );
 
         // Exactly 150 fits: the partial stack fills first, then empty slots.
-        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".to_string(), 150);
+        world.handle_vendor_buy(
+            1,
+            1_000_205,
+            "loaf_of_bread".to_string(),
+            150,
+            next_test_req_id(),
+        );
         let msgs = drain(&mut rx);
         assert!(error_code(&msgs).is_none(), "{msgs:?}");
         assert_eq!(world.players[&1].gold, gold_before - 600);
@@ -11060,7 +11793,13 @@ mod tests {
             vec![],
         )
         .await;
-        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".to_string(), 200);
+        world.handle_vendor_buy(
+            1,
+            1_000_205,
+            "loaf_of_bread".to_string(),
+            200,
+            next_test_req_id(),
+        );
         assert!(error_code(&drain(&mut rx)).is_none());
         let db = reload(&store, &rec).await;
         assert_eq!(db.gold, 5_000 - 800);
@@ -11081,7 +11820,7 @@ mod tests {
         let (mut world, mut rx, store, rec) =
             km_world("cap@test.invalid", "CapTest", 42.0, 8.0, MAX_GOLD - 1, bag).await;
         // Odette buys anything back at its sell_value; 5 pelts would pass the cap.
-        world.handle_vendor_sell(1, 1_000_203, 0, 5);
+        world.handle_vendor_sell(1, 1_000_203, 0, 5, next_test_req_id());
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::GoldCap)
@@ -11090,7 +11829,13 @@ mod tests {
         assert_eq!(reload(&store, &rec).await.bag[0].quantity, 5);
         // Buying 200 greater potions costs 4000g; spend down then fail on gold.
         world.players.get_mut(&1).unwrap().gold = 10;
-        world.handle_vendor_buy(1, 1_000_203, "greater_healing_potion".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_203,
+            "greater_healing_potion".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::InsufficientGold)
@@ -11101,7 +11846,13 @@ mod tests {
     async fn km_out_of_range_vendor_is_rejected() {
         let (mut world, mut rx, _s, _r) =
             km_world("range@test.invalid", "RangeTest", 0.0, 60.0, 1_000, vec![]).await;
-        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "copper_dagger".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::OutOfRange)
@@ -11116,7 +11867,13 @@ mod tests {
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::OutOfRange)
         );
-        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "copper_dagger".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::OutOfRange)
@@ -11125,7 +11882,13 @@ mod tests {
 
         // Within 5 m along Z only, the same vendor trades.
         world.players.get_mut(&1).unwrap().position = Vec3::new(npc.x, npc.y, npc.z + 4.9);
-        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "copper_dagger".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert!(error_code(&drain(&mut rx)).is_none());
         assert_eq!(world.players[&1].gold, 1_000 - 24);
     }
@@ -11152,14 +11915,20 @@ mod tests {
                     if *from_entity_id == 1_000_207 && text == "The Auction House opens soon.")
             })
         };
-        world.handle_vendor_buy(1, 1_000_207, "copper_dagger".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_207,
+            "copper_dagger".to_string(),
+            1,
+            next_test_req_id(),
+        );
         let msgs = drain(&mut rx);
         assert_eq!(
             error_code(&msgs).map(|e| e.0),
             Some(ErrorCode::InvalidTarget)
         );
         assert!(says_line(&msgs), "{msgs:?}");
-        world.handle_vendor_sell(1, 1_000_207, 0, 1);
+        world.handle_vendor_sell(1, 1_000_207, 0, 1, next_test_req_id());
         let msgs = drain(&mut rx);
         assert_eq!(
             error_code(&msgs).map(|e| e.0),
@@ -11189,15 +11958,33 @@ mod tests {
         .await;
         let t0 = 1_900_000_000;
         world.vendor_clock_unix = Some(t0);
-        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 3);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".to_string(),
+            3,
+            next_test_req_id(),
+        );
         assert!(error_code(&drain(&mut rx)).is_none());
-        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert_eq!(
             error_code(&drain(&mut rx)),
             Some((ErrorCode::SoldOut, Some(900)))
         );
         // Unlimited goods from the same vendor still sell.
-        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "copper_dagger".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert!(error_code(&drain(&mut rx)).is_none());
 
         // Logout + relog into a fresh zone instance (also covers zone change).
@@ -11212,7 +11999,13 @@ mod tests {
         let (tx, mut rx2) = mpsc::channel(128);
         world2.handle_join(1, "LimitedTest".to_string(), rec2, false, tx);
         drain(&mut rx2);
-        world2.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 1);
+        world2.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert_eq!(
             error_code(&drain(&mut rx2)),
             Some((ErrorCode::SoldOut, Some(300)))
@@ -11235,7 +12028,13 @@ mod tests {
 
         // 15 minutes after the buy it refills to the full per-player count.
         world2.vendor_clock_unix = Some(t0 + 900);
-        world2.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 3);
+        world2.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".to_string(),
+            3,
+            next_test_req_id(),
+        );
         assert!(error_code(&drain(&mut rx2)).is_none());
 
         // Another player has their own count.
@@ -11252,7 +12051,13 @@ mod tests {
         let (tx, mut rx3) = mpsc::channel(128);
         world2.handle_join(2, "LimitedOther".to_string(), other, false, tx);
         drain(&mut rx3);
-        world2.handle_vendor_buy(2, 1_000_200, "ashen_iron_greatsword".to_string(), 1);
+        world2.handle_vendor_buy(
+            2,
+            1_000_200,
+            "ashen_iron_greatsword".to_string(),
+            1,
+            next_test_req_id(),
+        );
         assert!(error_code(&drain(&mut rx3)).is_none());
     }
 
@@ -11335,11 +12140,17 @@ mod tests {
             km_world("e2@test.invalid", "E2Test", -42.0, -12.0, 10_000, vec![]).await;
         let mut previous = 10_000;
         for _ in 0..50 {
-            world.handle_vendor_buy(1, 1_000_200, "iron_broadsword".into(), 1);
+            world.handle_vendor_buy(
+                1,
+                1_000_200,
+                "iron_broadsword".into(),
+                1,
+                next_test_req_id(),
+            );
             km_ok(&mut rx);
             assert_eq!(world.players[&1].gold, previous - 30);
             let slot = km_bag_slot(&world, "iron_broadsword");
-            world.handle_vendor_sell(1, 1_000_200, slot, 1);
+            world.handle_vendor_sell(1, 1_000_200, slot, 1, next_test_req_id());
             km_ok(&mut rx);
             let gold = world.players[&1].gold;
             assert_eq!(gold, previous - 18);
@@ -11368,10 +12179,16 @@ mod tests {
                 .price,
             mara_price
         );
-        world.handle_vendor_buy(1, 1_000_203, "minor_healing_potion".into(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_203,
+            "minor_healing_potion".into(),
+            1,
+            next_test_req_id(),
+        );
         km_ok(&mut rx);
         km_move(&mut world, 1_000_205);
-        world.handle_vendor_sell(1, 1_000_205, 0, 1);
+        world.handle_vendor_sell(1, 1_000_205, 0, 1, next_test_req_id());
         km_ok(&mut rx);
         assert!(world.players[&1].gold < 100_000);
 
@@ -11388,12 +12205,18 @@ mod tests {
                     // Clear limited-stock limits between iterations via the test clock.
                     let clock = world.vendor_clock_unix.unwrap_or(1_900_000_000) + 901;
                     world.vendor_clock_unix = Some(clock);
-                    world.handle_vendor_buy(1, buyer.npc_entity_id, entry.item_id.into(), 1);
+                    world.handle_vendor_buy(
+                        1,
+                        buyer.npc_entity_id,
+                        entry.item_id.into(),
+                        1,
+                        next_test_req_id(),
+                    );
                     km_ok(&mut rx);
                     assert_eq!(world.players[&1].gold, before - entry.price);
                     km_move(&mut world, seller.npc_entity_id);
                     let slot = km_bag_slot(&world, entry.item_id);
-                    world.handle_vendor_sell(1, seller.npc_entity_id, slot, 1);
+                    world.handle_vendor_sell(1, seller.npc_entity_id, slot, 1, next_test_req_id());
                     km_ok(&mut rx);
                     assert!(
                         world.players[&1].gold < before,
@@ -11421,7 +12244,7 @@ mod tests {
         .await;
         for (i, npc) in (1_000_200..=1_000_206).enumerate() {
             km_move(&mut world, npc);
-            world.handle_vendor_sell(1, npc, 0, 1);
+            world.handle_vendor_sell(1, npc, 0, 1, next_test_req_id());
             km_ok(&mut rx);
             assert_eq!(world.players[&1].gold, 100 + 4 * (i as u32 + 1));
         }
@@ -11449,7 +12272,7 @@ mod tests {
             let (tx, mut rx) = mpsc::channel(128);
             w.handle_join(1, "OldVendor".into(), rec.clone(), false, tx);
             drain(&mut rx);
-            w.handle_vendor_sell(1, npc, 0, 1);
+            w.handle_vendor_sell(1, npc, 0, 1, next_test_req_id());
             km_ok(&mut rx);
             assert_eq!(w.players[&1].gold, 14, "zone {zone}");
             assert_eq!(reload(&sqlite, &rec).await.gold, 14);
@@ -11465,7 +12288,13 @@ mod tests {
             let (mut world, mut rx, store, rec) =
                 km_world("e5@test.invalid", "E5Test", -42.0, -12.0, 1_000, vec![]).await;
             if purchased {
-                world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+                world.handle_vendor_buy(
+                    1,
+                    1_000_200,
+                    "ashen_iron_greatsword".into(),
+                    1,
+                    next_test_req_id(),
+                );
                 km_ok(&mut rx);
             }
             let mut disconnected = world
@@ -11538,7 +12367,13 @@ mod tests {
             vec![km_slot(0, "wolf_pelt", 2)],
         )
         .await;
-        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            1,
+            next_test_req_id(),
+        );
         km_ok(&mut rx);
 
         let gold = world.players[&1].gold;
@@ -11569,9 +12404,15 @@ mod tests {
             .with_writer(logs.clone())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
-            world.handle_vendor_buy(1, 1_000_200, "copper_dagger".into(), 1);
-            world.handle_vendor_sell(1, 1_000_200, 0, 1);
+            world.handle_vendor_buy(
+                1,
+                1_000_200,
+                "ashen_iron_greatsword".into(),
+                1,
+                next_test_req_id(),
+            );
+            world.handle_vendor_buy(1, 1_000_200, "copper_dagger".into(), 1, next_test_req_id());
+            world.handle_vendor_sell(1, 1_000_200, 0, 1, next_test_req_id());
         });
         store.test_sql("ALTER TABLE vendor_limited_stock RENAME TO km_hidden_stock;");
         tracing::subscriber::with_default(
@@ -11580,7 +12421,13 @@ mod tests {
                 .with_writer(logs.clone())
                 .finish(),
             || {
-                world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+                world.handle_vendor_buy(
+                    1,
+                    1_000_200,
+                    "ashen_iron_greatsword".into(),
+                    1,
+                    next_test_req_id(),
+                );
                 world.handle_vendor_catalog_request(1, 1_000_200);
             },
         );
@@ -11593,7 +12440,16 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(errors, vec![ErrorCode::BadMessage; 4], "{msgs:?}");
+        assert_eq!(
+            errors,
+            vec![
+                ErrorCode::PersistenceFailed,
+                ErrorCode::PersistenceFailed,
+                ErrorCode::PersistenceFailed,
+                ErrorCode::BadMessage,
+            ],
+            "{msgs:?}"
+        );
         assert!(!msgs
             .iter()
             .any(|m| matches!(m, ServerMessage::InventorySync { .. })));
@@ -11643,7 +12499,7 @@ mod tests {
 
         // Once the database works again, the same trade succeeds.
         store.test_sql("DROP TRIGGER km_fail_commit;");
-        world.handle_vendor_sell(1, 1_000_200, 0, 1);
+        world.handle_vendor_sell(1, 1_000_200, 0, 1, next_test_req_id());
         km_ok(&mut rx);
         assert_eq!(world.players[&1].gold, gold + 4);
     }
@@ -11654,9 +12510,15 @@ mod tests {
             km_world("e7@test.invalid", "E7Test", 28.0, 37.0, 1_000, vec![]).await;
         for i in 0..20 {
             if i % 2 == 0 {
-                world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 2);
+                world.handle_vendor_buy(
+                    1,
+                    1_000_205,
+                    "loaf_of_bread".into(),
+                    2,
+                    next_test_req_id(),
+                );
             } else {
-                world.handle_vendor_sell(1, 1_000_205, 0, 1);
+                world.handle_vendor_sell(1, 1_000_205, 0, 1, next_test_req_id());
             }
             let msgs = km_ok(&mut rx);
             let (sync_gold, sync_bag) = msgs
@@ -11679,9 +12541,21 @@ mod tests {
             km_world("e9a@test.invalid", "E9PlayerA", -42.0, -12.0, 5_000, vec![]).await;
         let t0 = 1_900_000_000;
         world.vendor_clock_unix = Some(t0);
-        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 3);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            3,
+            next_test_req_id(),
+        );
         km_ok(&mut rx);
-        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            1,
+            next_test_req_id(),
+        );
         let (code, secs) = error_code(&drain(&mut rx)).unwrap();
         assert_eq!(code, ErrorCode::SoldOut);
         assert!(secs.unwrap() > 0 && secs.unwrap() <= 900);
@@ -11700,11 +12574,23 @@ mod tests {
         let (tx, mut rx_b) = mpsc::channel(128);
         world.handle_join(2, "E9PlayerB".into(), b, false, tx);
         drain(&mut rx_b);
-        world.handle_vendor_buy(2, 1_000_200, "ashen_iron_greatsword".into(), 3);
+        world.handle_vendor_buy(
+            2,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            3,
+            next_test_req_id(),
+        );
         km_ok(&mut rx_b);
 
         world.vendor_clock_unix = Some(t0 + 899);
-        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            1,
+            next_test_req_id(),
+        );
         assert_eq!(
             error_code(&drain(&mut rx)),
             Some((ErrorCode::SoldOut, Some(1)))
@@ -11722,7 +12608,13 @@ mod tests {
             })
             .unwrap();
         assert_eq!(remaining, 3);
-        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 3);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            3,
+            next_test_req_id(),
+        );
         km_ok(&mut rx);
         assert_eq!(km_count(&world, "ashen_iron_greatsword"), 6);
     }
@@ -11732,18 +12624,18 @@ mod tests {
         let (mut world, mut rx, store, rec) =
             km_world("e11@test.invalid", "E11Test", 28.0, 37.0, 5_000, vec![]).await;
         for i in 0..30u8 {
-            world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20);
+            world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20, next_test_req_id());
             km_ok(&mut rx);
             assert_eq!(km_count(&world, "loaf_of_bread"), 20, "purchase {i}");
-            world.handle_vendor_sell(1, 1_000_205, 0, 20);
+            world.handle_vendor_sell(1, 1_000_205, 0, 20, next_test_req_id());
             km_ok(&mut rx);
         }
         // Fill the bag with repeated full stacks, never sold out.
         for _ in 0..16 {
-            world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20);
+            world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20, next_test_req_id());
             km_ok(&mut rx);
         }
-        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20);
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20, next_test_req_id());
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::InventoryFull)
@@ -11765,14 +12657,14 @@ mod tests {
         let bag = world.players[&1].bag.clone();
         let db = reload(&store, &rec).await;
         for q in [0u32, 201] {
-            world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), q);
+            world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), q, next_test_req_id());
             let msgs = drain(&mut rx);
             assert_eq!(
                 error_code(&msgs).map(|e| e.0),
                 Some(ErrorCode::BadMessage),
                 "buy {q}"
             );
-            world.handle_vendor_sell(1, 1_000_205, 0, q);
+            world.handle_vendor_sell(1, 1_000_205, 0, q, next_test_req_id());
             let msgs = drain(&mut rx);
             assert_eq!(
                 error_code(&msgs).map(|e| e.0),
@@ -11787,7 +12679,13 @@ mod tests {
         assert_eq!(after.bag, db.bag);
 
         // 200 is accepted for a buy and (spread over the purchased stacks) a sell.
-        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 200);
+        world.handle_vendor_buy(
+            1,
+            1_000_205,
+            "loaf_of_bread".into(),
+            200,
+            next_test_req_id(),
+        );
         km_ok(&mut rx);
         assert_eq!(km_count(&world, "loaf_of_bread"), 203);
 
@@ -11796,7 +12694,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .quantity = 200;
-        world.handle_vendor_sell(1, 1_000_205, 0, 200);
+        world.handle_vendor_sell(1, 1_000_205, 0, 200, next_test_req_id());
         km_ok(&mut rx);
         assert!(world.players[&1].bag[0].is_none());
     }
@@ -11822,7 +12720,7 @@ mod tests {
         .await;
         let bag = world.players[&1].bag.clone();
         let db = reload(&store, &rec).await;
-        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 31);
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 31, next_test_req_id());
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::InventoryFull)
@@ -11833,7 +12731,7 @@ mod tests {
         assert_eq!(after.gold, db.gold);
         assert_eq!(after.bag, db.bag);
 
-        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 25);
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 25, next_test_req_id());
         km_ok(&mut rx);
         let p = &world.players[&1];
         assert_eq!(p.bag[14].as_ref().unwrap().quantity, 20);
@@ -11857,7 +12755,7 @@ mod tests {
         )
         .await;
         let bag = world.players[&1].bag.clone();
-        world.handle_vendor_sell(1, 1_000_205, 0, 3);
+        world.handle_vendor_sell(1, 1_000_205, 0, 3, next_test_req_id());
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::BadMessage)
@@ -11871,13 +12769,14 @@ mod tests {
     async fn km_e13_client_supplied_price_is_ignored() {
         let (mut world, mut rx, store, rec) =
             km_world("e13@test.invalid", "E13Test", -42.0, -12.0, 100, vec![]).await;
-        let payload = br#"{"type":"VendorBuy","npc_entity_id":1000200,"item_id":"iron_broadsword","quantity":1,"price":0,"buy_price":0}"#;
+        let payload = br#"{"type":"VendorBuy","npc_entity_id":1000200,"item_id":"iron_broadsword","quantity":1, "request_id": "req-ignore-price","price":0,"buy_price":0}"#;
         match crate::protocol::decode_client_payload(payload).expect("unknown fields are ignored") {
             crate::protocol::ClientMessage::VendorBuy {
                 npc_entity_id,
                 item_id,
                 quantity,
-            } => world.handle_vendor_buy(1, npc_entity_id, item_id, quantity),
+                request_id,
+            } => world.handle_vendor_buy(1, npc_entity_id, item_id, quantity, request_id),
             other => panic!("expected VendorBuy, got {other:?}"),
         }
         km_ok(&mut rx);
@@ -11900,7 +12799,7 @@ mod tests {
         assert_eq!(crate::vendors::buyback_value("empty_vial"), 1);
         let bag = world.players[&1].bag.clone();
 
-        world.handle_vendor_sell(1, 1_000_205, 0, 1);
+        world.handle_vendor_sell(1, 1_000_205, 0, 1, next_test_req_id());
         let msgs = drain(&mut rx);
         assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::GoldCap));
         assert!(!msgs
@@ -11910,7 +12809,7 @@ mod tests {
         assert_eq!(world.players[&1].bag, bag);
         assert_eq!(reload(&store, &rec).await.gold, MAX_GOLD - 1);
 
-        world.handle_vendor_sell(1, 1_000_205, 1, 1);
+        world.handle_vendor_sell(1, 1_000_205, 1, 1, next_test_req_id());
         km_ok(&mut rx);
         assert_eq!(world.players[&1].gold, MAX_GOLD);
         let db = reload(&store, &rec).await;
@@ -11921,16 +12820,18 @@ mod tests {
     #[tokio::test]
     async fn km_e15_sale_result_above_max_gold_or_overflowing_u32_is_gold_cap() {
         for gold in [MAX_GOLD - 3, MAX_GOLD, u32::MAX - 1, u32::MAX] {
+            let db_gold = gold.min(MAX_GOLD);
             let (mut world, mut rx, store, rec) = km_world(
                 "e15@test.invalid",
                 "E15Test",
                 28.0,
                 37.0,
-                gold,
+                db_gold,
                 vec![km_slot(0, "wolf_pelt", 1)],
             )
             .await;
-            world.handle_vendor_sell(1, 1_000_205, 0, 1);
+            world.players.get_mut(&1).unwrap().gold = gold;
+            world.handle_vendor_sell(1, 1_000_205, 0, 1, next_test_req_id());
             assert_eq!(
                 error_code(&drain(&mut rx)).map(|e| e.0),
                 Some(ErrorCode::GoldCap),
@@ -11938,7 +12839,7 @@ mod tests {
             );
             assert_eq!(world.players[&1].gold, gold);
             assert_eq!(km_count(&world, "wolf_pelt"), 1);
-            assert_eq!(reload(&store, &rec).await.gold, gold);
+            assert_eq!(reload(&store, &rec).await.gold, db_gold);
         }
         assert_eq!(crate::vendors::checked_total(u32::MAX, 200), None);
     }
@@ -11979,7 +12880,13 @@ mod tests {
         drain(&mut rx);
 
         let z3 = mgr.zones.get_mut(&ZONE_3_ID).unwrap();
-        z3.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 3);
+        z3.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            3,
+            next_test_req_id(),
+        );
         km_ok(&mut rx);
         let row = store
             .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
@@ -12015,7 +12922,13 @@ mod tests {
         let z3 = mgr.zones.get_mut(&ZONE_3_ID).unwrap();
         km_move(z3, 1_000_200);
         z3.vendor_clock_unix = Some(t0 + 300);
-        z3.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+        z3.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            1,
+            next_test_req_id(),
+        );
         assert_eq!(
             error_code(&drain(&mut rx)),
             Some((ErrorCode::SoldOut, Some(600)))
@@ -12043,7 +12956,7 @@ mod tests {
         .await;
         world.vendor_clock_unix = Some(1_900_000_000);
         crate::vendors::set_test_limited_stock(Some(("loaf_of_bread", 201)));
-        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 1);
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 1, next_test_req_id());
         km_ok(&mut rx);
         store.test_sql(&format!(
             "UPDATE vendor_limited_stock SET remaining = 200 WHERE character_id = {};",
@@ -12058,7 +12971,13 @@ mod tests {
         let bag = world.players[&1].bag.clone();
         let db = reload(&store, &rec).await;
 
-        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 200);
+        world.handle_vendor_buy(
+            1,
+            1_000_205,
+            "loaf_of_bread".into(),
+            200,
+            next_test_req_id(),
+        );
         crate::vendors::set_test_limited_stock(None);
         let msgs = drain(&mut rx);
         assert_eq!(
@@ -12179,6 +13098,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::CannotTargetSelf,
                 ..
             }
@@ -12194,6 +13114,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::PlayerNotFound,
                 ..
             }
@@ -12243,6 +13164,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::CannotTargetSelf,
                 ..
             }
@@ -12255,6 +13177,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::PlayerNotFound,
                 ..
             }
@@ -12285,6 +13208,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::AlreadyFriends,
                 ..
             }
@@ -12377,6 +13301,7 @@ mod tests {
         assert!(matches!(
             rx1b.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::NotFriends,
                 ..
             }
@@ -12439,6 +13364,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InsufficientGold,
                 ..
             }
@@ -12556,6 +13482,7 @@ mod tests {
         assert!(matches!(
             rx3.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InsufficientGuildRank,
                 ..
             }
@@ -12602,6 +13529,7 @@ mod tests {
         assert!(matches!(
             rx2.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InsufficientGuildRank,
                 ..
             }
@@ -12702,7 +13630,7 @@ mod tests {
         // Join pushes CraftRecipesSync with 8 recipes
         let mut saw_recipes_on_join = false;
         while let Ok(msg) = rx1.try_recv() {
-            if let ServerMessage::CraftRecipesSync { recipes } = msg {
+            if let ServerMessage::CraftRecipesSync { recipes, .. } = msg {
                 assert_eq!(recipes.len(), 8);
                 saw_recipes_on_join = true;
             }
@@ -12749,6 +13677,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::OutOfRange,
                 ..
             }
@@ -12770,7 +13699,7 @@ mod tests {
         })
         .await;
         assert!(
-            matches!(rx1.try_recv().unwrap(), ServerMessage::CraftRecipesSync { recipes } if recipes.len() == 8)
+            matches!(rx1.try_recv().unwrap(), ServerMessage::CraftRecipesSync { recipes, .. } if recipes.len() == 8)
         );
 
         // Invalid recipe guard
@@ -12787,6 +13716,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::RecipeNotFound,
                 ..
             }
@@ -12806,6 +13736,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::WrongStation,
                 ..
             }
@@ -12852,6 +13783,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::MissingReagents,
                 ..
             }
@@ -12893,6 +13825,7 @@ mod tests {
         assert!(matches!(
             rx1.try_recv().unwrap(),
             ServerMessage::Error {
+                zone_epoch: None,
                 code: ErrorCode::InventoryFull,
                 ..
             }
@@ -12943,32 +13876,37 @@ mod tests {
         ///   ChatBroadcast on say/yell/zone/npc channels, as well as any unknown
         ///   chat channel (checked by sender entity).
         ///
-        /// The current protocol (v11) does not carry `zone_epoch`.
-        /// CraftRecipesSync (sent at login or answering a station interaction)
-        /// and Error (including errors answering zone-scoped requests) are also
-        /// Mixed in §8.4, but are not checked by this function. The crossing
-        /// tests separately assert that the traveler received no errors.
-        ///
-        /// Not zone-scoped: connection, account and character messages
-        /// (including AbilityCooldown, which carries over, InventorySync,
-        /// QuestSync, ProgressionUpdate, PartySync,
-        /// GuildSync and WorldTimeSync), system chat, cross-zone party and guild
-        /// chat, and WhisperReceived. ZoneTransfer itself is the boundary.
-        ///
-        /// The AI NPC voice lane (`zone.voice_lane`) sends NPC replies and
-        /// audio asynchronously and is out of scope for these tests; v12
-        /// `zone_epoch` is what lets the client drop such late messages.
-        ///
-        /// TODO(#217): In protocol v12 (M20), check Mixed messages by
-        /// `zone_epoch`, including CraftRecipesSync and Error, and reject
-        /// Mixed messages that are missing a required epoch.
+        /// Protocol v12 (ADR-0023 §8.4, #217):
+        /// - Zone-scoped variants always carry `zone_epoch: u64`.
+        /// - Mixed variants:
+        ///   - `EquipmentUpdate` for another entity MUST carry `Some(epoch)`
+        ///     (missing epoch panics / fails the check); traveler's own entity
+        ///     carries `None` (account-level).
+        ///   - `ChatBroadcast` on `say`/`yell`/`zone`/`npc` (or unknown) MUST
+        ///     carry `Some(epoch)`; `party`/`guild`/`system` carry `None`
+        ///     (account-level, N27).
+        ///   - `CraftRecipesSync` and `Error` are zone-scoped when `zone_epoch`
+        ///     is `Some(_)`, and account-level when `None` (N29).
+        /// - Account-level variants (including `EconomyResult`) carry no epoch.
         fn zone_scoped_refs(msg: &ServerMessage) -> Option<ZoneContents> {
             let mut refs = ZoneContents::default();
             match msg {
-                ServerMessage::EquipmentUpdate { entity_id, .. } => {
+                ServerMessage::EquipmentUpdate {
+                    zone_epoch,
+                    entity_id,
+                    ..
+                } => {
                     if *entity_id == TRAVELER {
+                        assert!(
+                            zone_epoch.is_none(),
+                            "traveler's own EquipmentUpdate must carry no zone_epoch"
+                        );
                         return None;
                     }
+                    assert!(
+                        zone_epoch.is_some(),
+                        "other-entity EquipmentUpdate missing required zone_epoch (N19)"
+                    );
                     refs.entities.insert(*entity_id);
                 }
                 ServerMessage::Spawn { entity_id, .. }
@@ -13006,7 +13944,7 @@ mod tests {
                         refs.entities.extend(o.occupied_by);
                     }
                 }
-                ServerMessage::WorldObjectUpdate { object } => {
+                ServerMessage::WorldObjectUpdate { object, .. } => {
                     refs.objects.insert(object.object_id);
                     refs.entities.extend(object.occupied_by);
                 }
@@ -13015,14 +13953,27 @@ mod tests {
                     refs.entities.insert(*npc_entity_id);
                 }
                 ServerMessage::ChatBroadcast {
+                    zone_epoch,
                     channel,
                     from_entity_id,
                     ..
                 } => {
-                    if matches!(channel.as_str(), "party" | "guild" | "system") {
+                    if !crate::protocol::is_zone_scoped_chat_channel(channel) {
+                        assert!(
+                            zone_epoch.is_none(),
+                            "account-level chat channel '{channel}' must carry no zone_epoch"
+                        );
                         return None;
                     }
+                    assert!(
+                        zone_epoch.is_some(),
+                        "zone-scoped chat channel '{channel}' missing required zone_epoch (N19)"
+                    );
                     refs.entities.insert(*from_entity_id);
+                }
+                ServerMessage::CraftRecipesSync { zone_epoch, .. }
+                | ServerMessage::Error { zone_epoch, .. } => {
+                    (*zone_epoch)?;
                 }
                 ServerMessage::HelloAck { .. }
                 | ServerMessage::HelloReject { .. }
@@ -13047,10 +13998,9 @@ mod tests {
                 | ServerMessage::FriendListSync { .. }
                 | ServerMessage::GuildInviteReceived { .. }
                 | ServerMessage::GuildSync { .. }
-                | ServerMessage::CraftRecipesSync { .. }
                 | ServerMessage::CraftResult { .. }
-                | ServerMessage::Pong { .. }
-                | ServerMessage::Error { .. } => return None,
+                | ServerMessage::EconomyResult { .. }
+                | ServerMessage::Pong { .. } => return None,
             }
             Some(refs)
         }
@@ -13310,7 +14260,7 @@ mod tests {
                         Some("apprentice_ash_staff".into());
                     world.handle_item_unequip(w, "weapon".into());
                     add_loot(world, loot, w, 2);
-                    let msg = world.loot_drops[&loot].to_spawn_message();
+                    let msg = world.loot_drops[&loot].to_spawn_message(0);
                     world.broadcast(&msg);
                     self.record();
                     self.leave(id).await;
@@ -13378,6 +14328,7 @@ mod tests {
                         ServerMessage::Despawn {
                             entity_id: TRAVELER,
                             reason,
+                            ..
                         } => Some(*reason),
                         _ => None,
                     })
@@ -13459,7 +14410,7 @@ mod tests {
                 {
                     let world = self.mgr.zones.get_mut(&from).unwrap();
                     add_loot(world, lingering, w, 12);
-                    let msg = world.loot_drops[&lingering].to_spawn_message();
+                    let msg = world.loot_drops[&lingering].to_spawn_message(0);
                     world.broadcast(&msg);
                 }
                 {
@@ -13579,6 +14530,7 @@ mod tests {
                 );
 
                 let equipment = |entity_id| ServerMessage::EquipmentUpdate {
+                    zone_epoch: if entity_id == TRAVELER { None } else { Some(0) },
                     entity_id,
                     equipment: EquipmentLoadout::default(),
                     server_tick: 0,
@@ -13610,6 +14562,7 @@ mod tests {
 
                 // Stale zone-scoped messages from the source zone still fail.
                 let stale_chat = |channel: &str| ServerMessage::ChatBroadcast {
+                    zone_epoch: Some(0),
                     channel: channel.into(),
                     from_entity_id: w,
                     from_name: name(w),
@@ -13785,12 +14738,16 @@ mod tests {
                     .create_character(account_id, name, class_id, appearance)
             }
 
-            fn delete_character<'a>(
+            fn delete_character_checked<'a>(
                 &'a self,
                 account_id: i64,
                 character_id: i64,
-            ) -> PersistFuture<'a, Result<bool, PersistenceError>> {
-                self.inner.delete_character(account_id, character_id)
+            ) -> PersistFuture<
+                'a,
+                Result<crate::persistence::CharacterDeleteResult, PersistenceError>,
+            > {
+                self.inner
+                    .delete_character_checked(account_id, character_id)
             }
 
             fn load_owned_character<'a>(
@@ -13840,6 +14797,18 @@ mod tests {
                     return Err(PersistenceError::Join("injected commit failure".into()));
                 }
                 self.inner.commit_vendor_trade(record, seq, stock)
+            }
+
+            fn commit_economy(
+                &self,
+                commit: &crate::persistence::EconomyCommit,
+            ) -> Result<crate::persistence::EconomyCommitOutcome, PersistenceError> {
+                if self.fail_commits.load(Ordering::SeqCst) {
+                    return Err(PersistenceError::Join(
+                        "injected commit_economy failure".into(),
+                    ));
+                }
+                self.inner.commit_economy(commit)
             }
 
             fn load_vendor_stock(
@@ -14038,7 +15007,8 @@ mod tests {
             assert!(matches!(
                 rx.try_recv().unwrap(),
                 ServerMessage::Error {
-                    code: ErrorCode::BadMessage,
+                    zone_epoch: Some(0),
+                    code: ErrorCode::PersistenceFailed,
                     ..
                 }
             ));
@@ -14066,6 +15036,7 @@ mod tests {
                 if matches!(
                     msg,
                     ServerMessage::Error {
+                        zone_epoch: None,
                         code: ErrorCode::GoldCap,
                         ..
                     }
@@ -14093,6 +15064,7 @@ mod tests {
             assert!(matches!(
                 rx.try_recv().unwrap(),
                 ServerMessage::Error {
+                    zone_epoch: None,
                     code: ErrorCode::GoldCap,
                     ..
                 }
@@ -14241,6 +15213,7 @@ mod tests {
             assert!(matches!(
                 rx.try_recv().unwrap(),
                 ServerMessage::Error {
+                    zone_epoch: None,
                     code: ErrorCode::GoldCap,
                     ..
                 }
@@ -14263,7 +15236,8 @@ mod tests {
             assert!(matches!(
                 rx.try_recv().unwrap(),
                 ServerMessage::Error {
-                    code: ErrorCode::BadMessage,
+                    zone_epoch: Some(0),
+                    code: ErrorCode::PersistenceFailed,
                     ..
                 }
             ));
@@ -14351,7 +15325,8 @@ mod tests {
             assert!(matches!(
                 rx.try_recv().unwrap(),
                 ServerMessage::Error {
-                    code: ErrorCode::BadMessage,
+                    zone_epoch: Some(0),
+                    code: ErrorCode::PersistenceFailed,
                     ..
                 }
             ));
@@ -14496,6 +15471,7 @@ mod tests {
             assert!(matches!(
                 rx.try_recv().unwrap(),
                 ServerMessage::Error {
+                    zone_epoch: None,
                     code: ErrorCode::BadMessage,
                     ..
                 }
@@ -15061,14 +16037,15 @@ mod tests {
             assert!(matches!(
                 rx.try_recv().unwrap(),
                 ServerMessage::Error {
-                    code: ErrorCode::BadMessage,
+                    zone_epoch: Some(0),
+                    code: ErrorCode::PersistenceFailed,
                     ..
                 }
             ));
 
             let mut proposed = rec.clone();
             proposed.gold = 30;
-            assert!(!world.commit_trade(&proposed, 1_000_007, "minor_healing_potion", None));
+            assert!(!world.commit_character_mutation(&proposed, "vendor_buy"));
             let seq = sqlite.next_save_seq(rec.id);
             assert!(sqlite
                 .commit_guild_create("Stale Guild".into(), proposed.clone(), seq)

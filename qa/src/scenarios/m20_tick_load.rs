@@ -250,10 +250,10 @@ fn observe(shared: &Shared, world: &Mutex<World>, index: usize, msg: Option<&Ser
         ServerMessage::WorldObjectSync { objects, .. } => {
             w.objects = objects.iter().map(|o| (o.object_id, o.clone())).collect();
         }
-        ServerMessage::WorldObjectUpdate { object } => {
+        ServerMessage::WorldObjectUpdate { object, .. } => {
             w.objects.insert(object.object_id, object.clone());
         }
-        ServerMessage::CraftRecipesSync { recipes } => w.recipes.clone_from(recipes),
+        ServerMessage::CraftRecipesSync { recipes, .. } => w.recipes.clone_from(recipes),
         ServerMessage::CraftResult { success: true, .. } => w.crafted += 1,
         ServerMessage::QuestSync { quests } => {
             for q in quests {
@@ -279,7 +279,7 @@ fn observe(shared: &Shared, world: &Mutex<World>, index: usize, msg: Option<&Ser
         ServerMessage::LootDespawn { loot_id, .. } => {
             w.loot.remove(loot_id);
         }
-        ServerMessage::Error { code, message } => {
+        ServerMessage::Error { code, message, .. } => {
             let text = format!("{code}: {message}");
             w.action_error = Some(text.clone());
             let mut g = lock(&shared.global);

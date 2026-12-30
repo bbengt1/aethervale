@@ -8,9 +8,18 @@
 use crate::items::{compute_character_stats, lookup_item};
 use crate::protocol::{
     normalize_yaw, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterSummary, EquipSlot,
-    EquipmentLoadout, GuildRank, QuestStatus, BAG_CAPACITY, MAX_CHARACTERS_PER_ACCOUNT,
+    EquipmentLoadout, GuildRank, QuestStatus, BAG_CAPACITY, MAX_CHARACTERS_PER_ACCOUNT, MAX_GOLD,
     PLAYER_START_LEVEL, STARTER_ZONE_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
+
+/// Current SQLite `PRAGMA user_version` supported by this server binary (ADR-0023 §9).
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+
+/// Retention period for closed mail (7 days, ADR-0023 §9).
+pub const CLOSED_MAIL_RETENTION_SECS: i64 = 7 * 86_400;
+
+/// Retention period for `economy_operations` (`request_id`), `economy_ledger`, and closed auctions (30 days, ADR-0023 §3.4 & §9).
+pub const ECONOMY_RETENTION_SECS: i64 = 30 * 86_400;
 use crate::quests::{lookup_quest, PersistedQuestState};
 use crate::terrain::{HeightmapTerrain, TerrainSampler};
 use rusqlite::{params, Connection, ErrorCode as SqliteErrorCode, OptionalExtension};
@@ -220,6 +229,13 @@ pub enum PersistenceError {
         character_id: i64,
         seq: i64,
     },
+    /// Database migration aborted (e.g., out-of-range gold during v6 -> v7).
+    Migration(String),
+    /// Database `PRAGMA user_version` is newer than this binary supports.
+    UnsupportedSchemaVersion {
+        found: i32,
+        max_supported: i32,
+    },
 }
 
 impl std::fmt::Display for PersistenceError {
@@ -231,6 +247,14 @@ impl std::fmt::Display for PersistenceError {
             Self::StaleSave { character_id, seq } => write!(
                 f,
                 "character save skipped: character {character_id} save sequence {seq} is stale or the character is missing"
+            ),
+            Self::Migration(msg) => write!(f, "database migration failed: {msg}"),
+            Self::UnsupportedSchemaVersion {
+                found,
+                max_supported,
+            } => write!(
+                f,
+                "database schema version {found} is newer than supported version {max_supported}"
             ),
         }
     }
@@ -320,6 +344,78 @@ pub trait AccountStore: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<AccountRecord>, PersistenceError>>;
 }
 
+/// Result of tombstoning/deleting a character (`ADR-0023 §9`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterDeleteResult {
+    /// Character was tombstoned and its destroyed assets recorded in the ledger.
+    Deleted,
+    /// Character was not found, already deleted, or owned by another account.
+    NotFound,
+    /// Deletion blocked because the character has active auctions or open mail with assets.
+    HasEconomyAssets,
+}
+
+/// One asset-transfer entry written to `economy_ledger` (`ADR-0023 §9`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EconomyLedgerEntry {
+    pub from_location: String,
+    pub to_location: String,
+    /// `"gold"` or `"item:<item_id>"`.
+    pub asset: String,
+    pub quantity: u32,
+}
+
+/// One character row update inside an `EconomyCommit`.
+#[derive(Debug, Clone)]
+pub struct EconomyCharacterWrite {
+    pub record: CharacterRecord,
+    pub seq: i64,
+    pub vendor_stock: Option<VendorStockWrite>,
+}
+
+/// Shared atomic economy transaction (`ADR-0023 §3.1, §3.4`).
+///
+/// Later trade, mail, and auction-house work (#218, #219) builds on this API.
+#[derive(Debug, Clone)]
+pub struct EconomyCommit {
+    pub actor_character_id: Option<i64>,
+    pub request_id: Option<String>,
+    pub kind: String,
+    pub payload: String,
+    pub result_json: String,
+    pub now_unix: i64,
+    pub characters: Vec<EconomyCharacterWrite>,
+    pub ledger: Vec<EconomyLedgerEntry>,
+}
+
+/// Outcome of `CharacterStore::commit_economy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EconomyCommitOutcome {
+    /// Committed atomically in SQLite; returns the new `economy_operations.id`.
+    Committed { operation_id: i64 },
+    /// Idempotent replay: same `(actor_character_id, request_id)` and identical `payload`.
+    /// No state was modified; returns the stored `result_json`.
+    Replayed {
+        operation_id: i64,
+        result_json: String,
+    },
+    /// Conflicting replay: same `(actor_character_id, request_id)` with a different `payload`.
+    ConflictingRequestId,
+    /// A character write was skipped (stale `save_seq` or missing/tombstoned character).
+    /// Entire transaction was rolled back.
+    StaleSave,
+    /// A character's gold exceeded `MAX_GOLD` (9,999,999). Transaction rolled back.
+    GoldCap,
+}
+
+/// Row counts removed by `CharacterStore::purge_expired_economy_records`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PurgeStats {
+    pub closed_mail_purged: usize,
+    pub operations_purged: usize,
+    pub closed_auctions_purged: usize,
+}
+
 /// Pluggable async character persistence trait (ADR-0003 & ADR-0005).
 pub trait CharacterStore: Send + Sync {
     fn list_characters<'a>(
@@ -335,13 +431,30 @@ pub trait CharacterStore: Send + Sync {
         appearance: CharacterAppearance,
     ) -> BoxFuture<'a, Result<CharacterSummary, CharacterCreateError>>;
 
+    /// Deletes (tombstones) a character owned by `account_id`, rejecting deletion
+    /// with `HasEconomyAssets` when active auctions or open mail with assets exist
+    /// (`ADR-0023 §9`).
+    fn delete_character_checked<'a>(
+        &'a self,
+        account_id: i64,
+        character_id: i64,
+    ) -> BoxFuture<'a, Result<CharacterDeleteResult, PersistenceError>>;
+
     /// Deletes a character owned by `account_id`. Returns `Ok(true)` if a row was
     /// deleted, or `Ok(false)` if not found / owned by another account (no IDOR).
     fn delete_character<'a>(
         &'a self,
         account_id: i64,
         character_id: i64,
-    ) -> BoxFuture<'a, Result<bool, PersistenceError>>;
+    ) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+        Box::pin(async move {
+            Ok(matches!(
+                self.delete_character_checked(account_id, character_id)
+                    .await?,
+                CharacterDeleteResult::Deleted
+            ))
+        })
+    }
 
     /// Loads a character only if owned by `account_id`.
     fn load_owned_character<'a>(
@@ -399,6 +512,35 @@ pub trait CharacterStore: Send + Sync {
         seq: i64,
         stock: Option<&VendorStockWrite>,
     ) -> Result<bool, PersistenceError>;
+
+    /// Commits an atomic multi-character economy transaction with `request_id`
+    /// idempotency, `MAX_GOLD` checks, `save_seq` enforcement, and ledger rows
+    /// (`ADR-0023 §3.1, §3.4`).
+    fn commit_economy(
+        &self,
+        commit: &EconomyCommit,
+    ) -> Result<EconomyCommitOutcome, PersistenceError>;
+
+    /// Looks up a previously committed `(actor_character_id, request_id)` for
+    /// idempotency replay before re-validating live state (ADR-0023 §3.1, D3).
+    /// Returns `Ok(None)` if unseen, `Ok(Some(Replayed { .. }))` if `payload`
+    /// matches, or `Ok(Some(ConflictingRequestId))` if `payload` differs.
+    fn lookup_economy_request(
+        &self,
+        actor_character_id: i64,
+        request_id: &str,
+        payload: &str,
+    ) -> Result<Option<EconomyCommitOutcome>, PersistenceError> {
+        let _ = (actor_character_id, request_id, payload);
+        Ok(None)
+    }
+
+    /// Purges expired closed mail (>7 days) and expired economy operations,
+    /// ledger entries, and closed auctions (>30 days) (`ADR-0023 §9`).
+    fn purge_expired_economy_records(&self, now_unix: i64) -> Result<PurgeStats, PersistenceError> {
+        let _ = now_unix;
+        Ok(PurgeStats::default())
+    }
 
     /// Loads one persisted limited-stock row.
     fn load_vendor_stock(
@@ -564,7 +706,7 @@ impl SqliteStore {
     /// enables WAL mode and foreign keys, and runs the idempotent `user_version = 1`
     /// Milestone 4 migration.
     pub fn open(path: &str) -> Result<Self, PersistenceError> {
-        let conn = if path == ":memory:" {
+        let mut conn = if path == ":memory:" {
             Connection::open_in_memory()?
         } else {
             let db_path = Path::new(path);
@@ -583,12 +725,30 @@ impl SqliteStore {
              PRAGMA busy_timeout = 5000;",
         )?;
 
-        Self::migrate(&conn)?;
+        let file_path = if path == ":memory:" {
+            None
+        } else {
+            Some(Path::new(path))
+        };
+        Self::migrate(&mut conn, file_path)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             save_seqs: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Returns the pre-v7 backup path for a file-backed database.
+    pub fn pre_v7_backup_path(db_path: &Path) -> std::path::PathBuf {
+        let mut s = db_path.as_os_str().to_os_string();
+        s.push(".pre-v7.bak");
+        std::path::PathBuf::from(s)
+    }
+
+    /// Copies the live SQLite database to `dst_path` using SQLite's online backup API.
+    pub fn backup_to(&self, dst_path: &Path) -> Result<(), PersistenceError> {
+        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        backup_connection_to(&guard, dst_path)
     }
 
     /// Idempotent `PRAGMA user_version` migration (ADR-0005).
@@ -597,8 +757,28 @@ impl SqliteStore {
     /// `account_id` column is renamed to `legacy_characters` (preserving all
     /// M2/M3 rows with zero data loss), then `accounts` and the new
     /// account-owned `characters` table are created and `user_version` is set to 1.
-    fn migrate(conn: &Connection) -> Result<(), PersistenceError> {
+    fn migrate(conn: &mut Connection, db_path: Option<&Path>) -> Result<(), PersistenceError> {
         let mut user_version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+        if user_version > CURRENT_SCHEMA_VERSION {
+            return Err(PersistenceError::UnsupportedSchemaVersion {
+                found: user_version,
+                max_supported: CURRENT_SCHEMA_VERSION,
+            });
+        }
+
+        // Back up an existing file-backed database with SQLite's backup API
+        // before running any migration that upgrades to v7 (ADR-0023 §9).
+        if user_version > 0 && user_version < CURRENT_SCHEMA_VERSION {
+            if let Some(path) = db_path {
+                let backup_path = Self::pre_v7_backup_path(path);
+                backup_connection_to(conn, &backup_path)?;
+                tracing::info!(
+                    from_version = user_version,
+                    backup = %backup_path.display(),
+                    "created pre-v7 SQLite backup"
+                );
+            }
+        }
 
         if user_version < 1 {
             let tx = conn.unchecked_transaction()?;
@@ -793,8 +973,155 @@ impl SqliteStore {
             timed_sqlite_commit("migration", || tx.commit())?;
         }
 
+        // v7 (M20.1b, Protocol v12, ADR-0023 §9): character tombstones,
+        // economy_operations (idempotency), auctions, mail, mail_attachments,
+        // mail_blocks, economy_ledger, and character gold bounds triggers.
+        let user_version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+        if user_version < 7 {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+            // Abort cleanly without changing any balances if any character has
+            // non-integer or out-of-range gold (0..=9,999,999; F1 / ADR-0023 §9).
+            let bad_ids: Vec<i64> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM characters
+                     WHERE typeof(gold) <> 'integer' OR gold < 0 OR gold > 9999999
+                     ORDER BY id ASC",
+                )?;
+                let ids = stmt
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                ids
+            };
+            if !bad_ids.is_empty() {
+                tracing::error!(
+                    character_ids = ?bad_ids,
+                    "aborting v6->v7 migration: character gold out of bounds (0..=9999999)"
+                );
+                return Err(PersistenceError::Migration(format!(
+                    "characters with invalid gold (must be integer in 0..=9999999): {bad_ids:?}"
+                )));
+            }
+
+            let has_deleted_at: bool = {
+                let mut stmt = tx.prepare("PRAGMA table_info(characters)")?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |row| row.get::<_, String>(1))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                cols.iter().any(|c| c == "deleted_at")
+            };
+            if !has_deleted_at {
+                tx.execute_batch("ALTER TABLE characters ADD COLUMN deleted_at INTEGER;")?;
+            }
+
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS economy_operations (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  actor_character_id INTEGER REFERENCES characters(id),
+                  request_id TEXT,
+                  kind TEXT NOT NULL,
+                  payload TEXT NOT NULL,
+                  result_json TEXT NOT NULL,
+                  created_at INTEGER NOT NULL,
+                  UNIQUE(actor_character_id, request_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS auctions (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  seller_id INTEGER NOT NULL REFERENCES characters(id),
+                  item_id TEXT NOT NULL,
+                  quantity INTEGER NOT NULL CHECK(typeof(quantity)='integer' AND quantity BETWEEN 1 AND 200),
+                  start_bid INTEGER NOT NULL CHECK(typeof(start_bid)='integer' AND start_bid BETWEEN 1 AND 9999999),
+                  buyout INTEGER CHECK(buyout IS NULL OR (typeof(buyout)='integer' AND buyout BETWEEN start_bid AND 9999999)),
+                  deposit INTEGER NOT NULL CHECK(typeof(deposit)='integer' AND deposit BETWEEN 1 AND 9999999),
+                  current_bid INTEGER CHECK(current_bid IS NULL OR (typeof(current_bid)='integer' AND current_bid BETWEEN 1 AND 9999999)),
+                  highest_bidder_id INTEGER REFERENCES characters(id),
+                  version INTEGER NOT NULL DEFAULT 1,
+                  status TEXT NOT NULL CHECK(status IN ('active','sold','expired','cancelled')),
+                  created_at INTEGER NOT NULL,
+                  expires_at INTEGER NOT NULL,
+                  closed_at INTEGER,
+                  CHECK((current_bid IS NULL) = (highest_bidder_id IS NULL))
+                );
+                CREATE INDEX IF NOT EXISTS idx_auctions_active_expiry ON auctions(status, expires_at, id);
+                CREATE INDEX IF NOT EXISTS idx_auctions_seller ON auctions(seller_id, status);
+
+                CREATE TABLE IF NOT EXISTS mail (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  recipient_id INTEGER NOT NULL REFERENCES characters(id),
+                  sender_id INTEGER REFERENCES characters(id),
+                  kind TEXT NOT NULL CHECK(kind IN ('player','returned','system')),
+                  subject TEXT NOT NULL,
+                  body TEXT NOT NULL DEFAULT '',
+                  gold INTEGER NOT NULL DEFAULT 0 CHECK(typeof(gold)='integer' AND gold BETWEEN 0 AND 9999999),
+                  source_key TEXT NOT NULL UNIQUE,
+                  auction_id INTEGER REFERENCES auctions(id),
+                  returned_from_id INTEGER UNIQUE REFERENCES mail(id),
+                  status TEXT NOT NULL CHECK(status IN ('open','claimed','returned','closed')),
+                  is_read INTEGER NOT NULL DEFAULT 0 CHECK(is_read IN (0,1)),
+                  created_at INTEGER NOT NULL,
+                  expires_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mail_recipient ON mail(recipient_id, status, id);
+                CREATE INDEX IF NOT EXISTS idx_mail_sender ON mail(sender_id, status);
+                CREATE INDEX IF NOT EXISTS idx_mail_expiry ON mail(status, expires_at);
+
+                CREATE TABLE IF NOT EXISTS mail_attachments (
+                  mail_id INTEGER NOT NULL REFERENCES mail(id),
+                  attachment_index INTEGER NOT NULL CHECK(attachment_index BETWEEN 0 AND 4),
+                  item_id TEXT NOT NULL,
+                  quantity INTEGER NOT NULL CHECK(typeof(quantity)='integer' AND quantity BETWEEN 1 AND 200),
+                  PRIMARY KEY(mail_id, attachment_index)
+                );
+
+                CREATE TABLE IF NOT EXISTS mail_blocks (
+                  character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                  blocked_character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                  PRIMARY KEY(character_id, blocked_character_id),
+                  CHECK(character_id <> blocked_character_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS economy_ledger (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  operation_id INTEGER NOT NULL REFERENCES economy_operations(id),
+                  from_location TEXT NOT NULL,
+                  to_location TEXT NOT NULL,
+                  asset TEXT NOT NULL,
+                  quantity INTEGER NOT NULL CHECK(typeof(quantity)='integer' AND quantity > 0)
+                );
+                CREATE INDEX IF NOT EXISTS idx_economy_ledger_operation ON economy_ledger(operation_id);
+
+                CREATE TRIGGER IF NOT EXISTS characters_gold_insert_check BEFORE INSERT ON characters
+                WHEN typeof(NEW.gold) <> 'integer' OR NEW.gold < 0 OR NEW.gold > 9999999
+                BEGIN SELECT RAISE(ABORT, 'gold_cap'); END;
+
+                CREATE TRIGGER IF NOT EXISTS characters_gold_update_check BEFORE UPDATE OF gold ON characters
+                WHEN typeof(NEW.gold) <> 'integer' OR NEW.gold < 0 OR NEW.gold > 9999999
+                BEGIN SELECT RAISE(ABORT, 'gold_cap'); END;
+
+                PRAGMA user_version = 7;",
+            )?;
+            timed_sqlite_commit("migration_v7", || tx.commit())?;
+        }
+
         Ok(())
     }
+}
+
+/// Copies `src` into a new SQLite file at `dst_path` using SQLite's backup API.
+fn backup_connection_to(src: &Connection, dst_path: &Path) -> Result<(), PersistenceError> {
+    if let Some(parent) = dst_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    if dst_path.exists() {
+        std::fs::remove_file(dst_path)?;
+    }
+    let mut dst = Connection::open(dst_path)?;
+    let backup = rusqlite::backup::Backup::new(src, &mut dst)?;
+    backup.run_to_completion(100, std::time::Duration::from_millis(5), None)?;
+    Ok(())
 }
 
 /// Writes gold, bag, equipment, quests and position for a record inside an
@@ -822,7 +1149,7 @@ fn write_character_in_tx(
                          gold = ?11,
                          updated_at = unixepoch(),
                          save_seq = ?13
-                     WHERE id = ?1 AND account_id = ?12 AND save_seq < ?13",
+                     WHERE id = ?1 AND account_id = ?12 AND save_seq < ?13 AND deleted_at IS NULL",
         params![
             record.id,
             record.zone_id,
@@ -1074,7 +1401,7 @@ impl CharacterStore for SqliteStore {
                 let mut stmt = guard.prepare(
                     "SELECT id, name, class_id, level, zone_id, primary_color, accent_color
                      FROM characters
-                     WHERE account_id = ?1
+                     WHERE account_id = ?1 AND deleted_at IS NULL
                      ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map(params![account_id], |row| {
@@ -1125,7 +1452,7 @@ impl CharacterStore for SqliteStore {
 
                 let count: i64 = tx
                     .query_row(
-                        "SELECT COUNT(*) FROM characters WHERE account_id = ?1",
+                        "SELECT COUNT(*) FROM characters WHERE account_id = ?1 AND deleted_at IS NULL",
                         params![account_id],
                         |row| row.get(0),
                     )
@@ -1179,22 +1506,169 @@ impl CharacterStore for SqliteStore {
         })
     }
 
-    fn delete_character<'a>(
+    fn delete_character_checked<'a>(
         &'a self,
         account_id: i64,
         character_id: i64,
-    ) -> BoxFuture<'a, Result<bool, PersistenceError>> {
+    ) -> BoxFuture<'a, Result<CharacterDeleteResult, PersistenceError>> {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
-                let affected = timed_sqlite_commit("delete_character", || {
-                    guard.execute(
-                        "DELETE FROM characters WHERE id = ?1 AND account_id = ?2",
+                let mut guard = conn.lock().expect("sqlite mutex poisoned");
+                let tx =
+                    guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+                let existing_gold: Option<i64> = tx
+                    .query_row(
+                        "SELECT gold FROM characters
+                         WHERE id = ?1 AND account_id = ?2 AND deleted_at IS NULL",
                         params![character_id, account_id],
+                        |row| row.get(0),
                     )
-                })?;
-                Ok(affected > 0)
+                    .optional()?;
+                let Some(gold) = existing_gold else {
+                    return Ok(CharacterDeleteResult::NotFound);
+                };
+
+                // Block deletion if seller or highest bidder on any active auction (ADR-0023 §9).
+                let has_active_auction: bool = tx.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM auctions
+                        WHERE status = 'active'
+                          AND (seller_id = ?1 OR highest_bidder_id = ?1)
+                    )",
+                    params![character_id],
+                    |row| row.get::<_, i64>(0),
+                )? != 0;
+                if has_active_auction {
+                    return Ok(CharacterDeleteResult::HasEconomyAssets);
+                }
+
+                // Block deletion if any open mail received by or originally sent by
+                // this character still carries gold or item attachments (ADR-0023 §9).
+                let has_open_asset_mail: bool = tx.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM mail m
+                        WHERE m.status = 'open'
+                          AND (m.recipient_id = ?1 OR m.sender_id = ?1)
+                          AND (
+                              m.gold > 0
+                              OR EXISTS(SELECT 1 FROM mail_attachments a WHERE a.mail_id = m.id)
+                          )
+                    )",
+                    params![character_id],
+                    |row| row.get::<_, i64>(0),
+                )? != 0;
+                if has_open_asset_mail {
+                    return Ok(CharacterDeleteResult::HasEconomyAssets);
+                }
+
+                // Collect destroyed assets for the conservation ledger (N10).
+                let mut destroyed_items: BTreeMap<String, u32> = BTreeMap::new();
+                {
+                    let mut inv_stmt = tx.prepare(
+                        "SELECT item_id, quantity FROM character_inventory WHERE character_id = ?1",
+                    )?;
+                    let rows = inv_stmt.query_map(params![character_id], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    })?;
+                    for r in rows {
+                        let (item_id, qty) = r?;
+                        if qty > 0 {
+                            *destroyed_items.entry(item_id).or_insert(0) += qty as u32;
+                        }
+                    }
+                }
+                {
+                    let mut eq_stmt = tx.prepare(
+                        "SELECT item_id FROM character_equipment WHERE character_id = ?1",
+                    )?;
+                    let rows =
+                        eq_stmt.query_map(params![character_id], |row| row.get::<_, String>(0))?;
+                    for r in rows {
+                        let item_id = r?;
+                        *destroyed_items.entry(item_id).or_insert(0) += 1;
+                    }
+                }
+
+                if gold > 0 || !destroyed_items.is_empty() {
+                    let now_unix = chrono::Utc::now().timestamp();
+                    let payload = format!("{{\"character_id\":{character_id}}}");
+                    tx.execute(
+                        "INSERT INTO economy_operations
+                            (actor_character_id, request_id, kind, payload, result_json, created_at)
+                         VALUES (?1, NULL, 'character_delete', ?2, '{\"status\":\"ok\"}', ?3)",
+                        params![character_id, payload, now_unix],
+                    )?;
+                    let op_id = tx.last_insert_rowid();
+                    let from_loc = format!("character:{character_id}");
+                    if gold > 0 {
+                        tx.execute(
+                            "INSERT INTO economy_ledger
+                                (operation_id, from_location, to_location, asset, quantity)
+                             VALUES (?1, ?2, 'sink:character_delete', 'gold', ?3)",
+                            params![op_id, from_loc, gold],
+                        )?;
+                    }
+                    for (item_id, qty) in destroyed_items {
+                        tx.execute(
+                            "INSERT INTO economy_ledger
+                                (operation_id, from_location, to_location, asset, quantity)
+                             VALUES (?1, ?2, 'sink:character_delete', ?3, ?4)",
+                            params![op_id, from_loc, format!("item:{item_id}"), i64::from(qty)],
+                        )?;
+                    }
+                }
+
+                // Tombstone the character row and strip its inventory, equipment,
+                // quests, vendor stock, and social memberships (ADR-0023 §9).
+                let tombstone_name = format!("#deleted:{character_id}");
+                tx.execute(
+                    "UPDATE characters
+                     SET deleted_at = unixepoch(),
+                         gold = 0,
+                         name_lower = ?2,
+                         save_seq = save_seq + 1,
+                         updated_at = unixepoch()
+                     WHERE id = ?1",
+                    params![character_id, tombstone_name],
+                )?;
+                tx.execute(
+                    "DELETE FROM character_inventory WHERE character_id = ?1",
+                    params![character_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM character_equipment WHERE character_id = ?1",
+                    params![character_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM character_quests WHERE character_id = ?1",
+                    params![character_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM vendor_limited_stock WHERE character_id = ?1",
+                    params![character_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM friends WHERE character_id = ?1 OR friend_character_id = ?1",
+                    params![character_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM guild_members WHERE character_id = ?1",
+                    params![character_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM mail_blocks WHERE character_id = ?1 OR blocked_character_id = ?1",
+                    params![character_id],
+                )?;
+                tx.execute(
+                    "UPDATE mail SET status = 'closed'
+                     WHERE status = 'open' AND recipient_id = ?1",
+                    params![character_id],
+                )?;
+
+                timed_sqlite_commit("delete_character", || tx.commit())?;
+                Ok(CharacterDeleteResult::Deleted)
             })
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
@@ -1215,7 +1689,7 @@ impl CharacterStore for SqliteStore {
                         "SELECT id, account_id, name, class_id, zone_id, pos_x, pos_y, pos_z, yaw,
                                 hp, max_hp, level, xp, primary_color, accent_color, gold
                          FROM characters
-                         WHERE id = ?1 AND account_id = ?2",
+                         WHERE id = ?1 AND account_id = ?2 AND deleted_at IS NULL",
                         params![character_id, account_id],
                         |row| {
                             let raw_class: String = row.get(3)?;
@@ -1389,6 +1863,172 @@ impl CharacterStore for SqliteStore {
         write_character_tx(&mut guard, record, seq, stock)
     }
 
+    fn lookup_economy_request(
+        &self,
+        actor_character_id: i64,
+        request_id: &str,
+        payload: &str,
+    ) -> Result<Option<EconomyCommitOutcome>, PersistenceError> {
+        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let existing: Option<(i64, String, String)> = guard
+            .query_row(
+                "SELECT id, payload, result_json FROM economy_operations
+                 WHERE actor_character_id = ?1 AND request_id = ?2",
+                params![actor_character_id, request_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        Ok(existing.map(|(operation_id, stored_payload, result_json)| {
+            if stored_payload == payload {
+                EconomyCommitOutcome::Replayed {
+                    operation_id,
+                    result_json,
+                }
+            } else {
+                EconomyCommitOutcome::ConflictingRequestId
+            }
+        }))
+    }
+
+    fn commit_economy(
+        &self,
+        commit: &EconomyCommit,
+    ) -> Result<EconomyCommitOutcome, PersistenceError> {
+        for cw in &commit.characters {
+            if cw.record.gold > MAX_GOLD {
+                return Ok(EconomyCommitOutcome::GoldCap);
+            }
+        }
+        let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        // 1. Check idempotency record when (actor_character_id, request_id) is supplied.
+        if let (Some(actor_id), Some(req_id)) =
+            (commit.actor_character_id, commit.request_id.as_deref())
+        {
+            let existing: Option<(i64, String, String)> = tx
+                .query_row(
+                    "SELECT id, payload, result_json FROM economy_operations
+                     WHERE actor_character_id = ?1 AND request_id = ?2",
+                    params![actor_id, req_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            if let Some((operation_id, stored_payload, result_json)) = existing {
+                tx.rollback()?;
+                if stored_payload == commit.payload {
+                    return Ok(EconomyCommitOutcome::Replayed {
+                        operation_id,
+                        result_json,
+                    });
+                }
+                return Ok(EconomyCommitOutcome::ConflictingRequestId);
+            }
+        }
+
+        // 2. Write every affected character atomically with strict save_seq.
+        for cw in &commit.characters {
+            if !write_character_in_tx(&tx, &cw.record, cw.seq, cw.vendor_stock.as_ref())? {
+                tx.rollback()?;
+                return Ok(EconomyCommitOutcome::StaleSave);
+            }
+        }
+
+        // 3. Record the operation and all conservation ledger entries.
+        tx.execute(
+            "INSERT INTO economy_operations
+                (actor_character_id, request_id, kind, payload, result_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                commit.actor_character_id,
+                commit.request_id.as_deref(),
+                commit.kind,
+                commit.payload,
+                commit.result_json,
+                commit.now_unix,
+            ],
+        )?;
+        let operation_id = tx.last_insert_rowid();
+
+        for entry in &commit.ledger {
+            if entry.quantity == 0 {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO economy_ledger
+                    (operation_id, from_location, to_location, asset, quantity)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    operation_id,
+                    entry.from_location,
+                    entry.to_location,
+                    entry.asset,
+                    i64::from(entry.quantity),
+                ],
+            )?;
+        }
+
+        timed_sqlite_commit("commit_economy", || tx.commit())?;
+        Ok(EconomyCommitOutcome::Committed { operation_id })
+    }
+
+    fn purge_expired_economy_records(&self, now_unix: i64) -> Result<PurgeStats, PersistenceError> {
+        let mail_cutoff = now_unix.saturating_sub(CLOSED_MAIL_RETENTION_SECS);
+        let economy_cutoff = now_unix.saturating_sub(ECONOMY_RETENTION_SECS);
+
+        let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        // 1. Purge closed mail older than 7 days, clearing returned_from_id references first.
+        tx.execute(
+            "UPDATE mail SET returned_from_id = NULL
+             WHERE returned_from_id IN (
+                 SELECT id FROM mail WHERE status IN ('claimed', 'returned', 'closed') AND created_at <= ?1
+             )",
+            params![mail_cutoff],
+        )?;
+        tx.execute(
+            "DELETE FROM mail_attachments
+             WHERE mail_id IN (
+                 SELECT id FROM mail WHERE status IN ('claimed', 'returned', 'closed') AND created_at <= ?1
+             )",
+            params![mail_cutoff],
+        )?;
+        let closed_mail_purged = tx.execute(
+            "DELETE FROM mail WHERE status IN ('claimed', 'returned', 'closed') AND created_at <= ?1",
+            params![mail_cutoff],
+        )?;
+
+        // 2. Purge ledger entries and economy_operations older than 30 days in FK order.
+        tx.execute(
+            "DELETE FROM economy_ledger
+             WHERE operation_id IN (
+                 SELECT id FROM economy_operations WHERE created_at <= ?1
+             )",
+            params![economy_cutoff],
+        )?;
+        let operations_purged = tx.execute(
+            "DELETE FROM economy_operations WHERE created_at <= ?1",
+            params![economy_cutoff],
+        )?;
+
+        // 3. Purge closed auctions older than 30 days that are no longer referenced by mail.
+        let closed_auctions_purged = tx.execute(
+            "DELETE FROM auctions
+             WHERE status <> 'active'
+               AND COALESCE(closed_at, created_at) <= ?1
+               AND id NOT IN (SELECT auction_id FROM mail WHERE auction_id IS NOT NULL)",
+            params![economy_cutoff],
+        )?;
+
+        timed_sqlite_commit("purge_expired_economy_records", || tx.commit())?;
+        Ok(PurgeStats {
+            closed_mail_purged,
+            operations_purged,
+            closed_auctions_purged,
+        })
+    }
+
     fn load_vendor_stock(
         &self,
         character_id: i64,
@@ -1425,7 +2065,7 @@ impl CharacterStore for SqliteStore {
                     .query_row(
                         "SELECT id, name, class_id, level, zone_id
                          FROM characters
-                         WHERE name_lower = ?1",
+                         WHERE name_lower = ?1 AND deleted_at IS NULL",
                         params![lower],
                         |row| {
                             let class_raw: String = row.get(2)?;
@@ -1459,7 +2099,7 @@ impl CharacterStore for SqliteStore {
                     "SELECT c.id, c.name, c.class_id, c.level, c.zone_id
                      FROM friends f
                      JOIN characters c ON c.id = f.friend_character_id
-                     WHERE f.character_id = ?1
+                     WHERE f.character_id = ?1 AND c.deleted_at IS NULL
                      ORDER BY c.name_lower ASC",
                 )?;
                 let rows = stmt.query_map(params![character_id], |row| {
@@ -2129,7 +2769,7 @@ mod tests {
             let ver: i32 = conn
                 .query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 6);
+            assert_eq!(ver, 7);
             let legacy_level: u32 = conn
                 .query_row(
                     "SELECT level FROM legacy_characters WHERE name_lower = 'brent'",
@@ -2243,7 +2883,7 @@ mod tests {
             conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!(ver, 6);
+        assert_eq!(ver, 7);
         assert_eq!(loaded.gold, 0);
         assert!(loaded.bag.is_empty());
         assert_eq!(loaded.equipment, EquipmentLoadout::default());
@@ -2445,7 +3085,7 @@ mod tests {
             conn.query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!(ver, 6);
+        assert_eq!(ver, 7);
 
         let mut loaded = store
             .load_owned_character(1, 1)
@@ -2538,7 +3178,7 @@ mod tests {
             let ver: i32 = conn
                 .query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 6);
+            assert_eq!(ver, 7);
             let seq: i64 = conn
                 .query_row("SELECT save_seq FROM characters WHERE id = 1", [], |r| {
                     r.get(0)
@@ -2681,7 +3321,7 @@ mod tests {
             let ver: i32 = conn
                 .query_row("PRAGMA user_version;", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(ver, 6);
+            assert_eq!(ver, 7);
         }
 
         // Existing characters preserved.

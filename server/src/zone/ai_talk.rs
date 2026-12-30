@@ -94,8 +94,14 @@ fn send_private(
     tick: u64,
     utterance_id: Option<u64>,
 ) -> bool {
+    let zone_epoch = if crate::protocol::is_zone_scoped_chat_channel(channel) {
+        Some(p.zone_epoch)
+    } else {
+        None
+    };
     p.outbound
         .try_send(ServerMessage::ChatBroadcast {
+            zone_epoch,
             channel: channel.to_string(),
             from_entity_id: from,
             from_name: name.to_string(),
@@ -164,9 +170,9 @@ fn deliver_reply(
         return;
     }
     s.voice = if fallback.is_some() {
-        voice.speak_scripted(&p.outbound, id, text, sent, log)
+        voice.speak_scripted(&p.outbound, p.zone_epoch, id, text, sent, log)
     } else {
-        voice.speak(&p.outbound, id, text, sent, log)
+        voice.speak(&p.outbound, p.zone_epoch, id, text, sent, log)
     };
 }
 

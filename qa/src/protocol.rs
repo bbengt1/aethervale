@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 pub const SERVER_TICK_RATE: u32 = 20;
 pub const TICK_DT: f32 = 0.05;
 
@@ -380,11 +380,13 @@ pub enum ClientMessage {
         npc_entity_id: u64,
         item_id: String,
         quantity: u32,
+        request_id: String,
     },
     VendorSell {
         npc_entity_id: u64,
         bag_slot: u8,
         quantity: u32,
+        request_id: String,
     },
     ChatSend {
         channel: String,
@@ -392,6 +394,9 @@ pub enum ClientMessage {
     },
     PortalUse {
         portal_id: String,
+    },
+    ZoneTransferReady {
+        transfer_epoch: u64,
     },
     WorldObjectInteract {
         object_id: u64,
@@ -530,12 +535,15 @@ pub enum ServerMessage {
         level: u32,
         xp: u32,
         xp_to_next: u32,
+        #[serde(default)]
+        transfer_epoch: u64,
     },
     ReturnedToCharacterSelect {
         max_characters: u32,
         characters: Vec<CharacterSummary>,
     },
     Spawn {
+        zone_epoch: u64,
         entity_id: u64,
         kind: String,
         archetype: String,
@@ -560,10 +568,12 @@ pub enum ServerMessage {
         equipment: Option<EquipmentSlots>,
     },
     Despawn {
+        zone_epoch: u64,
         entity_id: u64,
         reason: String,
     },
     WorldSnapshot {
+        zone_epoch: u64,
         server_tick: u64,
         last_processed_seq: u32,
         entities: Vec<EntitySnapshot>,
@@ -576,6 +586,7 @@ pub enum ServerMessage {
         gcd_ready_at_tick: u64,
     },
     CombatEvent {
+        zone_epoch: u64,
         server_tick: u64,
         source_id: u64,
         target_id: u64,
@@ -601,11 +612,14 @@ pub enum ServerMessage {
         stats: DerivedStats,
     },
     EquipmentUpdate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_epoch: Option<u64>,
         entity_id: u64,
         equipment: EquipmentSlots,
         server_tick: u64,
     },
     LootSpawn {
+        zone_epoch: u64,
         loot_id: u64,
         owner_entity_id: u64,
         position: Vec3,
@@ -613,6 +627,7 @@ pub enum ServerMessage {
         items: Vec<LootItem>,
     },
     LootDespawn {
+        zone_epoch: u64,
         loot_id: u64,
         reason: String,
     },
@@ -620,11 +635,14 @@ pub enum ServerMessage {
         quests: Vec<QuestEntry>,
     },
     VendorCatalog {
+        zone_epoch: u64,
         npc_entity_id: u64,
         npc_name: String,
         items: Vec<VendorCatalogItem>,
     },
     ChatBroadcast {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_epoch: Option<u64>,
         channel: String,
         from_entity_id: u64,
         from_name: String,
@@ -636,6 +654,7 @@ pub enum ServerMessage {
     },
     /// One chunk of synthesized speech for an AI NPC reply (v10, ADR-0021).
     NpcVoice {
+        zone_epoch: u64,
         npc_entity_id: u64,
         utterance_id: u64,
         codec: String,
@@ -658,6 +677,14 @@ pub enum ServerMessage {
         yaw: f32,
         world_time_hours: f32,
         day_length_seconds: f32,
+        #[serde(default)]
+        transfer_reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_id: Option<String>,
+        #[serde(default)]
+        transfer_epoch: u64,
+        #[serde(default)]
+        last_processed_seq: u32,
     },
     WorldTimeSync {
         time_of_day_hours: f32,
@@ -665,10 +692,12 @@ pub enum ServerMessage {
         server_tick: u64,
     },
     WorldObjectSync {
+        zone_epoch: u64,
         zone_id: u32,
         objects: Vec<WorldObjectEntry>,
     },
     WorldObjectUpdate {
+        zone_epoch: u64,
         object: WorldObjectEntry,
     },
     PartyInviteReceived {
@@ -700,6 +729,8 @@ pub enum ServerMessage {
         guild: Option<GuildInfo>,
     },
     CraftRecipesSync {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_epoch: Option<u64>,
         recipes: Vec<CraftRecipeDef>,
     },
     CraftResult {
@@ -710,9 +741,17 @@ pub enum ServerMessage {
         #[serde(default)]
         error: Option<String>,
     },
+    EconomyResult {
+        request_id: String,
+        status: String,
+    },
     Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_epoch: Option<u64>,
         code: String,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restock_seconds: Option<u32>,
     },
 }
 
@@ -844,19 +883,19 @@ mod tests {
             r#"{ "type": "CharacterActionReject", "action": "create", "reason": "invalid_class" }"#,
             r#"{ "type": "LoginOk", "character_id": 7, "entity_id": 42, "zone_id": 1, "server_tick": 1000, "name": "Brent", "class_id": "warrior", "appearance": { "primary_color": 0, "accent_color": 3 }, "position": { "x": 0.0, "y": 0.0, "z": 0.0 }, "yaw": 0.0, "hp": 130, "max_hp": 130, "resource_type": "rage", "resource": 0, "max_resource": 100, "level": 1, "xp": 0, "xp_to_next": 100 }"#,
             r#"{ "type": "ReturnedToCharacterSelect", "max_characters": 5, "characters": [] }"#,
-            r#"{ "type": "Spawn", "entity_id": 43, "kind": "player", "archetype": "player", "name": "Arthas", "class_id": "mage", "appearance": { "primary_color": 1, "accent_color": 3 }, "position": { "x": 2.0, "y": 0.0, "z": -1.5 }, "yaw": 0.0, "hp": 85, "max_hp": 85, "resource_type": "mana", "resource": 100, "max_resource": 100, "level": 1, "state": "alive" }"#,
-            r#"{ "type": "Spawn", "entity_id": 1000001, "kind": "npc", "archetype": "timber_wolf", "name": "Timber Wolf", "position": { "x": 20.0, "y": 6.605, "z": -20.0 }, "yaw": 0.0, "hp": 60, "max_hp": 60, "level": 1, "state": "alive" }"#,
-            r#"{ "type": "Despawn", "entity_id": 43, "reason": "returned_to_character_select" }"#,
-            r#"{ "type": "WorldSnapshot", "server_tick": 1001, "last_processed_seq": 17, "entities": [ { "entity_id": 42, "position": { "x": 1.2, "y": 0.0, "z": -3.4 }, "yaw": 1.57, "speed": 7.0, "hp": 122, "max_hp": 130, "resource": 40, "max_resource": 100, "state": "alive", "target_id": 1000001, "effects": [{ "id": "shield_wall", "remaining_ms": 4200 }] } ] }"#,
+            r#"{ "type": "Spawn", "zone_epoch": 0, "entity_id": 43, "kind": "player", "archetype": "player", "name": "Arthas", "class_id": "mage", "appearance": { "primary_color": 1, "accent_color": 3 }, "position": { "x": 2.0, "y": 0.0, "z": -1.5 }, "yaw": 0.0, "hp": 85, "max_hp": 85, "resource_type": "mana", "resource": 100, "max_resource": 100, "level": 1, "state": "alive" }"#,
+            r#"{ "type": "Spawn", "zone_epoch": 0, "entity_id": 1000001, "kind": "npc", "archetype": "timber_wolf", "name": "Timber Wolf", "position": { "x": 20.0, "y": 6.605, "z": -20.0 }, "yaw": 0.0, "hp": 60, "max_hp": 60, "level": 1, "state": "alive" }"#,
+            r#"{ "type": "Despawn", "zone_epoch": 0, "entity_id": 43, "reason": "returned_to_character_select" }"#,
+            r#"{ "type": "WorldSnapshot", "zone_epoch": 0, "server_tick": 1001, "last_processed_seq": 17, "entities": [ { "entity_id": 42, "position": { "x": 1.2, "y": 0.0, "z": -3.4 }, "yaw": 1.57, "speed": 7.0, "hp": 122, "max_hp": 130, "resource": 40, "max_resource": 100, "state": "alive", "target_id": 1000001, "effects": [{ "id": "shield_wall", "remaining_ms": 4200 }] } ] }"#,
             r#"{ "type": "AbilityCooldown", "ability_id": "heroic_strike", "cooldown_ms": 1500, "ready_at_tick": 1050, "gcd_ms": 1000, "gcd_ready_at_tick": 1040 }"#,
-            r#"{ "type": "CombatEvent", "server_tick": 1020, "source_id": 42, "target_id": 1000001, "ability_id": "heroic_strike", "kind": "damage", "amount": 18, "target_hp": 42, "target_max_hp": 60 }"#,
-            r#"{ "type": "CombatEvent", "server_tick": 1020, "source_id": 42, "target_id": 42, "ability_id": "shield_wall", "kind": "effect_applied", "amount": 0, "target_hp": 130, "target_max_hp": 130 }"#,
+            r#"{ "type": "CombatEvent", "zone_epoch": 0, "server_tick": 1020, "source_id": 42, "target_id": 1000001, "ability_id": "heroic_strike", "kind": "damage", "amount": 18, "target_hp": 42, "target_max_hp": 60 }"#,
+            r#"{ "type": "CombatEvent", "zone_epoch": 0, "server_tick": 1020, "source_id": 42, "target_id": 42, "ability_id": "shield_wall", "kind": "effect_applied", "amount": 0, "target_hp": 130, "target_max_hp": 130 }"#,
             r#"{ "type": "ProgressionUpdate", "entity_id": 42, "level": 2, "xp": 10, "xp_to_next": 200, "max_hp": 156, "leveled_up": true }"#,
             r#"{ "type": "ChatBroadcast", "channel": "zone", "from_entity_id": 42, "from_name": "Brent", "text": "Hello, Aethervale!", "server_tick": 1002 }"#,
             r#"{ "type": "Pong", "nonce": 9, "client_time_ms": 1734530000000, "server_tick": 1003 }"#,
             r#"{ "type": "Error", "code": "insufficient_resource", "message": "not enough rage" }"#,
-            r#"{ "type": "WorldObjectSync", "zone_id": 1, "objects": [{ "object_id": 1001, "kind": "seat", "template_id": "sanctuary_bench", "name": "Sanctuary Bench", "position": { "x": 1.0, "y": 0.0, "z": 2.0 }, "yaw": 0.0, "state": "ready" }] }"#,
-            r#"{ "type": "WorldObjectUpdate", "object": { "object_id": 1001, "kind": "seat", "template_id": "sanctuary_bench", "name": "Sanctuary Bench", "position": { "x": 1.0, "y": 0.0, "z": 2.0 }, "yaw": 0.0, "state": "occupied", "occupied_by": 42 } }"#,
+            r#"{ "type": "WorldObjectSync", "zone_epoch": 0, "zone_id": 1, "objects": [{ "object_id": 1001, "kind": "seat", "template_id": "sanctuary_bench", "name": "Sanctuary Bench", "position": { "x": 1.0, "y": 0.0, "z": 2.0 }, "yaw": 0.0, "state": "ready" }] }"#,
+            r#"{ "type": "WorldObjectUpdate", "zone_epoch": 0, "object": { "object_id": 1001, "kind": "seat", "template_id": "sanctuary_bench", "name": "Sanctuary Bench", "position": { "x": 1.0, "y": 0.0, "z": 2.0 }, "yaw": 0.0, "state": "occupied", "occupied_by": 42 } }"#,
             r#"{ "type": "PartyInviteReceived", "invite_id": 7, "from_name": "Aldric", "party_id": 3 }"#,
             r#"{ "type": "PartySync", "party_id": 3, "leader_character_id": 11, "members": [{ "character_id": 11, "entity_id": 42, "name": "Aldric", "class_id": "warrior", "level": 1, "zone_id": 1, "hp": 120, "max_hp": 120, "resource": 0, "max_resource": 100, "online": true }] }"#,
         ];
@@ -965,7 +1004,7 @@ mod tests {
                 }
             }"#,
             r#"{
-                "type": "LootSpawn",
+                "type": "LootSpawn", "zone_epoch": 0,
                 "loot_id": 2000001,
                 "owner_entity_id": 42,
                 "position": { "x": 19.5, "y": 1.2, "z": -19.8 },
@@ -975,7 +1014,7 @@ mod tests {
                     { "item_id": "wolfhide_jerkin", "quantity": 1 }
                 ]
             }"#,
-            r#"{ "type": "LootDespawn", "loot_id": 2000001, "reason": "looted" }"#,
+            r#"{ "type": "LootDespawn", "zone_epoch": 0, "loot_id": 2000001, "reason": "looted" }"#,
             r#"{ "type": "Error", "code": "not_loot_owner", "message": "loot belongs to another player" }"#,
             r#"{ "type": "Error", "code": "cannot_equip", "message": "wrong class" }"#,
         ];
@@ -1007,11 +1046,13 @@ mod tests {
                 npc_entity_id: 1_000_007,
                 item_id: "minor_healing_potion".into(),
                 quantity: 2,
+                request_id: "qa-test-buy".into(),
             },
             ClientMessage::VendorSell {
                 npc_entity_id: 1_000_007,
                 bag_slot: 0,
                 quantity: 1,
+                request_id: "qa-test-sell".into(),
             },
         ];
         for msg in &msgs {
@@ -1044,7 +1085,7 @@ mod tests {
                 ]
             }"#,
             r#"{
-                "type": "VendorCatalog",
+                "type": "VendorCatalog", "zone_epoch": 0,
                 "npc_entity_id": 1000007,
                 "npc_name": "Merchant Mara",
                 "items": [
@@ -1088,7 +1129,7 @@ mod tests {
                 "day_length_seconds": 1200.0,
                 "server_tick": 1200
             }"#,
-            r#"{ "type": "Despawn", "entity_id": 7, "reason": "zone_transfer" }"#,
+            r#"{ "type": "Despawn", "zone_epoch": 0, "entity_id": 7, "reason": "zone_transfer" }"#,
             r#"{ "type": "Error", "code": "invalid_portal", "message": "unknown portal" }"#,
             r#"{ "type": "Error", "code": "dead", "message": "cannot use portal while dead" }"#,
         ];
@@ -1190,7 +1231,7 @@ mod tests {
                 serde_json::from_str(&encoded).expect("deserialize v0.9 client message");
             assert_eq!(decoded, msg);
         }
-        assert_eq!(PROTOCOL_VERSION, 11);
+        assert_eq!(PROTOCOL_VERSION, 12);
     }
 
     #[test]
@@ -1300,7 +1341,7 @@ mod tests {
         )
         .expect("parse CraftRecipesSync");
         match recipes {
-            ServerMessage::CraftRecipesSync { recipes } => {
+            ServerMessage::CraftRecipesSync { recipes, .. } => {
                 assert_eq!(recipes[0].recipe_id, "craft_minor_healing_potion");
                 assert_eq!(recipes[0].ingredients[0].quantity, 2);
                 assert_eq!(recipes[0].output_quantity, 2);
@@ -1349,7 +1390,7 @@ mod tests {
 
         let station: ServerMessage = serde_json::from_str(
             r#"{
-                "type": "WorldObjectSync",
+                "type": "WorldObjectSync", "zone_epoch": 0,
                 "zone_id": 1,
                 "objects": [
                     {
@@ -1426,8 +1467,8 @@ mod tests {
 
     #[test]
     fn protocol_v10_npc_voice_wire_format() {
-        assert_eq!(PROTOCOL_VERSION, 11);
-        let voice = r#"{"type":"NpcVoice","npc_entity_id":1000100,"utterance_id":42,"codec":"opus","sample_rate":24000,"chunk_index":0,"final":true,"audio_b64":"AwCqu8w="}"#;
+        assert_eq!(PROTOCOL_VERSION, 12);
+        let voice = r#"{"type":"NpcVoice","zone_epoch":0,"npc_entity_id":1000100,"utterance_id":42,"codec":"opus","sample_rate":24000,"chunk_index":0,"final":true,"audio_b64":"AwCqu8w="}"#;
         let m: ServerMessage = serde_json::from_str(voice).unwrap();
         assert!(matches!(
             &m,

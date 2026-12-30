@@ -477,7 +477,10 @@ async fn idle_timeout_despawns_player_with_timeout_reason() {
                 })
                 .await;
             let msg = active.recv().await.expect("active stays connected");
-            if let ServerMessage::Despawn { entity_id, reason } = msg {
+            if let ServerMessage::Despawn {
+                entity_id, reason, ..
+            } = msg
+            {
                 if entity_id == silent_id {
                     break reason;
                 }
@@ -1456,7 +1459,8 @@ async fn return_to_character_select_persists_and_switches_characters() {
                 m,
                 ServerMessage::Despawn {
                     entity_id,
-                    reason: DespawnReason::ReturnedToCharacterSelect
+                    reason: DespawnReason::ReturnedToCharacterSelect,
+                    ..
                 } if *entity_id == first_entity_id
             )
         })
@@ -2225,6 +2229,7 @@ async fn f0_instant_relog_50x_preserves_gold_items_and_position() {
                 npc_entity_id: 1_000_007,
                 item_id: "minor_healing_potion".into(),
                 quantity: 1,
+                request_id: format!("relog-buy-{iter}"),
             })
             .await;
         let (after_gold, after_potions) = match client

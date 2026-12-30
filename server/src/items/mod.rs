@@ -40,6 +40,8 @@ pub struct ItemDef {
     pub bonus_armor: u32,
     pub heal_hp: u32,
     pub restore_mana: u32,
+    /// Whether the item can be moved in player economy (trade, mail, auction; ADR-0023 §3.4).
+    pub tradable: bool,
 }
 
 impl ItemDef {
@@ -83,6 +85,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 40,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "minor_mana_draught",
@@ -99,6 +102,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 35,
+        tradable: true,
     },
     ItemDef {
         id: "wolf_pelt",
@@ -115,6 +119,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "boar_tusk",
@@ -131,6 +136,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "iron_broadsword",
@@ -147,6 +153,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "apprentice_ash_staff",
@@ -163,6 +170,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "sanctified_mace",
@@ -179,6 +187,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "direwolf_fang_blade",
@@ -195,6 +204,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "runed_frost_staff",
@@ -211,6 +221,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "sunsteel_warhammer",
@@ -227,6 +238,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 2,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "wolfhide_jerkin",
@@ -243,6 +255,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 2,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "boarhide_helm",
@@ -259,6 +272,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 3,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "aether_charm",
@@ -275,6 +289,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 2,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     // --- Zone 2 (Ashenwood Hollow) Tier-2 items (ADR-0015, v0.7) ---
     ItemDef {
@@ -292,6 +307,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 90,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "greater_mana_draught",
@@ -308,6 +324,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 75,
+        tradable: true,
     },
     ItemDef {
         id: "ashen_fang",
@@ -324,6 +341,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "mossy_core",
@@ -340,6 +358,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "basalt_shard",
@@ -356,6 +375,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "ashen_greatsword",
@@ -372,6 +392,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "hollow_oak_staff",
@@ -388,6 +409,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "dawnbreaker_mace",
@@ -404,6 +426,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 2,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "ashen_scale_cuirass",
@@ -420,6 +443,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 5,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "basalt_warden_helm",
@@ -436,6 +460,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 6,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "basalt_signet",
@@ -452,6 +477,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 4,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     // --- Harvestable world-object items (ADR-0018, v0.8) ---
     ItemDef {
@@ -469,6 +495,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "ashen_cap_mushroom",
@@ -485,6 +512,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "iron_ore",
@@ -501,6 +529,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     // --- Crafted Alchemy & Blacksmithing items (ADR-0019, v0.9) ---
     ItemDef {
@@ -518,6 +547,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 75,
+        tradable: true,
     },
     ItemDef {
         id: "silverleaf_salve",
@@ -534,6 +564,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 130,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "forged_iron_blade",
@@ -550,6 +581,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 1,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "forged_iron_helm",
@@ -566,6 +598,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 4,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "forged_iron_chestplate",
@@ -582,6 +615,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 5,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "ashen_iron_greatsword",
@@ -598,6 +632,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 2,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     // --- Kingsmarket (Zone 3) goods. Bags and ammunition come later. ---
     ItemDef {
@@ -615,6 +650,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "hunting_knife",
@@ -631,6 +667,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "iron_chain_coif",
@@ -647,6 +684,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 2,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "iron_chain_hauberk",
@@ -663,6 +701,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 4,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "iron_plate_helm",
@@ -679,6 +718,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 3,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "iron_plate_cuirass",
@@ -695,6 +735,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 7,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "linen_cap",
@@ -711,6 +752,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 1,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "linen_tunic",
@@ -727,6 +769,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 1,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "cured_leather_tunic",
@@ -743,6 +786,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 3,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "weak_antidote",
@@ -759,6 +803,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "empty_vial",
@@ -775,6 +820,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "crystal_vial",
@@ -791,6 +837,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "mining_pick",
@@ -807,6 +854,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "skinning_knife",
@@ -823,6 +871,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "simple_torch",
@@ -839,6 +888,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "linen_cloth",
@@ -855,6 +905,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "coarse_thread",
@@ -871,6 +922,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "loaf_of_bread",
@@ -887,6 +939,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "cheese_wedge",
@@ -903,6 +956,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "smoked_boar_sausage",
@@ -919,6 +973,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "mug_of_ale",
@@ -935,6 +990,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "apple_cider",
@@ -951,6 +1007,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "hearty_stew",
@@ -967,6 +1024,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "short_bow",
@@ -983,6 +1041,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "long_bow",
@@ -999,6 +1058,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "hunting_bow",
@@ -1015,6 +1075,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "yew_longbow",
@@ -1031,6 +1092,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "ash_recurve_bow",
@@ -1047,6 +1109,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
     ItemDef {
         id: "bowstring",
@@ -1063,6 +1126,7 @@ pub const ITEM_CATALOG: &[ItemDef] = &[
         bonus_armor: 0,
         heal_hp: 0,
         restore_mana: 0,
+        tradable: true,
     },
 ];
 

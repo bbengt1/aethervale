@@ -3,6 +3,10 @@
 //! This suite owns an isolated server because it seeds a disposable SQLite database
 //! and restarts the server. It is excluded from `all` until #216 lands.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static RELOG_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+
 use crate::client::{HeadlessClient, SessionInfo};
 use crate::protocol::{BagSlot, CharacterAppearance, ClientMessage, ServerMessage, Vec3};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -68,11 +72,13 @@ impl Trade {
                 npc_entity_id: VENDOR,
                 item_id: item.to_string(),
                 quantity,
+                request_id: format!("rr-buy-{}", RELOG_REQ_SEQ.fetch_add(1, Ordering::Relaxed)),
             },
             Trade::Sell(bag_slot, quantity) => ClientMessage::VendorSell {
                 npc_entity_id: VENDOR,
                 bag_slot,
                 quantity,
+                request_id: format!("rr-sell-{}", RELOG_REQ_SEQ.fetch_add(1, Ordering::Relaxed)),
             },
         }
     }
@@ -567,6 +573,7 @@ async fn login(
                 level,
                 xp,
                 xp_to_next,
+                ..
             }) => {
                 if character_id != who.character {
                     return Err(format!(
@@ -604,7 +611,7 @@ async fn inventory_response(client: &mut HeadlessClient, context: &str) -> Res<L
     let result = client
         .recv_until(WAIT, |msg| match msg {
             ServerMessage::InventorySync { gold, bag, .. } => Some(Ok((gold, bag))),
-            ServerMessage::Error { code, message } => {
+            ServerMessage::Error { code, message, .. } => {
                 Some(Err(format!("server error {code}: {message}")))
             }
             _ => None,
@@ -650,7 +657,7 @@ async fn catalog_stock(
                 duplicates.push(entity_id);
                 None
             }
-            ServerMessage::Error { code, message } => Some(Err(format!(
+            ServerMessage::Error { code, message, .. } => Some(Err(format!(
                 "catalog request: server error {code}: {message}"
             ))),
             _ => None,
@@ -711,7 +718,7 @@ async fn step(client: &mut HeadlessClient, info: &SessionInfo, right: bool) -> R
                 .into_iter()
                 .find(|e| e.entity_id == info.entity_id)
                 .map(|e| Ok(e.position)),
-            ServerMessage::Error { code, message } => {
+            ServerMessage::Error { code, message, .. } => {
                 Some(Err(format!("server error {code}: {message}")))
             }
             _ => None,
@@ -948,7 +955,7 @@ async fn check_sold_out(
         .map_err(|e| format!("{context}: {e}"))?;
     client
         .recv_until(WAIT, |msg| match msg {
-            ServerMessage::Error { code, message } => Some(if code == "sold_out" {
+            ServerMessage::Error { code, message, .. } => Some(if code == "sold_out" {
                 Ok(())
             } else {
                 Err(format!(

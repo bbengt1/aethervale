@@ -138,7 +138,7 @@ async fn request(client: &mut HeadlessClient, req: Request<'_>) -> Result<Reply,
     }
     client
         .recv_until(REPLY_WAIT, |msg| match (req, msg) {
-            (_, ServerMessage::Error { code, message }) => Some(Reply::Rejected(code, message)),
+            (_, ServerMessage::Error { code, message, .. }) => Some(Reply::Rejected(code, message)),
             (Request::Accept(_, quest), ServerMessage::QuestSync { quests }) => quests
                 .iter()
                 .any(|q| q.quest_id == quest && q.status == "in_progress")
