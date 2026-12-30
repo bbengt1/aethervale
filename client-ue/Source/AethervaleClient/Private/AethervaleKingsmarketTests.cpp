@@ -548,7 +548,18 @@ bool FAethervaleKingsmarketCameraTest::RunTest(const FString& Parameters)
 		USpringArmComponent* Boom = FAethervaleKingsmarketCameraTestAccess::Boom(Player);
 		if (TestNotNull(TEXT("Camera boom exists"), Boom))
 		{
-			const FAethervaleTownBuilding& B = Props->GetKingsmarketLayout().Buildings[0];
+			// Use the lowest building: a default-length steep boom reaches the ceiling there,
+			// whereas the taller auction house leaves that same boom unobstructed.
+			const TArray<FAethervaleTownBuilding>& Buildings = Props->GetKingsmarketLayout().Buildings;
+			int32 Lowest = 0;
+			for (int32 i = 1; i < Buildings.Num(); ++i)
+			{
+				if (Buildings[i].WallHeight < Buildings[Lowest].WallHeight)
+				{
+					Lowest = i;
+				}
+			}
+			const FAethervaleTownBuilding& B = Buildings[Lowest];
 			Player->ResetAuthoritativeState(FVector(
 				0.5 * (B.Interior.min.x + B.Interior.max.x), 0.0,
 				0.5 * (B.Interior.min.z + B.Interior.max.z)), 0.0);
