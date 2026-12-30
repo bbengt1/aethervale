@@ -1412,3 +1412,104 @@ Kingsmarket at `(0, 60)`, inside the south gate.
 Every portal and arrival point in all zones is at least `1.4 m` from the surface of every collider:
 the `0.4 m` player capsule radius plus `1.0 m` of clearance. Gates are treated as closed.
 The only exception is a portal position and that portal's own pillars. Arrival points have no exceptions.
+
+---
+
+## Protocol v12 — Economy Foundation & `zone_epoch` (Milestone 20, `#217`)
+
+> **Status:** Active for **Milestone 20** (`protocol_version = 12`; SQLite `user_version = 7`;
+> per `docs/ADR-0023-player-economy-and-zone-borders.md` §3, §7, §8.3, §8.4 and §9).
+
+### Handshake & Version Rejection
+
+- `PROTOCOL_VERSION` is bumped from `11` to **`12`**.
+- Clients sending `protocol_version != 12` (including `11`) receive:
+  `HelloReject { "reason": "unsupported_protocol_version", "supported_version": 12 }`
+  and no session is created.
+
+### Epoch-Setting Messages (`LoginOk` & `ZoneTransfer`)
+
+- **`LoginOk`** adds `"transfer_epoch": 0` (`u64`). The client sets its current zone epoch to `0`.
+- **`ZoneTransfer`** adds four fields:
+
+```json
+{
+  "type": "ZoneTransfer",
+  "from_zone_id": 1,
+  "to_zone_id": 2,
+  "zone_name": "Ashenwood Hollow",
+  "position": { "x": -96.0, "y": 14.6, "z": 0.0 },
+  "yaw": 0.0,
+  "world_time_hours": 10.5,
+  "day_length_seconds": 1200.0,
+  "transfer_reason": "portal",
+  "transfer_epoch": 1,
+  "last_processed_seq": 418
+}
+```
+
+- `transfer_reason`: `"portal"` for Runestone Portals, or `"border"` for walkable zone borders (`#221`).
+- `link_id`: optional string (`Option<String>`, omitted when `None`). Present for `"border"` transfers (e.g. `"z1_z2"`), omitted for `"portal"` transfers.
+- `transfer_epoch`: monotonically increasing `u64` starting at `1` on the first transfer of a session. The client updates its current zone epoch to `transfer_epoch`, clears old-zone actors, closes every zone window, and cancels its target.
+- `last_processed_seq`: `u32` last processed movement input sequence number.
+
+### Client-to-Server Changes
+
+- **`VendorBuy`** and **`VendorSell`** add a required `request_id: String` (1–64 non-control ASCII characters, unique per character):
+  ```json
+  { "type": "VendorBuy",  "npc_entity_id": 1000007, "item_id": "minor_healing_potion", "quantity": 1, "request_id": "req-1" }
+  { "type": "VendorSell", "npc_entity_id": 1000007, "bag_slot": 0, "quantity": 1, "request_id": "req-2" }
+  ```
+  Retrying the same `request_id` with the identical payload returns the stored `EconomyResult` without applying the mutation again. Reusing a `request_id` with a different payload returns `Error { "code": "bad_message" }`. Committed request records are retained for 30 days.
+- **`ZoneTransferReady`** (new `C -> S`):
+  ```json
+  { "type": "ZoneTransferReady", "transfer_epoch": 1 }
+  ```
+  Sent by the client after loading the destination zone. (The blocking `zone_loading` gate and 30 s timeout are enforced with walkable borders in `#221`.)
+- **Optional top-level `zone_epoch` on gameplay `C -> S` messages:** When a client includes top-level `"zone_epoch": <u64>` on a zone-scoped gameplay message and it does not match the player's current epoch, the server discards it (silently for `MoveInput`, or with `Error { "code": "stale_state" }` for interactions).
+
+### `EconomyResult` (New Account-Level `S -> C`)
+
+```json
+{ "type": "EconomyResult", "request_id": "req-1", "status": "ok" }
+```
+
+Sent for mutating economy requests carrying a `request_id` (starting with `VendorBuy` and `VendorSell` in `#217`, followed by trade/mail/auctions in `#218`/`#219`), followed by `InventorySync` when assets changed. Account-level (carries no `zone_epoch`).
+
+### Server-to-Client `zone_epoch` Classification Table (ADR-0023 §8.4)
+
+Every `ServerMessage` belongs to exactly one of four classes (enforced by an exhaustive Rust match in `server/src/protocol/mod.rs`):
+
+| Class | Messages | Wire `zone_epoch` & Client Rule |
+| --- | --- | --- |
+| **Sets epoch** | `LoginOk`, `ZoneTransfer` | Carries `transfer_epoch: u64`. Sets the client's current epoch. On `ZoneTransfer`, clear old-zone actors, close zone windows, cancel target. |
+| **Zone-scoped** | `Spawn`, `Despawn`, `WorldSnapshot`, `CombatEvent`, `LootSpawn`, `LootDespawn`, `WorldObjectSync`, `WorldObjectUpdate`, `VendorCatalog`, `NpcVoice` *(plus future `TradeInvited`, `TradeState`, `TradeClosed`, `AuctionPage`, `AuctionUpdated`)* | **Always** carries top-level `zone_epoch: u64`. Client drops the message if `zone_epoch` is missing or does not match the current epoch. |
+| **Mixed** | `EquipmentUpdate`, `ChatBroadcast`, `CraftRecipesSync`, `Error` | Carries optional top-level `zone_epoch: Option<u64>` (omitted when `None`):<br>• `EquipmentUpdate`: `Some(epoch)` when `entity_id != recipient_entity_id`; `None` for the recipient's own entity.<br>• `ChatBroadcast`: `Some(epoch)` on `"say"`, `"yell"`, `"zone"`, `"npc"`; `None` on `"party"`, `"guild"`, `"system"`.<br>• `CraftRecipesSync`: `Some(epoch)` when answering a station `WorldObjectInteract`; `None` for the login copy.<br>• `Error`: `Some(epoch)` when answering a zone-scoped request (vendor, loot, world object, crafting, quest NPC, portal, targeting, combat, trade, auction); `None` when answering an account-level request (auth, character select, mail, party, guild, friend, whisper, chat, gateway).<br>**Client rule:** If `zone_epoch` is present, treat as zone-scoped (drop if stale). If absent, **reject** (drop + log protocol warning) any `EquipmentUpdate` for another entity or `ChatBroadcast` on `"say"`/`"yell"`/`"zone"`/`"npc"`. A `CraftRecipesSync` or `Error` without `zone_epoch` is treated as account-level (may update data or show text, never opens a window). |
+| **Account-level** | `HelloAck`, `HelloReject`, `AuthOk`, `AuthReject`, `AuthLoggedOut`, `CharacterListOk`, `CharacterCreated`, `CharacterDeleted`, `CharacterActionReject`, `ReturnedToCharacterSelect`, `Pong`, `WorldTimeSync`, `AbilityCooldown`, `ProgressionUpdate`, `InventorySync`, `QuestSync`, `CraftResult`, `WhisperReceived`, `PartyInviteReceived`, `PartySync`, `FriendListSync`, `GuildInviteReceived`, `GuildSync`, `EconomyResult` *(plus future `MailPage`, `MailDetail`, `MailNotice`)* | **Never** carries `zone_epoch`. Always apply; never drop; never opens a zone window. |
+
+### New Error Codes (`ErrorCode`, v12)
+
+| Code | Meaning |
+| --- | --- |
+| `persistence_failed` | Database transaction failed; nothing changed |
+| `stale_state` | Outdated trade revision, auction version, or `zone_epoch` |
+| `trade_busy` | Participant already has an open trade or invitation |
+| `trade_not_found` | Trade missing or caller is not a participant |
+| `in_combat` | Trade or border crossing attempted during combat |
+| `item_not_tradable` | Item cannot be transferred |
+| `insufficient_items` | Not enough items in the bag |
+| `mailbox_full` | Sender or recipient mail cap reached |
+| `mail_not_found` | Mail missing, no longer open, or owned by someone else |
+| `auction_limit` | Seller already has 10 active auctions |
+| `auction_closed` | Auction sold, expired, canceled, or missing |
+| `bid_too_low` | Bid below the minimum |
+| `auction_has_bids` | Seller tried to cancel an auction with a bid |
+| `zone_loading` | Action sent before acknowledging a transfer |
+
+### New `CharacterActionRejectReason` (v12)
+
+| Code | Meaning |
+| --- | --- |
+| `character_has_economy` | Character deletion blocked by active auctions or open mail with assets |
+
+Existing v11/relog codes `character_saving` (with optional `retry_after_ms`), `zone_join_failed`, and `character_load_failed` remain unchanged.
