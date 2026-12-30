@@ -6659,8 +6659,8 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         });
     }
 
-    // Opt-in until #216 lands. This suite starts and restarts its own server.
-    if suite == "m20_relog_race" {
+    // Strict reconnect regression test. This suite starts and restarts its own server.
+    if run_all || suite == "m20_relog_race" {
         let t = Instant::now();
         let outcome = m20_relog_race::run().await;
         results.push(ScenarioResult {

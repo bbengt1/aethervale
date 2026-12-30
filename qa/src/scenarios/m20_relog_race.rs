@@ -491,9 +491,9 @@ async fn connected(addr: &str) -> Res<HeadlessClient> {
 }
 
 const MAX_RECONNECT_RETRIES: usize = 5;
-// Six attempts, each held by the server for up to 2 s, plus five 1 s retry waits,
+// Six attempts, each held by the server for up to 3 s, plus five 1 s retry waits,
 // with a small margin for authentication and network overhead.
-const RECONNECT_BUDGET: Duration = Duration::from_secs(20);
+const RECONNECT_BUDGET: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 struct Identity {
@@ -547,7 +547,7 @@ async fn login(
                 })?;
                 retries += 1;
                 stats.retries += 1;
-                tokio::time::sleep(Duration::from_millis(delay)).await;
+                tokio::time::sleep(Duration::from_millis(u64::from(delay))).await;
             }
             Some(ServerMessage::LoginOk {
                 character_id,
