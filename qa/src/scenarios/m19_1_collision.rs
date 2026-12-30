@@ -821,6 +821,34 @@ fn approach_dirs(zone: &Zone, c: &Col, from: (f64, f64)) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// Scattered scenery can overlap, for example a tree standing on a boulder.
+/// When the target itself has no clear approach, walk into the overlapping
+/// collider that covers its center. The player is still checked for entering
+/// or passing through either collider.
+fn overlapping_approach(zone: &Zone, c: &Col, from: (f64, f64)) -> Option<(Col, Vec<(f64, f64)>)> {
+    let y = zone.height(c.x, c.z);
+    let mut candidates: Vec<&Col> = zone
+        .cols
+        .iter()
+        .filter(|o| {
+            o.id != c.id
+                && o.in_band(y)
+                && o.gap(c.x, c.z, 0.0) <= 0.0
+                && o.y_min < c.y_max
+                && o.y_max > c.y_min
+        })
+        .collect();
+    candidates
+        .sort_by(|a, b| dist((a.x, a.z), (c.x, c.z)).total_cmp(&dist((b.x, b.z), (c.x, c.z))));
+    for o in candidates {
+        let dirs = approach_dirs(zone, o, from);
+        if dirs.len() >= 4 {
+            return Some((o.clone(), dirs));
+        }
+    }
+    None
+}
+
 async fn approach(
     bot: &mut Bot,
     zone: &Zone,
@@ -1003,12 +1031,19 @@ async fn run_cluster(
             );
         }
         let from = xz(bot.me.pos);
-        let dirs = blocking(|| approach_dirs(&zone, &c, from));
+        let mut dirs = blocking(|| approach_dirs(&zone, &c, from));
+        let mut target = c.clone();
+        if dirs.is_empty() {
+            if let Some((other, other_dirs)) = blocking(|| overlapping_approach(&zone, &c, from)) {
+                dirs = other_dirs;
+                target = other;
+            }
+        }
         let mut done_dirs = 0;
         for (k, &start) in dirs.iter().enumerate().take(6) {
             let mut ok = true;
             for mode in [Mode::Walk, Mode::Run, Mode::RunBurst] {
-                if let Err(e) = approach(&mut bot, &zone, &c, start, mode).await {
+                if let Err(e) = approach(&mut bot, &zone, &target, start, mode).await {
                     travel_failures.push(format!("{} dir {k} {mode:?}: {e}", c.id));
                     ok = false;
                     if bot.me.dead {
@@ -1198,5 +1233,22 @@ mod tests {
                 format!("unknown zone id {id}: no collision data (known zones: 1, 2, 3)")
             );
         }
+    }
+    #[test]
+    fn overlapping_scenery_is_approached_through_covering_collider() {
+        let zone = Zone::load(1).unwrap();
+        let mut covered = 0;
+        for c in &zone.cols {
+            if !approach_dirs(&zone, c, (0.0, 0.0)).is_empty() {
+                continue;
+            }
+            let (other, dirs) = overlapping_approach(&zone, c, (0.0, 0.0))
+                .unwrap_or_else(|| panic!("{} has no approach", c.id));
+            assert_ne!(other.id, c.id);
+            assert!(other.gap(c.x, c.z, 0.0) <= 0.0);
+            assert!(dirs.len() >= 4);
+            covered += 1;
+        }
+        assert!(covered > 0);
     }
 }
