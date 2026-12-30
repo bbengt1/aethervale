@@ -58,6 +58,7 @@ The default command is `--suite smoke --addr 127.0.0.1:7777`. The container exit
 
 ### Milestone 20 Suites
 
+- `--suite kingsmarket_reach`: eight parallel headless clients travel to Kingsmarket, verify that each NPC cannot be reached from outside the door, then walk through each building doorway and interact with the seven vendors and the auctioneer. Three more parallel clients walk to the mailboxes in Zones 1, 2 and 3 and list mail. Also part of `--suite all` and the CI end-to-end job; takes under a minute.
 - `--suite m20_relog_race`: runs six Kingsmarket characters concurrently, each reconnecting 100 times by abruptly resetting its socket after vendor trades, movement and an item drop. Every cycle drops an item before disconnecting, and 40 cycles per character send a buy or sell without waiting for a response. Checks gold, bag, limited stock and position after every reconnect and after restarting the server. Only `character_saving` is retried, up to five times, waiting `retry_after_ms` between attempts. Reports retry counts and the longest reconnect.
   - The suite starts its own isolated server on a random local port with a temporary SQLite database, so it ignores `--addr`.
   - Build the server first. Select its binary with `--server-bin PATH` (or `AETHERVALE_SERVER_BIN`). By default the harness looks next to its own executable and in the repository's `server/target` directories.

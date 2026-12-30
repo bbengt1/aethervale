@@ -4,6 +4,9 @@ Opt-in deployment gate for #227, #233, and later server deployments (part of #22
 
 Twenty fresh warriors complete the training quest during setup. Then 16 play in Zone 1 and 4 in Zone 2 for `--duration-secs` (default 120). They fight and loot mobs, harvest, craft, and buy from and sell to vendors. Four Zone 2 players cooperate against the stronger mobs there. Setup and logout are excluded from the measured tick window.
 
+Four Zone 1 players (players 13–16, two pairs) are dedicated to trade and mail next to the Zone 1 mailbox. The other 16 players continue the existing movement, combat, harvesting, crafting and vendor load. Each pair completes a trade in which both players offer gold and, if they have one, a potion, and both confirm. Every 3 seconds after an operation the pair starts another. On alternating opportunities the pair sends mail with gold and a potion to its partner, who lists, reads and claims it. Each sender sends at most 8 mails per run, at least 70 seconds apart, so the mail rate limits are not reached. The gate fails if any pair has no successful trade or is missing a successful mail send, list, read or claim, or if any of the four players did not offer and confirm a trade. Any server error during these operations, including a rate-limit rejection, fails the gate.
+
+
 ## VM procedure
 
 Run the following from an existing Aethervale git checkout on the VM. It creates two separate detached worktrees: the server at the #233 merge commit (or the commit to be deployed), and the harness from `main`. Run the harness on the same machine as the test server so it can read the server log.

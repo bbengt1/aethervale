@@ -212,6 +212,7 @@ pub struct RestoreMemory {
 
 #[derive(Default)]
 pub(super) struct SaveChains {
+    pub economy_in_flight: BTreeMap<i64, usize>,
     pub chars: BTreeMap<i64, Chain>,
     pub changed: Arc<Condvar>,
 }
@@ -601,5 +602,45 @@ pub(super) fn complete_recovery(
         _ => Err(PersistenceError::Io(std::io::Error::other(
             "restored character save has not committed",
         ))),
+    }
+}
+
+/// Marks economy commits as active until they return, including on failure.
+/// Ordinary background saves and autosaves do not use this marker.
+pub(crate) struct EconomyInFlight {
+    chains: SharedChains,
+    ids: Vec<i64>,
+}
+
+impl EconomyInFlight {
+    pub(super) fn new(chains: &SharedChains, ids: impl IntoIterator<Item = i64>) -> Self {
+        let ids: Vec<i64> = ids.into_iter().collect();
+        {
+            let mut c = chains.lock().expect("save chain mutex poisoned");
+            for id in &ids {
+                *c.economy_in_flight.entry(*id).or_default() += 1;
+            }
+        }
+        Self {
+            chains: Arc::clone(chains),
+            ids,
+        }
+    }
+}
+
+impl Drop for EconomyInFlight {
+    fn drop(&mut self) {
+        let mut c = self
+            .chains
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for id in &self.ids {
+            if let Some(n) = c.economy_in_flight.get_mut(id) {
+                *n -= 1;
+                if *n == 0 {
+                    c.economy_in_flight.remove(id);
+                }
+            }
+        }
     }
 }

@@ -64,11 +64,58 @@ FOOTPRINTS = {
     "sanctuary_gate": GATE,
     "outpost_gate": GATE,
     "station_alchemy": [obb("", 0.0, 0.0, 0.82, 1.55, 0.865)],  # TableTop
+    "mailbox": [circle("", 0.0, 0.0, 0.35, 1.45)],  # Mailbox post
     "station_forge": [
         obb("hearth", -0.14, -0.24, 1.14, 1.25, 2.71),  # ForgeHearthBase + ForgeBackWall
         obb("anvil", 0.18, 0.85, 0.46, 0.90, 0.85),  # AnvilStump + AnvilBody + AnvilHorn (0.40..1.30)
     ],
 }
+
+# Interaction line of sight. Blocked by solid, opaque surfaces at least 2 m tall
+# and wider than a person (Architect ruling). Every structure part and every
+# scenery or scatter type must be declared here; anything else fails the bake.
+STRUCTURE_BLOCKS_LOS = {
+    ("sanctuary_bench", ""): False,
+    ("outpost_bench", ""): False,
+    ("campfire_stool", ""): False,
+    ("tavern_chair", ""): False,
+    ("sanctuary_gate", "leaf"): True,
+    ("sanctuary_gate", "post_left"): False,
+    ("sanctuary_gate", "post_right"): False,
+    ("sanctuary_gate", "fence_left"): False,
+    ("sanctuary_gate", "fence_right"): False,
+    ("outpost_gate", "leaf"): True,
+    ("outpost_gate", "post_left"): False,
+    ("outpost_gate", "post_right"): False,
+    ("outpost_gate", "fence_left"): False,
+    ("outpost_gate", "fence_right"): False,
+    ("station_alchemy", ""): False,
+    ("mailbox", ""): False,
+    ("station_forge", "hearth"): False,
+    ("station_forge", "anvil"): False,
+}
+
+SCENERY_BLOCKS_LOS = {
+    "campfire": False,
+    "signpost": False,
+    "crate": False,
+    "tent": True,
+    "portal_pillar": False,
+    "ruin_pillar": False,
+    "pine": False,
+    "oak": False,
+    "boulder": False,
+}
+
+
+def declared_blocks_los(table, key, category):
+    if key not in table:
+        raise ValueError(f"unknown {category} type for blocks_los: {key!r}")
+    value = table[key]
+    if not isinstance(value, bool):
+        raise ValueError(f"{category} type {key!r} must declare blocks_los as true or false")
+    return value
+
 
 # (world_object_id, template_id, x, z, yaw_radians)
 PLACEMENTS = {
@@ -79,6 +126,7 @@ PLACEMENTS = {
         (3000004, "sanctuary_gate", 0.0, -14.0, 0.0),
         (3000008, "station_alchemy", -7.5, -7.0, 0.4),
         (3000009, "station_forge", 7.5, -7.0, -0.4),
+        (3000010, "mailbox", 0.0, 5.0, 0.0),
     ],
     2: [
         (3000101, "outpost_bench", -3.5, -7.5, 0.0),
@@ -86,6 +134,7 @@ PLACEMENTS = {
         (3000103, "outpost_gate", 0.0, -13.5, 0.0),
         (3000108, "station_alchemy", -8.0, -7.0, 0.3),
         (3000109, "station_forge", 8.0, -7.0, -0.3),
+        (3000110, "mailbox", -3.0, 3.0, 0.0),
     ],
 }
 
@@ -139,6 +188,11 @@ SCENERY = {
 
 PLAYER_RADIUS_FOR_ROADS = 0.4
 APPROACH_LENGTH = 30.0
+EAST_APPROACH_LENGTH = 50.0
+
+
+def approach_length(link_id):
+    return EAST_APPROACH_LENGTH if link_id == "z1_z2" else APPROACH_LENGTH
 
 
 def _link_roads():
@@ -152,8 +206,9 @@ def _link_roads():
         (sx, sz), (ex, ez) = link["start"], link["end"]
         length = math.hypot(ex - sx, ez - sz)
         ux, uz = (ex - sx) / length, (ez - sz) / length
-        a = (sx - ux * APPROACH_LENGTH, sz - uz * APPROACH_LENGTH)
-        b = (ex + ux * APPROACH_LENGTH, ez + uz * APPROACH_LENGTH)
+        approach = approach_length(link["id"])
+        a = (sx - ux * approach, sz - uz * approach)
+        b = (ex + ux * approach, ez + uz * approach)
         roads.append((link["zone_ids"], a, b, link["width"] / 2.0))
     return origins, roads
 
@@ -185,7 +240,14 @@ def cleared_border_props(zone_id, scenery):
 def build_scenery(zone_id, height):
     items = list(SCENERY[zone_id])
     baked = json.loads((TERRAIN_DIR / "biome_scatter_baked.json").read_text(encoding="utf-8"))
-    for i, (kind, x, z, sx, sy, sz) in enumerate(baked[str(zone_id)]):
+    seen_indices = set()
+    for kind, x, z, sx, sy, sz, i in baked[str(zone_id)]:
+        if not isinstance(i, int) or isinstance(i, bool) or i < 0:
+            raise ValueError(f"zone {zone_id}: invalid original scatter index {i!r}")
+        if (kind, i) in seen_indices:
+            raise ValueError(f"zone {zone_id}: duplicate scatter index {kind}_{i:03d}")
+        seen_indices.add((kind, i))
+        declared_blocks_los(SCENERY_BLOCKS_LOS, kind, "scatter")
         name = f"{kind}_{i:03d}"
         if kind == "boulder":
             top = 1.2 * sz
@@ -194,6 +256,7 @@ def build_scenery(zone_id, height):
             items.append(s_circle(name, kind, x, z, TRUNK_R[kind] * sx, 6.0 * sx))
     out = []
     for it in items:
+        declared_blocks_los(SCENERY_BLOCKS_LOS, it["kind"], "scenery")
         base = height(it["x"], it["z"])
         e = {"id": f"z{zone_id}_{it['name']}", "type": "circle" if "r" in it else "obb",
              "x": rnd(it["x"]), "z": rnd(it["z"])}
@@ -204,6 +267,7 @@ def build_scenery(zone_id, height):
         e["y_min"] = rnd(base - 1.5)
         e["y_max"] = rnd(base + it["top"])
         e["source"] = f"scenery:{it['kind']}"
+        e["blocks_los"] = declared_blocks_los(SCENERY_BLOCKS_LOS, it["kind"], "scenery")
         out.append(e)
     return out
 
@@ -234,13 +298,60 @@ def rnd(v):
     return round(v, 4) + 0.0
 
 
+SCATTER_SOURCES = ("scenery:pine", "scenery:oak", "scenery:boulder")
+PLAYER_RADIUS = 0.4
+
+
+def collider_gap(a, b):
+    """Horizontal gap between two collider footprints; at least one is a circle.
+    Negative values mean the footprints overlap."""
+    if a["type"] != "circle":
+        a, b = b, a
+    if a["type"] != "circle":
+        raise ValueError("scatter overlap check requires a circular scattered collider")
+    dx, dz = a["x"] - b["x"], a["z"] - b["z"]
+    if b["type"] == "circle":
+        return math.hypot(dx, dz) - a["r"] - b["r"]
+    angle = math.radians(b["yaw_deg"])
+    c, s = math.cos(angle), math.sin(angle)
+    qx = abs(dx * c - dz * s) - b["half_w"]
+    qz = abs(dx * s + dz * c) - b["half_d"]
+    if qx <= 0.0 and qz <= 0.0:
+        return max(qx, qz) - a["r"]
+    return math.hypot(max(qx, 0.0), max(qz, 0.0)) - a["r"]
+
+
+def scatter_overlaps(a, b, radius=PLAYER_RADIUS):
+    if a.get("source") not in SCATTER_SOURCES and b.get("source") not in SCATTER_SOURCES:
+        # Authored gates, buildings and clustered landmarks may intentionally touch.
+        return False
+    return collider_gap(a, b) < radius
+
+
+def reject_overlapping_scatter(colliders):
+    """Keep authored colliders first, then scattered props in original scatter order."""
+    accepted = [c for c in colliders if c.get("source") not in SCATTER_SOURCES]
+    rejected = set()
+    for c in colliders:
+        if c.get("source") not in SCATTER_SOURCES:
+            continue
+        if any(scatter_overlaps(c, other) for other in accepted):
+            rejected.add(c["id"])
+        else:
+            accepted.append(c)
+    return [c for c in colliders if c["id"] not in rejected]
+
+
 def build(zone_id):
     height = load_height(zone_id)
     out = []
     for oid, template, x, z, yaw in PLACEMENTS[zone_id]:
+        if template not in FOOTPRINTS:
+            raise ValueError(f"unknown structure type for blocks_los: {template!r}")
         base = height(x, z)
         c, s = math.cos(yaw), math.sin(yaw)
         for f in FOOTPRINTS[template]:
+            blocks_los = declared_blocks_los(STRUCTURE_BLOCKS_LOS, (template, f["part"]), "structure")
             cid = f"z{zone_id}_{template}" + (f"_{f['part']}" if f["part"] else "")
             entry = {
                 "id": cid,
@@ -259,16 +370,23 @@ def build(zone_id):
             if f["linked"]:
                 entry["world_object_id"] = oid
             entry["source"] = template
+            entry["blocks_los"] = blocks_los
             out.append(entry)
     return out + build_scenery(zone_id, height)
+
+
+def generated_colliders(zone_id):
+    colliders = reject_overlapping_scatter(build(zone_id))
+    cleared = cleared_border_props(zone_id, colliders)
+    return colliders, cleared
 
 
 def render(zone_id, meta):
     meta = {k: v for k, v in meta.items()
             if k not in ("colliders_version", "colliders", "corridor_cleared_props")}
     meta["colliders_version"] = COLLIDERS_VERSION
-    colliders = build(zone_id)
-    meta["corridor_cleared_props"] = cleared_border_props(zone_id, build_scenery(zone_id, load_height(zone_id)))
+    colliders, cleared = generated_colliders(zone_id)
+    meta["corridor_cleared_props"] = cleared
     head = json.dumps(meta, indent=2)[:-2]
     rows = ",\n".join("    " + json.dumps(c) for c in colliders)
     return f'{head},\n  "colliders": [\n{rows}\n  ]\n}}\n'
@@ -288,7 +406,7 @@ def main():
                 stale.append(path.name)
         elif old != new:
             path.write_text(new, encoding="utf-8")
-        print(f"{path.name}: {len(build(zone_id))} colliders")
+        print(f"{path.name}: {len(generated_colliders(zone_id)[0])} colliders")
     if stale:
         print("out of date: " + ", ".join(stale) + " (run generate_zone_colliders.py)", file=sys.stderr)
         return 1

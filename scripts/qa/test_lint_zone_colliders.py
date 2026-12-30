@@ -6,6 +6,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -119,14 +120,20 @@ class PlacementTest(unittest.TestCase):
             self.assertEqual(len(check([CIRCLE], [Placement(kind, "p", Point(0.9, 0))]).errors), 1)
             self.assertEqual(check([CIRCLE], [Placement(kind, "p", Point(1.3, 0))]).errors, [])
 
-    def test_unreachable_npc_warns(self):
+    def test_unreachable_npc_fails(self):
         # A ring of shapes around an NPC standing in a 0.2 m gap.
         ring = [Shape("obb", x, z, 0, 2, half_w=w, half_d=d, label="w")
                 for x, z, w, d in ((4, 0, 3.8, 8), (-4, 0, 3.8, 8), (0, 4, 8, 3.8), (0, -4, 8, 3.8))]
-        report = check(ring, [Placement("quest_giver", "q", Point(0, 0))])
+        placements = Placements([Placement("spawn", "entry", Point(-12, 0)),
+                                 Placement("quest_giver", "q", Point(0, 0))])
+        report = Report()
+        lint.check_structure_and_reachability(ring, placements, Constants(), report)
+        self.assertEqual(report.warnings, [])
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("no interaction point", report.errors[0])
+        report = Report()
+        lint.check_structure_and_reachability([], placements, Constants(), report)
         self.assertEqual(report.errors, [])
-        self.assertEqual(len(report.warnings), 1)
-        self.assertEqual(check(ring[1:2], [Placement("quest_giver", "q", Point(0, 0))]).warnings, [])
 
     def test_patrol_includes_closing_segment_and_growth(self):
         route = [Point(1.3, -5), Point(10, 0), Point(1.3, 5)]
@@ -166,7 +173,7 @@ class CliTest(unittest.TestCase):
         self.assertGreaterEqual(len(lint.find_zone_files()), 2)
 
     def test_cli_with_placements_file(self):
-        zone = self.write("zone_1.json", {"zone_id": 1, "colliders": [RAW_CIRCLE]})
+        zone = self.write("zone_1.json", {"zone_id": 1, "colliders": [{**RAW_CIRCLE, "blocks_los": False}]})
         bad = self.write("p.json", {"1": {"points": [{"kind": "spawn", "name": "hub", "x": 1.2, "z": 0}]}})
         code, _, err = self.run_cli(zone, "--placements", bad)
         self.assertEqual(code, 1)
@@ -186,7 +193,7 @@ class CliTest(unittest.TestCase):
             lint.load_constants(path, report)
 
     def test_zone_without_placements_warns(self):
-        code, out, _ = self.run_cli(self.write("zone_99.json", {"zone_id": 99, "colliders": [RAW_CIRCLE]}))
+        code, out, _ = self.run_cli(self.write("zone_99.json", {"zone_id": 99, "colliders": [{**RAW_CIRCLE, "blocks_los": False}]}))
         self.assertEqual(code, 0)
         self.assertIn("only the collider schema was checked", out)
         code, _, _ = self.run_cli(self.write("zone_99.json", {"zone_id": 99, "colliders_version": 2, "colliders": [RAW_CIRCLE]}))
@@ -287,6 +294,320 @@ class RepoDataTest(unittest.TestCase):
                 assert_golden(self, case, consts, doc.get("tolerance", 0.001), height)
 
 
+class NpcSpawnLintTest(unittest.TestCase):
+    fixture = Path(__file__).resolve().parent / "fixtures" / "npc_spawn_failing.json"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.data = json.loads(self.fixture.read_text())
+
+    def run_cli(self, points=None, seal=False):
+        data = json.loads(json.dumps(self.data))
+        if points is not None:
+            data["placements"]["3"]["points"] = [{"kind": "spawn", "name": "entry", "x": 9, "z": 9}] + points
+        if seal:
+            data["zone"]["colliders"].append(
+                {"id": "house_wall_east_door", "type": "obb", "x": 4.7, "z": 0, "half_w": 0.3,
+                 "half_d": 1.2, "yaw_deg": 0, "y_min": 0, "y_max": 4, "source": "house", "blocks_los": True})
+        zone = self.dir / "zone_3.json"
+        placements = self.dir / "placements.json"
+        zone.write_text(json.dumps(data["zone"]))
+        placements.write_text(json.dumps(data["placements"]))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = lint.main(["--golden", str(self.dir / "golden.json"), str(zone),
+                              "--placements", str(placements)])
+        return code, err.getvalue()
+
+    def test_failing_fixture_reports_walls_and_interaction_points(self):
+        code, err = self.run_cli()
+        self.assertEqual(code, 1)
+        for name, wall in (
+            ("NPC in east wall", "house_wall_east_a"),
+            ("NPC scraping north wall", "house_wall_north"),
+            ("Mailbox in city wall", "city_wall_west"),
+            ("Interaction point", "house_wall_south"),
+        ):
+            with self.subTest(name=name):
+                lines = [line for line in err.splitlines() if f"'{name}'" in line and "wall or building" in line]
+                self.assertTrue(any(wall in line for line in lines), err)
+
+    def test_interior_npc_is_valid_when_reached_through_door(self):
+        points = [
+            {"kind": "npc", "name": "vendor", "x": 3.0, "z": 0},
+            {"kind": "mailbox", "name": "mailbox", "x": 7, "z": 2},
+        ]
+        self.assertEqual(self.run_cli(points), (0, ""))
+
+    def test_sealed_building_fails_even_near_an_outer_wall(self):
+        # The player can stand just outside the north wall, less than 5 m from
+        # the NPC, but that is not an interaction point inside the building.
+        points = [{"kind": "npc", "name": "sealed vendor", "x": 0, "z": -3}]
+        for use_numpy in (True, False):
+            with self.subTest(numpy=use_numpy):
+                modules = {} if use_numpy else {"numpy": None}
+                with unittest.mock.patch.dict(sys.modules, modules):
+                    code, err = self.run_cli(points, seal=True)
+                    self.assertEqual(code, 1)
+                    self.assertIn("'sealed vendor'", err)
+                    self.assertIn("no interaction point", err)
+                    self.assertEqual(self.run_cli(points), (0, ""))
+
+    def test_door_narrower_than_player_is_unreachable(self):
+        points = [{"kind": "npc", "name": "vendor", "x": 0, "z": 0}]
+        # Extend both door-side walls so only a 0.6 m gap remains.
+        for c in self.data["zone"]["colliders"]:
+            if c["id"] == "house_wall_east_a":
+                c.update(z=-2.65, half_d=2.35)
+            elif c["id"] == "house_wall_east_b":
+                c.update(z=2.65, half_d=2.35)
+        code, err = self.run_cli(points)
+        self.assertEqual(code, 1)
+        self.assertIn("no interaction point", err)
+
+    def test_missing_entry_fails(self):
+        shapes, _ = lint.parse_shapes(self.data["zone"]["colliders"])
+        report = Report()
+        lint.check_structure_and_reachability(
+            shapes, Placements([Placement("npc", "vendor", Point(8, 8))]), Constants(), report)
+        self.assertTrue(any("no zone entry" in e for e in report.errors))
+
+    def test_server_world_objects_are_parsed(self):
+        src = lint.SERVER_ZONE_SRC.read_text()
+        self.assertEqual(len(lint.world_objects_from_server(src, 1)), 10)
+        self.assertEqual(len(lint.world_objects_from_server(src, 2)), 10)
+        self.assertEqual([p.object_id for p in lint.world_objects_from_server(src, 3)], [3000201])
+        mailbox = (
+            "fn build_zone_3_world_objects(_terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {\n"
+            "    WorldObject {\n"
+            "        kind: WorldObjectKind::Mailbox,\n"
+            "        name: \"Kingsmarket Mailbox\",\n"
+            "        position: at(12.3, 30.3),\n"
+            "    }\n"
+            "}\n"
+        )
+        parsed = lint.world_objects_from_server(mailbox, 3)
+        self.assertEqual([(p.kind, p.pos.x, p.pos.z) for p in parsed], [("mailbox", 12.3, 30.3)])
+
+    def test_repository_hobb_moved_into_wall_fails(self):
+        src = lint.SERVER_ZONE_SRC.read_text()
+        body = lint._fn_body(src, "build_zone_3_npcs")
+        changed = body.replace("at(28.0, 39.0)", "at(33.7, 39.0)")
+        self.assertNotEqual(body, changed)
+        placements = lint.ground(lint.placements_from_server(src.replace(body, changed), 3),
+                                 lint.load_heightmap(3))
+        report = Report()
+        lint.lint_zone(lint.TERRAIN_DIR / "zone_3.json", Constants(), report, lambda _: placements)
+        self.assertTrue(any("Hobb Barrelwick" in e and "z3_provisioner_wall_east" in e for e in report.errors),
+                        report.errors)
+
+
+class ReachabilityFixturesTest(unittest.TestCase):
+    fixture = Path(__file__).resolve().parent / "fixtures" / "npc_reachability_cases.json"
+
+    def run_case(self, data, case):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            zone, placements = d / "zone_3.json", d / "placements.json"
+            zone.write_text(json.dumps(case["zone"]))
+            placements.write_text(json.dumps({"3": {"points": [data["entry"], case["npc"]]}}))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = lint.main(["--golden", str(d / "golden.json"), str(zone), "--placements", str(placements)])
+            return code, out.getvalue(), err.getvalue()
+
+    def setUp(self):
+        self.data = json.loads(self.fixture.read_text())
+
+    def grid(self, case):
+        shapes, errors = lint.parse_shapes(case["zone"]["colliders"])
+        self.assertEqual(errors, [])
+        e = self.data["entry"]
+        return shapes, lint.WalkableGrid(shapes, case["zone"]["bounds"], Point(e["x"], e["z"]), Constants().radius)
+
+    def test_must_fail_fixtures(self):
+        for name, case in self.data["cases"].items():
+            for use_numpy in (True, False):
+                with self.subTest(name=name, numpy=use_numpy):
+                    modules = {} if use_numpy else {"numpy": None}
+                    with unittest.mock.patch.dict(sys.modules, modules):
+                        code, out, err = self.run_case(self.data, case)
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn(case["npc"]["name"], err)
+                    self.assertIn(case["error"], err)
+                    self.assertNotIn("WARNING", out)
+
+    def test_disconnected_pocket_has_visible_free_points_but_fails(self):
+        case = self.data["cases"]["npc_next_to_disconnected_pocket"]
+        shapes, grid = self.grid(case)
+        npc = Point(case["npc"]["x"], case["npc"]["z"], 0.0)
+        pocket = Point(3.0, 0.0, 0.0)
+        i, j = grid.cell(pocket.x, pocket.z)
+        self.assertFalse(grid.at(i, j))
+        self.assertFalse(any(lint.point_in_shape(s, pocket, Constants().radius) for s in shapes))
+        self.assertLessEqual(math.hypot(pocket.x - npc.x, pocket.z - npc.z), lint.INTERACT_RANGE)
+        self.assertFalse(any(lint.interaction_los_blocked(s, pocket, npc) for s in shapes))
+        # Opening both outer and pocket barriers from the NPC's side connects the area.
+        case["zone"]["colliders"] = [c for c in case["zone"]["colliders"] if c["id"] != "outer_barrier_east"]
+        self.assertEqual(self.run_case(self.data, case)[0], 0)
+
+    def test_through_wall_fixture_passes_when_blocks_los_is_false(self):
+        case = self.data["cases"]["npc_only_through_wall"]
+        shapes, grid = self.grid(case)
+        # The other side of the zone is reachable by walking around the divider.
+        self.assertTrue(grid.at(*grid.cell(12, 0)))
+        self.assertTrue(grid.at(*grid.cell(-1, 0)))
+        self.assertEqual(self.run_case(self.data, case)[0], 1)
+        for c in case["zone"]["colliders"]:
+            if c["id"] == "divider_wall":
+                c["blocks_los"] = False
+        self.assertEqual(self.run_case(self.data, case)[0], 0)
+
+    def test_line_of_sight_ignores_grazing_faces_and_corners(self):
+        wall = Shape("obb", 0, 0, 0, 3, half_w=2, half_d=0.5, blocks_los=True)
+        cases = [
+            ("long face", (-3, 0.5), (3, 0.5), False),
+            ("opposite long face", (-3, -0.5), (3, -0.5), False),
+            ("short face", (2, -2), (2, 2), False),
+            ("corner", (1, 1.5), (3, -0.5), False),
+            ("opposite corner", (-1, -1.5), (-3, 0.5), False),
+            ("interior", (0, -2), (0, 2), True),
+            ("interior near corner", (1, 1), (3, -1), True),
+        ]
+        for name, (ax, az), (bx, bz), blocked in cases:
+            a, b = Point(ax, az, 0), Point(bx, bz, 0)
+            with self.subTest(name=name):
+                self.assertEqual(lint.interaction_los_blocked(wall, a, b), blocked)
+                self.assertEqual(lint.interaction_los_blocked(wall, b, a), blocked)
+
+    def test_line_of_sight_uses_only_blocks_los_field(self):
+        a, b = Point(-2, 0, 0), Point(2, 0, 0)
+        prop = Shape("circle", 0, 0, 0, 6.0, r=0.5, collider_id="named_wall", source="house")
+        wall = Shape("circle", 0, 0, 0, 1.2, r=0.5, collider_id="arbitrary", blocks_los=True)
+        overhead = Shape("obb", 0, 0, 2.0, 4.0, half_w=0.3, half_d=2, blocks_los=True)
+        rotated = Shape("obb", 0, 0, 0, 4, half_w=2, half_d=0.3, yaw_deg=90, blocks_los=True)
+        self.assertFalse(lint.interaction_los_blocked(prop, a, b))
+        self.assertTrue(lint.interaction_los_blocked(wall, a, b))
+        self.assertFalse(lint.interaction_los_blocked(overhead, a, b))
+        self.assertTrue(lint.interaction_los_blocked(rotated, a, b))
+
+        # A mailbox's own tall collider does not hide the mailbox.
+        shapes, _ = lint.parse_shapes([{
+            "id": "mailbox", "type": "circle", "x": 3, "z": 0, "r": 0.2,
+            "y_min": 0, "y_max": 1.5, "world_object_id": 3000010, "blocks_los": False}])
+        report = Report()
+        placements = Placements(
+            [Placement("spawn", "entry", Point(0, 0, 0))],
+            interactions=[Placement("mailbox", "mail", Point(3, 0, 0), object_id=3000010)])
+        lint.check_structure_and_reachability(
+            shapes, placements, Constants(), report,
+            bounds={"min_x": -2, "max_x": 6, "min_z": -4, "max_z": 4})
+        self.assertEqual(report.errors, [])
+
+    def test_default_lint_reads_hand_edited_zone_3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for original in lint.find_zone_files():
+                (d / original.name).write_text(original.read_text())
+            zone = json.loads((d / "zone_3.json").read_text())
+            src = lint.SERVER_ZONE_SRC.read_text()
+            hobb = next(p for p in lint.placements_from_server(src, 3).points if p.name.startswith("Hobb"))
+            zone["colliders"].append({
+                "id": "hand_edited_wall", "type": "circle", "x": hobb.pos.x, "z": hobb.pos.z,
+                "r": 0.5, "y_min": 0, "y_max": 3, "blocks_los": True})
+            (d / "zone_3.json").write_text(json.dumps(zone))
+            seen = []
+
+            def placements(zone_id):
+                seen.append(zone_id)
+                return lint.placements_from_server(src, zone_id)
+
+            errors = []
+            for f in lint.find_zone_files(d):
+                report = Report()
+                lint.lint_zone(f, Constants(), report, placements)
+                errors += report.errors
+            self.assertEqual(seen, [1, 2, 3])
+            self.assertTrue(any(e.startswith("zone_3.json:") and "Hobb" in e and "hand_edited_wall" in e
+                                for e in errors), errors)
+
+
+
+    def test_repository_zones_require_boolean_blocks_los(self):
+        src = lint.SERVER_ZONE_SRC.read_text()
+        for original in lint.find_zone_files():
+            base = json.loads(original.read_text())
+            self.assertTrue(all(isinstance(c.get("blocks_los"), bool) for c in base["colliders"]))
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / original.name
+                for bad in ("missing", None, "true", 1):
+                    with self.subTest(zone=original.name, bad=bad):
+                        data = json.loads(original.read_text())
+                        if bad == "missing":
+                            del data["colliders"][0]["blocks_los"]
+                        else:
+                            data["colliders"][0]["blocks_los"] = bad
+                        path.write_text(json.dumps(data))
+                        report = Report()
+                        lint.lint_zone(path, Constants(), report, lambda z: lint.placements_from_server(src, z))
+                        self.assertTrue(any("'blocks_los' must be a boolean" in e for e in report.errors),
+                                        report.errors)
+
+    def test_kingsmarket_walls_block_and_props_do_not(self):
+        data = json.loads((lint.TERRAIN_DIR / "zone_3.json").read_text())
+        by_id = {c["id"]: c for c in data["colliders"]}
+        for c in data["colliders"]:
+            source = c.get("source")
+            if source in ("counter", "forge", "anvil", "market_stall", "brazier"):
+                self.assertFalse(c["blocks_los"], c["id"])
+        for cid in ("z3_bowyer_wall_north", "z3_blacksmith_wall_west", "z3_city_wall_north"):
+            self.assertTrue(by_id[cid]["blocks_los"], cid)
+
+
+    def test_repository_mailboxes_need_reachable_visible_interaction_points(self):
+        src = lint.SERVER_ZONE_SRC.read_text()
+        expected = {1: 3000010, 2: 3000110, 3: 3000201}
+        for zone_id, object_id in expected.items():
+            with self.subTest(zone=zone_id):
+                placements = lint.ground(lint.placements_from_server(src, zone_id), lint.load_heightmap(zone_id))
+                mailboxes = [p for p in placements.interactions if p.kind == "mailbox"]
+                self.assertEqual([p.object_id for p in mailboxes], [object_id])
+                mailbox = mailboxes[0]
+                zone = json.loads((lint.TERRAIN_DIR / f"zone_{zone_id}.json").read_text())
+                x, z = mailbox.pos.x, mailbox.pos.z
+                y = 0.0 if mailbox.pos.y is None else mailbox.pos.y
+
+                def barrier(name, dx, dz, hw, hd, height, blocks):
+                    return {"id": name, "type": "obb", "x": x + dx, "z": z + dz,
+                            "half_w": hw, "half_d": hd, "yaw_deg": 0, "y_min": y - 2,
+                            "y_max": y + height, "blocks_los": blocks}
+
+                def errors():
+                    with tempfile.TemporaryDirectory() as tmp:
+                        path = Path(tmp) / f"zone_{zone_id}.json"
+                        path.write_text(json.dumps(zone))
+                        report = Report()
+                        lint.lint_zone(path, Constants(), report, lambda _: placements)
+                        return [e for e in report.errors if "mailbox 'Mailbox'" in e and "no interaction point" in e]
+
+                self.assertEqual(errors(), [])
+                original = list(zone["colliders"])
+                # A small sealed enclosure around the mailbox: players can stand
+                # within 5 m outside it, but only through its walls.
+                walls = [
+                    barrier("enclosure_n", 0, -1.5, 1.7, 0.2, 4, True),
+                    barrier("enclosure_s", 0, 1.5, 1.7, 0.2, 4, True),
+                    barrier("enclosure_w", -1.5, 0, 0.2, 1.7, 4, True),
+                    barrier("enclosure_e", 1.5, 0, 0.2, 1.7, 4, True),
+                ]
+                zone["colliders"] = original + walls
+                self.assertTrue(errors())
+                zone["colliders"] = original + walls[1:]
+                self.assertEqual(errors(), [])
+
+
 class ZoneLinksSchemaTest(unittest.TestCase):
     def lint(self, mutate):
         doc = json.loads((lint.TERRAIN_DIR / "zone_links.json").read_text())
@@ -319,6 +640,67 @@ class ZoneLinksSchemaTest(unittest.TestCase):
             with self.subTest(i=i):
                 errors = self.lint(m).errors
                 self.assertTrue(any("schema mismatch" in e for e in errors), errors)
+
+
+class ScatterOverlapTest(unittest.TestCase):
+    def run_lint(self, colliders, cleared=()):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "zone_99.json"
+            path.write_text(json.dumps({"zone_id": 99, "colliders": [{"blocks_los": False, **c} for c in colliders],
+                                        "corridor_cleared_props": list(cleared)}))
+
+            def no_placements(zone_id):
+                raise lint.NoPlacements("fixture")
+
+            report = Report()
+            lint.lint_zone(path, Constants(), report, no_placements)
+            return report
+
+    def test_overlapping_scatter_must_fail(self):
+        oak = {**RAW_CIRCLE, "id": "z99_oak_001", "source": "scenery:oak", "r": 0.3}
+        boulder = {**oak, "id": "z99_boulder_002", "source": "scenery:boulder", "x": 0.4, "r": 0.6}
+        near = {**boulder, "x": 1.2}  # 0.3 m gap: footprints do not touch, but player-radius margin does.
+        wall = {**RAW_BOX, "id": "z99_tent", "source": "scenery:tent", "x": 2.4, "yaw_deg": 0}
+        for other in (boulder, near, wall):
+            with self.subTest(other=other):
+                errors = self.run_lint([oak, other]).errors
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("overlapping colliders", errors[0])
+
+    def test_separated_and_cleared_scatter_pass(self):
+        oak = {**RAW_CIRCLE, "id": "z99_oak_001", "source": "scenery:oak", "r": 0.3}
+        # Gap exactly equals the player radius.
+        boulder = {**oak, "id": "z99_boulder_002", "source": "scenery:boulder", "x": 1.3, "r": 0.6}
+        self.assertEqual(self.run_lint([oak, boulder]).errors, [])
+        overlap = {**boulder, "x": 0.2}
+        self.assertEqual(self.run_lint([oak, overlap], [overlap["id"]]).errors, [])
+
+    def test_authored_compound_colliders_may_touch(self):
+        a = {**RAW_BOX, "id": "wall_a", "source": "gate"}
+        b = {**RAW_BOX, "id": "wall_b", "source": "gate"}
+        self.assertEqual(self.run_lint([a, b]).errors, [])
+
+    def test_full_east_approach_clearing_is_linted(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            for f in lint.TERRAIN_DIR.iterdir():
+                if f.is_file() and f.suffix in (".json", ".r16"):
+                    (tmp / f.name).symlink_to(f)
+            path = tmp / "zone_1.json"
+            zone = json.loads(path.read_text())
+            path.unlink()
+            zone["colliders"].append({**RAW_CIRCLE, "id": "fixture_tree", "source": "scenery:pine",
+                                      "x": 55.0, "z": 0.0, "r": 0.3})
+            path.write_text(json.dumps(zone))
+            report = Report()
+            lint.lint_zone_links(tmp, Constants(), report)
+            self.assertTrue(any("fixture_tree" in e and "corridor_cleared_props" in e
+                                for e in report.errors), report.errors)
+            zone["corridor_cleared_props"].append("fixture_tree")
+            path.write_text(json.dumps(zone))
+            report = Report()
+            lint.lint_zone_links(tmp, Constants(), report)
+            self.assertEqual(report.errors, [])
 
 
 class ZoneLinksSlopeTest(unittest.TestCase):
@@ -376,6 +758,63 @@ class ZoneLinksSlopeTest(unittest.TestCase):
         errors, _ = self.lint(90 + 10, 90, 2.0, zone=3)
         self.assertTrue(any("'z2_z3' approach side band in zone 3" in e and "60°" in e
                             for e in errors), errors)
+
+
+    def test_slope_boundaries(self):
+        """Exact limits pass and values 0.1 degree above them fail."""
+        doc = json.loads((lint.TERRAIN_DIR / "zone_links.json").read_text())
+        origins = {z: tuple(json.loads((lint.TERRAIN_DIR / f"zone_{z}.json").read_text())["world_origin"])
+                   for z in (1, 2, 3)}
+        link = next(l for l in doc["links"] if l["id"] == "z1_z2")
+        doc = {**doc, "links": [link]}
+        for area in ("corridor", "approach", "side band"):
+            limit = 60.0 if area == "side band" else 35.0
+            for angle in (limit, limit + 0.1):
+                with self.subTest(area=area, angle=angle), tempfile.TemporaryDirectory() as d:
+                    tmp = Path(d)
+                    for z in (1, 2):
+                        meta_name = f"zone_{z}_heightmap.json"
+                        meta = json.loads((lint.TERRAIN_DIR / meta_name).read_text())
+                        # A floating-point scale lets the fixture hit the exact angle.
+                        meta["height_scale"] = math.tan(math.radians(angle)) * meta["vertex_spacing"]
+                        meta["min_height"] = 0.0
+                        (tmp / meta_name).write_text(json.dumps(meta))
+                        grid = bytearray(2 * meta["width"] * meta["height"])
+                        if z == 1:
+                            ox, oz = origins[z]
+                            # A planar step gives one row or column of cells the exact slope.
+                            for iz in range(meta["height"]):
+                                for ix in range(meta["width"]):
+                                    x = meta["origin_x"] + ix * meta["vertex_spacing"] + ox
+                                    z = meta["origin_z"] + iz * meta["vertex_spacing"] + oz
+                                    if area == "corridor":
+                                        high = x >= 108
+                                    elif area == "approach":
+                                        high = x >= 80
+                                    else:
+                                        high = z >= 12
+                                    if high:
+                                        struct.pack_into("<H", grid, 2 * (iz * meta["width"] + ix), 1)
+                        (tmp / meta["heightmap_file"]).write_bytes(grid)
+                    rows, _ = lint.zone_link_slopes(tmp, doc, origins)
+                    part = "corridor side band" if area == "side band" else area
+                    row = next(r for r in rows if r["zone"] == 1 and r["part"] == part)
+                    self.assertAlmostEqual(row["max_deg"], angle, places=8)
+                    self.assertEqual(row["violations"] > 0, angle > limit)
+
+                    # Run through the public zone-link lint as well.
+                    (tmp / "zone_links.json").write_text(json.dumps(doc))
+                    for f in lint.TERRAIN_DIR.iterdir():
+                        if f.is_file() and f.suffix in (".json", ".r16") and not (tmp / f.name).exists():
+                            (tmp / f.name).symlink_to(f)
+                    report = Report()
+                    lint.lint_zone_links(tmp, Constants(), report)
+                    errors = [e for e in report.errors if "slope" in e]
+                    if angle == limit:
+                        self.assertEqual(errors, [])
+                    else:
+                        self.assertTrue(any(f"'z1_z2' {part} in zone 1" in e and "slope" in e
+                                            for e in errors), errors)
 
 
 if __name__ == "__main__":

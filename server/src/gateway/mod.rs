@@ -1070,6 +1070,19 @@ async fn handle_connection<S: SessionStore>(
                     | ClientMessage::VendorCatalogRequest { .. }
                     | ClientMessage::VendorBuy { .. }
                     | ClientMessage::VendorSell { .. }
+                    | ClientMessage::TradeRequest { .. }
+                    | ClientMessage::TradeRespond { .. }
+                    | ClientMessage::TradeSetOffer { .. }
+                    | ClientMessage::TradeConfirm { .. }
+                    | ClientMessage::TradeCancel { .. }
+                    | ClientMessage::MailList { .. }
+                    | ClientMessage::MailRead { .. }
+                    | ClientMessage::MailSend { .. }
+                    | ClientMessage::MailClaim { .. }
+                    | ClientMessage::MailReturn { .. }
+                    | ClientMessage::MailDelete { .. }
+                    | ClientMessage::MailBlock { .. }
+                    | ClientMessage::MailUnblock { .. }
                     | ClientMessage::PortalUse { .. }
                     | ClientMessage::ZoneTransferReady { .. }
                     | ClientMessage::WorldObjectInteract { .. }
@@ -1288,6 +1301,172 @@ async fn handle_connection<S: SessionStore>(
                             },
                         )
                         .await;
+                    }
+                    ClientMessage::TradeRequest { target_entity_id } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::TradeRequest {
+                                entity_id,
+                                target_entity_id,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::TradeRespond { trade_id, accept } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::TradeRespond {
+                                entity_id,
+                                trade_id,
+                                accept,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::TradeSetOffer {
+                        trade_id,
+                        items,
+                        gold,
+                    } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::TradeSetOffer {
+                                entity_id,
+                                trade_id,
+                                items,
+                                gold,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::TradeConfirm {
+                        trade_id,
+                        revision,
+                        request_id,
+                    } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::TradeConfirm {
+                                entity_id,
+                                trade_id,
+                                revision,
+                                request_id,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::TradeCancel { trade_id } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::TradeCancel {
+                                entity_id,
+                                trade_id,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::MailList { page } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::MailList { entity_id, page },
+                        )
+                        .await;
+                    }
+                    ClientMessage::MailRead { mail_id } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::MailRead { entity_id, mail_id },
+                        )
+                        .await;
+                    }
+                    ClientMessage::MailSend {
+                        recipient_name,
+                        subject,
+                        body,
+                        items,
+                        gold,
+                        request_id,
+                    } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::MailSend {
+                                entity_id,
+                                recipient_name,
+                                subject,
+                                body,
+                                items,
+                                gold,
+                                request_id,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::MailClaim {
+                        mail_id,
+                        request_id,
+                    } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::MailClaim {
+                                entity_id,
+                                mail_id,
+                                request_id,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::MailReturn {
+                        mail_id,
+                        request_id,
+                    } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::MailReturn {
+                                entity_id,
+                                mail_id,
+                                request_id,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::MailDelete {
+                        mail_id,
+                        request_id,
+                    } => {
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::MailDelete {
+                                entity_id,
+                                mail_id,
+                                request_id,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::MailBlock {
+                        character_name,
+                        request_id,
+                    } => {
+                        zone.send_mail_block(entity_id, character_name, true, request_id)
+                            .await;
+                    }
+                    ClientMessage::MailUnblock {
+                        character_name,
+                        request_id,
+                    } => {
+                        zone.send_mail_block(entity_id, character_name, false, request_id)
+                            .await;
                     }
                     ClientMessage::PortalUse { portal_id } => {
                         zone.send_with_epoch(
@@ -1731,6 +1910,10 @@ mod tests {
             character_id: i64,
         ) -> Option<crate::persistence::RestoreMemory> {
             self.inner.peek_restored_memory(character_id)
+        }
+
+        fn economy_in_flight(&self, character_id: i64) -> bool {
+            self.inner.economy_in_flight(character_id)
         }
 
         fn take_restored_memory(

@@ -49,6 +49,9 @@ pub struct ColliderDef {
     pub y_max: f64,
     pub world_object_id: Option<u64>,
     pub source: Option<String>,
+    /// Required on every collider in zone files. Synthetic movement-only tests may omit it.
+    #[serde(default)]
+    pub blocks_los: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +86,7 @@ pub struct Collider {
     pub y_max: f64,
     pub world_object_id: Option<u64>,
     pub source: Option<String>,
+    pub blocks_los: bool,
     active: bool,
     min: (f64, f64),
     max: (f64, f64),
@@ -189,6 +193,7 @@ impl Collider {
             y_max: def.y_max,
             world_object_id: def.world_object_id,
             source: def.source.clone(),
+            blocks_los: def.blocks_los.unwrap_or(false),
             active: true,
             min: (def.x - ex, def.z - ez),
             max: (def.x + ex, def.z + ez),
@@ -270,6 +275,81 @@ impl Collider {
                 (gap, Self::to_world(n, cos, sin))
             }
         }
+    }
+
+    /// Horizontal segment a-b crosses a collider marked blocks_los where it
+    /// overlaps the standing bodies.
+    fn blocks_line_of_sight(&self, a: [f64; 3], b: [f64; 3]) -> bool {
+        if !self.blocks_los {
+            return false;
+        }
+        let mut t0 = 0.0_f64;
+        let mut t1 = 1.0_f64;
+        let d = (b[0] - a[0], b[2] - a[2]);
+        match self.shape {
+            Shape::Circle { r } => {
+                let m = (a[0] - self.x, a[2] - self.z);
+                let aa = dot(d, d);
+                if aa <= 1e-18 {
+                    if dot(m, m) >= r * r {
+                        return false;
+                    }
+                } else {
+                    let bb = dot(m, d);
+                    let cc = dot(m, m) - r * r;
+                    let disc = bb * bb - aa * cc;
+                    if disc <= 0.0 {
+                        return false;
+                    }
+                    let s = disc.sqrt();
+                    t0 = t0.max((-bb - s) / aa);
+                    t1 = t1.min((-bb + s) / aa);
+                    if t0 >= t1 {
+                        return false;
+                    }
+                }
+            }
+            Shape::Obb {
+                half_w,
+                half_d,
+                cos,
+                sin,
+            } => {
+                let p = Self::to_local((a[0] - self.x, a[2] - self.z), cos, sin);
+                let ld = Self::to_local(d, cos, sin);
+                for (start, delta, half) in [(p.0, ld.0, half_w), (p.1, ld.1, half_d)] {
+                    if delta.abs() <= 1e-18 {
+                        if start.abs() >= half {
+                            return false;
+                        }
+                    } else {
+                        let u = (-half - start) / delta;
+                        let v = (half - start) / delta;
+                        t0 = t0.max(u.min(v));
+                        t1 = t1.min(u.max(v));
+                        if t0 >= t1 {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        // Keep only the part where the collider overlaps the standing bodies.
+        let dy = b[1] - a[1];
+        let upper = self.y_max;
+        let lower = self.y_min - PLAYER_COLLISION_HEIGHT;
+        if dy.abs() <= 1e-18 {
+            return a[1] < upper && a[1] > lower;
+        }
+        for (limit, keep_below) in [(upper, true), (lower, false)] {
+            let t = (limit - a[1]) / dy;
+            if (dy > 0.0) == keep_below {
+                t1 = t1.min(t);
+            } else {
+                t0 = t0.max(t);
+            }
+        }
+        t0 < t1
     }
 
     /// First contact of a mover sweeping from `p` along `d`: fraction in
@@ -404,13 +484,28 @@ impl CollisionWorld {
 
     /// Loads the embedded colliders for a zone (empty for unknown zones).
     pub fn for_zone(zone_id: u32) -> Result<Self, String> {
-        match zone_id {
-            1 => Self::from_zone_json(ZONE_1_JSON),
-            2 => Self::from_zone_json(ZONE_2_JSON),
-            3 => Self::from_zone_json(ZONE_3_JSON),
-            _ => Ok(Self::default()),
+        let embedded = match zone_id {
+            1 => Some(ZONE_1_JSON),
+            2 => Some(ZONE_2_JSON),
+            3 => Some(ZONE_3_JSON),
+            _ => None,
+        };
+        match embedded {
+            Some(json) => Self::from_embedded_json(json),
+            None => Ok(Self::default()),
         }
         .map_err(|e| format!("zone {zone_id}: {e}"))
+    }
+
+    fn from_embedded_json(json: &str) -> Result<Self, String> {
+        let parsed: ZoneColliders =
+            serde_json::from_str(json).map_err(|e| format!("invalid colliders: {e}"))?;
+        if let Some(defs) = &parsed.colliders {
+            if let Some(c) = defs.iter().find(|c| c.blocks_los.is_none()) {
+                return Err(format!("collider '{}': blocks_los must be a boolean", c.id));
+            }
+        }
+        Self::from_zone_json(json)
     }
 
     pub fn from_defs(defs: &[ColliderDef]) -> Result<Self, String> {
@@ -637,6 +732,34 @@ impl CollisionWorld {
                 .iter()
                 .any(|&k| c.overlaps_band(a[1] + (b[1] - a[1]) * k, body.height))
         })
+    }
+
+    /// First active collider blocking the line of sight between two interacting
+    /// parties. Uses the grid, so the cost is bounded by the nearby colliders.
+    /// Only colliders whose blocks_los field is true are considered,
+    /// excluding the collider of the object being used.
+    pub fn interaction_blocker(
+        &self,
+        a: [f64; 3],
+        b: [f64; 3],
+        ignore_object: Option<u64>,
+    ) -> Option<&Collider> {
+        let cands = self.query(
+            (a[0].min(b[0]), a[2].min(b[2])),
+            (a[0].max(b[0]), a[2].max(b[2])),
+            a[1],
+            None,
+            false,
+            Body::PLAYER,
+        );
+        (0..cands.count)
+            .map(|k| &self.colliders[cands.get(k)])
+            .filter(|c| {
+                c.active
+                    && c.blocks_los
+                    && (ignore_object.is_none() || c.world_object_id != ignore_object)
+            })
+            .find(|c| c.blocks_line_of_sight(a, b))
     }
 
     /// Moves a mover that starts inside a shape out along the shortest way.

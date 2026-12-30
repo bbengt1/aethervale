@@ -89,6 +89,36 @@ private:
 	std::unordered_map<uint64_t, std::vector<Point2D>> cells_;
 };
 
+uint64_t ScatterHash(uint64_t z) noexcept {
+	z += 0x9E3779B97F4A7C15ULL;
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+	return z ^ (z >> 31);
+}
+
+/// Every solid candidate has its own random stream, independent of terrain filtering.
+DeterministicRng CandidateRng(uint64_t seed, EBiomePropKind kind, uint32_t index) noexcept {
+	const uint64_t key = (static_cast<uint64_t>(kind) << 32) | static_cast<uint64_t>(index);
+	return DeterministicRng(ScatterHash(seed ^ ScatterHash(key)));
+}
+
+double ScatterSignedDistance(const BiomeScatterObstacle& o, double x, double z) noexcept {
+	const double dx = x - o.wire_x;
+	const double dz = z - o.wire_z;
+	if (o.circle) {
+		return std::hypot(dx, dz) - o.radius;
+	}
+	const double a = o.yaw_deg * kPi / 180.0;
+	const double lx = dx * std::cos(a) - dz * std::sin(a);
+	const double lz = dx * std::sin(a) + dz * std::cos(a);
+	const double qx = std::abs(lx) - o.half_w;
+	const double qz = std::abs(lz) - o.half_d;
+	if (qx <= 0.0 && qz <= 0.0) {
+		return std::max(qx, qz);
+	}
+	return std::hypot(std::max(qx, 0.0), std::max(qz, 0.0));
+}
+
 } // namespace
 
 BiomeScatterConfig DefaultBiomeScatterConfig(uint32_t zone_id) {
@@ -154,6 +184,67 @@ BiomeScatterConfig DefaultBiomeScatterConfig(uint32_t zone_id) {
 			{-28.0,  22.0,  5.5, false }, // Wild Boar 1
 			{ 32.0, -30.0,  5.5, false }, // Wild Boar 2
 		};
+	}
+
+	// Mirror authored colliders in protocol/terrain/generate_zone_colliders.py.
+	if (cfg.zone_id == 1) {
+		cfg.solid_obstacles = {
+			{-3.0000, -7.5000, false, 0.0, 0.8500, 0.2600, 0.0000},
+			{3.0000, -7.5000, true, 0.2800, 0.0, 0.0, 0.0},
+			{0.0000, -9.0000, false, 0.0, 0.2800, 0.2800, 0.0000},
+			{0.0000, -14.0000, false, 0.0, 0.9600, 0.0900, 0.0000},
+			{-1.1000, -14.0000, false, 0.0, 0.2300, 0.2300, 0.0000},
+			{1.1000, -14.0000, false, 0.0, 0.2300, 0.2300, 0.0000},
+			{-1.9450, -14.0000, false, 0.0, 0.6150, 0.1100, 0.0000},
+			{1.9450, -14.0000, false, 0.0, 0.6150, 0.1100, 0.0000},
+			{-7.5000, -7.0000, false, 0.0, 0.7750, 0.4100, 22.9183},
+			{7.2244, -6.9645, false, 0.0, 0.6250, 0.5700, -22.9183},
+			{8.3530, -6.8348, false, 0.0, 0.4500, 0.2300, -22.9183},
+			{0.0000, 5.0000, true, 0.1750, 0.0, 0.0, 0.0}, // Mailbox
+			{-1.2000, -5.2000, true, 0.7500, 0.0, 0.0, 0.0},
+			{6.4000, 1.6000, true, 0.1200, 0.0, 0.0, 0.0},
+			{-4.8000, 2.6000, true, 0.4000, 0.0, 0.0, 0.0},
+			{-5.1200, 1.6600, true, 0.3300, 0.0, 0.0, 0.0},
+			{-6.6000, -1.2000, false, 0.0, 1.1000, 1.2000, -20.0000},
+			{58.0000, -53.4500, true, 0.4000, 0.0, 0.0, 0.0},
+			{58.0000, -50.5500, true, 0.4000, 0.0, 0.0, 0.0},
+		};
+	}
+	else if (cfg.zone_id == 2) {
+		cfg.solid_obstacles = {
+			{-3.5000, -7.5000, false, 0.0, 0.8500, 0.2600, 0.0000},
+			{3.5000, -7.5000, true, 0.2800, 0.0, 0.0, 0.0},
+			{0.0000, -13.5000, false, 0.0, 0.9600, 0.0900, 0.0000},
+			{-1.1000, -13.5000, false, 0.0, 0.2300, 0.2300, 0.0000},
+			{1.1000, -13.5000, false, 0.0, 0.2300, 0.2300, 0.0000},
+			{-1.9450, -13.5000, false, 0.0, 0.6150, 0.1100, 0.0000},
+			{1.9450, -13.5000, false, 0.0, 0.6150, 0.1100, 0.0000},
+			{-8.0000, -7.0000, false, 0.0, 0.7750, 0.4100, 17.1887},
+			{7.7293, -6.9372, false, 0.0, 0.6250, 0.5700, -17.1887},
+			{8.8652, -6.9208, false, 0.0, 0.4500, 0.2300, -17.1887},
+			{-3.0000, 3.0000, true, 0.1750, 0.0, 0.0, 0.0}, // Mailbox
+			{0.0000, 1.8000, true, 0.8000, 0.0, 0.0, 0.0},
+			{7.0000, 2.5000, true, 0.4000, 0.0, 0.0, 0.0},
+			{6.7200, 1.5800, true, 0.3300, 0.0, 0.0, 0.0},
+			{-14.0000, 10.5500, true, 0.4000, 0.0, 0.0, 0.0},
+			{-14.0000, 13.4500, true, 0.4000, 0.0, 0.0, 0.0},
+			{10.8028, -54.0567, true, 0.5000, 0.0, 0.0, 0.0},
+			{1.9864, -46.6729, true, 0.5000, 0.0, 0.0, 0.0},
+			{-8.8164, -50.6162, true, 0.5000, 0.0, 0.0, 0.0},
+			{-10.8028, -61.9433, true, 0.5000, 0.0, 0.0, 0.0},
+			{-1.9864, -69.3271, true, 0.5000, 0.0, 0.0, 0.0},
+			{8.8164, -65.3838, true, 0.5000, 0.0, 0.0, 0.0},
+		};
+	}
+
+	// Keep solid scatter and undergrowth clear of portal entries and arrivals.
+	if (cfg.zone_id == 2) {
+		cfg.exclusions.push_back({14.0, 12.0, 2.5, false});
+		cfg.exclusions.push_back({-9.0, 9.0, 2.5, false});
+	} else {
+		cfg.exclusions.push_back({-61.0, -52.0, 2.5, false});
+		cfg.exclusions.push_back({54.0, -48.0, 2.5, false});
+		cfg.exclusions.push_back({-57.0, -48.0, 2.5, false});
 	}
 
 	return cfg;
@@ -250,8 +341,9 @@ BiomeScatterResult GenerateBiomeScatter(
 	uint32_t pines_placed = 0;
 	const uint32_t pine_attempts = std::max(1200u, cfg.target_pines * 18u);
 	for (uint32_t attempt = 0; attempt < pine_attempts && pines_placed < cfg.target_pines; ++attempt) {
-		const double wx = rng.Range(cfg.bounds_min_m, cfg.bounds_max_m);
-		const double wz = rng.Range(cfg.bounds_min_m, cfg.bounds_max_m);
+		DeterministicRng candidate = CandidateRng(cfg.seed, EBiomePropKind::PineTree, attempt);
+		const double wx = candidate.Range(cfg.bounds_min_m, cfg.bounds_max_m);
+		const double wz = candidate.Range(cfg.bounds_min_m, cfg.bounds_max_m);
 		if (IsExcludedByBiomeMasks(wx, wz, EBiomeLayer::Canopy, cfg)) {
 			continue;
 		}
@@ -267,15 +359,16 @@ BiomeScatterResult GenerateBiomeScatter(
 			continue;
 		}
 
-		const double scale = rng.Range(0.88, 1.48);
+		const double scale = candidate.Range(0.88, 1.48);
 		BiomeScatterInstance inst;
+		inst.scatter_index = attempt;
 		inst.layer = EBiomeLayer::Canopy;
 		inst.kind = EBiomePropKind::PineTree;
 		inst.wire_x = wx;
 		inst.wire_y = wy;
 		inst.wire_z = wz;
 		inst.slope_deg = slope;
-		inst.yaw_deg = rng.Range(0.0, 360.0);
+		inst.yaw_deg = candidate.Range(0.0, 360.0);
 		inst.scale_x = scale;
 		inst.scale_y = scale;
 		inst.scale_z = scale;
@@ -291,8 +384,9 @@ BiomeScatterResult GenerateBiomeScatter(
 	uint32_t oaks_placed = 0;
 	const uint32_t oak_attempts = std::max(900u, cfg.target_oaks * 18u);
 	for (uint32_t attempt = 0; attempt < oak_attempts && oaks_placed < cfg.target_oaks; ++attempt) {
-		const double wx = rng.Range(cfg.bounds_min_m + 4.0, cfg.bounds_max_m - 4.0);
-		const double wz = rng.Range(cfg.bounds_min_m + 4.0, cfg.bounds_max_m - 4.0);
+		DeterministicRng candidate = CandidateRng(cfg.seed, EBiomePropKind::OakTree, attempt);
+		const double wx = candidate.Range(cfg.bounds_min_m + 4.0, cfg.bounds_max_m - 4.0);
+		const double wz = candidate.Range(cfg.bounds_min_m + 4.0, cfg.bounds_max_m - 4.0);
 		if (IsExcludedByBiomeMasks(wx, wz, EBiomeLayer::Canopy, cfg)) {
 			continue;
 		}
@@ -308,15 +402,16 @@ BiomeScatterResult GenerateBiomeScatter(
 			continue;
 		}
 
-		const double scale = rng.Range(0.92, 1.38);
+		const double scale = candidate.Range(0.92, 1.38);
 		BiomeScatterInstance inst;
+		inst.scatter_index = attempt;
 		inst.layer = EBiomeLayer::Canopy;
 		inst.kind = EBiomePropKind::OakTree;
 		inst.wire_x = wx;
 		inst.wire_y = wy;
 		inst.wire_z = wz;
 		inst.slope_deg = slope;
-		inst.yaw_deg = rng.Range(0.0, 360.0);
+		inst.yaw_deg = candidate.Range(0.0, 360.0);
 		inst.scale_x = scale;
 		inst.scale_y = scale;
 		inst.scale_z = scale;
@@ -332,8 +427,9 @@ BiomeScatterResult GenerateBiomeScatter(
 	uint32_t boulders_placed = 0;
 	const uint32_t boulder_attempts = std::max(800u, cfg.target_boulders * 14u);
 	for (uint32_t attempt = 0; attempt < boulder_attempts && boulders_placed < cfg.target_boulders; ++attempt) {
-		const double wx = rng.Range(cfg.bounds_min_m, cfg.bounds_max_m);
-		const double wz = rng.Range(cfg.bounds_min_m, cfg.bounds_max_m);
+		DeterministicRng candidate = CandidateRng(cfg.seed, EBiomePropKind::Boulder, attempt);
+		const double wx = candidate.Range(cfg.bounds_min_m, cfg.bounds_max_m);
+		const double wz = candidate.Range(cfg.bounds_min_m, cfg.bounds_max_m);
 		if (IsExcludedByBiomeMasks(wx, wz, EBiomeLayer::GroundCover, cfg)) {
 			continue;
 		}
@@ -350,18 +446,19 @@ BiomeScatterResult GenerateBiomeScatter(
 		}
 
 		BiomeScatterInstance inst;
+		inst.scatter_index = attempt;
 		inst.layer = EBiomeLayer::GroundCover;
 		inst.kind = EBiomePropKind::Boulder;
 		inst.wire_x = wx;
 		inst.wire_y = wy;
 		inst.wire_z = wz;
 		inst.slope_deg = slope;
-		inst.yaw_deg = rng.Range(0.0, 360.0);
-		inst.pitch_deg = rng.Range(-8.0, 8.0);
-		inst.roll_deg = rng.Range(-8.0, 8.0);
-		inst.scale_x = rng.Range(0.70, 2.05);
-		inst.scale_y = rng.Range(0.65, 1.95);
-		inst.scale_z = rng.Range(0.45, 1.25);
+		inst.yaw_deg = candidate.Range(0.0, 360.0);
+		inst.pitch_deg = candidate.Range(-8.0, 8.0);
+		inst.roll_deg = candidate.Range(-8.0, 8.0);
+		inst.scale_x = candidate.Range(0.70, 2.05);
+		inst.scale_y = candidate.Range(0.65, 1.95);
+		inst.scale_z = candidate.Range(0.45, 1.25);
 
 		boulder_grid.Insert(wx, wz);
 		affinity_anchors.push_back({wx, wz});
@@ -369,6 +466,9 @@ BiomeScatterResult GenerateBiomeScatter(
 		++out.ground_cover_count;
 		++boulders_placed;
 	}
+
+	// Understory has a separate deterministic stream.
+	rng = DeterministicRng(ScatterHash(cfg.seed ^ 0x554E44455253544FULL));
 
 	// Layer 2: Understory — Ferns & Woodland Shrubs (75% affinity ring 1.5-4.5 m around trunks/rocks, 25% shaded hollows)
 	uint32_t shrubs_placed = 0;
@@ -483,6 +583,49 @@ BiomeScatterResult GenerateBiomeScatter(
 		out.instances.push_back(inst);
 		++out.ground_cover_count;
 		++grass_placed;
+	}
+
+	// Reject solid scatter whose collider comes within the player radius of an
+	// authored collider or an earlier accepted scattered collider.
+	{
+		std::vector<BiomeScatterObstacle> accepted = cfg.solid_obstacles;
+		std::vector<BiomeScatterInstance> kept;
+		kept.reserve(out.instances.size());
+		for (const BiomeScatterInstance& inst : out.instances) {
+			const bool solid = inst.kind == EBiomePropKind::PineTree ||
+			                   inst.kind == EBiomePropKind::OakTree ||
+			                   inst.kind == EBiomePropKind::Boulder;
+			const bool hidden_boulder = inst.kind == EBiomePropKind::Boulder &&
+			    inst.wire_x * inst.wire_x + inst.wire_z * inst.wire_z < 16.0 * 16.0;
+			if (solid && !hidden_boulder) {
+				BiomeScatterObstacle o;
+				o.wire_x = inst.wire_x;
+				o.wire_z = inst.wire_z;
+				o.circle = true;
+				o.radius = inst.kind == EBiomePropKind::Boulder
+				               ? 0.55 * (inst.scale_x + inst.scale_y) / 2.0
+				               : (inst.kind == EBiomePropKind::PineTree ? 0.25 : 0.28) * inst.scale_x;
+				bool overlap = false;
+				for (const BiomeScatterObstacle& other : accepted) {
+					// Small margin covers rounding when the scatter is baked.
+					if (ScatterSignedDistance(other, o.wire_x, o.wire_z) - o.radius < 0.4 + 0.005) {
+						overlap = true;
+						break;
+					}
+				}
+				if (overlap) {
+					if (inst.layer == EBiomeLayer::Canopy) {
+						--out.canopy_count;
+					} else {
+						--out.ground_cover_count;
+					}
+					continue;
+				}
+				accepted.push_back(o);
+			}
+			kept.push_back(inst);
+		}
+		out.instances = std::move(kept);
 	}
 
 	return out;

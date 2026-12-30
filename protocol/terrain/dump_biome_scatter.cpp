@@ -25,7 +25,8 @@ int main(int argc, char** argv) {
 		const int k = static_cast<int>(i.kind);
 		if (k > 2) continue;
 		if (i.kind == EBiomePropKind::Boulder && i.wire_x * i.wire_x + i.wire_z * i.wire_z < 16.0 * 16.0) continue;
-		std::printf("%s %.3f %.3f %.3f %.3f %.3f\n", names[k], i.wire_x, i.wire_z, i.scale_x, i.scale_y, i.scale_z);
+		std::printf("%s %.3f %.3f %.3f %.3f %.3f %u\n", names[k], i.wire_x, i.wire_z, i.scale_x, i.scale_y, i.scale_z,
+	            static_cast<unsigned int>(i.scatter_index));
 	}
 	return 0;
 }

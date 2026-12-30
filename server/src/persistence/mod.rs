@@ -29,7 +29,9 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+mod mail;
 mod save_chain;
+pub use mail::*;
 use save_chain::{Chain, ChainGuard, SaveChains, SharedChains, WriteContext};
 pub use save_chain::{RestoreMemory, SaveTicket};
 
@@ -405,6 +407,31 @@ pub struct EconomyCommit {
     pub ledger: Vec<EconomyLedgerEntry>,
 }
 
+/// Additional per-actor idempotency operation recorded inside the same
+/// SQLite transaction as a multi-character `EconomyCommit` (e.g. both sides
+/// of a direct trade settlement).
+#[derive(Debug, Clone)]
+pub struct EconomyExtraOperation {
+    pub actor_character_id: i64,
+    pub request_id: String,
+    pub kind: String,
+    pub payload: String,
+    pub result_json: String,
+}
+
+/// System mail inserted inside the same SQLite transaction as an `EconomyCommit`
+/// (e.g. excess party loot gold over `MAX_GOLD`, ADR-0023 §3.2 / #218).
+#[derive(Debug, Clone)]
+pub struct SystemMailInsert {
+    pub recipient_id: i64,
+    pub subject: String,
+    pub body: String,
+    pub gold: u32,
+    pub items: Vec<(String, u32)>,
+    pub source_key: String,
+    pub ledger_from: String,
+}
+
 /// Outcome of `CharacterStore::commit_economy`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EconomyCommitOutcome {
@@ -545,6 +572,13 @@ pub trait CharacterStore: Send + Sync {
         self.save_seq(record, replacement.seq())
     }
 
+    /// Whether an economy commit for this character is currently in flight.
+    /// Ordinary character saves and autosaves are excluded.
+    fn economy_in_flight(&self, character_id: i64) -> bool {
+        let _ = character_id;
+        false
+    }
+
     /// Reads a pending restoration without consuming it.
     fn peek_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {
         let _ = character_id;
@@ -613,6 +647,129 @@ pub trait CharacterStore: Send + Sync {
         &self,
         commit: &EconomyCommit,
     ) -> Result<EconomyCommitOutcome, PersistenceError>;
+
+    /// Commits an atomic multi-character economy transaction with optional
+    /// additional per-actor idempotency operations and in-transaction system mails.
+    fn commit_economy_extended(
+        &self,
+        commit: &EconomyCommit,
+        extra_operations: &[EconomyExtraOperation],
+        system_mails: &[SystemMailInsert],
+    ) -> Result<EconomyCommitOutcome, PersistenceError> {
+        let _ = (extra_operations, system_mails);
+        self.commit_economy(commit)
+    }
+
+    /// Returns unread and open mail counts for `recipient_id`.
+    fn mail_counts(&self, recipient_id: i64) -> Result<MailCounts, PersistenceError> {
+        let _ = recipient_id;
+        Ok(MailCounts::default())
+    }
+
+    /// Lists one page (up to 10 rows) of open mail for `recipient_id`.
+    fn list_mail(&self, recipient_id: i64, page: u32) -> Result<MailListPage, PersistenceError> {
+        let _ = (recipient_id, page);
+        Ok(MailListPage {
+            total_count: 0,
+            mails: Vec::new(),
+        })
+    }
+
+    /// Reads an open mail owned by `recipient_id` and marks it read.
+    fn read_mail(
+        &self,
+        recipient_id: i64,
+        mail_id: i64,
+    ) -> Result<Option<MailDetailRow>, PersistenceError> {
+        let _ = (recipient_id, mail_id);
+        Ok(None)
+    }
+
+    /// Reads an open mail owned by `recipient_id` without marking it read.
+    fn peek_open_mail(
+        &self,
+        recipient_id: i64,
+        mail_id: i64,
+    ) -> Result<Option<MailDetailRow>, PersistenceError> {
+        let _ = (recipient_id, mail_id);
+        Ok(None)
+    }
+
+    /// Commits an atomic `MailSend` transaction (sender CAS write + mail + ledger).
+    fn commit_mail_send(&self, req: &MailSendRequest) -> Result<MailSendOutcome, PersistenceError> {
+        let _ = req;
+        Err(PersistenceError::Io(std::io::Error::other(
+            "mail_send unsupported on this store",
+        )))
+    }
+
+    /// Commits an atomic `MailClaim` transaction (mail claimed + recipient CAS write + ledger).
+    fn commit_mail_claim(
+        &self,
+        req: &MailClaimRequest,
+    ) -> Result<MailClaimOutcome, PersistenceError> {
+        let _ = req;
+        Err(PersistenceError::Io(std::io::Error::other(
+            "mail_claim unsupported on this store",
+        )))
+    }
+
+    /// Commits an atomic `MailReturn` transaction.
+    fn commit_mail_return(
+        &self,
+        actor_id: i64,
+        mail_id: i64,
+        request_id: &str,
+        payload: &str,
+        now_unix: i64,
+    ) -> Result<MailReturnOutcome, PersistenceError> {
+        let _ = (actor_id, mail_id, request_id, payload, now_unix);
+        Err(PersistenceError::Io(std::io::Error::other(
+            "mail_return unsupported on this store",
+        )))
+    }
+
+    /// Commits an atomic `MailDelete` transaction for asset-free mail.
+    fn commit_mail_delete(
+        &self,
+        actor_id: i64,
+        mail_id: i64,
+        request_id: &str,
+        payload: &str,
+        now_unix: i64,
+    ) -> Result<MailDeleteOutcome, PersistenceError> {
+        let _ = (actor_id, mail_id, request_id, payload, now_unix);
+        Err(PersistenceError::Io(std::io::Error::other(
+            "mail_delete unsupported on this store",
+        )))
+    }
+
+    /// Processes up to `batch_limit` expired open player mails at `now_unix`.
+    fn process_expired_mail(
+        &self,
+        now_unix: i64,
+        batch_limit: usize,
+    ) -> Result<MailExpiryResult, PersistenceError> {
+        let _ = (now_unix, batch_limit);
+        Ok(MailExpiryResult::default())
+    }
+
+    /// Returns the full list of character names blocked by this character, sorted by name.
+    fn list_mail_blocks(&self, character_id: i64) -> Result<Vec<String>, PersistenceError> {
+        let _ = character_id;
+        Ok(Vec::new())
+    }
+
+    /// Adds or removes a mail block entry.
+    fn set_mail_block(
+        &self,
+        character_id: i64,
+        target_name_lower: &str,
+        blocked: bool,
+    ) -> Result<MailBlockOutcome, PersistenceError> {
+        let _ = (character_id, target_name_lower, blocked);
+        Ok(MailBlockOutcome::TargetNotFound)
+    }
 
     /// Looks up a previously committed `(actor_character_id, request_id)` for
     /// idempotency replay before re-validating live state (ADR-0023 §3.1, D3).
@@ -1972,6 +2129,13 @@ impl SqliteStore {
     }
 }
 
+#[cfg(test)]
+impl SqliteStore {
+    pub(crate) fn test_economy_in_flight(&self, character_id: i64) -> save_chain::EconomyInFlight {
+        save_chain::EconomyInFlight::new(&self.save_chains, [character_id])
+    }
+}
+
 impl CharacterStore for SqliteStore {
     fn list_characters<'a>(
         &'a self,
@@ -2341,6 +2505,14 @@ impl CharacterStore for SqliteStore {
         })
     }
 
+    fn economy_in_flight(&self, character_id: i64) -> bool {
+        self.save_chains
+            .lock()
+            .expect("save chain mutex poisoned")
+            .economy_in_flight
+            .contains_key(&character_id)
+    }
+
     fn peek_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {
         self.save_chains
             .lock()
@@ -2398,6 +2570,8 @@ impl CharacterStore for SqliteStore {
         if records.is_empty() {
             return Ok(true);
         }
+        let _in_flight =
+            save_chain::EconomyInFlight::new(&self.save_chains, records.iter().map(|(r, _)| r.id));
         let writes: Vec<_> = records.iter().map(|(r, seq)| (r.id, *seq)).collect();
         let captured: Vec<_> = records.iter().map(|(r, seq)| (r.id, *seq, r)).collect();
         let _context = WriteContext::enter(self.capture_writes(&captured));
@@ -2432,6 +2606,7 @@ impl CharacterStore for SqliteStore {
         seq: i64,
         stock: Option<&VendorStockWrite>,
     ) -> Result<bool, PersistenceError> {
+        let _in_flight = save_chain::EconomyInFlight::new(&self.save_chains, [record.id]);
         let _context = WriteContext::enter(self.capture_writes(&[(record.id, seq, record)]));
         let mut guard =
             match lock_ordered_writes(&self.conn, &self.save_chains, &[(record.id, seq)]) {
@@ -2501,19 +2676,37 @@ impl CharacterStore for SqliteStore {
         &self,
         commit: &EconomyCommit,
     ) -> Result<EconomyCommitOutcome, PersistenceError> {
-        let captured: Vec<_> = commit
-            .characters
+        self.commit_economy_extended(commit, &[], &[])
+    }
+
+    fn commit_economy_extended(
+        &self,
+        commit: &EconomyCommit,
+        extra_operations: &[EconomyExtraOperation],
+        system_mails: &[SystemMailInsert],
+    ) -> Result<EconomyCommitOutcome, PersistenceError> {
+        let _in_flight = save_chain::EconomyInFlight::new(
+            &self.save_chains,
+            commit.characters.iter().map(|cw| cw.record.id),
+        );
+        // Deterministic character_id ordering prevents lock/save-chain inversion
+        // across concurrent multi-character commits (e.g. direct trade).
+        let mut ordered_chars: Vec<&EconomyCharacterWrite> = commit.characters.iter().collect();
+        ordered_chars.sort_by_key(|cw| cw.record.id);
+
+        let captured: Vec<_> = ordered_chars
             .iter()
             .map(|cw| (cw.record.id, cw.seq, &cw.record))
             .collect();
         let _context = WriteContext::enter(self.capture_writes(&captured));
-        if commit.characters.iter().any(|cw| cw.record.gold > MAX_GOLD) {
+        if ordered_chars.iter().any(|cw| cw.record.gold > MAX_GOLD)
+            || system_mails.iter().any(|sm| sm.gold > MAX_GOLD)
+        {
             let _guard = self.conn.lock().expect("sqlite mutex poisoned");
             drop(
                 ChainGuard::new(
                     &self.save_chains,
-                    commit
-                        .characters
+                    ordered_chars
                         .iter()
                         .map(|cw| (cw.record.id, cw.seq))
                         .collect(),
@@ -2522,8 +2715,7 @@ impl CharacterStore for SqliteStore {
             );
             return Ok(EconomyCommitOutcome::GoldCap);
         }
-        let writes: Vec<_> = commit
-            .characters
+        let writes: Vec<_> = ordered_chars
             .iter()
             .map(|cw| (cw.record.id, cw.seq))
             .collect();
@@ -2540,8 +2732,7 @@ impl CharacterStore for SqliteStore {
         };
         let chain_guard = ChainGuard::new(
             &self.save_chains,
-            commit
-                .characters
+            ordered_chars
                 .iter()
                 .map(|cw| (cw.record.id, cw.seq))
                 .collect(),
@@ -2549,7 +2740,7 @@ impl CharacterStore for SqliteStore {
         .economy(&guard);
         let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
-        // 1. Check idempotency record when (actor_character_id, request_id) is supplied.
+        // 1. Check idempotency records for primary and extra operations.
         if let (Some(actor_id), Some(req_id)) =
             (commit.actor_character_id, commit.request_id.as_deref())
         {
@@ -2572,9 +2763,29 @@ impl CharacterStore for SqliteStore {
                 return Ok(EconomyCommitOutcome::ConflictingRequestId);
             }
         }
+        for extra in extra_operations {
+            let existing: Option<(i64, String, String)> = tx
+                .query_row(
+                    "SELECT id, payload, result_json FROM economy_operations
+                     WHERE actor_character_id = ?1 AND request_id = ?2",
+                    params![extra.actor_character_id, extra.request_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            if let Some((operation_id, stored_payload, result_json)) = existing {
+                tx.rollback()?;
+                if stored_payload == extra.payload {
+                    return Ok(EconomyCommitOutcome::Replayed {
+                        operation_id,
+                        result_json,
+                    });
+                }
+                return Ok(EconomyCommitOutcome::ConflictingRequestId);
+            }
+        }
 
-        // 2. Write every affected character atomically with strict save_seq.
-        for cw in &commit.characters {
+        // 2. Write every affected character atomically with strict CAS save_seq.
+        for cw in &ordered_chars {
             let base_seq =
                 effective_base(&self.save_chains, cw.record.id, cw.seq, Some(cw.base_seq))?;
             if !write_character_in_tx(&tx, &cw.record, cw.seq, base_seq, cw.vendor_stock.as_ref())?
@@ -2584,7 +2795,7 @@ impl CharacterStore for SqliteStore {
             }
         }
 
-        // 3. Record the operation and all conservation ledger entries.
+        // 3. Record the primary operation, extra operations, and conservation ledger entries.
         tx.execute(
             "INSERT INTO economy_operations
                 (actor_character_id, request_id, kind, payload, result_json, created_at)
@@ -2599,6 +2810,22 @@ impl CharacterStore for SqliteStore {
             ],
         )?;
         let operation_id = tx.last_insert_rowid();
+
+        for extra in extra_operations {
+            tx.execute(
+                "INSERT INTO economy_operations
+                    (actor_character_id, request_id, kind, payload, result_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    extra.actor_character_id,
+                    extra.request_id,
+                    extra.kind,
+                    extra.payload,
+                    extra.result_json,
+                    commit.now_unix,
+                ],
+            )?;
+        }
 
         for entry in &commit.ledger {
             if entry.quantity == 0 {
@@ -2618,9 +2845,149 @@ impl CharacterStore for SqliteStore {
             )?;
         }
 
-        timed_sqlite_commit("commit_economy", || tx.commit())?;
+        // 4. Insert any in-transaction system mails (e.g. party loot gold overflow).
+        let mail_expires_at = commit
+            .now_unix
+            .saturating_add(crate::protocol::MAIL_EXPIRY_SECS);
+        let monitor =
+            mail::RetainedMailMonitor::capture(&tx, system_mails.iter().map(|sm| sm.recipient_id));
+        for sm in system_mails {
+            tx.execute(
+                "INSERT INTO mail
+                    (recipient_id, sender_id, kind, subject, body, gold, source_key,
+                     auction_id, returned_from_id, status, is_read, created_at, expires_at)
+                 VALUES (?1, NULL, 'system', ?2, ?3, ?4, ?5, NULL, NULL, 'open', 0, ?6, ?7)",
+                params![
+                    sm.recipient_id,
+                    sm.subject,
+                    sm.body,
+                    i64::from(sm.gold),
+                    sm.source_key,
+                    commit.now_unix,
+                    mail_expires_at,
+                ],
+            )?;
+            let mail_id = tx.last_insert_rowid();
+            let to_loc = format!("mail:{mail_id}");
+            if sm.gold > 0 {
+                tx.execute(
+                    "INSERT INTO economy_ledger
+                        (operation_id, from_location, to_location, asset, quantity)
+                     VALUES (?1, ?2, ?3, 'gold', ?4)",
+                    params![operation_id, sm.ledger_from, to_loc, i64::from(sm.gold)],
+                )?;
+            }
+            for (idx, (item_id, qty)) in sm.items.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO mail_attachments (mail_id, attachment_index, item_id, quantity)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![mail_id, idx as i64, item_id, i64::from(*qty)],
+                )?;
+                if *qty > 0 {
+                    tx.execute(
+                        "INSERT INTO economy_ledger
+                            (operation_id, from_location, to_location, asset, quantity)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            operation_id,
+                            sm.ledger_from,
+                            to_loc,
+                            format!("item:{item_id}"),
+                            i64::from(*qty),
+                        ],
+                    )?;
+                }
+            }
+        }
+
+        let op_label = if ordered_chars.len() >= 2 {
+            "commit_economy_two_char"
+        } else {
+            "commit_economy"
+        };
+        let crossings = monitor.crossings(&tx);
+        timed_sqlite_commit(op_label, || tx.commit())?;
         chain_guard.commit();
+        mail::warn_retained_mail(&crossings);
         Ok(EconomyCommitOutcome::Committed { operation_id })
+    }
+
+    fn mail_counts(&self, recipient_id: i64) -> Result<MailCounts, PersistenceError> {
+        self.mail_counts_impl(recipient_id)
+    }
+
+    fn list_mail(&self, recipient_id: i64, page: u32) -> Result<MailListPage, PersistenceError> {
+        self.list_mail_impl(recipient_id, page)
+    }
+
+    fn read_mail(
+        &self,
+        recipient_id: i64,
+        mail_id: i64,
+    ) -> Result<Option<MailDetailRow>, PersistenceError> {
+        self.read_mail_impl(recipient_id, mail_id)
+    }
+
+    fn peek_open_mail(
+        &self,
+        recipient_id: i64,
+        mail_id: i64,
+    ) -> Result<Option<MailDetailRow>, PersistenceError> {
+        self.peek_open_mail_impl(recipient_id, mail_id)
+    }
+
+    fn commit_mail_send(&self, req: &MailSendRequest) -> Result<MailSendOutcome, PersistenceError> {
+        self.commit_mail_send_impl(req)
+    }
+
+    fn commit_mail_claim(
+        &self,
+        req: &MailClaimRequest,
+    ) -> Result<MailClaimOutcome, PersistenceError> {
+        self.commit_mail_claim_impl(req)
+    }
+
+    fn commit_mail_return(
+        &self,
+        actor_id: i64,
+        mail_id: i64,
+        request_id: &str,
+        payload: &str,
+        now_unix: i64,
+    ) -> Result<MailReturnOutcome, PersistenceError> {
+        self.commit_mail_return_impl(actor_id, mail_id, request_id, payload, now_unix)
+    }
+
+    fn commit_mail_delete(
+        &self,
+        actor_id: i64,
+        mail_id: i64,
+        request_id: &str,
+        payload: &str,
+        now_unix: i64,
+    ) -> Result<MailDeleteOutcome, PersistenceError> {
+        self.commit_mail_delete_impl(actor_id, mail_id, request_id, payload, now_unix)
+    }
+
+    fn process_expired_mail(
+        &self,
+        now_unix: i64,
+        batch_limit: usize,
+    ) -> Result<MailExpiryResult, PersistenceError> {
+        self.process_expired_mail_impl(now_unix, batch_limit)
+    }
+
+    fn set_mail_block(
+        &self,
+        character_id: i64,
+        target_name_lower: &str,
+        blocked: bool,
+    ) -> Result<MailBlockOutcome, PersistenceError> {
+        self.set_mail_block_impl(character_id, target_name_lower, blocked)
+    }
+
+    fn list_mail_blocks(&self, character_id: i64) -> Result<Vec<String>, PersistenceError> {
+        self.list_mail_blocks_impl(character_id)
     }
 
     fn purge_expired_economy_records(&self, now_unix: i64) -> Result<PurgeStats, PersistenceError> {
@@ -2921,8 +3288,10 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         let chains = Arc::clone(&self.save_chains);
         let captured = self.capture_writes(&[(leader_record.id, seq, &leader_record)]);
+        let in_flight = save_chain::EconomyInFlight::new(&self.save_chains, [leader_record.id]);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
+                let _in_flight = in_flight;
                 let _context = WriteContext::enter(captured);
                 let mut guard =
                     match lock_ordered_writes(&conn, &chains, &[(leader_record.id, seq)]) {
