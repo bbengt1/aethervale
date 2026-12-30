@@ -450,16 +450,48 @@ FCollisionVec2 FCollisionWorld::ResolveOnTerrain(FCollisionVec2 p, double y, FCo
 	// With terrain, a collider clear at the initial height may still block a later sub-step.
 	if (!has_terrain && Query(lo, hi, y, body).empty()) return cd::Add(p, d, 1.0);
 
-	const FCollisionVec2 start = PushOut(p, y, body);
 	const double steps = std::clamp(std::ceil(dist / K::MAX_SUBSTEP - 1e-6), 1.0, K::MAX_SUBSTEPS);
 	const FCollisionVec2 sub{d.x / steps, d.z / steps};
 	const double sub_len = dist / steps;
-	FCollisionVec2 pos = start;
-	bool touched = start.x != p.x || start.z != p.z;
+	FCollisionVec2 pos = p;
+	bool touched = false;
 	double y0 = y;
 	for (int step = 0; step < static_cast<int>(steps); ++step) {
+		// Fix both heights before any push-out. Push-out, cancellation and sliding
+		// all use these same heights for this sub-step.
 		const FCollisionVec2 destination = cd::Add(pos, sub, 1.0);
 		const double y1 = has_terrain ? terrain->HeightAtWireMeters(destination.x, destination.z) : y0;
+		const auto blocks = [&](const FCollider& c) {
+			return c.active && (c.OverlapsBand(y0, body.height) || c.OverlapsBand(y1, body.height));
+		};
+
+		// At most one push per sub-step: the first overlapping collider in file order.
+		bool cancelled = false;
+		for (size_t i = 0; i < colliders_.size(); ++i) {
+			const FCollider& collider = colliders_[i];
+			if (!blocks(collider)) continue;
+			const FColliderContact contact = collider.Gap(pos, body.radius);
+			if (contact.gap >= -K::PUSH_OUT_EPS) continue;
+
+			// Gap() gives the shortest horizontal way out of the grown shape.
+			const FCollisionVec2 pushed = cd::Add(pos, contact.normal, -contact.gap);
+			touched = true;
+			for (size_t j = 0; j < colliders_.size(); ++j) {
+				if (j == i || !blocks(colliders_[j])) continue;
+				if (colliders_[j].Gap(pushed, body.radius).gap < -K::PUSH_OUT_EPS) {
+					cancelled = true;
+					break;
+				}
+			}
+			if (!cancelled) pos = pushed;
+			break;
+		}
+		if (cancelled) {
+			// Cancel the whole sub-step; the next sub-step starts here again.
+			if (has_terrain) y0 = terrain->HeightAtWireMeters(pos.x, pos.z);
+			continue;
+		}
+
 		const std::vector<size_t> cands = Around(pos, sub_len, y0, body, has_terrain ? &y1 : nullptr);
 		FCollisionVec2 rem = sub;
 		bool has_prev = false;
@@ -554,22 +586,42 @@ FCollisionGoldenReport RunCollisionGoldenFile(const std::string& terrain_dir) {
 				auto found = terrains.find(zone_id);
 				if (found == terrains.end()) {
 					found = terrains.emplace(zone_id, FHeightmapSampler{}).first;
-					const std::string base = terrain_dir + "/zone_" + std::to_string(zone_id) + "_heightmap";
+					const std::string zone_name = std::to_string(zone_id);
+					const std::string base = terrain_dir + "/zone_" + zone_name + "_heightmap";
+					// Zones 1 and 2 keep their metadata in a separate file; Zone 3 stores it
+					// at the top level of zone_3.json.
+					const std::string meta_path = zone_id == 3 ? terrain_dir + "/zone_3.json" : base + ".json";
 					HeightmapConfig cfg;
 					cd::JValue meta;
 					std::string meta_text;
-					if (cd::ReadFile(base + ".json", meta_text) && cd::JParser(meta_text).Parse(meta)
-						&& meta.type == cd::JType::Object) {
-						double width = 0.0, height = 0.0;
-						if (cd::Num(meta, "width", width) && width >= 2.0 && width <= 65536.0) cfg.width = static_cast<uint32_t>(width);
-						if (cd::Num(meta, "height", height) && height >= 2.0 && height <= 65536.0) cfg.height = static_cast<uint32_t>(height);
-						cd::Num(meta, "origin_x", cfg.origin_x);
-						cd::Num(meta, "origin_z", cfg.origin_z);
-						cd::Num(meta, "vertex_spacing", cfg.vertex_spacing);
-						cd::Num(meta, "min_height", cfg.min_height);
-						cd::Num(meta, "height_scale", cfg.height_scale);
+					bool meta_ok = cd::ReadFile(meta_path, meta_text) && cd::JParser(meta_text).Parse(meta)
+						&& meta.type == cd::JType::Object;
+					double width = 0.0, height = 0.0;
+					if (meta_ok) {
+						meta_ok = cd::Num(meta, "width", width) && cd::Num(meta, "height", height)
+							&& width >= 2.0 && width <= 65536.0 && width == std::floor(width)
+							&& height >= 2.0 && height <= 65536.0 && height == std::floor(height)
+							&& cd::Num(meta, "origin_x", cfg.origin_x)
+							&& cd::Num(meta, "origin_z", cfg.origin_z)
+							&& cd::Num(meta, "vertex_spacing", cfg.vertex_spacing) && cfg.vertex_spacing > 0.0
+							&& cd::Num(meta, "min_height", cfg.min_height)
+							&& cd::Num(meta, "height_scale", cfg.height_scale);
 					}
-					found->second.LoadFromR16File(base + ".r16", cfg);
+					std::string r16_path = base + ".r16";
+					if (meta_ok && zone_id == 3) {
+						const cd::JValue* file = meta.Find("heightmap_file");
+						const cd::JValue* format = meta.Find("format");
+						meta_ok = file && file->type == cd::JType::String && !file->s.empty()
+							&& file->s.find('/') == std::string::npos
+							&& format && format->type == cd::JType::String && format->s == "u16_le"
+							&& cd::Num(meta, "water_level", cfg.water_level);
+						if (meta_ok) r16_path = terrain_dir + "/" + file->s;
+					}
+					if (meta_ok) {
+						cfg.width = static_cast<uint32_t>(width);
+						cfg.height = static_cast<uint32_t>(height);
+						found->second.LoadFromR16File(r16_path, cfg);
+					}
 				}
 				if (found->second.IsLoaded()) terrain = &found->second;
 			}

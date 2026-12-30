@@ -206,7 +206,23 @@ class CliTest(unittest.TestCase):
 def assert_golden(test, case, consts, tol, height=None):
     """Golden cases are moves. The resolved end is never inside a grown shape,
     and a move is deflected exactly when its straight path crosses one."""
-    _, shapes, start, target, end = case
+    name, shapes, start, target, end = case
+    if name == "push_out_cancelled_by_second_shape":
+        # The intended exception: pushing out of the first circle would enter
+        # the second, so the player remains at the starting position.
+        r, h = consts.radius, consts.height
+        test.assertEqual(len(shapes), 2)
+        a, b = shapes
+        dx, dz = start.x - a.x, start.z - a.z
+        dist = math.hypot(dx, dz)
+        reach = a.r + r
+        pushed = Point(a.x + dx / dist * reach, a.z + dz / dist * reach, start.y)
+        test.assertTrue(lint.point_in_shape(a, start, r - tol, h))
+        test.assertFalse(lint.point_in_shape(b, start, r, h))
+        test.assertTrue(lint.point_in_shape(b, pushed, r - tol, h))
+        test.assertEqual((end.x, end.z, end.y), (start.x, start.z, start.y))
+        test.assertNotEqual((target.x, target.z), (start.x, start.z))
+        return
     r, h = consts.radius, consts.height
     if height is None:
         test.assertFalse([s.label for s in shapes if lint.point_in_shape(s, end, r - tol, h)], "end inside a shape")

@@ -38,7 +38,7 @@ Data-only. No wire messages change and `protocol_version` stays 10. The server, 
 
 ## Geometry
 
-- For each sub-step (at most 0.25 m), a collider blocks if `(y0 < y_max && y0 + 1.8 > y_min) || (y1 < y_max && y1 + 1.8 > y_min)`. `y0` is the starting feet height and `y1` is the destination ground height for that sub-step. The first sub-step starts at the height passed to `resolve`; each later sub-step starts at the terrain height where the previous one ended. The destination is the intended end of the sub-step before sliding. Initial push-out and static overlap checks use the starting height.
+- For each sub-step (at most 0.25 m), a collider blocks if `(y0 < y_max && y0 + 1.8 > y_min) || (y1 < y_max && y1 + 1.8 > y_min)`. `y0` is the starting feet height and `y1` is the destination ground height for that sub-step. The first sub-step starts at the height passed to `resolve`; each later sub-step starts at the terrain height where the previous one ended. The destination is the intended end of the sub-step before sliding. Movement push-out uses this same rule. Static overlap checks use the starting height.
 - Shapes grow by the radius `R`: a circle becomes `r + R`, a box becomes a rounded rectangle with corner radius `R`.
 - `gap(p)` is the distance from `p` to the footprint minus `R`, with the outward normal. At a circle's exact center the normal is `(0, -1)`. Inside a box it is the nearest face; on ties (within 1e-9) the order is local `-Z`, `+Z`, `-X`, `+X`, so a player stands up in front of a seat.
 
@@ -46,9 +46,14 @@ Data-only. No wire messages change and `protocol_version` stays 10. The server, 
 
 `resolve(p, y, d)` returns the new `(x, z)`.
 
-1. If `d` is zero, or no applicable collider is near the swept box, return `p + d`.
-2. **Push out.** Up to 4 passes over nearby colliders in file order: if `gap < -PUSH_OUT_EPS`, move `p` along the normal by `-gap`.
-3. **Substeps.** `n = ceil(|d| / 0.25 - 1e-6)` (at least 1, at most 4096). Each substep resolves `d / n` independently.
+1. If `d` is zero, or (on flat ground) no applicable collider is near the swept box, return `p + d`.
+2. **Substeps.** `n = ceil(|d| / 0.25 - 1e-6)` (at least 1, at most 4096). Each substep resolves `d / n`.
+3. **Push out.** At the start of each substep, compute `y0` and `y1` from that substep's starting position, before any push, as defined above. On flat ground, `y0 = y1 = y`. Use these same two heights for the push-out, its cancellation check and the slide of this substep.
+   - In file order, find the first active collider that blocks under the start-or-destination rule and has `gap < -PUSH_OUT_EPS` at the current position.
+   - Move horizontally along its outward normal by `-gap`, the shortest distance to the boundary of the shape grown by `R` (0.4 m for players and NPCs). This keeps `y0` unchanged during the push.
+   - If the resulting point is inside another active collider that blocks under the same `y0` and `y1` (`gap < -PUSH_OUT_EPS`), cancel the push and the whole substep: the player stays at that substep's starting position. Do not try pushing out of another collider.
+   - Otherwise apply the push and gather the sliding candidates around the pushed position.
+   - Make at most one push per substep; there are no chained pushes. If nothing overlaps, start sliding from the current position. The next substep repeats this check.
 4. **Slide.** Per substep, up to 3 times:
    - Find the earliest hit. Ties go to the earlier collider in the file.
    - No hit: apply the remaining motion and finish the substep.
@@ -59,6 +64,8 @@ Data-only. No wire messages change and `protocol_version` stays 10. The server, 
 5. If nothing was touched, return `p + d` exactly.
 
 **Sweep.** If `gap <= CONTACT_EPS` at the start, it is a hit at `t = 0` only when `dot(d, normal) < -1e-9`. Otherwise intersect the ray with the grown circle, or with the four offset faces and four corner circles of the box. Only `t < 1` hits, so a move that ends exactly on a surface is unchanged.
+
+The standalone push-out used when the server stands a player up from a seat or loads a saved position is separate from movement resolution: it uses the current height and up to 4 passes over nearby colliders in file order.
 
 ## Movement step
 
@@ -74,7 +81,7 @@ For each fixed 50 ms input with nonzero `forward` or `strafe`: compute the usual
 
 `protocol/terrain/collision_golden.json` has `constants` (the table above, plus `player_radius` and `player_height` aliases for lint tools), `tolerance` (0.001 m) and `cases`. Each case has:
 
-- `zone` (use that zone's file and heightmap) or `colliders` (inline list, resolved on flat ground);
+- `zone` (use that zone's file and heightmap) or `colliders` (inline list, resolved on flat ground). Zones 1 and 2 read heightmap parameters from `zone_N_heightmap.json`; Zone 3 reads the same top-level parameters from `zone_3.json`. The C++ runner fails a zone case if its required heightmap parameters are missing or invalid;
 - optional `open_doors`: world object ids whose colliders are inactive;
 - optional `close_request` `{door, occupants, expected_closed}`: the door starts open and is asked to close. It closes only if no occupant overlaps it. When it stays open, `open_doors` also lists it, so a runner that ignores `close_request` still resolves the same move;
 - optional `client_predicted` `{open_doors, position}`: what a client one tick late on a gate close predicts. `expected` is the server's result and wins on reconciliation;
