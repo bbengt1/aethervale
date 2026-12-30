@@ -1,0 +1,11 @@
+[18/23] Compile SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.h
+In file included from /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Intermediate/Build/Linux/x64/UnrealEditor/Development/AethervaleClient/Module.AethervaleClient.2.cpp:1:
+In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/Engine/Public/EngineSharedPCH.h:6:
+/opt/unreal/UE_5.9/Engine/Source/Runtime/Core/Public/Templates/UnrealTemplate.h:120:3: warning: 'Something' is deprecated [-Wdeprecated-declarations]
+  120 |   UE_DEPRECATED(5.9, "Something")
+      |   ^
+/opt/unreal/UE_5.9/Engine/Source/Runtime/Core/Public/Templates/UnrealTemplate.h:118:3: note: 'Something' has been explicitly marked deprecated here
+  118 |   [[deprecated]]
+      |   ^
+1 warning generated.
+[19/23] Compile Module.AethervaleClient.1.cpp
