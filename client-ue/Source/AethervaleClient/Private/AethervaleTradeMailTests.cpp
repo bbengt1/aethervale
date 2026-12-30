@@ -132,10 +132,9 @@ bool FAethervaleTradeStateTransitionsTest::RunTest(const FString& Parameters)
 	{
 		FAethervaleBagSlot Slot;
 		Slot.Slot = i;
-		Slot.bOccupied = true;
 		Slot.ItemId = FString::Printf(TEXT("item_%d"), i);
 		Slot.Quantity = 10;
-		Inv.Bags.Add(Slot);
+		Inv.Bag.Add(Slot);
 	}
 
 	FAethervaleTradeWindowState Trade;

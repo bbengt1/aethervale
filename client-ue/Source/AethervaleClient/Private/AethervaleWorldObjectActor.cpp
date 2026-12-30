@@ -76,11 +76,6 @@ double AAethervaleWorldObjectActor::GetInteractRangeMeters() const
 	{
 		return 5.0;
 	}
-	if (Entry.Kind == TEXT("mailbox"))
-	{
-		const FString Display = Entry.Name.IsEmpty() ? TEXT("Mailbox") : Entry.Name;
-		return FString::Printf(TEXT("[E] Open %s"), *Display);
-	}
 	if (Entry.Kind == TEXT("crafting_station"))
 	{
 		return 4.0;
@@ -115,6 +110,11 @@ bool AAethervaleWorldObjectActor::IsInteractable(int64 LocalEntityId) const
 
 FString AAethervaleWorldObjectActor::GetInteractPromptText(int64 LocalEntityId) const
 {
+	if (Entry.Kind == TEXT("mailbox"))
+	{
+		const FString Display = Entry.Name.IsEmpty() ? TEXT("Mailbox") : Entry.Name;
+		return FString::Printf(TEXT("[E] Open %s"), *Display);
+	}
 	if (Entry.Kind == TEXT("seat"))
 	{
 		if (LocalEntityId > 0 && Entry.OccupiedBy == LocalEntityId)

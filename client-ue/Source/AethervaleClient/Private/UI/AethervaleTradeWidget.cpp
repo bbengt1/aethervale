@@ -1,6 +1,7 @@
 #include "UI/AethervaleTradeWidget.h"
 #include "UI/AethervaleUITheme.h"
 #include "ItemCatalog.h"
+#include <string>
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBorder.h"
@@ -69,9 +70,9 @@ bool FAethervaleTradeInviteState::Tick(float DeltaSeconds)
 FString FAethervaleTradeWindowState::ResolveItemName(const FString& ItemId)
 {
 	const FTCHARToUTF8 Utf8(*ItemId);
-	if (const aethervale::FItemSpec* Spec = aethervale::FItemCatalog::Lookup(std::string_view(Utf8.Get(), static_cast<size_t>(Utf8.Length()))))
+	if (const aethervale::FItemDef* Spec = aethervale::FItemCatalog::Lookup(std::string_view(Utf8.Get(), static_cast<size_t>(Utf8.Length()))))
 	{
-		return FString(UTF8_TO_TCHAR(Spec->name.c_str()));
+		return FString(UTF8_TO_TCHAR(std::string(Spec->name).c_str()));
 	}
 	return ItemId;
 }
@@ -290,9 +291,9 @@ void FAethervaleTradeWindowState::Close()
 int32 FAethervaleTradeWindowState::CountBagItemQuantity(const FString& ItemId) const
 {
 	int32 Total = 0;
-	for (const FAethervaleBagSlot& Slot : Inventory.Bags)
+	for (const FAethervaleBagSlot& Slot : Inventory.Bag)
 	{
-		if (Slot.bOccupied && Slot.ItemId == ItemId)
+		if (!Slot.ItemId.IsEmpty() && Slot.Quantity > 0 && Slot.ItemId == ItemId)
 		{
 			Total += Slot.Quantity;
 		}
@@ -639,6 +640,7 @@ void SAethervaleTradeWidget::Construct(const FArguments& InArgs)
 								[
 									SNew(SButton)
 									.ButtonColorAndOpacity(AethervaleTradeUi::IdleButton())
+									.IsEnabled_Lambda([this]() { return !State.IsConfirmInFlight(); })
 									.OnClicked_Lambda([this]() { SubmitGoldFromBox(); return FReply::Handled(); })
 									[
 										SNew(STextBlock)
@@ -884,6 +886,7 @@ void SAethervaleTradeWidget::RebuildLists()
 				[
 					SNew(SButton)
 					.ButtonColorAndOpacity(AethervaleTradeUi::IdleButton())
+					.IsEnabled_Lambda([this]() { return !State.IsConfirmInFlight(); })
 					.OnClicked_Lambda([this, ItemIdCopy]()
 					{
 						TArray<FAethervaleEconomyItemEntry> NextItems;
@@ -923,9 +926,9 @@ void SAethervaleTradeWidget::RebuildLists()
 	{
 		BagItemsBox->ClearChildren();
 		TSet<FString> SeenItems;
-		for (const FAethervaleBagSlot& Slot : State.GetInventory().Bags)
+		for (const FAethervaleBagSlot& Slot : State.GetInventory().Bag)
 		{
-			if (!Slot.bOccupied || Slot.ItemId.IsEmpty() || SeenItems.Contains(Slot.ItemId))
+			if (Slot.ItemId.IsEmpty() || Slot.Quantity <= 0 || SeenItems.Contains(Slot.ItemId))
 			{
 				continue;
 			}
@@ -946,6 +949,7 @@ void SAethervaleTradeWidget::RebuildLists()
 				[
 					SNew(SButton)
 					.ButtonColorAndOpacity(AethervaleTradeUi::IdleButton())
+					.IsEnabled_Lambda([this]() { return !State.IsConfirmInFlight(); })
 					.OnClicked_Lambda([this, ItemIdCopy]()
 					{
 						TArray<FAethervaleEconomyItemEntry> NextItems;
