@@ -71,6 +71,15 @@ pub struct InventoryState {
     pub stats: DerivedStats,
 }
 
+fn track_epoch_arcs(epoch: &AtomicU64, self_id: &AtomicU64, msg: &ServerMessage) {
+    if let ServerMessage::LoginOk { entity_id, .. } = msg {
+        self_id.store(*entity_id, Ordering::SeqCst);
+    }
+    if let Some(e) = crate::protocol::server_transfer_epoch(msg) {
+        epoch.store(e, Ordering::SeqCst);
+    }
+}
+
 pub(crate) type MessageObserver = Box<dyn FnMut(Option<&ServerMessage>) + Send>;
 
 #[derive(Default)]
@@ -113,7 +122,16 @@ pub struct HeadlessClient {
     stream: TcpStream,
     next_seq: u32,
     background: Option<BackgroundReader>,
+    /// Protocol v12: current zone epoch from the latest `LoginOk` / `ZoneTransfer`.
     zone_epoch: std::sync::Arc<AtomicU64>,
+    /// Own entity id, used by the §8.4 Mixed-message rules.
+    self_entity_id: std::sync::Arc<AtomicU64>,
+    /// Protocol v12 §8.4 client-side filter model.
+    epoch_filter: crate::epoch_filter::EpochFilter,
+    /// Messages dropped by the §8.4 filter (type names), for assertions.
+    dropped_by_filter: Vec<String>,
+    /// Apply the §8.4 filter to inbound messages (default false; opt-in per test).
+    filter_inbound: bool,
 }
 
 impl HeadlessClient {
@@ -130,6 +148,10 @@ impl HeadlessClient {
             next_seq: 1,
             background: None,
             zone_epoch: std::sync::Arc::new(AtomicU64::new(0)),
+            self_entity_id: std::sync::Arc::new(AtomicU64::new(0)),
+            epoch_filter: crate::epoch_filter::EpochFilter::default(),
+            dropped_by_filter: Vec::new(),
+            filter_inbound: false,
         })
     }
 
@@ -150,14 +172,16 @@ impl HeadlessClient {
     /// `None` when the connection closes or fails.
     pub(crate) fn start_background_reader(
         &mut self,
-        mut observer: MessageObserver,
+        observer: MessageObserver,
     ) -> Result<(), String> {
+        let epoch = std::sync::Arc::clone(&self.zone_epoch);
+        let self_id = std::sync::Arc::clone(&self.self_entity_id);
+        let mut observer = observer;
         let mut stream = duplicate_stream(&self.stream)
             .and_then(TcpStream::from_std)
             .map_err(|e| format!("failed to start background reader: {e}"))?;
         let inbox = std::sync::Arc::new(std::sync::Mutex::new(InboxState::default()));
         let shared = std::sync::Arc::clone(&inbox);
-        let epoch = std::sync::Arc::clone(&self.zone_epoch);
         let task = tokio::spawn(async move {
             loop {
                 let result: Result<ServerMessage, Option<String>> = async {
@@ -185,13 +209,11 @@ impl HeadlessClient {
                         .map_err(|e| Some(format!("invalid server JSON ({e})")))
                 }
                 .await;
+                if let Ok(msg) = &result {
+                    track_epoch_arcs(&epoch, &self_id, msg);
+                }
                 match &result {
-                    Ok(msg) => {
-                        if let Some(e) = crate::protocol::server_transfer_epoch(msg) {
-                            epoch.store(e, Ordering::SeqCst);
-                        }
-                        observer(Some(msg))
-                    }
+                    Ok(msg) => observer(Some(msg)),
                     Err(_) => observer(None),
                 }
                 let mut state = shared.lock().unwrap();
@@ -255,6 +277,123 @@ impl HeadlessClient {
             self.zone_epoch.load(Ordering::SeqCst),
         )?;
         self.send_raw_bytes(&frame).await
+    }
+
+    /// Send a raw JSON client message exactly as given (no `zone_epoch` attached).
+    pub async fn send_json_exact(&mut self, value: &serde_json::Value) -> Result<(), String> {
+        let payload = serde_json::to_vec(value).map_err(|e| format!("serialize failed: {e}"))?;
+        self.send_raw_payload(&payload).await
+    }
+
+    /// Current protocol v12 zone epoch.
+    pub fn zone_epoch(&self) -> u64 {
+        self.zone_epoch.load(Ordering::SeqCst)
+    }
+
+    /// Next movement sequence number that `send_move` will use.
+    pub fn next_move_seq(&self) -> u32 {
+        self.next_seq
+    }
+
+    /// Send a `MoveInput` with an explicit sequence number and explicit epoch
+    /// (`None` omits `zone_epoch`). Does not change the tracked epoch.
+    pub async fn send_move_with_epoch(
+        &mut self,
+        seq: u32,
+        forward: i8,
+        yaw: f32,
+        run: bool,
+        epoch: Option<u64>,
+    ) -> Result<(), String> {
+        if seq >= self.next_seq {
+            self.next_seq = seq + 1;
+        }
+        let mut v = serde_json::json!({
+            "type": "MoveInput", "seq": seq, "forward": forward, "strafe": 0,
+            "turn": 0, "yaw": yaw, "run": run
+        });
+        if let Some(e) = epoch {
+            v["zone_epoch"] = serde_json::Value::from(e);
+        }
+        self.send_json_exact(&v).await
+    }
+
+    /// Enable or disable the §8.4 inbound filter model.
+    pub fn set_filter_inbound(&mut self, on: bool) {
+        self.filter_inbound = on;
+    }
+
+    pub fn dropped_by_filter(&self) -> &[String] {
+        &self.dropped_by_filter
+    }
+
+    pub fn epoch_filter(&self) -> &crate::epoch_filter::EpochFilter {
+        &self.epoch_filter
+    }
+
+    /// Feed a raw server JSON message through the §8.4 model as if it arrived now.
+    pub fn model_inbound(&mut self, value: &serde_json::Value) -> crate::epoch_filter::Decision {
+        self.epoch_filter.observe(value)
+    }
+
+    /// `VendorBuy` with an explicit `request_id` (retries reuse the id).
+    pub async fn vendor_buy_with_id(
+        &mut self,
+        npc_entity_id: u64,
+        item_id: &str,
+        quantity: u32,
+        request_id: &str,
+    ) -> Result<(), String> {
+        self.send(&ClientMessage::VendorBuy {
+            npc_entity_id,
+            item_id: item_id.to_string(),
+            quantity,
+            request_id: request_id.to_string(),
+        })
+        .await
+    }
+
+    /// `VendorSell` with an explicit `request_id`.
+    pub async fn vendor_sell_with_id(
+        &mut self,
+        npc_entity_id: u64,
+        bag_slot: u8,
+        quantity: u32,
+        request_id: &str,
+    ) -> Result<(), String> {
+        self.send(&ClientMessage::VendorSell {
+            npc_entity_id,
+            bag_slot,
+            quantity,
+            request_id: request_id.to_string(),
+        })
+        .await
+    }
+
+    fn note_inbound(&mut self, msg: &ServerMessage) {
+        track_epoch_arcs(&self.zone_epoch, &self.self_entity_id, msg);
+        if let Ok(value) = serde_json::to_value(msg) {
+            let decision = self.epoch_filter.observe(&value);
+            if decision != crate::epoch_filter::Decision::Apply {
+                let ty = value
+                    .get("type")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("?")
+                    .to_string();
+                self.dropped_by_filter.push(format!("{ty}:{decision:?}"));
+            }
+        }
+    }
+
+    /// True when the §8.4 model says this inbound message must be dropped.
+    fn inbound_dropped(&self, msg: &ServerMessage) -> bool {
+        if !self.filter_inbound {
+            return false;
+        }
+        match serde_json::to_value(msg) {
+            Ok(value) => self.epoch_filter.peek(&value) != crate::epoch_filter::Decision::Apply,
+            Err(_) => false,
+        }
     }
 
     /// Send a `MoveInput` with an automatically incremented sequence number, returning the `seq` used.
@@ -510,6 +649,32 @@ impl HeadlessClient {
 
     /// Read one `ServerMessage` within `wait`, returning `Ok(None)` on clean EOF/reset.
     pub async fn recv(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let msg = self.recv_unfiltered(remaining).await?;
+            match msg {
+                Some(m) => {
+                    let dropped = self.inbound_dropped(&m);
+                    self.note_inbound(&m);
+                    if dropped {
+                        continue;
+                    }
+                    if let ServerMessage::ZoneTransfer { transfer_epoch, .. } = m {
+                        // Protocol v12: acknowledge the transfer once "loaded".
+                        let ready = serde_json::json!({
+                            "type": "ZoneTransferReady", "transfer_epoch": transfer_epoch
+                        });
+                        self.send_json_exact(&ready).await?;
+                    }
+                    return Ok(Some(m));
+                }
+                None => return Ok(None),
+            }
+        }
+    }
+
+    async fn recv_unfiltered(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
         if let Some(bg) = &self.background {
             let inbox = &bg.inbox;
             let next = std::future::poll_fn(|cx| {
@@ -561,9 +726,6 @@ impl HeadlessClient {
                         String::from_utf8_lossy(&payload)
                     )
                 })?;
-                if let Some(e) = crate::protocol::server_transfer_epoch(&msg) {
-                    self.zone_epoch.store(e, Ordering::SeqCst);
-                }
                 Ok(Some(msg))
             }
         }
@@ -602,13 +764,25 @@ impl HeadlessClient {
                         String::from_utf8_lossy(&payload)
                     )
                 })?;
-                if value.get("type").and_then(|t| t.as_str()) == Some("LoginOk")
-                    || value.get("type").and_then(|t| t.as_str()) == Some("ZoneTransfer")
-                {
-                    if let Some(e) = value.get("transfer_epoch").and_then(|e| e.as_u64()) {
+                match value.get("type").and_then(|t| t.as_str()) {
+                    Some("LoginOk") => {
+                        if let Some(id) = value.get("entity_id").and_then(|v| v.as_u64()) {
+                            self.self_entity_id.store(id, Ordering::SeqCst);
+                        }
+                        let e = value
+                            .get("transfer_epoch")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
                         self.zone_epoch.store(e, Ordering::SeqCst);
                     }
+                    Some("ZoneTransfer") => {
+                        if let Some(e) = value.get("transfer_epoch").and_then(|v| v.as_u64()) {
+                            self.zone_epoch.store(e, Ordering::SeqCst);
+                        }
+                    }
+                    _ => {}
                 }
+                let _ = self.epoch_filter.observe(&value);
                 Ok(Some(value))
             }
         }
