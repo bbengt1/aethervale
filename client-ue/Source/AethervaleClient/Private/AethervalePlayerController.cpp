@@ -114,6 +114,16 @@ void AAethervalePlayerController::BeginPlay()
 
 void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (CurrentPhase == EAethervaleClientPhase::CharacterSelect)
+	{
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+			{
+				Net->CancelCharacterEnterRetry();
+			}
+		}
+	}
 	if (LyraClient)
 	{
 		LyraClient->ResetPlayback();
@@ -353,6 +363,7 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnChatMessage.AddUObject(this, &AAethervalePlayerController::OnNetChatMessage);
 	Net->OnNpcVoice.AddUObject(this, &AAethervalePlayerController::OnNetNpcVoice);
 	Net->OnServerError.AddUObject(this, &AAethervalePlayerController::OnNetServerError);
+	Net->OnEnterWorldStatus.AddUObject(this, &AAethervalePlayerController::OnNetEnterWorldStatus);
 	Net->OnAbilityCooldown.AddUObject(this, &AAethervalePlayerController::OnNetAbilityCooldown);
 	Net->OnCombatEvent.AddUObject(this, &AAethervalePlayerController::OnNetCombatEvent);
 	Net->OnProgressionUpdate.AddUObject(this, &AAethervalePlayerController::OnNetProgressionUpdate);
@@ -395,6 +406,16 @@ void AAethervalePlayerController::ClearActiveWidget()
 
 void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhase)
 {
+	if (CurrentPhase == EAethervaleClientPhase::CharacterSelect && NewPhase != EAethervaleClientPhase::CharacterSelect)
+	{
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+			{
+				Net->CancelCharacterEnterRetry();
+			}
+		}
+	}
 	CurrentPhase = NewPhase;
 	ClearActiveWidget();
 
@@ -988,6 +1009,13 @@ void AAethervalePlayerController::HandleDeleteCharacter(int64 CharacterId)
 
 void AAethervalePlayerController::HandleLogout()
 {
+	if (UGameInstance* LogoutGI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* LogoutNet = LogoutGI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			LogoutNet->CancelCharacterEnterRetry();
+		}
+	}
 	if (LyraClient)
 	{
 		LyraClient->ResetPlayback();
@@ -2387,6 +2415,22 @@ void AAethervalePlayerController::UpdateNpcTalkGestures()
 	}
 }
 
+void AAethervalePlayerController::OnNetEnterWorldStatus(const FString& Status)
+{
+	if (!CharSelectWidget.IsValid())
+	{
+		return;
+	}
+	if (!Status.IsEmpty())
+	{
+		CharSelectWidget->SetStatusText(Status);
+	}
+	else if (CharSelectWidget->GetStatusText().Equals(UTF8_TO_TCHAR("Finishing your last save\u2026"), ESearchCase::CaseSensitive))
+	{
+		CharSelectWidget->SetStatusText(FString());
+	}
+}
+
 void AAethervalePlayerController::OnNetServerError(const FString& Message)
 {
 	if (LoginWidget.IsValid())
@@ -2396,7 +2440,14 @@ void AAethervalePlayerController::OnNetServerError(const FString& Message)
 	}
 	else if (CharSelectWidget.IsValid())
 	{
-		CharSelectWidget->SetStatusText(FString::Printf(TEXT("Server error: %s"), *Message));
+		if (Message.Equals(TEXT("Your character is still saving. Please try again in a moment."), ESearchCase::CaseSensitive))
+		{
+			CharSelectWidget->SetStatusText(Message);
+		}
+		else
+		{
+			CharSelectWidget->SetStatusText(FString::Printf(TEXT("Server error: %s"), *Message));
+		}
 	}
 	else if (ZoneChatWidget.IsValid())
 	{

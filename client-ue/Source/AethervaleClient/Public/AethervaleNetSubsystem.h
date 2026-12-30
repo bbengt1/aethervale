@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "AethervaleClientTypes.h"
+#include "CharacterEnterRetry.h"
 #include "AethervaleNetSubsystem.generated.h"
 
 class FSocket;
@@ -116,6 +117,12 @@ public:
 	/** Public so UE Automation tests can drive S->C JSON decoding without a live socket. */
 	bool ProcessServerPayload(const FString& JsonPayload);
 
+	/** Abandons the current enter-world attempt and any scheduled character_saving retry. */
+	void CancelCharacterEnterRetry();
+	bool HasPendingCharacterEnterRetry() const { return EnterRetry.IsPending(); }
+	double GetCharacterEnterRetryRemainingMs() const { return EnterRetry.RemainingMs(); }
+	int32 GetCharacterEnterRetryCount() const { return EnterRetry.RetryCount(); }
+
 	// --- Delegates ---
 	FAethervaleSimpleNetEvent OnConnected;
 	FAethervaleStringNetEvent OnDisconnected;
@@ -131,6 +138,8 @@ public:
 	FAethervaleNpcVoiceEvent OnNpcVoice;
 	FAethervalePongEvent OnPong;
 	FAethervaleStringNetEvent OnServerError;
+	/** Non-error enter-world progress. An empty string clears a previous retry status. */
+	FAethervaleStringNetEvent OnEnterWorldStatus;
 	FAethervaleAbilityCooldownEvent OnAbilityCooldown;
 	FAethervaleCombatEventDelegate OnCombatEvent;
 	FAethervaleProgressionEvent OnProgressionUpdate;
@@ -160,6 +169,7 @@ public:
 
 private:
 	bool SendJsonPayload(const std::string& JsonPayload);
+	bool IsConnectionAliveForEnterRetry() const;
 	static FAethervaleEntityState ParseEntityJson(const TSharedPtr<class FJsonObject>& Obj);
 	static TArray<FAethervaleCharacterSummary> ParseCharacterListJson(const TSharedPtr<class FJsonObject>& Obj);
 	static FAethervaleWorldObjectEntry ParseWorldObjectJson(const TSharedPtr<class FJsonObject>& Obj);
@@ -172,4 +182,6 @@ private:
 	uint64 PingNonce = 0;
 	double LastRttMs = 0.0;
 	TArray<FAethervaleCraftRecipe> CachedCraftRecipes;
+	aethervale::FCharacterEnterRetry EnterRetry;
+	uint64 EnterRetryScheduleSeq = 0;
 };

@@ -1,0 +1,136 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
+namespace aethervale {
+
+enum class ECharacterRejectDecision {
+	Other,
+	Retry,
+	Exhausted,
+	Ignored
+};
+
+/// Decision and timing state for retries while the previous session is still saving.
+class FCharacterEnterRetry {
+public:
+	static constexpr int MAX_RETRIES = 5;
+	static constexpr uint32_t DEFAULT_DELAY_MS = 1000;
+	static constexpr uint32_t MAX_DELAY_MS = 3000;
+
+	static bool Matches(std::string_view action, std::string_view reason) {
+		return action == "enter_world" && reason == "character_saving";
+	}
+
+	/// A manual enter-world request replaces any previous attempt.
+	void Begin(int64_t character_id) {
+		Cancel();
+		character_ = character_id;
+		cancelled_ = false;
+	}
+
+	/// Returns true when a scheduled retry or an ongoing retry sequence was cancelled.
+	bool Cancel() {
+		const bool was_retrying = character_.has_value() && retries_ > 0;
+		if (character_.has_value()) {
+			cancelled_ = true;
+		}
+		character_.reset();
+		pending_ = false;
+		retries_ = 0;
+		base_delay_ms_ = DEFAULT_DELAY_MS;
+		remaining_ms_ = 0.0;
+		return was_retrying;
+	}
+
+	/// Forget everything when the connection itself changes.
+	void Reset() {
+		Cancel();
+		cancelled_ = false;
+	}
+
+	ECharacterRejectDecision OnReject(std::string_view action, std::string_view reason,
+		std::optional<double> retry_after_ms, bool connected) {
+		if (!Matches(action, reason)) {
+			if (action == "enter_world") {
+				Cancel();
+				cancelled_ = false;
+			}
+			return ECharacterRejectDecision::Other;
+		}
+		if (!connected) {
+			Cancel();
+			return ECharacterRejectDecision::Ignored;
+		}
+		if (!character_.has_value()) {
+			if (cancelled_) {
+				cancelled_ = false;
+				return ECharacterRejectDecision::Ignored;
+			}
+			return ECharacterRejectDecision::Other;
+		}
+		if (pending_) {
+			return ECharacterRejectDecision::Ignored;
+		}
+		if (retries_ >= MAX_RETRIES) {
+			Cancel();
+			cancelled_ = false;
+			return ECharacterRejectDecision::Exhausted;
+		}
+		if (retries_ == 0) {
+			base_delay_ms_ = DEFAULT_DELAY_MS;
+			if (retry_after_ms.has_value() && std::isfinite(*retry_after_ms)
+				&& *retry_after_ms >= 0.0 && *retry_after_ms <= 4294967295.0
+				&& std::floor(*retry_after_ms) == *retry_after_ms) {
+				base_delay_ms_ = static_cast<uint32_t>(*retry_after_ms);
+			}
+		}
+		double delay = static_cast<double>(base_delay_ms_);
+		for (int i = 0; i < retries_; ++i) {
+			delay *= 1.5;
+		}
+		remaining_ms_ = std::min(delay, static_cast<double>(MAX_DELAY_MS));
+		pending_ = true;
+		++retries_;
+		return ECharacterRejectDecision::Retry;
+	}
+
+	/// Advances the timer and returns the character to resend, if the retry is due.
+	std::optional<int64_t> Advance(double delta_ms, bool connected) {
+		if (!connected) {
+			Cancel();
+			return std::nullopt;
+		}
+		if (!pending_ || !character_.has_value()) {
+			return std::nullopt;
+		}
+		if (std::isfinite(delta_ms) && delta_ms > 0.0) {
+			remaining_ms_ -= delta_ms;
+		}
+		if (remaining_ms_ > 0.0) {
+			return std::nullopt;
+		}
+		pending_ = false;
+		remaining_ms_ = 0.0;
+		return character_;
+	}
+
+	bool IsPending() const { return pending_; }
+	int RetryCount() const { return retries_; }
+	double RemainingMs() const { return remaining_ms_; }
+	std::optional<int64_t> Character() const { return character_; }
+
+private:
+	std::optional<int64_t> character_;
+	bool pending_ = false;
+	bool cancelled_ = false;
+	int retries_ = 0;
+	uint32_t base_delay_ms_ = DEFAULT_DELAY_MS;
+	double remaining_ms_ = 0.0;
+};
+
+} // namespace aethervale
