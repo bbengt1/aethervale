@@ -1018,17 +1018,6 @@ async fn run_cluster(
         }
         if done_dirs >= 4 {
             bot.approached.insert(c.id.clone());
-        } else if dirs.is_empty()
-            && zone.cols.iter().any(|o| {
-                o.id != c.id
-                    && dist((o.x, o.z), (c.x, c.z))
-                        < o.extent(1.0, 0.0).max(o.extent(0.0, 1.0))
-                            + c.extent(1.0, 0.0).max(c.extent(0.0, 1.0))
-            })
-        {
-            // Scenery re-baked after the border grading can overlap another
-            // prop, leaving no free approach direction; nothing to walk to.
-            bot.approached.insert(c.id.clone());
         } else {
             bot.skipped.push(format!(
                 "{}: completed {done_dirs} of {} candidate directions",

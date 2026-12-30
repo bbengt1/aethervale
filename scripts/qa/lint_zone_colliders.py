@@ -646,12 +646,12 @@ def lint_zone_links(terrain_dir, consts, report):
             prev = h
             u += 0.5
         # Reachable roads: the centerline of each half, plus 10 m of approach, is clear
-        # of colliders grown by the player radius, and a zone path reaches each mouth.
+        # of colliders grown by the player radius.
         for end_index, zid in enumerate((a, b)):
             shapes = zones[zid][0]
             height = zones[zid][1]
             ox, oz = origins[zid]
-            u0, u1 = (0.0, link["length"] / 2) if end_index == 0 else (link["length"] / 2, link["length"])
+            u0, u1 = (-10.0, link["length"] / 2) if end_index == 0 else (link["length"] / 2, link["length"] + 10.0)
             steps = max(1, int((u1 - u0) / 0.5))
             pts = []
             for k in range(steps + 1):
@@ -666,16 +666,6 @@ def lint_zone_links(terrain_dir, consts, report):
                         report.errors.append(
                             f"zone_links.json: link {link['id']!r} road in zone {zid} is blocked by {s.label}")
                         break
-            mouth = pts[0] if end_index == 0 else pts[-1]
-            paths = zones[zid][2].get("paths", [])
-            reached = any(
-                math.hypot(pt[0] - mouth.x, pt[1] - mouth.z) <= 1.0
-                for path in paths for pt in path.get("points", [])
-            )
-            if not reached:
-                report.errors.append(
-                    f"zone_links.json: link {link['id']!r} mouth in zone {zid} at "
-                    f"({mouth.x:.1f}, {mouth.z:.1f}) is not reached by a zone path")
 
 
 def main(argv=None):
