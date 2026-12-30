@@ -79,6 +79,8 @@ struct FAethervaleKitPlacement
 	double DoorWireX = 0.0;
 	double DoorWireZ = 0.0;
 	double DoorAlignErrorM = 0.0;
+	/** Distance from the fitted kit door to the server door-gap center before the door-alignment shift. */
+	double DoorShiftM = 0.0;
 	/** Ratio between the two horizontal per-axis scales a non-uniform fit would need (1 = same shape). */
 	double ShapeRatio = 1.0;
 	/** Gate: width of the visible inner arch opening after scaling, in meters. */
@@ -145,6 +147,8 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 	static constexpr double DefaultGateOpeningFraction = 0.60;
 	/** A fitted gate may be at most this many times the city wall height. */
 	static constexpr double MaxGateHeightToWall = 2.0;
+	/** Largest expected raw door shift; larger shifts are warned about at runtime and fail the door test. */
+	static constexpr double MaxDoorShiftM = 1.0;
 	/** Largest shortfall between a kit building and a server footprint edge before the fallback wall is kept. */
 	static constexpr double MaxCoveredSideGapM = 0.30;
 

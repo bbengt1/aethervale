@@ -662,6 +662,9 @@ bool FAethervaleKitDoorGapAlignmentTest::RunTest(const FString& Parameters)
 			continue;
 		}
 		++Checked;
+		AddInfo(FString::Printf(TEXT("%s raw door shift before placement: %.3f m"), *B.Id, P->DoorShiftM));
+		TestTrue(FString::Printf(TEXT("%s raw door shift %.3f m is at most %.1f m"), *B.Id, P->DoorShiftM, FAethervaleKingsmarketKit::MaxDoorShiftM),
+			P->DoorShiftM <= FAethervaleKingsmarketKit::MaxDoorShiftM);
 		const double Tolerance = 0.5 * B.Door.Width - 0.01; // less than half the gap width
 		TestTrue(FString::Printf(TEXT("%s kit door (%.2f, %.2f) within %.2f m of the gap center (%.2f, %.2f)"),
 			*B.Id, P->DoorWireX, P->DoorWireZ, Tolerance, B.Door.X, B.Door.Z), P->bHasDoor && P->DoorAlignErrorM < Tolerance);
@@ -1023,18 +1026,146 @@ bool FAethervaleInteractionLosTest::RunTest(const FString& Parameters)
 			TestFalse(TEXT("Counter does not block"), FAethervaleCollision::SegmentCrossesWall(World, 3.0, 0.0, 7.0, 0.0));
 		}
 	}
-	// Real zone_3.json on this commit has no blocks_los yet, so nothing blocks and nothing regresses.
+	// Real zone_3.json: the client must agree with the server colliders.
 	{
 		aethervale::FCollisionWorld World;
-		if (FAethervaleCollision::LoadZone(3, World))
+		if (!TestTrue(TEXT("Real zone_3.json loads"), FAethervaleCollision::LoadZone(3, World)))
 		{
-			bool bAny = false;
-			for (const FCollider& C : World.Colliders()) { bAny |= C.blocks_los; }
-			if (!bAny)
+			return false;
+		}
+		int32 Blocking = 0;
+		for (const FCollider& C : World.Colliders())
+		{
+			if (C.blocks_los) { ++Blocking; }
+		}
+		TestTrue(TEXT("Real zone_3.json has blocking colliders"), Blocking > 0);
+		TestEqual(TEXT("Real zone_3.json blocking collider count"), Blocking, 47);
+
+		// Wren (1000206) stands at (-38, -46) in the Bowyer.
+		const FVector2D North(-38.0, -50.4);
+		TestTrue(TEXT("Player north of the Bowyer is 4.4 m from Wren"), FMath::IsNearlyEqual(FVector2D::Distance(North, FVector2D(-38.0, -46.0)), 4.4, 1e-6));
+		TestTrue(TEXT("Wren is blocked from 4.4 m north through the Bowyer wall"),
+			FAethervaleCollision::SegmentCrossesWall(World, North.X, North.Y, -38.0, -46.0));
+		TestFalse(TEXT("Wren is clear through the Bowyer south door"),
+			FAethervaleCollision::SegmentCrossesWall(World, -38.0, -30.8, -38.0, -46.0));
+		TestFalse(TEXT("Wren is clear across the Bowyer counter"),
+			FAethervaleCollision::SegmentCrossesWall(World, -38.0, -42.0, -38.0, -46.0));
+		bool bCounter = false;
+		for (const FCollider& C : World.Colliders())
+		{
+			if (C.id == "z3_bowyer_counter")
 			{
-				TestFalse(TEXT("Without blocks_los data the line from the plaza to Hobb is not blocked"),
-					FAethervaleCollision::SegmentCrossesWall(World, 0.0, 39.0, 28.0, 39.0));
+				bCounter = true;
+				TestFalse(TEXT("Bowyer counter does not block line of sight"), C.blocks_los);
 			}
+		}
+		TestTrue(TEXT("Bowyer counter exists"), bCounter);
+
+		struct FSample
+		{
+			const TCHAR* Name;
+			double X0;
+			double Z0;
+			double X1;
+			double Z1;
+			bool bBlocked;
+		};
+		// Every building: four walls, door and both jambs, counter, and a diagonal through a corner.
+		const FSample Samples[] = {
+			{ TEXT("blacksmith north wall"), -37.0, -23.2, -37.0, -20.2, true },
+			{ TEXT("blacksmith south wall"), -37.0, -4.8, -37.0, -7.8, true },
+			{ TEXT("blacksmith east wall"), -24.8, -18.6, -27.8, -18.6, true },
+			{ TEXT("blacksmith through door to vendor"), -24.8, -14.0, -42.0, -14.0, false },
+			{ TEXT("blacksmith door left"), -24.8, -15.0, -27.8, -15.0, false },
+			{ TEXT("blacksmith door right"), -24.8, -13.0, -27.8, -13.0, false },
+			{ TEXT("blacksmith left jamb"), -24.8, -15.5, -27.8, -15.5, true },
+			{ TEXT("blacksmith right jamb"), -24.8, -12.5, -27.8, -12.5, true },
+			{ TEXT("blacksmith west wall"), -49.2, -14.0, -46.2, -14.0, true },
+			{ TEXT("blacksmith across counter"), -38.0, -14.0, -42.0, -14.0, false },
+			{ TEXT("blacksmith diagonal through northwest corner"), -49.0, -23.0, -47.0, -21.0, true },
+			{ TEXT("armorer north wall"), 37.0, -23.2, 37.0, -20.2, true },
+			{ TEXT("armorer south wall"), 37.0, -4.8, 37.0, -7.8, true },
+			{ TEXT("armorer east wall"), 49.2, -14.0, 46.2, -14.0, true },
+			{ TEXT("armorer west wall"), 24.8, -18.6, 27.8, -18.6, true },
+			{ TEXT("armorer through door to vendor"), 24.8, -14.0, 42.0, -14.0, false },
+			{ TEXT("armorer door left"), 24.8, -15.0, 27.8, -15.0, false },
+			{ TEXT("armorer door right"), 24.8, -13.0, 27.8, -13.0, false },
+			{ TEXT("armorer left jamb"), 24.8, -15.5, 27.8, -15.5, true },
+			{ TEXT("armorer right jamb"), 24.8, -12.5, 27.8, -12.5, true },
+			{ TEXT("armorer across counter"), 38.0, -14.0, 42.0, -14.0, false },
+			{ TEXT("armorer diagonal through northwest corner"), 25.0, -23.0, 27.0, -21.0, true },
+			{ TEXT("tailor north wall"), -37.0, 0.8, -37.0, 3.8, true },
+			{ TEXT("tailor south wall"), -37.0, 19.2, -37.0, 16.2, true },
+			{ TEXT("tailor east wall"), -24.8, 5.4, -27.8, 5.4, true },
+			{ TEXT("tailor through door to vendor"), -24.8, 10.0, -42.0, 10.0, false },
+			{ TEXT("tailor door left"), -24.8, 9.0, -27.8, 9.0, false },
+			{ TEXT("tailor door right"), -24.8, 11.0, -27.8, 11.0, false },
+			{ TEXT("tailor left jamb"), -24.8, 8.5, -27.8, 8.5, true },
+			{ TEXT("tailor right jamb"), -24.8, 11.5, -27.8, 11.5, true },
+			{ TEXT("tailor west wall"), -49.2, 10.0, -46.2, 10.0, true },
+			{ TEXT("tailor across counter"), -38.0, 10.0, -42.0, 10.0, false },
+			{ TEXT("tailor diagonal through northwest corner"), -49.0, 1.0, -47.0, 3.0, true },
+			{ TEXT("alchemist north wall"), 37.0, 0.8, 37.0, 3.8, true },
+			{ TEXT("alchemist south wall"), 37.0, 19.2, 37.0, 16.2, true },
+			{ TEXT("alchemist east wall"), 49.2, 10.0, 46.2, 10.0, true },
+			{ TEXT("alchemist west wall"), 24.8, 5.4, 27.8, 5.4, true },
+			{ TEXT("alchemist through door to vendor"), 24.8, 10.0, 42.0, 10.0, false },
+			{ TEXT("alchemist door left"), 24.8, 9.0, 27.8, 9.0, false },
+			{ TEXT("alchemist door right"), 24.8, 11.0, 27.8, 11.0, false },
+			{ TEXT("alchemist left jamb"), 24.8, 8.5, 27.8, 8.5, true },
+			{ TEXT("alchemist right jamb"), 24.8, 11.5, 27.8, 11.5, true },
+			{ TEXT("alchemist across counter"), 38.0, 10.0, 42.0, 10.0, false },
+			{ TEXT("alchemist diagonal through northwest corner"), 25.0, 1.0, 27.0, 3.0, true },
+			{ TEXT("general_goods north wall"), -23.0, 28.8, -23.0, 31.8, true },
+			{ TEXT("general_goods south wall"), -23.0, 49.2, -23.0, 46.2, true },
+			{ TEXT("general_goods east wall"), -10.8, 33.9, -13.8, 33.9, true },
+			{ TEXT("general_goods through door to vendor"), -10.8, 39.0, -28.0, 39.0, false },
+			{ TEXT("general_goods door left"), -10.8, 38.0, -13.8, 38.0, false },
+			{ TEXT("general_goods door right"), -10.8, 40.0, -13.8, 40.0, false },
+			{ TEXT("general_goods left jamb"), -10.8, 37.5, -13.8, 37.5, true },
+			{ TEXT("general_goods right jamb"), -10.8, 40.5, -13.8, 40.5, true },
+			{ TEXT("general_goods west wall"), -35.2, 39.0, -32.2, 39.0, true },
+			{ TEXT("general_goods across counter"), -24.0, 39.0, -28.0, 39.0, false },
+			{ TEXT("general_goods diagonal through northwest corner"), -35.0, 29.0, -33.0, 31.0, true },
+			{ TEXT("provisioner north wall"), 23.0, 28.8, 23.0, 31.8, true },
+			{ TEXT("provisioner south wall"), 23.0, 49.2, 23.0, 46.2, true },
+			{ TEXT("provisioner east wall"), 35.2, 39.0, 32.2, 39.0, true },
+			{ TEXT("provisioner west wall"), 10.8, 33.9, 13.8, 33.9, true },
+			{ TEXT("provisioner through door to vendor"), 10.8, 39.0, 28.0, 39.0, false },
+			{ TEXT("provisioner door left"), 10.8, 38.0, 13.8, 38.0, false },
+			{ TEXT("provisioner door right"), 10.8, 40.0, 13.8, 40.0, false },
+			{ TEXT("provisioner left jamb"), 10.8, 37.5, 13.8, 37.5, true },
+			{ TEXT("provisioner right jamb"), 10.8, 40.5, 13.8, 40.5, true },
+			{ TEXT("provisioner across counter"), 24.0, 39.0, 28.0, 39.0, false },
+			{ TEXT("provisioner diagonal through northwest corner"), 11.0, 29.0, 13.0, 31.0, true },
+			{ TEXT("bowyer north wall"), -38.0, -51.2, -38.0, -48.2, true },
+			{ TEXT("bowyer south wall"), -43.6, -30.8, -43.6, -33.8, true },
+			{ TEXT("bowyer through door to vendor"), -38.0, -30.8, -38.0, -46.0, false },
+			{ TEXT("bowyer door left"), -39.0, -30.8, -39.0, -33.8, false },
+			{ TEXT("bowyer door right"), -37.0, -30.8, -37.0, -33.8, false },
+			{ TEXT("bowyer left jamb"), -39.5, -30.8, -39.5, -33.8, true },
+			{ TEXT("bowyer right jamb"), -36.5, -30.8, -36.5, -33.8, true },
+			{ TEXT("bowyer east wall"), -26.8, -41.0, -29.8, -41.0, true },
+			{ TEXT("bowyer west wall"), -49.2, -41.0, -46.2, -41.0, true },
+			{ TEXT("bowyer across counter"), -38.0, -42.0, -38.0, -46.0, false },
+			{ TEXT("bowyer diagonal through northwest corner"), -49.0, -51.0, -47.0, -49.0, true },
+			{ TEXT("auction_house north wall"), 0.0, -53.2, 0.0, -50.2, true },
+			{ TEXT("auction_house south wall"), -8.6, -22.8, -8.6, -25.8, true },
+			{ TEXT("auction_house through door to vendor"), 0.0, -22.8, -4.0, -46.0, false },
+			{ TEXT("auction_house door left"), -1.0, -22.8, -1.0, -25.8, false },
+			{ TEXT("auction_house door right"), 1.0, -22.8, 1.0, -25.8, false },
+			{ TEXT("auction_house left jamb"), -1.5, -22.8, -1.5, -25.8, true },
+			{ TEXT("auction_house right jamb"), 1.5, -22.8, 1.5, -25.8, true },
+			{ TEXT("auction_house east wall"), 17.2, -38.0, 14.2, -38.0, true },
+			{ TEXT("auction_house west wall"), -17.2, -38.0, -14.2, -38.0, true },
+			{ TEXT("auction_house across counter"), -4.0, -42.0, -4.0, -46.0, false },
+			{ TEXT("auction_house diagonal through northwest corner"), -17.0, -53.0, -15.0, -51.0, true },
+		};
+		for (const FSample& S : Samples)
+		{
+			const bool bBlocked = FAethervaleCollision::SegmentCrossesWall(World, S.X0, S.Z0, S.X1, S.Z1);
+			TestTrue(FString::Printf(TEXT("zone_3 %s (%.2f, %.2f) -> (%.2f, %.2f) should be %s"),
+				S.Name, S.X0, S.Z0, S.X1, S.Z1, S.bBlocked ? TEXT("blocked") : TEXT("clear")), bBlocked == S.bBlocked);
 		}
 	}
 	return true;
@@ -1098,6 +1229,7 @@ bool FAethervaleKitGateInnerOpeningTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	const FAethervaleTownDoor& G = L.Gate;
+	TestTrue(TEXT("Server gate gap is 8.0 m"), FMath::IsNearlyEqual(G.Width, 8.0, 1e-6));
 	double WallHeight = 8.0;
 	for (const FAethervaleTownCollider& C : L.Colliders)
 	{
@@ -1303,6 +1435,159 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 		}
 	}
 	TestEqual(TEXT("All 8 buildings checked"), CheckedBuildings, 8);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleInteractionLosTouchTest, "Aethervale.Kingsmarket.InteractionLineOfSightTouch",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleInteractionLosTouchTest::RunTest(const FString& Parameters)
+{
+	using aethervale::FCollider;
+	{
+		// Wall covering x -1..1, z -2..2.
+		aethervale::FCollisionWorld World;
+		FCollider Wall = FCollider::MakeObb("touch_wall", 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 6.0);
+		Wall.blocks_los = true;
+		World.SetColliders({ Wall });
+		TestFalse(TEXT("Segment along a wall face does not block"), FAethervaleCollision::SegmentCrossesWall(World, 1.0, -3.0, 1.0, 3.0));
+		TestFalse(TEXT("Segment ending on a wall face does not block"), FAethervaleCollision::SegmentCrossesWall(World, 3.0, 0.0, 1.0, 0.0));
+		TestFalse(TEXT("Segment starting on a wall face and going away does not block"), FAethervaleCollision::SegmentCrossesWall(World, 1.0, 0.0, 3.0, 0.0));
+		TestFalse(TEXT("Segment touching only a wall corner does not block"), FAethervaleCollision::SegmentCrossesWall(World, 0.0, 3.0, 2.0, 1.0));
+		TestFalse(TEXT("Zero-length segment on a corner does not block"), FAethervaleCollision::SegmentCrossesWall(World, 1.0, 2.0, 1.0, 2.0));
+		TestTrue(TEXT("Segment just inside a wall face blocks"), FAethervaleCollision::SegmentCrossesWall(World, 0.99, -3.0, 0.99, 3.0));
+		TestTrue(TEXT("Segment cutting just inside a wall corner blocks"), FAethervaleCollision::SegmentCrossesWall(World, 0.0, 2.9, 2.0, 0.9));
+		TestTrue(TEXT("Segment ending inside a wall blocks"), FAethervaleCollision::SegmentCrossesWall(World, 3.0, 0.0, 0.5, 0.0));
+	}
+	{
+		// The same wall turned 30 degrees. Local (x, z) -> wire (x cos + z sin, -x sin + z cos).
+		aethervale::FCollisionWorld World;
+		FCollider Wall = FCollider::MakeObb("yawed_wall", 10.0, 20.0, 1.0, 2.0, 30.0, 0.0, 6.0);
+		Wall.blocks_los = true;
+		World.SetColliders({ Wall });
+		const double Cs = FMath::Cos(FMath::DegreesToRadians(30.0));
+		const double Sn = FMath::Sin(FMath::DegreesToRadians(30.0));
+		auto W = [&](double X, double Z) { return FVector2D(10.0 + X * Cs + Z * Sn, 20.0 - X * Sn + Z * Cs); };
+		auto Blocked = [&](FVector2D A, FVector2D B) { return FAethervaleCollision::SegmentCrossesWall(World, A.X, A.Y, B.X, B.Y); };
+		TestTrue(TEXT("Yawed 30 degree wall blocks through its center"), Blocked(W(-3.0, 0.0), W(3.0, 0.0)));
+		TestTrue(TEXT("Yawed 30 degree wall blocks near its end"), Blocked(W(-3.0, 1.8), W(3.0, 1.8)));
+		TestFalse(TEXT("Line past the end of a yawed 30 degree wall is clear"), Blocked(W(-3.0, 2.2), W(3.0, 2.2)));
+		TestFalse(TEXT("Line beside a yawed 30 degree wall is clear"), Blocked(W(1.1, -3.0), W(1.1, 3.0)));
+	}
+	{
+		aethervale::FCollisionWorld World;
+		FCollider Post = FCollider::MakeCircle("touch_post", 0.0, 0.0, 1.0, 0.0, 6.0);
+		Post.blocks_los = true;
+		World.SetColliders({ Post });
+		TestFalse(TEXT("Segment tangent to a circle does not block"), FAethervaleCollision::SegmentCrossesWall(World, -2.0, 1.0, 2.0, 1.0));
+		TestFalse(TEXT("Segment ending on a circle edge does not block"), FAethervaleCollision::SegmentCrossesWall(World, -2.0, 0.0, -1.0, 0.0));
+		TestTrue(TEXT("Segment through a circle blocks"), FAethervaleCollision::SegmentCrossesWall(World, -2.0, 0.0, 2.0, 0.0));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitShapeLimitGapTest, "Aethervale.Kingsmarket.Kit.ShapeLimitShortSides",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
+{
+	FAethervaleTownLayout L;
+	if (!AethervaleKitTest::LoadTown(L))
+	{
+		return false;
+	}
+	int32 Checked = 0;
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		const FString SlotId = FAethervaleKingsmarketKit::BuildingSlotId(B.Id);
+		const double Depth = B.Door.bAlongX ? B.MaxZ - B.MinZ : B.MaxX - B.MinX;
+		const double Front = B.Door.bAlongX ? B.MaxX - B.MinX : B.MaxZ - B.MinZ;
+		for (int32 Mode = 0; Mode < 2; ++Mode)
+		{
+			// Mode 0: narrow along the front wall. Mode 1: narrow in depth. Both at the 10% shape limit.
+			const double MeshDepth = Mode == 1 ? Depth / 1.1 : Depth;
+			const double MeshFront = Mode == 0 ? Front / 1.1 : Front;
+			FAethervaleKitSlot S = AethervaleKitTest::MockSlot(*SlotId, FVector(MeshDepth * 100.0, MeshFront * 100.0, 800.0));
+			S.bHasOpenSides = true;
+			TArray<FAethervaleKitSlot> Slots;
+			Slots.Add(S);
+			const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, Slots);
+			const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([&B, &SlotId](const FAethervaleKitPlacement& Q)
+			{
+				return Q.OwnerId == B.Id && Q.SlotId == SlotId;
+			});
+			const FString Label = FString::Printf(TEXT("%s 10%% mismatch mode %d"), *B.Id, Mode);
+			if (!TestNotNull(Label + TEXT(" placed"), P))
+			{
+				continue;
+			}
+			++Checked;
+			const TMap<FString, double> Gaps = {
+				{ TEXT("north"), P->GapNorthM }, { TEXT("south"), P->GapSouthM },
+				{ TEXT("east"), P->GapEastM }, { TEXT("west"), P->GapWestM },
+			};
+			int32 Kept = 0;
+			for (const auto& Pair : Gaps)
+			{
+				for (int32 i = 0; i < L.Parts.Num(); ++i)
+				{
+					if (L.Parts[i].ColliderId.StartsWith(B.Id + TEXT("_wall_") + Pair.Key))
+					{
+						if (Pair.Value > 0.3 + 1e-6)
+						{
+							++Kept;
+							TestFalse(FString::Printf(TEXT("%s: %s (%.2f m short) keeps its fallback wall"), *Label, *L.Parts[i].ColliderId, Pair.Value), Plan.IsPartHidden(i));
+						}
+						else
+						{
+							TestTrue(FString::Printf(TEXT("%s: %s (%.2f m short) is covered"), *Label, *L.Parts[i].ColliderId, Pair.Value), Plan.IsPartHidden(i));
+						}
+					}
+				}
+			}
+			TestTrue(Label + TEXT(" keeps at least one fallback wall"), Kept > 0);
+			if (Mode == 0)
+			{
+				const double Lateral = B.Door.bAlongX ? P->GapEastM : P->GapNorthM;
+				TestTrue(Label + TEXT(" lateral gap"), FMath::IsNearlyEqual(Lateral, 0.5 * Front * (1.0 - 1.0 / 1.1), 0.001));
+			}
+			else
+			{
+				// Door alignment still puts the front on the door wall center line; the back loses the rest.
+				const double Back = Depth - B.Door.HalfThickness - MeshDepth;
+				double BackGap = 0.0;
+				double DoorGap = 0.0;
+				const double CX = 0.5 * (B.MinX + B.MaxX);
+				const double CZ = 0.5 * (B.MinZ + B.MaxZ);
+				if (B.Door.bAlongX)
+				{
+					DoorGap = B.Door.Z < CZ ? P->GapNorthM : P->GapSouthM;
+					BackGap = B.Door.Z < CZ ? P->GapSouthM : P->GapNorthM;
+				}
+				else
+				{
+					DoorGap = B.Door.X < CX ? P->GapWestM : P->GapEastM;
+					BackGap = B.Door.X < CX ? P->GapEastM : P->GapWestM;
+				}
+				TestTrue(Label + TEXT(" door side is 0.3 m short"), FMath::IsNearlyEqual(DoorGap, 0.3, 0.001));
+				TestTrue(Label + TEXT(" back gap"), FMath::IsNearlyEqual(BackGap, Back, 0.001));
+			}
+			if (B.Id == TEXT("z3_auction_house"))
+			{
+				if (Mode == 0)
+				{
+					TestTrue(TEXT("Auction House sides are 1.45 m short at the shape limit"),
+						FMath::IsNearlyEqual(P->GapEastM, 32.0 / 22.0, 0.001) && FMath::IsNearlyEqual(P->GapWestM, 32.0 / 22.0, 0.001));
+				}
+				else
+				{
+					// 28 - 0.3 - 28 / 1.1, about 2.25 m.
+					TestTrue(TEXT("Auction House back is more than 1 m short"), P->GapNorthM > 1.0);
+				}
+			}
+		}
+	}
+	TestEqual(TEXT("8 buildings, 2 mismatches each"), Checked, 16);
 	return true;
 }
 

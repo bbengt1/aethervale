@@ -89,74 +89,66 @@ void FAethervaleCollision::DrawDebugShapes(const UWorld* World, const aethervale
 
 namespace AethervaleCollisionDetail
 {
-	/** Segment vs circle / oriented box in wire space, slab method. */
+	/**
+	 * Segment vs circle / oriented box in wire space. Mirrors the server's blocks_line_of_sight 2D test:
+	 * only the open interior blocks, so a segment that merely touches a face or corner stays clear.
+	 */
 	bool SegmentHitsCollider(const aethervale::FCollider& C, double X0, double Z0, double X1, double Z1)
 	{
 		const double DX = X1 - X0;
 		const double DZ = Z1 - Z0;
+		double TMin = 0.0;
+		double TMax = 1.0;
 		if (C.shape == aethervale::EColliderShape::Circle)
 		{
 			const double FX = X0 - C.x;
 			const double FZ = Z0 - C.z;
 			const double A = DX * DX + DZ * DZ;
-			if (A < 1e-12)
+			const double FF = FX * FX + FZ * FZ;
+			if (A <= 1e-18)
 			{
-				return FX * FX + FZ * FZ <= C.r * C.r;
+				return FF < C.r * C.r;
 			}
-			const double B = 2.0 * (FX * DX + FZ * DZ);
-			const double Cc = FX * FX + FZ * FZ - C.r * C.r;
-			const double Disc = B * B - 4.0 * A * Cc;
-			if (Disc < 0.0)
+			const double B = FX * DX + FZ * DZ;
+			const double Cc = FF - C.r * C.r;
+			const double Disc = B * B - A * Cc;
+			if (Disc <= 0.0)
 			{
 				return false;
 			}
 			const double Sq = FMath::Sqrt(Disc);
-			const double T0 = (-B - Sq) / (2.0 * A);
-			const double T1 = (-B + Sq) / (2.0 * A);
-			return T1 >= 0.0 && T0 <= 1.0;
+			TMin = FMath::Max(TMin, (-B - Sq) / A);
+			TMax = FMath::Min(TMax, (-B + Sq) / A);
+			return TMin < TMax;
 		}
 		// Into the box's local frame (inverse yaw).
 		const double Cs = FMath::Cos(C.yaw);
 		const double Sn = FMath::Sin(C.yaw);
-		auto Local = [&](double X, double Z, double& LX, double& LZ)
-		{
-			const double RX = X - C.x;
-			const double RZ = Z - C.z;
-			LX = RX * Cs - RZ * Sn;
-			LZ = RX * Sn + RZ * Cs;
-		};
-		double AX, AZ, BX, BZ;
-		Local(X0, Z0, AX, AZ);
-		Local(X1, Z1, BX, BZ);
-		double TMin = 0.0;
-		double TMax = 1.0;
-		const double P[2] = { AX, AZ };
-		const double D[2] = { BX - AX, BZ - AZ };
+		const double RX = X0 - C.x;
+		const double RZ = Z0 - C.z;
+		const double P[2] = { RX * Cs - RZ * Sn, RX * Sn + RZ * Cs };
+		const double D[2] = { DX * Cs - DZ * Sn, DX * Sn + DZ * Cs };
 		const double H[2] = { C.half_w, C.half_d };
 		for (int32 Axis = 0; Axis < 2; ++Axis)
 		{
-			if (FMath::Abs(D[Axis]) < 1e-12)
+			if (FMath::Abs(D[Axis]) <= 1e-18)
 			{
-				if (FMath::Abs(P[Axis]) > H[Axis])
+				if (FMath::Abs(P[Axis]) >= H[Axis])
 				{
 					return false;
 				}
 				continue;
 			}
-			double T0 = (-H[Axis] - P[Axis]) / D[Axis];
-			double T1 = (H[Axis] - P[Axis]) / D[Axis];
-			if (T0 > T1)
-			{
-				Swap(T0, T1);
-			}
-			TMin = FMath::Max(TMin, T0);
-			TMax = FMath::Min(TMax, T1);
-			if (TMin > TMax)
+			const double T0 = (-H[Axis] - P[Axis]) / D[Axis];
+			const double T1 = (H[Axis] - P[Axis]) / D[Axis];
+			TMin = FMath::Max(TMin, FMath::Min(T0, T1));
+			TMax = FMath::Min(TMax, FMath::Max(T0, T1));
+			if (TMin >= TMax)
 			{
 				return false;
 			}
 		}
-		return true;
+		return TMin < TMax;
 	}
 }
 

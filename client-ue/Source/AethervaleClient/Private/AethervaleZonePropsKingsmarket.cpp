@@ -366,8 +366,8 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 		FString Detail;
 		if (Place.bHasDoor)
 		{
-			Detail = FString::Printf(TEXT(" door (%.2f, %.2f) alignment error %.2f m; gaps north %.2f m, south %.2f m, east %.2f m, west %.2f m"),
-				Place.DoorWireX, Place.DoorWireZ, Place.DoorAlignErrorM, Place.GapNorthM, Place.GapSouthM, Place.GapEastM, Place.GapWestM);
+			Detail = FString::Printf(TEXT(" door (%.2f, %.2f) alignment error %.2f m, raw door shift %.2f m; gaps north %.2f m, south %.2f m, east %.2f m, west %.2f m"),
+				Place.DoorWireX, Place.DoorWireZ, Place.DoorAlignErrorM, Place.DoorShiftM, Place.GapNorthM, Place.GapSouthM, Place.GapEastM, Place.GapWestM);
 		}
 		else if (Place.SlotId == FAethervaleKingsmarketKit::GateSlot)
 		{
@@ -377,6 +377,11 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 			*Place.SlotId, *Place.OwnerId, Slot ? *Slot->MeshName : TEXT("?"), Size.X, Size.Y, Size.Z,
 			Place.Scale, Sc.X, Sc.Y, Sc.Z, Place.YawDeg,
 			*Detail);
+		if (Place.bHasDoor && !(Place.DoorShiftM <= FAethervaleKingsmarketKit::MaxDoorShiftM))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: building %s slot %s needed a raw door shift of %.2f m to reach the server door (limit %.2f m); check door_local_offset and yaw_offset_deg"),
+				*Place.OwnerId, *Place.SlotId, Place.DoorShiftM, FAethervaleKingsmarketKit::MaxDoorShiftM);
+		}
 	}
 	if (TownKitPlan.Placements.Num() == 0)
 	{

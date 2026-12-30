@@ -464,6 +464,7 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			UeToWire(DoorUe, DoorX, DoorZ);
 			const double DX = B.Door.X - DoorX;
 			const double DZ = B.Door.Z - DoorZ;
+			Place.DoorShiftM = FMath::Sqrt(FMath::Square(DX) + FMath::Square(DZ));
 			ShiftPlacement(Place, DX, DZ);
 			const FVector DoorUe2 = Place.Transform.TransformPosition(FVector(DoorLocal.X, DoorLocal.Y, 0.0));
 			UeToWire(DoorUe2, Place.DoorWireX, Place.DoorWireZ);
