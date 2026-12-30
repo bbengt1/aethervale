@@ -797,6 +797,7 @@ async fn approach(
     let ticks = ((far / step_len).ceil() as usize + 1).min(60);
     let mut stalled = 0;
     let mut last = s0;
+    let fights_at_start = bot.fights;
     for _ in 0..ticks {
         let seen = bot.step(yaw, run, burst, zone).await?;
         let now = xz(bot.me.pos);
@@ -808,7 +809,7 @@ async fn approach(
             return Err(format!("{}: player died during approach", bot.label));
         }
         for me in seen {
-            if bot.fought {
+            if bot.fought || bot.fights != fights_at_start {
                 // Combat movement is not an approach; inside checks still ran.
                 continue;
             }
