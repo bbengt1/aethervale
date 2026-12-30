@@ -177,8 +177,9 @@ Reuse the vendor codes `caster_dead`, `invalid_target`, `out_of_range`, `bad_mes
 | `auction_has_bids` | Seller tried to cancel an auction with a bid |
 | `zone_loading` | Action sent before acknowledging a transfer |
 | `character_has_economy` | Character deletion blocked by outstanding assets |
+| `character_saving` | Previous session's final save is still pending after the 3 s server-side wait (`CharacterActionReject` for `enter_world`, with `retry_after_ms: 1000`) |
 
-Also add a corresponding `CharacterActionRejectReason` for `CharacterDelete`.
+Also add a corresponding `CharacterActionRejectReason` for `CharacterDelete` and `CharacterEnterWorld` (`character_saving`, with optional `retry_after_ms`).
 
 ## 8. Walkable zone borders
 

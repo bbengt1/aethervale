@@ -18,7 +18,9 @@ use crate::protocol::{
     CHAT_RATE_LIMIT_MAX, CHAT_RATE_LIMIT_WINDOW_SECS, MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION,
     TICK_RATE_HZ,
 };
-use crate::session::{SessionStore, WorldSessionRecord};
+use crate::session::{
+    AccountClaim, SessionConnection, SessionId, SessionStore, WorldSessionRecord,
+};
 use crate::zone::ZoneHandle;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -29,6 +31,64 @@ use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
+
+/// Maximum time the gateway waits on `CharacterEnterWorld` for a departing
+/// session's final save barrier to clear before rejecting (`#208`, `ADR-0023 §3.3`).
+const SAVE_BARRIER_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Poll interval while waiting for a character's save barrier to clear.
+const SAVE_BARRIER_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Suggested client retry delay (ms) returned with `CharacterActionReject(character_saving)`.
+const SAVE_BARRIER_RETRY_AFTER_MS: u32 = 1_000;
+
+/// Waits up to `timeout` (polling every `retry_interval`) for `character_id`'s
+/// save barrier to clear before loading the character from SQLite.
+async fn wait_for_save_barrier(
+    zone: &ZoneHandle,
+    character_id: i64,
+    timeout: Duration,
+    retry_interval: Duration,
+) -> Result<Duration, (&'static str, Duration)> {
+    let started = Instant::now();
+    loop {
+        match zone.ensure_save_barrier_cleared(character_id).await {
+            Ok(()) => return Ok(started.elapsed()),
+            Err(reason) => {
+                let elapsed = started.elapsed();
+                if elapsed >= timeout {
+                    return Err((reason, elapsed));
+                }
+                let remaining = timeout.saturating_sub(elapsed);
+                tokio::time::sleep(retry_interval.min(remaining)).await;
+            }
+        }
+    }
+}
+
+/// Claims an account, superseding an existing session only if its socket is
+/// closed or it is already draining. The previous connection registers any
+/// final-save barrier before releasing its account slot.
+async fn claim_account<S: SessionStore>(
+    sessions: &S,
+    session_id: SessionId,
+    account_id: i64,
+) -> Result<(), AuthRejectReason> {
+    loop {
+        match sessions.claim_account(session_id, account_id).await {
+            AccountClaim::Claimed => return Ok(()),
+            AccountClaim::Rejected => return Err(AuthRejectReason::AccountAlreadyLoggedIn),
+            AccountClaim::Stale(mut stale) => {
+                debug!(
+                    session_id,
+                    account_id, "superseding disconnected or draining session"
+                );
+                stale.connection.supersede();
+                let _ = stale.released.changed().await;
+            }
+        }
+    }
+}
 
 /// Per-connection v0.3 session state machine.
 enum ConnectionState {
@@ -260,6 +320,11 @@ async fn handle_connection<S: SessionStore>(
     let session_id = sessions.next_session_id();
     info!(session_id, %peer_addr, "client connected");
 
+    let connection = Arc::new(SessionConnection::from_stream(&stream));
+    sessions
+        .attach_connection(session_id, Arc::clone(&connection))
+        .await;
+
     let (mut reader, writer) = stream.into_split();
     let (outbound_tx, outbound_rx) = mpsc::channel::<ServerMessage>(128);
     // Dropping the guard unregisters the lane when this connection ends.
@@ -273,6 +338,9 @@ async fn handle_connection<S: SessionStore>(
     let mut despawn_reason = DespawnReason::Disconnected;
 
     loop {
+        if connection.is_superseded() {
+            break;
+        }
         let timeout_dur = match state {
             ConnectionState::Connected => config
                 .handshake_timeout()
@@ -292,6 +360,10 @@ async fn handle_connection<S: SessionStore>(
                     break;
                 }
                 continue;
+            }
+
+            _ = connection.wait_superseded() => {
+                break;
             }
 
             res = tokio::time::timeout(timeout_dur, read_raw_frame(&mut reader)) => res,
@@ -499,7 +571,8 @@ async fn handle_connection<S: SessionStore>(
                         }
                     };
 
-                    if let Err(reason) = sessions.authenticate_account(session_id, account.id).await
+                    if let Err(reason) =
+                        claim_account(sessions.as_ref(), session_id, account.id).await
                     {
                         let _ = outbound_tx.send(ServerMessage::AuthReject { reason }).await;
                         continue;
@@ -572,7 +645,8 @@ async fn handle_connection<S: SessionStore>(
                         continue;
                     }
 
-                    if let Err(reason) = sessions.authenticate_account(session_id, account.id).await
+                    if let Err(reason) =
+                        claim_account(sessions.as_ref(), session_id, account.id).await
                     {
                         let _ = outbound_tx.send(ServerMessage::AuthReject { reason }).await;
                         continue;
@@ -669,6 +743,7 @@ async fn handle_connection<S: SessionStore>(
                                 .send(ServerMessage::CharacterActionReject {
                                     action: CharacterAction::Create,
                                     reason: CharacterActionRejectReason::NameInvalid,
+                                    retry_after_ms: None,
                                 })
                                 .await;
                             continue;
@@ -678,6 +753,7 @@ async fn handle_connection<S: SessionStore>(
                                 .send(ServerMessage::CharacterActionReject {
                                     action: CharacterAction::Create,
                                     reason: CharacterActionRejectReason::InvalidClass,
+                                    retry_after_ms: None,
                                 })
                                 .await;
                             continue;
@@ -687,6 +763,7 @@ async fn handle_connection<S: SessionStore>(
                                 .send(ServerMessage::CharacterActionReject {
                                     action: CharacterAction::Create,
                                     reason: CharacterActionRejectReason::InvalidAppearance,
+                                    retry_after_ms: None,
                                 })
                                 .await;
                             continue;
@@ -718,6 +795,7 @@ async fn handle_connection<S: SessionStore>(
                                     .send(ServerMessage::CharacterActionReject {
                                         action: CharacterAction::Create,
                                         reason: CharacterActionRejectReason::MaxCharactersReached,
+                                        retry_after_ms: None,
                                     })
                                     .await;
                             }
@@ -726,6 +804,7 @@ async fn handle_connection<S: SessionStore>(
                                     .send(ServerMessage::CharacterActionReject {
                                         action: CharacterAction::Create,
                                         reason: CharacterActionRejectReason::NameTaken,
+                                        retry_after_ms: None,
                                     })
                                     .await;
                             }
@@ -754,6 +833,7 @@ async fn handle_connection<S: SessionStore>(
                                     .send(ServerMessage::CharacterActionReject {
                                         action: CharacterAction::Delete,
                                         reason: CharacterActionRejectReason::NotFound,
+                                        retry_after_ms: None,
                                     })
                                     .await;
                             }
@@ -770,6 +850,48 @@ async fn handle_connection<S: SessionStore>(
                     }
 
                     ClientMessage::CharacterEnterWorld { character_id } => {
+                        let barrier = tokio::select! {
+                            biased;
+                            _ = connection.wait_superseded() => break,
+                            result = wait_for_save_barrier(
+                                &zone,
+                                character_id,
+                                SAVE_BARRIER_WAIT_TIMEOUT,
+                                SAVE_BARRIER_RETRY_INTERVAL,
+                            ) => result,
+                        };
+                        match barrier {
+                            Ok(waited) => {
+                                if !waited.is_zero() {
+                                    debug!(
+                                        session_id,
+                                        account_id,
+                                        character_id,
+                                        waited_ms = waited.as_millis() as u64,
+                                        "save barrier cleared before CharacterEnterWorld"
+                                    );
+                                }
+                            }
+                            Err((reason, waited)) => {
+                                warn!(
+                                    session_id,
+                                    account_id,
+                                    character_id,
+                                    reason,
+                                    waited_ms = waited.as_millis() as u64,
+                                    "CharacterEnterWorld timed out waiting for final save barrier"
+                                );
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterActionReject {
+                                        action: CharacterAction::EnterWorld,
+                                        reason: CharacterActionRejectReason::CharacterSaving,
+                                        retry_after_ms: Some(SAVE_BARRIER_RETRY_AFTER_MS),
+                                    })
+                                    .await;
+                                continue;
+                            }
+                        }
+
                         let char_record = match characters
                             .load_owned_character(account_id, character_id)
                             .await
@@ -780,6 +902,7 @@ async fn handle_connection<S: SessionStore>(
                                     .send(ServerMessage::CharacterActionReject {
                                         action: CharacterAction::EnterWorld,
                                         reason: CharacterActionRejectReason::NotFound,
+                                        retry_after_ms: None,
                                     })
                                     .await;
                                 continue;
@@ -814,6 +937,7 @@ async fn handle_connection<S: SessionStore>(
                                     .send(ServerMessage::CharacterActionReject {
                                         action: CharacterAction::EnterWorld,
                                         reason,
+                                        retry_after_ms: None,
                                     })
                                     .await;
                                 continue;
@@ -1136,23 +1260,20 @@ async fn handle_connection<S: SessionStore>(
                         }
                     }
                     ClientMessage::ReturnToCharacterSelect => {
-                        if let Some(rec) = zone
-                            .leave_and_take_record(
+                        if let Err(reason) = zone
+                            .leave_and_save_in_background(
                                 entity_id,
                                 DespawnReason::ReturnedToCharacterSelect,
                             )
                             .await
                         {
-                            let seq = characters.next_save_seq(rec.id);
-                            if let Err(err) = characters.save_seq(rec, seq).await {
-                                warn!(
-                                    session_id,
-                                    account_id,
-                                    entity_id,
-                                    %err,
-                                    "failed to save character on ReturnToCharacterSelect"
-                                );
-                            }
+                            warn!(
+                                session_id,
+                                account_id,
+                                entity_id,
+                                reason,
+                                "could not register final save on ReturnToCharacterSelect"
+                            );
                         }
                         sessions.leave_world(session_id).await;
                         let roster = match characters.list_characters(account_id).await {
@@ -1190,12 +1311,25 @@ async fn handle_connection<S: SessionStore>(
         }
     }
 
-    // Cleanup on disconnect.
+    // Cleanup on disconnect. From here on this session must not reject a new login.
+    connection.mark_draining();
     match state {
         ConnectionState::InWorld {
             account_id, world, ..
         } => {
-            zone.leave(world.entity_id, despawn_reason).await;
+            if let Err(reason) = zone
+                .leave_and_save_in_background(world.entity_id, despawn_reason)
+                .await
+            {
+                warn!(
+                    session_id,
+                    account_id,
+                    character_id = world.character_id,
+                    entity_id = world.entity_id,
+                    reason,
+                    "could not register final save on disconnect"
+                );
+            }
             sessions.remove_session(session_id).await;
             info!(
                 session_id,
@@ -1216,6 +1350,8 @@ async fn handle_connection<S: SessionStore>(
         }
     }
 
+    sessions.detach_connection(session_id).await;
+    connection.close_probe();
     drop(voice);
     drop(outbound_tx);
     let _ = writer_handle.await;
@@ -1295,4 +1431,581 @@ mod tests {
         task.await.unwrap();
         assert_eq!(lane.current(), None);
     }
+
+    struct SaveGate {
+        blocked: Mutex<Option<i64>>,
+        release: watch::Sender<bool>,
+        started: std::sync::atomic::AtomicUsize,
+        completed: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Default for SaveGate {
+        fn default() -> Self {
+            Self {
+                blocked: Mutex::new(None),
+                release: watch::channel(false).0,
+                started: std::sync::atomic::AtomicUsize::new(0),
+                completed: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl SaveGate {
+        fn block(&self, character_id: i64) {
+            *self.blocked.lock().unwrap() = Some(character_id);
+            self.release.send_replace(false);
+        }
+
+        fn open(&self) {
+            *self.blocked.lock().unwrap() = None;
+            self.release.send_replace(true);
+        }
+    }
+
+    struct FailingSaveStore {
+        inner: Arc<crate::persistence::SqliteStore>,
+        fail_saves: Arc<std::sync::atomic::AtomicBool>,
+        gate: Option<Arc<SaveGate>>,
+    }
+
+    impl crate::persistence::CharacterStore for FailingSaveStore {
+        fn list_characters<'a>(
+            &'a self,
+            account_id: i64,
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<Vec<crate::protocol::CharacterSummary>, crate::persistence::PersistenceError>,
+        > {
+            self.inner.list_characters(account_id)
+        }
+
+        fn create_character<'a>(
+            &'a self,
+            account_id: i64,
+            name: String,
+            class_id: CharacterClass,
+            appearance: crate::protocol::CharacterAppearance,
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<crate::protocol::CharacterSummary, crate::persistence::CharacterCreateError>,
+        > {
+            self.inner
+                .create_character(account_id, name, class_id, appearance)
+        }
+
+        fn delete_character<'a>(
+            &'a self,
+            account_id: i64,
+            character_id: i64,
+        ) -> crate::persistence::BoxFuture<'a, Result<bool, crate::persistence::PersistenceError>>
+        {
+            self.inner.delete_character(account_id, character_id)
+        }
+
+        fn load_owned_character<'a>(
+            &'a self,
+            account_id: i64,
+            character_id: i64,
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<
+                Option<crate::persistence::CharacterRecord>,
+                crate::persistence::PersistenceError,
+            >,
+        > {
+            self.inner.load_owned_character(account_id, character_id)
+        }
+
+        fn next_save_seq(&self, character_id: i64) -> i64 {
+            self.inner.next_save_seq(character_id)
+        }
+
+        fn save_seq<'a>(
+            &'a self,
+            record: crate::persistence::CharacterRecord,
+            seq: i64,
+        ) -> crate::persistence::BoxFuture<'a, Result<(), crate::persistence::PersistenceError>>
+        {
+            if let Some(gate) = self.gate.as_ref() {
+                if *gate.blocked.lock().unwrap() == Some(record.id) {
+                    use std::sync::atomic::Ordering;
+                    let gate = Arc::clone(gate);
+                    let inner = Arc::clone(&self.inner);
+                    let fail = Arc::clone(&self.fail_saves);
+                    return Box::pin(async move {
+                        let mut released = gate.release.subscribe();
+                        gate.started.fetch_add(1, Ordering::SeqCst);
+                        released
+                            .wait_for(|open| *open)
+                            .await
+                            .expect("save gate sender remains alive");
+                        let result = if fail.load(Ordering::SeqCst) {
+                            Err(crate::persistence::PersistenceError::Join(
+                                "injected save_seq failure".into(),
+                            ))
+                        } else {
+                            let mut record = record;
+                            record.gold = 777;
+                            inner.save_seq(record, seq).await
+                        };
+                        gate.completed.fetch_add(1, Ordering::SeqCst);
+                        result
+                    });
+                }
+            }
+            if self.fail_saves.load(std::sync::atomic::Ordering::SeqCst) {
+                return Box::pin(async {
+                    Err(crate::persistence::PersistenceError::Join(
+                        "injected save_seq failure".into(),
+                    ))
+                });
+            }
+            self.inner.save_seq(record, seq)
+        }
+
+        fn commit_characters(
+            &self,
+            records: &[(crate::persistence::CharacterRecord, i64)],
+        ) -> Result<bool, crate::persistence::PersistenceError> {
+            self.inner.commit_characters(records)
+        }
+
+        fn commit_vendor_trade(
+            &self,
+            record: &crate::persistence::CharacterRecord,
+            seq: i64,
+            stock: Option<&crate::persistence::VendorStockWrite>,
+        ) -> Result<bool, crate::persistence::PersistenceError> {
+            self.inner.commit_vendor_trade(record, seq, stock)
+        }
+
+        fn load_vendor_stock(
+            &self,
+            character_id: i64,
+            npc_entity_id: u64,
+            item_id: &str,
+        ) -> Result<
+            Option<crate::persistence::VendorStockState>,
+            crate::persistence::PersistenceError,
+        > {
+            self.inner
+                .load_vendor_stock(character_id, npc_entity_id, item_id)
+        }
+
+        fn find_character_by_name<'a>(
+            &'a self,
+            name: String,
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<
+                Option<crate::persistence::CharacterSocialProfile>,
+                crate::persistence::PersistenceError,
+            >,
+        > {
+            self.inner.find_character_by_name(name)
+        }
+
+        fn list_friends<'a>(
+            &'a self,
+            character_id: i64,
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<
+                Vec<crate::persistence::CharacterSocialProfile>,
+                crate::persistence::PersistenceError,
+            >,
+        > {
+            self.inner.list_friends(character_id)
+        }
+
+        fn list_reverse_friend_ids<'a>(
+            &'a self,
+            target_character_id: i64,
+        ) -> crate::persistence::BoxFuture<'a, Result<Vec<i64>, crate::persistence::PersistenceError>>
+        {
+            self.inner.list_reverse_friend_ids(target_character_id)
+        }
+
+        fn add_friend<'a>(
+            &'a self,
+            character_id: i64,
+            friend_character_id: i64,
+        ) -> crate::persistence::BoxFuture<'a, Result<bool, crate::persistence::PersistenceError>>
+        {
+            self.inner.add_friend(character_id, friend_character_id)
+        }
+
+        fn remove_friend<'a>(
+            &'a self,
+            character_id: i64,
+            friend_character_id: i64,
+        ) -> crate::persistence::BoxFuture<'a, Result<bool, crate::persistence::PersistenceError>>
+        {
+            self.inner.remove_friend(character_id, friend_character_id)
+        }
+
+        fn create_guild<'a>(
+            &'a self,
+            name: String,
+            leader_character_id: i64,
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<crate::persistence::PersistedGuildRow, crate::persistence::GuildCreateError>,
+        > {
+            self.inner.create_guild(name, leader_character_id)
+        }
+
+        fn commit_guild_create<'a>(
+            &'a self,
+            name: String,
+            leader_record: crate::persistence::CharacterRecord,
+            seq: i64,
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<crate::persistence::PersistedGuildRow, crate::persistence::GuildCreateError>,
+        > {
+            self.inner.commit_guild_create(name, leader_record, seq)
+        }
+
+        fn load_guild_for_character<'a>(
+            &'a self,
+            character_id: i64,
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<
+                Option<crate::persistence::PersistedGuildRow>,
+                crate::persistence::PersistenceError,
+            >,
+        > {
+            self.inner.load_guild_for_character(character_id)
+        }
+
+        fn load_guild_by_id<'a>(
+            &'a self,
+            guild_id: i64,
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<
+                Option<crate::persistence::PersistedGuildRow>,
+                crate::persistence::PersistenceError,
+            >,
+        > {
+            self.inner.load_guild_by_id(guild_id)
+        }
+
+        fn add_guild_member<'a>(
+            &'a self,
+            guild_id: i64,
+            character_id: i64,
+            rank: crate::protocol::GuildRank,
+        ) -> crate::persistence::BoxFuture<'a, Result<bool, crate::persistence::PersistenceError>>
+        {
+            self.inner.add_guild_member(guild_id, character_id, rank)
+        }
+
+        fn remove_guild_member<'a>(
+            &'a self,
+            guild_id: i64,
+            character_id: i64,
+        ) -> crate::persistence::BoxFuture<'a, Result<bool, crate::persistence::PersistenceError>>
+        {
+            self.inner.remove_guild_member(guild_id, character_id)
+        }
+
+        fn update_guild_member_rank<'a>(
+            &'a self,
+            guild_id: i64,
+            character_id: i64,
+            rank: crate::protocol::GuildRank,
+        ) -> crate::persistence::BoxFuture<'a, Result<bool, crate::persistence::PersistenceError>>
+        {
+            self.inner
+                .update_guild_member_rank(guild_id, character_id, rank)
+        }
+
+        fn transfer_guild_leader<'a>(
+            &'a self,
+            guild_id: i64,
+            old_leader_id: i64,
+            new_leader_id: i64,
+            remove_old_leader: bool,
+        ) -> crate::persistence::BoxFuture<'a, Result<(), crate::persistence::PersistenceError>>
+        {
+            self.inner.transfer_guild_leader(
+                guild_id,
+                old_leader_id,
+                new_leader_id,
+                remove_old_leader,
+            )
+        }
+
+        fn update_guild_motd<'a>(
+            &'a self,
+            guild_id: i64,
+            motd: String,
+        ) -> crate::persistence::BoxFuture<'a, Result<bool, crate::persistence::PersistenceError>>
+        {
+            self.inner.update_guild_motd(guild_id, motd)
+        }
+
+        fn delete_guild<'a>(
+            &'a self,
+            guild_id: i64,
+        ) -> crate::persistence::BoxFuture<'a, Result<bool, crate::persistence::PersistenceError>>
+        {
+            self.inner.delete_guild(guild_id)
+        }
+    }
+
+    async fn send_frame(stream: &mut TcpStream, msg: &ClientMessage) {
+        let payload = serde_json::to_vec(msg).unwrap();
+        stream.write_u32(payload.len() as u32).await.unwrap();
+        stream.write_all(&payload).await.unwrap();
+    }
+
+    async fn recv_frame(stream: &mut TcpStream) -> ServerMessage {
+        let len = stream.read_u32().await.unwrap() as usize;
+        let mut buf = vec![0u8; len];
+        stream.read_exact(&mut buf).await.unwrap();
+        crate::protocol::decode_server_payload(&buf).unwrap()
+    }
+
+    async fn setup_barrier_gateway() -> (
+        SocketAddr,
+        i64,
+        Arc<std::sync::atomic::AtomicBool>,
+        watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use crate::config::WorldClockConfig;
+        use crate::persistence::{AccountStore, CharacterStore, SqliteStore};
+        use crate::session::InMemorySessionStore;
+        use crate::zone::spawn_zone_manager;
+
+        let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+        let pw = crate::auth::hash_password(
+            "Password123!".to_string(),
+            crate::config::Argon2Profile::Fast,
+        )
+        .await
+        .unwrap();
+        let acc = sqlite
+            .register_account(
+                "gwbarrier@test.invalid".into(),
+                "gwbarrier@test.invalid".into(),
+                pw,
+            )
+            .await
+            .unwrap();
+        let ch = sqlite
+            .create_character(
+                acc.id,
+                "GwBarrier".into(),
+                CharacterClass::Warrior,
+                crate::protocol::CharacterAppearance::default(),
+            )
+            .await
+            .unwrap();
+
+        let fail_saves = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let failing_store: Arc<dyn CharacterStore> = Arc::new(FailingSaveStore {
+            inner: Arc::clone(&sqlite),
+            fail_saves: Arc::clone(&fail_saves),
+            gate: None,
+        });
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (zone, zone_task) = spawn_zone_manager(
+            1.0,
+            WorldClockConfig::Synthetic {
+                day_length_secs: 1200.0,
+                start_time_hours: 12.0,
+            },
+            Arc::clone(&failing_store),
+            shutdown_rx.clone(),
+        );
+
+        // Join the character and immediately leave while fail_saves = true so a
+        // save barrier is held in ZoneManager.
+        let rec = sqlite
+            .load_owned_character(acc.id, ch.character_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(32);
+        zone.join(1, "GwBarrier".into(), rec, false, tx)
+            .await
+            .unwrap();
+        fail_saves.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(zone
+            .leave_and_commit(1, DespawnReason::Disconnected)
+            .await
+            .is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cfg = ServerConfig {
+            argon2_profile: crate::config::Argon2Profile::Fast,
+            auth_rate_limit: 0,
+            ..Default::default()
+        };
+        let sessions = Arc::new(InMemorySessionStore::new(16));
+        let gw_task = tokio::spawn(run_gateway(
+            listener,
+            Arc::new(cfg),
+            sqlite,
+            failing_store,
+            sessions,
+            zone,
+            shutdown_rx,
+        ));
+        (
+            addr,
+            ch.character_id,
+            fail_saves,
+            shutdown_tx,
+            gw_task,
+            zone_task,
+        )
+    }
+
+    #[tokio::test]
+    async fn character_enter_world_waits_for_save_barrier_clearing_at_200ms() {
+        let (addr, char_id, fail_saves, shutdown_tx, gw_task, zone_task) =
+            setup_barrier_gateway().await;
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        send_frame(
+            &mut stream,
+            &ClientMessage::Hello {
+                protocol_version: crate::protocol::PROTOCOL_VERSION,
+                client_version: "test".into(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            recv_frame(&mut stream).await,
+            ServerMessage::HelloAck { .. }
+        ));
+        send_frame(
+            &mut stream,
+            &ClientMessage::AuthLogin {
+                email: "gwbarrier@test.invalid".into(),
+                password: "Password123!".into(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            recv_frame(&mut stream).await,
+            ServerMessage::AuthOk { .. }
+        ));
+
+        // Clear the barrier after ~200 ms while CharacterEnterWorld is waiting.
+        let clear_flag = Arc::clone(&fail_saves);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            clear_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+
+        let started = Instant::now();
+        send_frame(
+            &mut stream,
+            &ClientMessage::CharacterEnterWorld {
+                character_id: char_id,
+            },
+        )
+        .await;
+        let reply = recv_frame(&mut stream).await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            matches!(reply, ServerMessage::LoginOk { character_id, .. } if character_id == char_id),
+            "expected LoginOk after barrier cleared, got {reply:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(180) && elapsed < Duration::from_secs(2),
+            "expected wait ~200ms, got {elapsed:?}"
+        );
+
+        drop(stream);
+        let _ = shutdown_tx.send(true);
+        let _ = gw_task.await;
+        let _ = zone_task.await;
+    }
+
+    #[tokio::test]
+    async fn character_enter_world_rejects_with_character_saving_after_3s_timeout() {
+        let (addr, char_id, _fail_saves, shutdown_tx, gw_task, zone_task) =
+            setup_barrier_gateway().await;
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        send_frame(
+            &mut stream,
+            &ClientMessage::Hello {
+                protocol_version: crate::protocol::PROTOCOL_VERSION,
+                client_version: "test".into(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            recv_frame(&mut stream).await,
+            ServerMessage::HelloAck { .. }
+        ));
+        send_frame(
+            &mut stream,
+            &ClientMessage::AuthLogin {
+                email: "gwbarrier@test.invalid".into(),
+                password: "Password123!".into(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            recv_frame(&mut stream).await,
+            ServerMessage::AuthOk { .. }
+        ));
+
+        // Barrier never clears -> after ~3 s gateway replies with CharacterActionReject(character_saving, 1000).
+        let started = Instant::now();
+        send_frame(
+            &mut stream,
+            &ClientMessage::CharacterEnterWorld {
+                character_id: char_id,
+            },
+        )
+        .await;
+        let reply = recv_frame(&mut stream).await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            reply,
+            ServerMessage::CharacterActionReject {
+                action: CharacterAction::EnterWorld,
+                reason: CharacterActionRejectReason::CharacterSaving,
+                retry_after_ms: Some(1_000),
+            }
+        );
+        assert!(
+            elapsed >= Duration::from_millis(2_900),
+            "expected ~3s wait before reject, got {elapsed:?}"
+        );
+
+        // Wire check: retry_after_ms is present when Some and omitted when None.
+        let wire = serde_json::to_string(&reply).unwrap();
+        assert!(wire.contains(r#""reason":"character_saving""#));
+        assert!(wire.contains(r#""retry_after_ms":1000"#));
+        let plain_wire = serde_json::to_string(&ServerMessage::CharacterActionReject {
+            action: CharacterAction::EnterWorld,
+            reason: CharacterActionRejectReason::NotFound,
+            retry_after_ms: None,
+        })
+        .unwrap();
+        assert!(!plain_wire.contains("retry_after_ms"));
+
+        drop(stream);
+        let _ = shutdown_tx.send(true);
+        let _ = gw_task.await;
+        let _ = zone_task.await;
+    }
+    #[path = "reconnect_tests.rs"]
+    mod reconnect_tests;
 }
