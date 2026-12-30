@@ -672,9 +672,9 @@ mod tests {
         let mut failures = Vec::new();
         check(&g, &mut failures);
         assert!(!failures.is_empty());
-        for i in FIRST..=LAST {
+        for c in &mut g.counts[FIRST..=LAST] {
             for a in ACTIONS {
-                g.counts[i].economy.insert(a, 1);
+                c.economy.insert(a, 1);
             }
         }
         failures.clear();
