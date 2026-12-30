@@ -43,6 +43,12 @@ const V12_CASES: &[V12Case] = &[
     ("m20_v12_missing_epoch", || {
         Box::pin(m20_v12::missing_epoch())
     }),
+    ("m20_v12_economy_errors", || {
+        Box::pin(m20_v12::economy_errors())
+    }),
+    ("m20_v12_character_has_economy", || {
+        Box::pin(m20_v12::character_has_economy())
+    }),
 ];
 pub mod m20_tick_load;
 

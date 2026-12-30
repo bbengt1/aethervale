@@ -347,22 +347,248 @@ fn count_item(a: &Assets, item: &str) -> u32 {
         .sum()
 }
 
-/// Drain frames for `dur`, returning them as raw JSON.
-async fn drain(c: &mut HeadlessClient, dur: Duration) -> Res<Vec<serde_json::Value>> {
+static PING_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Send a Ping and collect every frame that arrives before its Pong.
+///
+/// Used as the barrier for negative checks ("nothing arrives"): the frames
+/// returned are everything the server sent before answering the Ping.
+async fn ping_barrier(c: &mut HeadlessClient) -> Res<Vec<serde_json::Value>> {
+    let nonce = PING_NONCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1_000_000;
+    c.send_json_exact(&serde_json::json!({"type":"Ping","nonce":nonce,"client_time_ms":nonce}))
+        .await?;
     let mut out = Vec::new();
-    let deadline = Instant::now() + dur;
+    let deadline = Instant::now() + WAIT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Ok(out);
+            return Err(format!("timed out waiting for Pong {nonce}"));
         }
         match c.recv_json(remaining).await {
-            Ok(Some(v)) => out.push(v),
-            Ok(None) => return Err("connection closed while draining".into()),
-            Err(e) if e.starts_with("timed out") => return Ok(out),
+            Ok(Some(v)) => {
+                if ty(&v) == "Pong" && v.get("nonce").and_then(|n| n.as_u64()) == Some(nonce) {
+                    return Ok(out);
+                }
+                out.push(v);
+            }
+            Ok(None) => return Err("connection closed while waiting for Pong".into()),
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Collect frames until a vendor reply (EconomyResult, or an Error) arrives,
+/// then keep collecting through a Ping/Pong barrier so a following
+/// InventorySync is included. Fails if no reply arrives within WAIT.
+async fn collect_vendor_reply(c: &mut HeadlessClient, ctx: &str) -> Res<Vec<serde_json::Value>> {
+    let mut out = Vec::new();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "{ctx}: no EconomyResult or Error within {WAIT:?}; got {:?}",
+                out.iter().map(ty).collect::<Vec<_>>()
+            ));
+        }
+        match c.recv_json(remaining).await {
+            Ok(Some(v)) => {
+                let done = ty(&v) == "EconomyResult" || ty(&v) == "Error";
+                out.push(v);
+                if done {
+                    out.extend(ping_barrier(c).await?);
+                    return Ok(out);
+                }
+            }
+            Ok(None) => return Err(format!("{ctx}: connection closed waiting for vendor reply")),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Collect frames until at least n WorldSnapshot frames containing entity have arrived.
+async fn collect_snapshots(
+    c: &mut HeadlessClient,
+    entity: u64,
+    n: usize,
+    ctx: &str,
+) -> Res<Vec<serde_json::Value>> {
+    let mut out = Vec::new();
+    let mut seen = 0;
+    let deadline = Instant::now() + WAIT;
+    while seen < n {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "{ctx}: expected {n} snapshot(s) containing entity {entity}, saw {seen}"
+            ));
+        }
+        match c.recv_json(remaining).await {
+            Ok(Some(v)) => {
+                if ty(&v) == "WorldSnapshot" && snapshot_has(&v, entity) {
+                    seen += 1;
+                }
+                out.push(v);
+            }
+            Ok(None) => return Err(format!("{ctx}: connection closed waiting for snapshot")),
+            Err(e) if e.starts_with("timed out") => {
+                return Err(format!(
+                    "{ctx}: expected {n} snapshot(s) containing entity {entity}, saw {seen}"
+                ));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+/// Collect frames until n vendor replies (EconomyResult or Error) arrived, then
+/// run a Ping/Pong barrier.
+async fn collect_vendor_replies(
+    c: &mut HeadlessClient,
+    n: usize,
+    ctx: &str,
+) -> Res<Vec<serde_json::Value>> {
+    let mut out = Vec::new();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let replies = out
+            .iter()
+            .filter(|f| ty(f) == "EconomyResult" || ty(f) == "Error")
+            .count();
+        if replies >= n {
+            out.extend(ping_barrier(c).await?);
+            return Ok(out);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "{ctx}: expected {n} vendor replies, got {replies}; frames {:?} errors {:?}",
+                out.iter().map(ty).collect::<Vec<_>>(),
+                error_details(&out)
+            ));
+        }
+        match c.recv_json(remaining).await {
+            Ok(Some(v)) => out.push(v),
+            Ok(None) => {
+                return Err(format!(
+                    "{ctx}: connection closed waiting for vendor replies"
+                ))
+            }
+            Err(e) if e.starts_with("timed out") => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn snapshot_has(f: &serde_json::Value, entity: u64) -> bool {
+    f.get("entities")
+        .and_then(|e| e.as_array())
+        .is_some_and(|list| {
+            list.iter()
+                .any(|e| e.get("entity_id").and_then(|i| i.as_u64()) == Some(entity))
+        })
+}
+
+/// Close the connection and wait until the server closes its side (EOF), so the
+/// account session is released before the next login.
+async fn close_and_wait_eof(mut c: HeadlessClient, ctx: &str) -> Res<()> {
+    c.shutdown_write().await?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "{ctx}: server did not close the connection after logout"
+            ));
+        }
+        match c.recv_json(remaining).await {
+            Ok(None) => return Ok(()),
+            Ok(Some(_)) => continue,
+            Err(e) if e.starts_with("timed out") => {
+                return Err(format!(
+                    "{ctx}: server did not close the connection after logout"
+                ));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Error frames as (code, request_id, message).
+fn error_details(frames: &[serde_json::Value]) -> Vec<(String, Option<String>, String)> {
+    frames
+        .iter()
+        .filter(|f| ty(f) == "Error")
+        .map(|f| {
+            (
+                f.get("code")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                f.get("request_id")
+                    .and_then(|r| r.as_str())
+                    .map(str::to_string),
+                f.get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Gold and item counts from an InventorySync frame.
+fn sync_contents(f: &serde_json::Value) -> (u64, BTreeMap<String, u64>) {
+    let gold = f.get("gold").and_then(|g| g.as_u64()).unwrap_or(u64::MAX);
+    let mut items = BTreeMap::new();
+    if let Some(bag) = f.get("bag").and_then(|b| b.as_array()) {
+        for slot in bag {
+            if let (Some(id), Some(q)) = (
+                slot.get("item_id").and_then(|i| i.as_str()),
+                slot.get("quantity").and_then(|q| q.as_u64()),
+            ) {
+                *items.entry(id.to_string()).or_insert(0) += q;
+            }
+        }
+    }
+    (gold, items)
+}
+
+fn assets_contents(a: &Assets) -> (u64, BTreeMap<String, u64>) {
+    let mut items = BTreeMap::new();
+    for (id, q) in a.bag.values() {
+        *items.entry(id.clone()).or_insert(0) += u64::from(*q);
+    }
+    (a.gold as u64, items)
+}
+
+/// The InventorySync that follows the EconomyResult for id must match the DB.
+fn check_sync_matches(
+    frames: &[serde_json::Value],
+    id: &str,
+    db_assets: &Assets,
+    ctx: &str,
+) -> Res<()> {
+    let idx = frames
+        .iter()
+        .position(|f| {
+            ty(f) == "EconomyResult" && f.get("request_id").and_then(|r| r.as_str()) == Some(id)
+        })
+        .ok_or_else(|| format!("{ctx}: no EconomyResult for {id}"))?;
+    let sync = frames[idx + 1..]
+        .iter()
+        .find(|f| ty(f) == "InventorySync")
+        .ok_or_else(|| format!("{ctx}: no InventorySync after EconomyResult for {id}"))?;
+    let got = sync_contents(sync);
+    let want = assets_contents(db_assets);
+    if got != want {
+        return Err(format!(
+            "{ctx}: InventorySync after {id} shows gold {} items {:?}, DB has gold {} items {:?}",
+            got.0, got.1, want.0, want.1
+        ));
+    }
+    Ok(())
 }
 
 fn ty(v: &serde_json::Value) -> &str {
@@ -439,6 +665,8 @@ where
 // ---------------------------------------------------------------- handshake
 
 async fn handshake_case(addr: &str) -> Res<()> {
+    // An account that a rejected v11 connection must not leave logged in.
+    let who = create_who(addr, "V12Handshake").await?;
     // v11 -> HelloReject
     let mut c = HeadlessClient::connect(addr).await?;
     c.send_json_exact(
@@ -457,11 +685,43 @@ async fn handshake_case(addr: &str) -> Res<()> {
             "v11 Hello: expected HelloReject unsupported_protocol_version supported_version 12, got {reply}"
         ));
     }
-    // v12 -> HelloAck, and LoginOk carries transfer_epoch 0.
-    let who = create_who(addr, "V12Handshake").await?;
-    let (mut c, _) = enter(addr, &who).await?;
-    let _ = drain(&mut c, Duration::from_millis(500)).await?;
-    Ok(())
+    // The rejected v11 connection must leave no session: a fresh v12 login for
+    // the same account succeeds without account_already_logged_in.
+    let mut c = HeadlessClient::connect(addr).await?;
+    c.handshake().await?;
+    c.login_account(&who.email, PASSWORD).await.map_err(|e| {
+        format!(
+            "v12 login after a rejected v11 connection failed (rejected v11 left a session?): {e}"
+        )
+    })?;
+    // LoginOk.transfer_epoch must be present on the wire and equal 0 (the typed
+    // client defaults a missing field to 0, so inspect the raw JSON).
+    c.send(&ClientMessage::CharacterEnterWorld {
+        character_id: who.character_id,
+    })
+    .await?;
+    let deadline = Instant::now() + WAIT;
+    let login_ok = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let v = c
+            .recv_json(remaining)
+            .await
+            .map_err(|e| format!("waiting for LoginOk: {e}"))?
+            .ok_or("closed waiting for LoginOk")?;
+        if ty(&v) == "LoginOk" {
+            break v;
+        }
+        if ty(&v) == "Error" || ty(&v) == "AuthReject" {
+            return Err(format!("CharacterEnterWorld failed: {v}"));
+        }
+    };
+    match login_ok.get("transfer_epoch") {
+        Some(e) if e.as_u64() == Some(0) => {}
+        Some(e) => return Err(format!("LoginOk.transfer_epoch should be 0, got {e}")),
+        None => return Err(format!("LoginOk is missing transfer_epoch: {login_ok}")),
+    }
+    let _ = ping_barrier(&mut c).await?;
+    close_and_wait_eof(c, "handshake").await
 }
 
 pub async fn handshake() -> Res<()> {
@@ -557,9 +817,9 @@ async fn stale_epoch_body(addr: &str, who: &Who) -> Res<()> {
                 c.zone_epoch()
             ));
         }
-        let _ = drain(&mut c, Duration::from_millis(500)).await?;
+        let _ = ping_barrier(&mut c).await?;
         let epoch = transfer_to_zone_2(&mut c, entity).await?;
-        let _ = drain(&mut c, Duration::from_millis(800)).await?;
+        let _ = collect_snapshots(&mut c, entity, 1, "after transfer").await?;
         if c.zone_epoch() != epoch {
             return Err(format!(
                 "client epoch {} != transfer_epoch {epoch}",
@@ -573,7 +833,7 @@ async fn stale_epoch_body(addr: &str, who: &Who) -> Res<()> {
             &serde_json::json!({"type":"TargetSelect","zone_epoch":old,"target_id":null}),
         )
         .await?;
-        let frames = drain(&mut c, Duration::from_millis(700)).await?;
+        let frames = collect_vendor_reply(&mut c, "stale TargetSelect").await?;
         let errs = errors(&frames);
         if !errs
             .iter()
@@ -585,21 +845,23 @@ async fn stale_epoch_body(addr: &str, who: &Who) -> Res<()> {
         }
 
         // 2. Stale MoveInput -> silently dropped, position not applied.
-        let before = drain(&mut c, Duration::from_millis(300)).await?;
+        let before = collect_snapshots(&mut c, entity, 1, "before stale move").await?;
         let p0 = self_pos(&before, entity).ok_or("no snapshot before stale move")?;
         let seq = c.next_move_seq();
         for i in 0..10 {
             c.send_move_with_epoch(seq + i, 1, 0.0, true, Some(old))
                 .await?;
         }
-        let frames = drain(&mut c, Duration::from_millis(900)).await?;
+        let frames = collect_snapshots(&mut c, entity, 3, "after stale MoveInput").await?;
         let errs = errors(&frames);
         if !errs.is_empty() {
             return Err(format!(
                 "stale MoveInput: expected silent drop, got errors {errs:?}"
             ));
         }
-        let p1 = self_pos(&frames, entity).unwrap_or(p0);
+        let p1 = self_pos(&frames, entity).ok_or(
+            "stale MoveInput: no snapshot arrived afterwards; cannot confirm the position",
+        )?;
         if dist(p0, p1) > 0.05 {
             return Err(format!(
                 "stale MoveInput (zone_epoch {old}) was applied: moved {:.3} m from {p0:?} to {p1:?}",
@@ -615,14 +877,15 @@ async fn stale_epoch_body(addr: &str, who: &Who) -> Res<()> {
         let seq = c.next_move_seq();
         c.send_move_with_epoch(seq, 0, 0.0, true, Some(epoch))
             .await?;
-        let frames = drain(&mut c, Duration::from_millis(900)).await?;
-        let p2 = self_pos(&frames, entity).unwrap_or(p1);
+        let frames = collect_snapshots(&mut c, entity, 3, "control move").await?;
+        let p2 = self_pos(&frames, entity)
+            .ok_or("control: no snapshot arrived after current-epoch MoveInput")?;
         if dist(p1, p2) < 0.5 {
             return Err(format!(
                 "control: current-epoch MoveInput did not move the player ({p1:?} -> {p2:?}); stale-move check inconclusive"
             ));
         }
-        c.close_normally().await
+        close_and_wait_eof(c, "stale epoch").await
     }
 }
 
@@ -643,9 +906,12 @@ pub async fn epoch_filter() -> Res<()> {
 async fn epoch_filter_body(addr: &str, who: &Who) -> Res<()> {
     let (mut c, entity) = enter(addr, who).await?;
     c.set_filter_inbound(true);
-    let _ = drain(&mut c, Duration::from_millis(500)).await?;
+    let _ = ping_barrier(&mut c).await?;
     // Live check: every zone-scoped frame before the transfer carries epoch 0.
-    let pre = drain(&mut c, Duration::from_millis(400)).await?;
+    let pre = collect_snapshots(&mut c, entity, 2, "pre-transfer").await?;
+    if !pre.iter().any(|f| crate_zone_scoped(ty(f))) {
+        return Err("no zone-scoped frames observed before ZoneTransfer".into());
+    }
     for f in &pre {
         if crate_zone_scoped(ty(f)) && f.get("zone_epoch").and_then(|e| e.as_u64()) != Some(0) {
             return Err(format!(
@@ -654,7 +920,7 @@ async fn epoch_filter_body(addr: &str, who: &Who) -> Res<()> {
         }
     }
     let epoch = transfer_to_zone_2(&mut c, entity).await?;
-    let post = drain(&mut c, Duration::from_millis(1000)).await?;
+    let post = collect_snapshots(&mut c, entity, 2, "post-transfer").await?;
     let mut post_scoped = 0;
     for f in &post {
         if crate_zone_scoped(ty(f)) {
@@ -805,7 +1071,7 @@ async fn epoch_filter_body(addr: &str, who: &Who) -> Res<()> {
     if !failures.is_empty() {
         return Err(format!("§8.4 filter mismatches:\n{}", failures.join("\n")));
     }
-    c.close_normally().await
+    close_and_wait_eof(c, "epoch filter").await
 }
 
 fn crate_zone_scoped(t: &str) -> bool {
@@ -835,8 +1101,11 @@ async fn buy(
 ) -> Res<Vec<serde_json::Value>> {
     c.vendor_buy_with_id(ODETTE, item, quantity, request_id)
         .await?;
-    let frames = drain(c, Duration::from_millis(800)).await?;
-    Ok(frames)
+    collect_vendor_reply(
+        c,
+        &format!("VendorBuy {item} x{quantity} request_id {request_id}"),
+    )
+    .await
 }
 
 fn economy_results(frames: &[serde_json::Value]) -> Vec<(String, String)> {
@@ -904,12 +1173,13 @@ async fn vendor_request_id_body(server: &mut TestServer, who: &Who, db: &Path) -
     let addr = server.addr.clone();
     let addr = addr.as_str();
     let (mut c, _) = enter(addr, who).await?;
-    let _ = drain(&mut c, Duration::from_millis(500)).await?;
+    let _ = ping_barrier(&mut c).await?;
 
     // First buy: 1 potion for 8 gold.
     let frames = buy(&mut c, POTION, 1, "v12-req-a").await?;
     check_result_then_sync(&frames, "v12-req-a", "initial buy")?;
     let a1 = read_assets(db, who.character_id)?;
+    check_sync_matches(&frames, "v12-req-a", &a1, "initial buy")?;
     if a1.gold != 1000 - POTION_PRICE as i64 || count_item(&a1, POTION) != 1 {
         return Err(format!(
             "initial buy: expected gold 992 and 1 potion, got {a1:?}"
@@ -920,6 +1190,7 @@ async fn vendor_request_id_body(server: &mut TestServer, who: &Who, db: &Path) -
     let frames = buy(&mut c, POTION, 1, "v12-req-a").await?;
     check_result_then_sync(&frames, "v12-req-a", "identical retry")?;
     let a2 = read_assets(db, who.character_id)?;
+    check_sync_matches(&frames, "v12-req-a", &a2, "identical retry")?;
     if a2 != a1 {
         return Err(format!(
             "identical retry of request_id v12-req-a changed assets: before {a1:?}, after {a2:?}"
@@ -964,18 +1235,20 @@ async fn vendor_request_id_body(server: &mut TestServer, who: &Who, db: &Path) -
         .map(|(s, _)| *s)
         .ok_or("potion missing from bag")?;
     c.vendor_sell_with_id(ODETTE, slot, 1, "v12-sell-a").await?;
-    let frames = drain(&mut c, Duration::from_millis(800)).await?;
+    let frames = collect_vendor_reply(&mut c, "sell").await?;
     check_result_then_sync(&frames, "v12-sell-a", "sell")?;
     let s1 = read_assets(db, who.character_id)?;
+    check_sync_matches(&frames, "v12-sell-a", &s1, "sell")?;
     if count_item(&s1, POTION) != 0 || s1.gold <= a1.gold {
         return Err(format!(
             "sell: expected potion sold and gold increased, got {s1:?}"
         ));
     }
     c.vendor_sell_with_id(ODETTE, slot, 1, "v12-sell-a").await?;
-    let frames = drain(&mut c, Duration::from_millis(800)).await?;
+    let frames = collect_vendor_reply(&mut c, "sell retry").await?;
     check_result_then_sync(&frames, "v12-sell-a", "sell retry")?;
     let s2 = read_assets(db, who.character_id)?;
+    check_sync_matches(&frames, "v12-sell-a", &s2, "sell retry")?;
     if s2 != s1 {
         return Err(format!(
             "identical sell retry changed assets: {s1:?} -> {s2:?}"
@@ -983,12 +1256,17 @@ async fn vendor_request_id_body(server: &mut TestServer, who: &Who, db: &Path) -
     }
 
     // Relog, then retry the original buy id: must replay, not charge again.
-    c.close_normally().await?;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    close_and_wait_eof(c, "before relog").await?;
     let (mut c, _) = enter(addr, who).await?;
-    let _ = drain(&mut c, Duration::from_millis(500)).await?;
+    let _ = ping_barrier(&mut c).await?;
     let frames = buy(&mut c, POTION, 1, "v12-req-a").await?;
     check_result_then_sync(&frames, "v12-req-a", "identical retry after relog")?;
+    check_sync_matches(
+        &frames,
+        "v12-req-a",
+        &read_assets(db, who.character_id)?,
+        "identical retry after relog",
+    )?;
     let r1 = read_assets(db, who.character_id)?;
     if r1 != s1 {
         return Err(format!(
@@ -999,15 +1277,15 @@ async fn vendor_request_id_body(server: &mut TestServer, who: &Who, db: &Path) -
     // Zone change: log out, place the character next to the Kingsmarket -> Zone 1
     // portal (avoids a long walk across Kingsmarket), log back
     // in and use the portal.
-    c.close_normally().await?;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    close_and_wait_eof(c, "before zone change").await?;
     server.stop().await?;
     place(db, who.character_id, KINGSMARKET, -14.0, 60.5, r1.gold)?;
     server.start().await?;
     let addr = server.addr.clone();
     let addr = addr.as_str();
     let (mut c, _) = enter(addr, who).await?;
-    let _ = drain(&mut c, Duration::from_millis(500)).await?;
+    let _ = ping_barrier(&mut c).await?;
+    let old_epoch = c.zone_epoch();
     c.use_portal("portal_z3_to_z1").await?;
     let deadline = Instant::now() + WAIT;
     let mut new_epoch = None;
@@ -1031,15 +1309,67 @@ async fn vendor_request_id_body(server: &mut TestServer, who: &Who, db: &Path) -
         transfer_epoch: new_epoch,
     })
     .await?;
-    let _ = drain(&mut c, Duration::from_millis(800)).await?;
+    let _ = ping_barrier(&mut c).await?;
     if c.zone_epoch() != new_epoch || new_epoch == 0 {
         return Err(format!(
             "after zone change client epoch {} != transfer_epoch {new_epoch}",
             c.zone_epoch()
         ));
     }
+    if new_epoch == old_epoch {
+        return Err(format!(
+            "zone change did not advance epoch (still {old_epoch})"
+        ));
+    }
+    // A retry carrying the OLD epoch must be rejected as stale_state (echoing
+    // request_id) before any request_id replay is considered.
+    c.send_json_exact(&serde_json::json!({
+        "type": "VendorBuy", "zone_epoch": old_epoch, "npc_entity_id": ODETTE,
+        "item_id": POTION, "quantity": 1, "request_id": "v12-req-a"
+    }))
+    .await?;
+    let frames = collect_vendor_reply(&mut c, "stale-epoch retry after zone change").await?;
+    let details = error_details(&frames);
+    let first_reply = frames
+        .iter()
+        .find(|f| ty(f) == "Error" || ty(f) == "EconomyResult")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    if ty(&first_reply) != "Error"
+        || first_reply.get("code").and_then(|c| c.as_str()) != Some("stale_state")
+    {
+        return Err(format!(
+            "retry of request_id v12-req-a with old zone_epoch {old_epoch} after zone change (current {new_epoch}): expected Error stale_state before any replay, got {first_reply}; errors {details:?}, results {:?}",
+            economy_results(&frames)
+        ));
+    }
+    if first_reply.get("request_id").and_then(|r| r.as_str()) != Some("v12-req-a") {
+        return Err(format!(
+            "stale_state for retry with old zone_epoch did not echo request_id v12-req-a: {first_reply}"
+        ));
+    }
+    if !economy_results(&frames).is_empty() {
+        return Err(format!(
+            "retry with old zone_epoch {old_epoch} was replayed: {:?}",
+            economy_results(&frames)
+        ));
+    }
+    let z0 = read_assets(db, who.character_id)?;
+    if z0 != r1 {
+        return Err(format!(
+            "retry with old zone_epoch changed assets: before {r1:?}, after {z0:?}"
+        ));
+    }
+
+    // Retry with the current epoch: recorded result replayed, charged once.
     let frames = buy(&mut c, POTION, 1, "v12-req-a").await?;
     check_result_then_sync(&frames, "v12-req-a", "identical retry after zone change")?;
+    check_sync_matches(
+        &frames,
+        "v12-req-a",
+        &read_assets(db, who.character_id)?,
+        "identical retry after zone change",
+    )?;
     let z1 = read_assets(db, who.character_id)?;
     if z1 != r1 {
         return Err(format!(
@@ -1061,7 +1391,7 @@ async fn vendor_request_id_body(server: &mut TestServer, who: &Who, db: &Path) -
             "conflicting request_id reuse after zone change altered assets: {r1:?} -> {z2:?}"
         ));
     }
-    c.close_normally().await
+    close_and_wait_eof(c, "vendor request_id").await
 }
 
 // ------------------------------------------------------------ missing epoch
@@ -1076,7 +1406,7 @@ pub async fn missing_epoch() -> Res<()> {
 
 async fn missing_epoch_body(addr: &str, who: &Who, db: &Path) -> Res<()> {
     let (mut c, entity) = enter(addr, who).await?;
-    let _ = drain(&mut c, Duration::from_millis(500)).await?;
+    let _ = ping_barrier(&mut c).await?;
     let before = read_assets(db, who.character_id)?;
     let mut failures = Vec::new();
 
@@ -1086,9 +1416,18 @@ async fn missing_epoch_body(addr: &str, who: &Who, db: &Path) -> Res<()> {
         "quantity": 1, "request_id": "v12-noepoch-buy"
     }))
     .await?;
-    let frames = drain(&mut c, Duration::from_millis(800)).await?;
+    let frames = collect_vendor_reply(&mut c, "VendorBuy without zone_epoch").await?;
     let errs = errors(&frames);
     let after = read_assets(db, who.character_id)?;
+    if !error_details(&frames)
+        .iter()
+        .any(|(code, rid, _)| code == "bad_message" && rid.as_deref() == Some("v12-noepoch-buy"))
+    {
+        failures.push(format!(
+            "VendorBuy without zone_epoch: expected Error bad_message echoing request_id v12-noepoch-buy, got {:?}",
+            error_details(&frames)
+        ));
+    }
     if !errs.iter().any(|(code, _)| code == "bad_message") {
         failures.push(format!(
             "VendorBuy without zone_epoch: expected Error bad_message, got errors {errs:?}, EconomyResult {:?}",
@@ -1102,38 +1441,71 @@ async fn missing_epoch_body(addr: &str, who: &Who, db: &Path) -> Res<()> {
     }
 
     // Other non-movement gameplay commands without zone_epoch: bad_message.
+    // say/yell are rejected as unsupported channels with bad_message, so they
+    // would pass even if the epoch check broke. Use zone chat, which the server
+    // accepts when the epoch is present, and require the epoch-specific message.
     for msg in [
         serde_json::json!({"type":"TargetSelect","target_id":null}),
         serde_json::json!({"type":"VendorCatalogRequest","npc_entity_id":ODETTE}),
         serde_json::json!({"type":"EmoteSit"}),
-        serde_json::json!({"type":"ChatSend","channel":"say","text":"no epoch"}),
+        serde_json::json!({"type":"ChatSend","channel":"zone","text":"no epoch"}),
     ] {
         c.send_json_exact(&msg).await?;
-        let frames = drain(&mut c, Duration::from_millis(600)).await?;
-        let errs = errors(&frames);
-        if !errs.iter().any(|(code, _)| code == "bad_message") {
+        let mut frames = Vec::new();
+        let deadline = Instant::now() + WAIT;
+        while !frames.iter().any(|f| ty(f) == "Error") {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match c.recv_json(remaining).await {
+                Ok(Some(v)) => frames.push(v),
+                Ok(None) => return Err(format!("closed waiting for reply to {msg}")),
+                Err(e) if e.starts_with("timed out") => break,
+                Err(e) => return Err(e),
+            }
+        }
+        frames.extend(ping_barrier(&mut c).await?);
+        let details = error_details(&frames);
+        if !details
+            .iter()
+            .any(|(code, _, m)| code == "bad_message" && m.contains("requires zone_epoch"))
+        {
             failures.push(format!(
-                "{msg} without zone_epoch: expected Error bad_message, got errors {errs:?}; replies {:?}",
+                "{msg} without zone_epoch: expected Error bad_message mentioning \"requires zone_epoch\", got errors {details:?}; replies {:?}",
                 frames.iter().map(ty).collect::<Vec<_>>()
             ));
         }
+        if frames.iter().any(|f| ty(f) == "ChatBroadcast") {
+            failures.push(format!(
+                "{msg} without zone_epoch was broadcast: {frames:?}"
+            ));
+        }
+    }
+    let after_cmds = read_assets(db, who.character_id)?;
+    if after_cmds != before {
+        failures.push(format!(
+            "gameplay commands without zone_epoch changed state: before {before:?}, after {after_cmds:?}"
+        ));
     }
 
     // MoveInput without zone_epoch: dropped silently, position unchanged.
-    let snap = drain(&mut c, Duration::from_millis(300)).await?;
+    let snap = collect_snapshots(&mut c, entity, 1, "before epoch-less move").await?;
     let p0 = self_pos(&snap, entity).ok_or("no snapshot before epoch-less move")?;
     let seq = c.next_move_seq();
     for i in 0..10 {
         c.send_move_with_epoch(seq + i, 1, 0.0, true, None).await?;
     }
-    let frames = drain(&mut c, Duration::from_millis(900)).await?;
+    let frames = collect_snapshots(&mut c, entity, 3, "after epoch-less move").await?;
     let errs = errors(&frames);
     if !errs.is_empty() {
         failures.push(format!(
             "MoveInput without zone_epoch: expected silent drop, got errors {errs:?}"
         ));
     }
-    let p1 = self_pos(&frames, entity).unwrap_or(p0);
+    let p1 = self_pos(&frames, entity).ok_or(
+        "MoveInput without zone_epoch: no snapshot arrived afterwards; cannot confirm the position",
+    )?;
     if dist(p0, p1) > 0.05 {
         failures.push(format!(
             "MoveInput without zone_epoch was applied: moved {:.3} m from {p0:?} to {p1:?}",
@@ -1149,14 +1521,15 @@ async fn missing_epoch_body(addr: &str, who: &Who, db: &Path) -> Res<()> {
     let seq = c.next_move_seq();
     c.send_move_with_epoch(seq, 0, 0.0, true, Some(c.zone_epoch()))
         .await?;
-    let frames = drain(&mut c, Duration::from_millis(900)).await?;
-    let p2 = self_pos(&frames, entity).unwrap_or(p1);
+    let frames = collect_snapshots(&mut c, entity, 3, "control move with epoch").await?;
+    let p2 = self_pos(&frames, entity)
+        .ok_or("control: no snapshot arrived after MoveInput with zone_epoch")?;
     if dist(p1, p2) < 0.5 {
         failures.push(format!(
             "control: MoveInput with zone_epoch did not move ({p1:?} -> {p2:?}); epoch-less move check inconclusive"
         ));
     }
-    let _ = c.close_normally().await;
+    let _ = close_and_wait_eof(c, "missing epoch").await;
     if failures.is_empty() {
         Ok(())
     } else {
@@ -1262,9 +1635,16 @@ async fn migration_body(server: &mut TestServer) -> Res<()> {
     let v6 = server.dir.join("copy-v6.db");
     match std::env::var_os("QA_V12_V6_TEMPLATE") {
         Some(tpl) => {
+            println!(
+                "    migration source: QA_V12_V6_TEMPLATE ({})",
+                PathBuf::from(&tpl).display()
+            );
             fs::copy(&tpl, &v6).map_err(|e| format!("copy v6 template: {e}"))?;
         }
         None => {
+            println!(
+                "    note: QA_V12_V6_TEMPLATE is not set; this migration run uses the reduced v6 SQL fixture, not a real v6 database from the pre-#217 server"
+            );
             let conn = Connection::open(&v6).map_err(|e| format!("create v6: {e}"))?;
             conn.execute_batch(V6_SCHEMA)
                 .map_err(|e| format!("v6 schema: {e}"))?;
@@ -1414,20 +1794,21 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
     {
         let who = &whos[0];
         let (mut c, _) = enter(addr, who).await?;
-        let _ = drain(&mut c, Duration::from_millis(500)).await?;
+        let _ = ping_barrier(&mut c).await?;
         let before = read_assets(db, who.character_id)?;
         c.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-same-1").await?;
         c.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-same-2").await?;
-        let frames = drain(&mut c, Duration::from_millis(1000)).await?;
+        let frames = collect_vendor_replies(&mut c, 2, "D1 same-connection replies").await?;
         check_one_winner(
             "same connection, same tick",
             &frames,
+            &["d1-same-1", "d1-same-2"],
             &before,
             &read_assets(db, who.character_id)?,
             stock_remaining(db, who.character_id)?,
             &mut failures,
         );
-        c.close_normally().await?;
+        close_and_wait_eof(c, "D1 case 1").await?;
     }
 
     // Case 2: two connections. A character has one session, so the second login
@@ -1436,7 +1817,7 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
     {
         let who = &whos[1];
         let (mut a, _) = enter(addr, who).await?;
-        let _ = drain(&mut a, Duration::from_millis(400)).await?;
+        let _ = ping_barrier(&mut a).await?;
         let mut b = HeadlessClient::connect(addr).await?;
         b.handshake().await?;
         let second = match b.login_account(&who.email, PASSWORD).await {
@@ -1448,15 +1829,12 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
                 let before = read_assets(db, who.character_id)?;
                 a.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-two-a").await?;
                 b.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-two-b").await?;
-                let mut frames = drain(&mut a, Duration::from_millis(1000)).await?;
-                frames.extend(
-                    drain(&mut b, Duration::from_millis(300))
-                        .await
-                        .unwrap_or_default(),
-                );
+                let mut frames = collect_vendor_reply(&mut a, "D1 two-connection reply a").await?;
+                frames.extend(collect_vendor_reply(&mut b, "D1 two-connection reply b").await?);
                 check_one_winner(
                     "two connections, same tick",
                     &frames,
+                    &["d1-two-a", "d1-two-b"],
                     &before,
                     &read_assets(db, who.character_id)?,
                     stock_remaining(db, who.character_id)?,
@@ -1464,11 +1842,20 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
                 );
             }
             Err(e) => {
-                println!(
-                    "    note: second simultaneous session for one character refused/closed: {e}"
-                );
+                if !e.contains("account_already_logged_in") {
+                    failures.push(format!(
+                        "second simultaneous session for one account: expected account_already_logged_in, got: {e}"
+                    ));
+                } else {
+                    println!(
+                        "    second simultaneous session for one account refused with account_already_logged_in"
+                    );
+                }
             }
         }
+        // Case 3 logs this character in again: wait until the old session is closed.
+        close_and_wait_eof(a, "D1 case 2 session a").await?;
+        let _ = b.shutdown_write().await;
     }
 
     // Case 3: two different characters, each with exactly 1 unit left of the same
@@ -1481,8 +1868,8 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
     {
         let (mut x, _) = enter(addr, &whos[1]).await?;
         let (mut y, _) = enter(addr, &whos[2]).await?;
-        let _ = drain(&mut x, Duration::from_millis(400)).await?;
-        let _ = drain(&mut y, Duration::from_millis(400)).await?;
+        let _ = ping_barrier(&mut x).await?;
+        let _ = ping_barrier(&mut y).await?;
         let bx = read_assets(db, whos[1].character_id)?;
         let by = read_assets(db, whos[2].character_id)?;
         for who in [&whos[1], &whos[2]] {
@@ -1496,8 +1883,8 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
         }
         x.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-x").await?;
         y.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-y").await?;
-        let fx = drain(&mut x, Duration::from_millis(1000)).await?;
-        let fy = drain(&mut y, Duration::from_millis(1000)).await?;
+        let fx = collect_vendor_reply(&mut x, "D1 player B reply").await?;
+        let fy = collect_vendor_reply(&mut y, "D1 player C reply").await?;
         for (label, who, before, frames) in [
             ("player B", &whos[1], &bx, &fx),
             ("player C", &whos[2], &by, &fy),
@@ -1505,7 +1892,17 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
             let after = read_assets(db, who.character_id)?;
             let bought = count_item(&after, SALVE) as i64 - count_item(before, SALVE) as i64;
             let spent = before.gold - after.gold;
-            let ok = economy_results(frames).len();
+            let results = economy_results(frames);
+            let ok = results.len();
+            let want_id = if label == "player B" { "d1-x" } else { "d1-y" };
+            if results
+                .iter()
+                .any(|(id, status)| id != want_id || status != "ok")
+            {
+                failures.push(format!(
+                    "two-player same-tick buy: {label} expected EconomyResult request_id {want_id} status ok, got {results:?}"
+                ));
+            }
             println!(
                 "    two-player same-tick buy: {label} bought {bought}, spent {spent}, EconomyResult count {ok}, errors {:?}",
                 errors(frames)
@@ -1523,8 +1920,8 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
                 ));
             }
         }
-        let _ = x.close_normally().await;
-        let _ = y.close_normally().await;
+        let _ = close_and_wait_eof(x, "D1 player B").await;
+        let _ = close_and_wait_eof(y, "D1 player C").await;
     }
 
     if failures.is_empty() {
@@ -1537,13 +1934,23 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
 fn check_one_winner(
     label: &str,
     frames: &[serde_json::Value],
+    ids: &[&str; 2],
     before: &Assets,
     after: &Assets,
     stock: Option<i64>,
     failures: &mut Vec<String>,
 ) {
-    let wins = economy_results(frames).len();
+    let results = economy_results(frames);
+    let wins = results.len();
     let errs = errors(frames);
+    let details = error_details(frames);
+    for (id, status) in &results {
+        if !ids.contains(&id.as_str()) || status != "ok" {
+            failures.push(format!(
+                "D1 {label}: unexpected EconomyResult request_id {id:?} status {status:?}; expected one of {ids:?} with status ok"
+            ));
+        }
+    }
     let bought = count_item(after, SALVE) as i64 - count_item(before, SALVE) as i64;
     let spent = before.gold - after.gold;
     println!(
@@ -1554,17 +1961,475 @@ fn check_one_winner(
             "D1 {label}: expected exactly one winning buy (1 salve, {SALVE_PRICE} gold); got {wins} EconomyResult, salves +{bought}, gold -{spent}, errors {errs:?}"
         ));
     }
-    let loser_ok = errs
-        .iter()
-        .any(|(c, _)| c == "sold_out" || c == "insufficient_gold" || c == "stale_state");
-    if wins == 1 && !loser_ok {
-        failures.push(format!(
-            "D1 {label}: losing buy did not return sold_out/insufficient_gold/stale_state; errors {errs:?}"
-        ));
+    if wins == 1 {
+        let winner = results[0].0.as_str();
+        let loser = if winner == ids[0] { ids[1] } else { ids[0] };
+        let sold_out = details
+            .iter()
+            .any(|(c, rid, _)| c == "sold_out" && rid.as_deref() == Some(loser));
+        if !sold_out || details.len() != 1 {
+            failures.push(format!(
+                "D1 {label}: losing buy {loser} must return exactly one Error sold_out echoing its request_id; errors {details:?}"
+            ));
+        }
     }
     if stock != Some(0) {
         failures.push(format!(
             "D1 {label}: limited stock should be 0 after one sale, got {stock:?}"
         ));
     }
+}
+
+// ------------------------------------------------------ economy coverage
+
+fn db_i64(db: &Path, sql: &str, id: u64) -> Res<i64> {
+    let conn = Connection::open(db).map_err(|e| format!("open db: {e}"))?;
+    conn.query_row(sql, [id as i64], |r| r.get(0))
+        .map_err(|e| format!("{sql}: {e}"))
+}
+
+fn save_seq(db: &Path, id: u64) -> Res<i64> {
+    db_i64(db, "SELECT save_seq FROM characters WHERE id = ?1", id)
+}
+
+fn operation_count(db: &Path, id: u64, request_id: &str) -> Res<i64> {
+    let conn = Connection::open(db).map_err(|e| format!("open db: {e}"))?;
+    conn.query_row(
+        "SELECT COUNT(*) FROM economy_operations WHERE actor_character_id = ?1 AND request_id = ?2",
+        params![id as i64, request_id],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("economy_operations: {e}"))
+}
+
+fn set_stock(db: &Path, id: u64, remaining: i64) -> Res<()> {
+    db_exec(db, |c| {
+        c.execute(
+            "INSERT OR REPLACE INTO vendor_limited_stock (character_id, vendor_id, item_id, remaining, restock_at_unix) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id as i64, ODETTE as i64, SALVE, remaining, now_unix() + 800],
+        )?;
+        Ok(())
+    })
+}
+
+/// Require an Error with the given code, echoing request_id, and no EconomyResult.
+fn expect_vendor_error(
+    frames: &[serde_json::Value],
+    code: &str,
+    request_id: &str,
+    ctx: &str,
+    failures: &mut Vec<String>,
+) {
+    let details = error_details(frames);
+    let hit = details
+        .iter()
+        .any(|(c, rid, _)| c == code && rid.as_deref() == Some(request_id));
+    if !hit {
+        failures.push(format!(
+            "{ctx}: expected Error {code} echoing request_id {request_id}, got errors {details:?}, results {:?}",
+            economy_results(frames)
+        ));
+    }
+    if !economy_results(frames).is_empty() {
+        failures.push(format!(
+            "{ctx}: rejected vendor command produced EconomyResult {:?}",
+            economy_results(frames)
+        ));
+    }
+}
+
+pub async fn economy_errors() -> Res<()> {
+    let (mut server, whos) = setup_kingsmarket(
+        "econerr",
+        &[
+            "V12SoldOut",
+            "V12Poor",
+            "V12NoEp",
+            "V12Conflict",
+            "V12Persist",
+            "V12Quick",
+        ],
+        1000,
+    )
+    .await?;
+    let db = server.db();
+    let result = economy_errors_body(&mut server, &whos, &db).await;
+    finish(&mut server, result).await
+}
+
+async fn economy_errors_body(server: &mut TestServer, whos: &[Who], db: &Path) -> Res<()> {
+    let mut failures = Vec::new();
+
+    // (d) sold_out echoes request_id.
+    {
+        let who = &whos[0];
+        set_stock(db, who.character_id, 0)?;
+        let (mut c, _) = enter(&server.addr, who).await?;
+        let _ = ping_barrier(&mut c).await?;
+        let before = read_assets(db, who.character_id)?;
+        let frames = buy(&mut c, SALVE, 1, "cov-sold-out").await?;
+        expect_vendor_error(
+            &frames,
+            "sold_out",
+            "cov-sold-out",
+            "sold_out",
+            &mut failures,
+        );
+        let after = read_assets(db, who.character_id)?;
+        if after != before {
+            failures.push(format!(
+                "sold_out buy changed assets: {before:?} -> {after:?}"
+            ));
+        }
+        close_and_wait_eof(c, "sold_out").await?;
+    }
+
+    // (d) insufficient_gold echoes request_id.
+    {
+        let who = &whos[1];
+        let (mut c, _) = enter(&server.addr, who).await?;
+        let _ = ping_barrier(&mut c).await?;
+        close_and_wait_eof(c, "before poor seed").await?;
+        server.stop().await?;
+        place(db, who.character_id, KINGSMARKET, 41.8, 12.0, 0)?;
+        server.start().await?;
+        let (mut c, _) = enter(&server.addr, who).await?;
+        let _ = ping_barrier(&mut c).await?;
+        let before = read_assets(db, who.character_id)?;
+        if before.gold != 0 {
+            failures.push(format!("insufficient_gold setup: gold is {}", before.gold));
+        }
+        let frames = buy(&mut c, POTION, 1, "cov-poor").await?;
+        expect_vendor_error(
+            &frames,
+            "insufficient_gold",
+            "cov-poor",
+            "insufficient_gold",
+            &mut failures,
+        );
+        let after = read_assets(db, who.character_id)?;
+        if after != before {
+            failures.push(format!(
+                "insufficient_gold buy changed assets: {before:?} -> {after:?}"
+            ));
+        }
+        close_and_wait_eof(c, "insufficient_gold").await?;
+    }
+
+    // (d) bad_message from a missing zone_epoch echoes request_id.
+    {
+        let who = &whos[2];
+        let (mut c, _) = enter(&server.addr, who).await?;
+        let _ = ping_barrier(&mut c).await?;
+        let before = read_assets(db, who.character_id)?;
+        c.send_json_exact(&serde_json::json!({
+            "type": "VendorBuy", "npc_entity_id": ODETTE, "item_id": POTION,
+            "quantity": 1, "request_id": "cov-noepoch"
+        }))
+        .await?;
+        let frames = collect_vendor_reply(&mut c, "missing epoch buy").await?;
+        expect_vendor_error(
+            &frames,
+            "bad_message",
+            "cov-noepoch",
+            "missing zone_epoch",
+            &mut failures,
+        );
+        if !error_details(&frames)
+            .iter()
+            .any(|(_, _, m)| m.contains("requires zone_epoch"))
+        {
+            failures.push(format!(
+                "missing zone_epoch: error message should mention 'requires zone_epoch', got {:?}",
+                error_details(&frames)
+            ));
+        }
+        let after = read_assets(db, who.character_id)?;
+        if after != before {
+            failures.push(format!(
+                "missing-epoch buy changed assets: {before:?} -> {after:?}"
+            ));
+        }
+        close_and_wait_eof(c, "missing epoch buy").await?;
+    }
+
+    // (a) economy_conflict.
+    {
+        let who = &whos[3];
+        let (mut c, _) = enter(&server.addr, who).await?;
+        let _ = ping_barrier(&mut c).await?;
+        let before = read_assets(db, who.character_id)?;
+        let seq = save_seq(db, who.character_id)?;
+        // Black-box trigger: move the stored save_seq ahead of the version the
+        // server's next economy commit was built on, so the compare-and-swap
+        // UPDATE ... WHERE save_seq = base matches no row (StaleSave, reported
+        // as economy_conflict).
+        db_exec(db, |conn| {
+            conn.execute(
+                "UPDATE characters SET save_seq = save_seq + 1000 WHERE id = ?1",
+                [who.character_id as i64],
+            )?;
+            Ok(())
+        })?;
+        let frames = buy(&mut c, POTION, 1, "cov-conflict").await?;
+        let details = error_details(&frames);
+        let conflict = details
+            .iter()
+            .any(|(code, _, _)| code == "economy_conflict");
+        db_exec(db, |conn| {
+            conn.execute(
+                "UPDATE characters SET save_seq = ?1 WHERE id = ?2",
+                params![seq, who.character_id as i64],
+            )?;
+            Ok(())
+        })?;
+        if conflict {
+            expect_vendor_error(
+                &frames,
+                "economy_conflict",
+                "cov-conflict",
+                "economy_conflict",
+                &mut failures,
+            );
+            let after = read_assets(db, who.character_id)?;
+            if after != before {
+                failures.push(format!(
+                    "economy_conflict buy changed assets: {before:?} -> {after:?}"
+                ));
+            }
+            if operation_count(db, who.character_id, "cov-conflict")? != 0 {
+                failures.push(
+                    "economy_conflict recorded request_id cov-conflict; a losing commit must not be recorded"
+                        .into(),
+                );
+            }
+            let frames = buy(&mut c, POTION, 1, "cov-conflict").await?;
+            if let Err(e) =
+                check_result_then_sync(&frames, "cov-conflict", "retry after economy_conflict")
+            {
+                failures.push(format!("{e}; errors {:?}", error_details(&frames)));
+            }
+            let retried = read_assets(db, who.character_id)?;
+            if retried.gold != before.gold - POTION_PRICE as i64
+                || count_item(&retried, POTION) != count_item(&before, POTION) + 1
+            {
+                failures.push(format!(
+                    "retry after economy_conflict: expected one fresh purchase (-{POTION_PRICE} gold, +1 potion), before {before:?}, after {retried:?}"
+                ));
+            } else if let Err(e) = check_sync_matches(
+                &frames,
+                "cov-conflict",
+                &retried,
+                "retry after economy_conflict",
+            ) {
+                failures.push(e);
+            }
+        } else {
+            failures.push(format!(
+                "economy_conflict: advancing stored save_seq did not produce economy_conflict; errors {details:?}, results {:?}",
+                economy_results(&frames)
+            ));
+        }
+        close_and_wait_eof(c, "economy_conflict").await?;
+    }
+
+    // (b) persistence_failed: inject a storage failure with a SQLite trigger that
+    // aborts writes to this character, then remove it.
+    {
+        let who = &whos[4];
+        let (mut c, _) = enter(&server.addr, who).await?;
+        let _ = ping_barrier(&mut c).await?;
+        let before = read_assets(db, who.character_id)?;
+        db_exec(db, |conn| {
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER qa_fail_character_write BEFORE UPDATE ON characters
+                 WHEN NEW.id = {} BEGIN SELECT RAISE(ABORT, 'qa injected storage failure'); END;",
+                who.character_id
+            ))?;
+            Ok(())
+        })?;
+        let frames = buy(&mut c, POTION, 1, "cov-persist").await?;
+        db_exec(db, |conn| {
+            conn.execute_batch("DROP TRIGGER IF EXISTS qa_fail_character_write")?;
+            Ok(())
+        })?;
+        let details = error_details(&frames);
+        if details
+            .iter()
+            .any(|(code, _, _)| code == "persistence_failed")
+        {
+            expect_vendor_error(
+                &frames,
+                "persistence_failed",
+                "cov-persist",
+                "persistence_failed",
+                &mut failures,
+            );
+            let after = read_assets(db, who.character_id)?;
+            if after != before {
+                failures.push(format!(
+                    "persistence_failed buy changed assets: {before:?} -> {after:?}"
+                ));
+            }
+        } else {
+            failures.push(format!(
+                "persistence_failed: injected storage failure did not produce persistence_failed; errors {details:?}, results {:?}",
+                economy_results(&frames)
+            ));
+        }
+        close_and_wait_eof(c, "persistence_failed").await?;
+    }
+
+    // (e) Buy, log out immediately, relog: state after relog matches the last server state.
+    {
+        let who = &whos[5];
+        let (mut c, _) = enter(&server.addr, who).await?;
+        let _ = ping_barrier(&mut c).await?;
+        let frames = buy(&mut c, POTION, 1, "cov-quick-logout").await?;
+        check_result_then_sync(&frames, "cov-quick-logout", "buy before immediate logout")?;
+        let idx = frames
+            .iter()
+            .position(|f| ty(f) == "EconomyResult")
+            .ok_or("no EconomyResult before logout")?;
+        let sync = frames[idx + 1..]
+            .iter()
+            .find(|f| ty(f) == "InventorySync")
+            .ok_or("no InventorySync before logout")?;
+        let last_sync = sync_contents(sync);
+        // Log out immediately, without any further action.
+        close_and_wait_eof(c, "immediate logout").await?;
+        let last = read_assets(db, who.character_id)?;
+        if assets_contents(&last) != last_sync {
+            failures.push(format!(
+                "buy before immediate logout: InventorySync gold {} items {:?} != DB {:?}",
+                last_sync.0,
+                last_sync.1,
+                assets_contents(&last)
+            ));
+        }
+        let (mut c, _) = enter(&server.addr, who).await?;
+        let frames = ping_barrier(&mut c).await?;
+        let relog_sync = frames.iter().rev().find(|f| ty(f) == "InventorySync");
+        let db_after = read_assets(db, who.character_id)?;
+        if db_after != last {
+            failures.push(format!(
+                "buy then immediate logout: DB state after relog {db_after:?} != last server state {last:?}"
+            ));
+        }
+        match relog_sync {
+            Some(f) => {
+                let got = sync_contents(f);
+                if got != assets_contents(&last) {
+                    failures.push(format!(
+                        "buy then immediate logout: InventorySync after relog gold {} items {:?}, last server state {:?}",
+                        got.0,
+                        got.1,
+                        assets_contents(&last)
+                    ));
+                }
+            }
+            None => failures.push(format!(
+                "buy then immediate logout: no InventorySync after relog; got {:?}",
+                frames.iter().map(ty).collect::<Vec<_>>()
+            )),
+        }
+        close_and_wait_eof(c, "relog").await?;
+    }
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+// ------------------------------------------------- character_has_economy
+
+pub async fn character_has_economy() -> Res<()> {
+    let mut server = TestServer::new("hasecon")?;
+    server.start().await?;
+    let blocked = create_who(&server.addr, "V12MailHeld").await?;
+    // Second character on the same account, as the allowed-delete control.
+    let free = {
+        let mut c = HeadlessClient::connect(&server.addr).await?;
+        c.handshake().await?;
+        c.login_account(&blocked.email, PASSWORD).await?;
+        let id = c
+            .create_character("V12MailFree", "warrior", CharacterAppearance::default())
+            .await?
+            .character_id;
+        close_and_wait_eof(c, "create control").await?;
+        id
+    };
+    server.stop().await?;
+    let db = server.db();
+    // Open mail carrying gold, received by the character (ADR-0023 section 9).
+    db_exec(&db, |c| {
+        c.execute(
+            "INSERT INTO mail (recipient_id, sender_id, kind, subject, gold, source_key, status, created_at, expires_at)
+             VALUES (?1, NULL, 'system', 'qa held gold', 25, 'qa-character-has-economy', 'open', ?2, ?3)",
+            params![blocked.character_id as i64, now_unix(), now_unix() + 86400],
+        )?;
+        Ok(())
+    })?;
+    server.start().await?;
+    let result = character_has_economy_body(&server.addr, &blocked, free, &db).await;
+    finish(&mut server, result).await
+}
+
+async fn delete_character(addr: &str, who: &Who, character_id: u64) -> Res<serde_json::Value> {
+    let mut c = HeadlessClient::connect(addr).await?;
+    c.handshake().await?;
+    c.login_account(&who.email, PASSWORD).await?;
+    c.send(&ClientMessage::CharacterDelete { character_id })
+        .await?;
+    let deadline = Instant::now() + WAIT;
+    let reply = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let v = c
+            .recv_json(remaining)
+            .await
+            .map_err(|e| format!("waiting for delete reply: {e}"))?
+            .ok_or("closed waiting for delete reply")?;
+        if ty(&v) == "CharacterDeleted" || ty(&v) == "CharacterActionReject" || ty(&v) == "Error" {
+            break v;
+        }
+    };
+    close_and_wait_eof(c, "delete").await?;
+    Ok(reply)
+}
+
+fn character_exists(db: &Path, id: u64) -> Res<bool> {
+    let conn = Connection::open(db).map_err(|e| format!("open db: {e}"))?;
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM characters WHERE id = ?1 AND deleted_at IS NULL",
+            [id as i64],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("character exists: {e}"))?;
+    Ok(n == 1)
+}
+
+async fn character_has_economy_body(addr: &str, blocked: &Who, free: u64, db: &Path) -> Res<()> {
+    let reply = delete_character(addr, blocked, blocked.character_id).await?;
+    if ty(&reply) != "CharacterActionReject"
+        || reply.get("action").and_then(|a| a.as_str()) != Some("delete")
+        || reply.get("reason").and_then(|r| r.as_str()) != Some("character_has_economy")
+    {
+        return Err(format!(
+            "delete character {} with open mail carrying gold: expected CharacterActionReject delete character_has_economy, got {reply}",
+            blocked.character_id
+        ));
+    }
+    if !character_exists(db, blocked.character_id)? {
+        return Err("character rejected with character_has_economy was deleted anyway".into());
+    }
+    let reply = delete_character(addr, blocked, free).await?;
+    if ty(&reply) != "CharacterDeleted" {
+        return Err(format!(
+            "control: delete character {free} without economy holds: expected CharacterDeleted, got {reply}"
+        ));
+    }
+    Ok(())
 }

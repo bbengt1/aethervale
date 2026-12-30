@@ -71,12 +71,21 @@ pub struct InventoryState {
     pub stats: DerivedStats,
 }
 
+/// Protocol v12 zone epochs only move forward. The background reader records a
+/// LoginOk / ZoneTransfer epoch as soon as the frame arrives, while recv()
+/// may consume that frame (or an older one queued before it) later. Storing
+/// unconditionally in recv() could therefore put back an older epoch than the
+/// reader has already seen, so the tracked epoch is advanced monotonically.
+fn advance_epoch(epoch: &AtomicU64, e: u64) {
+    epoch.fetch_max(e, Ordering::SeqCst);
+}
+
 fn track_epoch_arcs(epoch: &AtomicU64, self_id: &AtomicU64, msg: &ServerMessage) {
     if let ServerMessage::LoginOk { entity_id, .. } = msg {
         self_id.store(*entity_id, Ordering::SeqCst);
     }
     if let Some(e) = crate::protocol::server_transfer_epoch(msg) {
-        epoch.store(e, Ordering::SeqCst);
+        advance_epoch(epoch, e);
     }
 }
 
@@ -241,6 +250,15 @@ impl HeadlessClient {
 
     /// Close the connection normally (TCP FIN).
     pub(crate) async fn close_normally(mut self) -> Result<(), String> {
+        self.stream
+            .shutdown()
+            .await
+            .map_err(|e| format!("failed to shut down TCP stream: {e}"))
+    }
+
+    /// Send a TCP FIN on the write half without dropping the client, so the
+    /// caller can keep reading until the server closes its side (EOF).
+    pub(crate) async fn shutdown_write(&mut self) -> Result<(), String> {
         self.stream
             .shutdown()
             .await
@@ -769,15 +787,13 @@ impl HeadlessClient {
                         if let Some(id) = value.get("entity_id").and_then(|v| v.as_u64()) {
                             self.self_entity_id.store(id, Ordering::SeqCst);
                         }
-                        let e = value
-                            .get("transfer_epoch")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        self.zone_epoch.store(e, Ordering::SeqCst);
+                        if let Some(e) = value.get("transfer_epoch").and_then(|v| v.as_u64()) {
+                            advance_epoch(&self.zone_epoch, e);
+                        }
                     }
                     Some("ZoneTransfer") => {
                         if let Some(e) = value.get("transfer_epoch").and_then(|v| v.as_u64()) {
-                            self.zone_epoch.store(e, Ordering::SeqCst);
+                            advance_epoch(&self.zone_epoch, e);
                         }
                     }
                     _ => {}
@@ -1587,5 +1603,91 @@ mod tests {
             .expect("expect closed");
         assert!(seen.is_empty());
         server_task.await.expect("server join");
+    }
+
+    fn frame(value: serde_json::Value) -> Vec<u8> {
+        encode_frame(&serde_json::to_vec(&value).expect("serialize")).expect("frame")
+    }
+
+    fn login_ok(epoch: u64) -> serde_json::Value {
+        serde_json::json!({
+            "type": "LoginOk", "character_id": 1, "entity_id": 7, "zone_id": 1,
+            "server_tick": 1, "name": "Epoch", "class_id": "warrior",
+            "appearance": {"primary_color": 0, "accent_color": 0},
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0}, "yaw": 0.0,
+            "hp": 100, "max_hp": 100, "resource_type": "rage", "resource": 0,
+            "max_resource": 100, "level": 1, "xp": 0, "xp_to_next": 100,
+            "transfer_epoch": epoch
+        })
+    }
+
+    /// The background reader records epochs as frames arrive; recv() consumes
+    /// them later. Consuming the older LoginOk (epoch 0) after the reader has
+    /// already seen ZoneTransfer (epoch 1) must not roll the epoch back.
+    #[tokio::test]
+    async fn recv_never_rolls_zone_epoch_back_behind_background_reader() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            sock.write_all(&frame(login_ok(0))).await.expect("login");
+            sock.write_all(&frame(serde_json::json!({
+                "type": "ZoneTransfer", "from_zone_id": 1, "to_zone_id": 2,
+                "zone_name": "Zone 2", "world_time_hours": 12.0, "day_length_seconds": 1200.0, "transfer_epoch": 1,
+                "transfer_reason": "portal", "last_processed_seq": 0,
+                "position": {"x": 0.0, "y": 0.0, "z": 0.0}, "yaw": 0.0
+            })))
+            .await
+            .expect("transfer");
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        });
+
+        let mut client = HeadlessClient::connect(&addr).await.expect("connect");
+        client
+            .start_background_reader(Box::new(|_| {}))
+            .expect("background reader");
+        // Wait until the reader has observed both frames (epoch advanced to 1).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while client.zone_epoch() != 1 {
+            assert!(
+                Instant::now() < deadline,
+                "background reader did not see epoch 1"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let first = client
+            .recv(Duration::from_secs(2))
+            .await
+            .expect("recv")
+            .expect("frame");
+        assert!(matches!(first, ServerMessage::LoginOk { .. }), "{first:?}");
+        assert_eq!(
+            client.zone_epoch(),
+            1,
+            "recv() rolled the epoch back to the older LoginOk"
+        );
+        let second = client
+            .recv(Duration::from_secs(2))
+            .await
+            .expect("recv")
+            .expect("frame");
+        assert!(
+            matches!(second, ServerMessage::ZoneTransfer { .. }),
+            "{second:?}"
+        );
+        assert_eq!(client.zone_epoch(), 1);
+
+        server_task.await.expect("server join");
+    }
+
+    #[test]
+    fn advance_epoch_is_monotonic() {
+        let epoch = AtomicU64::new(0);
+        advance_epoch(&epoch, 3);
+        advance_epoch(&epoch, 1);
+        advance_epoch(&epoch, 3);
+        assert_eq!(epoch.load(Ordering::SeqCst), 3);
+        advance_epoch(&epoch, 4);
+        assert_eq!(epoch.load(Ordering::SeqCst), 4);
     }
 }
