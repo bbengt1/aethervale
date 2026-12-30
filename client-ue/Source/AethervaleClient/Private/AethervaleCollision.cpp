@@ -168,3 +168,24 @@ bool FAethervaleCollision::SegmentCrossesWall(const aethervale::FCollisionWorld&
 	}
 	return false;
 }
+
+bool FAethervaleCollision::SegmentCrossesWall(const aethervale::FCollisionWorld& Collision, double FromX, double FromZ, double ToX, double ToZ, int64 IgnoreObjectId)
+{
+	for (const aethervale::FCollider& C : Collision.Colliders())
+	{
+		// Only colliders the server marks blocks_los count; a missing flag reads as false.
+		if (!C.active || !C.blocks_los)
+		{
+			continue;
+		}
+		if (C.has_world_object && IgnoreObjectId >= 0 && C.world_object_id == static_cast<uint64_t>(IgnoreObjectId))
+		{
+			continue;
+		}
+		if (AethervaleCollisionDetail::SegmentHitsCollider(C, FromX, FromZ, ToX, ToZ))
+		{
+			return true;
+		}
+	}
+	return false;
+}

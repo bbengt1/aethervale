@@ -22,6 +22,8 @@ struct AETHERVALECLIENT_API FAethervaleCollision
 	 * auctioneer, mailbox and NPC-talk interactions (#240).
 	 */
 	static bool SegmentCrossesWall(const aethervale::FCollisionWorld& Collision, double FromX, double FromZ, double ToX, double ToZ);
+	/** Same test, ignoring only the colliders linked to the world object being used (#264). */
+	static bool SegmentCrossesWall(const aethervale::FCollisionWorld& Collision, double FromX, double FromZ, double ToX, double ToZ, int64 IgnoreObjectId);
 
 	static void DrawDebugShapes(const UWorld* World, const aethervale::FCollisionWorld& Collision, const aethervale::WireVec3& Near);
 };
