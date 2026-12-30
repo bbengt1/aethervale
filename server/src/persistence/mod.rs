@@ -574,6 +574,13 @@ pub trait CharacterStore: Send + Sync {
         self.save_seq(record, replacement.seq())
     }
 
+    /// Whether an economy commit for this character is currently in flight.
+    /// Ordinary character saves and autosaves are excluded.
+    fn economy_in_flight(&self, character_id: i64) -> bool {
+        let _ = character_id;
+        false
+    }
+
     /// Reads a pending restoration without consuming it.
     fn peek_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {
         let _ = character_id;
@@ -2124,6 +2131,13 @@ impl SqliteStore {
     }
 }
 
+#[cfg(test)]
+impl SqliteStore {
+    pub(crate) fn test_economy_in_flight(&self, character_id: i64) -> save_chain::EconomyInFlight {
+        save_chain::EconomyInFlight::new(&self.save_chains, [character_id])
+    }
+}
+
 impl CharacterStore for SqliteStore {
     fn list_characters<'a>(
         &'a self,
@@ -2493,6 +2507,14 @@ impl CharacterStore for SqliteStore {
         })
     }
 
+    fn economy_in_flight(&self, character_id: i64) -> bool {
+        self.save_chains
+            .lock()
+            .expect("save chain mutex poisoned")
+            .economy_in_flight
+            .contains_key(&character_id)
+    }
+
     fn peek_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {
         self.save_chains
             .lock()
@@ -2550,6 +2572,8 @@ impl CharacterStore for SqliteStore {
         if records.is_empty() {
             return Ok(true);
         }
+        let _in_flight =
+            save_chain::EconomyInFlight::new(&self.save_chains, records.iter().map(|(r, _)| r.id));
         let writes: Vec<_> = records.iter().map(|(r, seq)| (r.id, *seq)).collect();
         let captured: Vec<_> = records.iter().map(|(r, seq)| (r.id, *seq, r)).collect();
         let _context = WriteContext::enter(self.capture_writes(&captured));
@@ -2584,6 +2608,7 @@ impl CharacterStore for SqliteStore {
         seq: i64,
         stock: Option<&VendorStockWrite>,
     ) -> Result<bool, PersistenceError> {
+        let _in_flight = save_chain::EconomyInFlight::new(&self.save_chains, [record.id]);
         let _context = WriteContext::enter(self.capture_writes(&[(record.id, seq, record)]));
         let mut guard =
             match lock_ordered_writes(&self.conn, &self.save_chains, &[(record.id, seq)]) {
@@ -2662,6 +2687,10 @@ impl CharacterStore for SqliteStore {
         extra_operations: &[EconomyExtraOperation],
         system_mails: &[SystemMailInsert],
     ) -> Result<EconomyCommitOutcome, PersistenceError> {
+        let _in_flight = save_chain::EconomyInFlight::new(
+            &self.save_chains,
+            commit.characters.iter().map(|cw| cw.record.id),
+        );
         // Deterministic character_id ordering prevents lock/save-chain inversion
         // across concurrent multi-character commits (e.g. direct trade).
         let mut ordered_chars: Vec<&EconomyCharacterWrite> = commit.characters.iter().collect();
@@ -2822,6 +2851,8 @@ impl CharacterStore for SqliteStore {
         let mail_expires_at = commit
             .now_unix
             .saturating_add(crate::protocol::MAIL_EXPIRY_SECS);
+        let monitor =
+            mail::RetainedMailMonitor::capture(&tx, system_mails.iter().map(|sm| sm.recipient_id));
         for sm in system_mails {
             tx.execute(
                 "INSERT INTO mail
@@ -2876,8 +2907,10 @@ impl CharacterStore for SqliteStore {
         } else {
             "commit_economy"
         };
+        let crossings = monitor.crossings(&tx);
         timed_sqlite_commit(op_label, || tx.commit())?;
         chain_guard.commit();
+        mail::warn_retained_mail(&crossings);
         Ok(EconomyCommitOutcome::Committed { operation_id })
     }
 
@@ -3257,8 +3290,10 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         let chains = Arc::clone(&self.save_chains);
         let captured = self.capture_writes(&[(leader_record.id, seq, &leader_record)]);
+        let in_flight = save_chain::EconomyInFlight::new(&self.save_chains, [leader_record.id]);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
+                let _in_flight = in_flight;
                 let _context = WriteContext::enter(captured);
                 let mut guard =
                     match lock_ordered_writes(&conn, &chains, &[(leader_record.id, seq)]) {
