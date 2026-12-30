@@ -1,0 +1,1171 @@
+{
+  "draft": true,
+  "status": "Draft for review. Not loaded by any code. See docs/ZONE-3-KINGSMARKET.md for the code changes needed.",
+  "zone_id": 3,
+  "name": "Kingsmarket",
+  "zone_banner_text": "Kingsmarket",
+  "currency_unit": "gold (single unit, stored as u32; the wire field is `gold`)",
+  "player_spawn": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 60.0,
+    "yaw": 0.0,
+    "note": "just inside the south main gate, facing north into the city"
+  },
+  "arrivals": {
+    "from_zone_1": {
+      "x": -6.0,
+      "y": 0.0,
+      "z": 60.0,
+      "yaw": 0.0
+    },
+    "from_zone_2": {
+      "x": 6.0,
+      "y": 0.0,
+      "z": 60.0,
+      "yaw": 0.0
+    }
+  },
+  "portals": [
+    {
+      "portal_id": "portal_z1_to_z3",
+      "from_zone_id": 1,
+      "portal_x": -58.0,
+      "portal_z": -52.0,
+      "to_zone_id": 3,
+      "arrival_x": -6.0,
+      "arrival_z": 60.0,
+      "arrival_yaw": 0.0
+    },
+    {
+      "portal_id": "portal_z3_to_z1",
+      "from_zone_id": 3,
+      "portal_x": -14.0,
+      "portal_z": 62.0,
+      "to_zone_id": 1,
+      "arrival_x": -54.0,
+      "arrival_z": -48.0,
+      "arrival_yaw": 0.0
+    },
+    {
+      "portal_id": "portal_z2_to_z3",
+      "from_zone_id": 2,
+      "portal_x": 14.0,
+      "portal_z": 12.0,
+      "to_zone_id": 3,
+      "arrival_x": 6.0,
+      "arrival_z": 60.0,
+      "arrival_yaw": 0.0
+    },
+    {
+      "portal_id": "portal_z3_to_z2",
+      "from_zone_id": 3,
+      "portal_x": 14.0,
+      "portal_z": 62.0,
+      "to_zone_id": 2,
+      "arrival_x": -9.0,
+      "arrival_z": 9.0,
+      "arrival_yaw": 0.0
+    }
+  ],
+  "buildings": [
+    {
+      "id": "z3_auction_house",
+      "name": "Kingsmarket Auction House",
+      "footprint": {
+        "min_x": -16,
+        "max_x": 16,
+        "min_z": -52,
+        "max_z": -24
+      },
+      "door_side": "south",
+      "door_width": 2.4,
+      "wall_height": 10.0,
+      "kind": "auction_house"
+    },
+    {
+      "id": "z3_blacksmith",
+      "name": "Blacksmith",
+      "footprint": {
+        "min_x": -48,
+        "max_x": -26,
+        "min_z": -22,
+        "max_z": -6
+      },
+      "door_side": "east",
+      "door_width": 2.4,
+      "wall_height": 6.0,
+      "kind": "shop"
+    },
+    {
+      "id": "z3_armorer",
+      "name": "Armorer",
+      "footprint": {
+        "min_x": 26,
+        "max_x": 48,
+        "min_z": -22,
+        "max_z": -6
+      },
+      "door_side": "west",
+      "door_width": 2.4,
+      "wall_height": 6.0,
+      "kind": "shop"
+    },
+    {
+      "id": "z3_tailor",
+      "name": "Tailor and Leatherworker",
+      "footprint": {
+        "min_x": -48,
+        "max_x": -26,
+        "min_z": 2,
+        "max_z": 18
+      },
+      "door_side": "east",
+      "door_width": 2.4,
+      "wall_height": 6.0,
+      "kind": "shop"
+    },
+    {
+      "id": "z3_alchemist",
+      "name": "Alchemist",
+      "footprint": {
+        "min_x": 26,
+        "max_x": 48,
+        "min_z": 2,
+        "max_z": 18
+      },
+      "door_side": "west",
+      "door_width": 2.4,
+      "wall_height": 6.0,
+      "kind": "shop"
+    },
+    {
+      "id": "z3_bowyer",
+      "name": "Bowyer and Fletcher",
+      "footprint": {
+        "min_x": -48,
+        "max_x": -28,
+        "min_z": -50,
+        "max_z": -32
+      },
+      "door_side": "south",
+      "door_width": 2.4,
+      "wall_height": 6.0,
+      "kind": "shop"
+    },
+    {
+      "id": "z3_general_goods",
+      "name": "General Goods",
+      "footprint": {
+        "min_x": -34,
+        "max_x": -12,
+        "min_z": 30,
+        "max_z": 48
+      },
+      "door_side": "east",
+      "door_width": 2.4,
+      "wall_height": 6.0,
+      "kind": "shop"
+    },
+    {
+      "id": "z3_provisioner",
+      "name": "Provisioner (Inn and Tavern)",
+      "footprint": {
+        "min_x": 12,
+        "max_x": 34,
+        "min_z": 30,
+        "max_z": 48
+      },
+      "door_side": "west",
+      "door_width": 2.4,
+      "wall_height": 7.0,
+      "kind": "shop"
+    }
+  ],
+  "npcs": [
+    {
+      "entity_id": 1000200,
+      "name": "Garrick Ironhand",
+      "role": "Blacksmith (weapons)",
+      "archetype": "vendor",
+      "building": "z3_blacksmith",
+      "position": {
+        "x": -42.0,
+        "y": 0.0,
+        "z": -14.0
+      },
+      "customer_point": {
+        "x": -38.0,
+        "z": -14.0
+      },
+      "greeting": "Steel hot from the forge, traveler. Mind the sparks.",
+      "stationary": true,
+      "passive": true,
+      "stock": [
+        {
+          "item_id": "copper_dagger",
+          "name": "Copper Dagger",
+          "base_price": 24,
+          "vendor_price": 24,
+          "limited": false,
+          "sell_value": 9,
+          "buyback": 9
+        },
+        {
+          "item_id": "hunting_knife",
+          "name": "Hunting Knife",
+          "base_price": 40,
+          "vendor_price": 40,
+          "limited": false,
+          "sell_value": 16,
+          "buyback": 16
+        },
+        {
+          "item_id": "iron_broadsword",
+          "name": "Iron Broadsword",
+          "base_price": 30,
+          "vendor_price": 30,
+          "limited": false,
+          "sell_value": 12,
+          "buyback": 12
+        },
+        {
+          "item_id": "apprentice_ash_staff",
+          "name": "Apprentice Ash Staff",
+          "base_price": 30,
+          "vendor_price": 30,
+          "limited": false,
+          "sell_value": 12,
+          "buyback": 12
+        },
+        {
+          "item_id": "sanctified_mace",
+          "name": "Sanctified Mace",
+          "base_price": 30,
+          "vendor_price": 30,
+          "limited": false,
+          "sell_value": 12,
+          "buyback": 12
+        },
+        {
+          "item_id": "forged_iron_blade",
+          "name": "Forged Iron Blade",
+          "base_price": 100,
+          "vendor_price": 100,
+          "limited": false,
+          "sell_value": 25,
+          "buyback": 25
+        },
+        {
+          "item_id": "ashen_greatsword",
+          "name": "Ashen Greatsword",
+          "base_price": 70,
+          "vendor_price": 70,
+          "limited": false,
+          "sell_value": 28,
+          "buyback": 28
+        },
+        {
+          "item_id": "ashen_iron_greatsword",
+          "name": "Ashen Iron Greatsword",
+          "base_price": 208,
+          "vendor_price": 208,
+          "limited": true,
+          "stock_per_player": 3,
+          "restock_seconds": 900,
+          "sell_value": 52,
+          "buyback": 52
+        }
+      ]
+    },
+    {
+      "entity_id": 1000201,
+      "name": "Brunhild Stoneguard",
+      "role": "Armorer (plate and mail)",
+      "archetype": "vendor",
+      "building": "z3_armorer",
+      "position": {
+        "x": 42.0,
+        "y": 0.0,
+        "z": -14.0
+      },
+      "customer_point": {
+        "x": 38.0,
+        "z": -14.0
+      },
+      "greeting": "Plate or mail? Either way, you'll walk out harder to kill.",
+      "stationary": true,
+      "passive": true,
+      "stock": [
+        {
+          "item_id": "iron_chain_coif",
+          "name": "Iron Chain Coif",
+          "base_price": 44,
+          "vendor_price": 44,
+          "limited": false,
+          "sell_value": 17,
+          "buyback": 17
+        },
+        {
+          "item_id": "iron_chain_hauberk",
+          "name": "Iron Chain Hauberk",
+          "base_price": 96,
+          "vendor_price": 96,
+          "limited": false,
+          "sell_value": 38,
+          "buyback": 38
+        },
+        {
+          "item_id": "iron_plate_helm",
+          "name": "Iron Plate Helm",
+          "base_price": 72,
+          "vendor_price": 72,
+          "limited": false,
+          "sell_value": 28,
+          "buyback": 28
+        },
+        {
+          "item_id": "iron_plate_cuirass",
+          "name": "Iron Plate Cuirass",
+          "base_price": 140,
+          "vendor_price": 140,
+          "limited": false,
+          "sell_value": 56,
+          "buyback": 56
+        },
+        {
+          "item_id": "forged_iron_helm",
+          "name": "Forged Iron Helm",
+          "base_price": 96,
+          "vendor_price": 96,
+          "limited": false,
+          "sell_value": 24,
+          "buyback": 24
+        },
+        {
+          "item_id": "forged_iron_chestplate",
+          "name": "Forged Iron Chestplate",
+          "base_price": 128,
+          "vendor_price": 128,
+          "limited": false,
+          "sell_value": 32,
+          "buyback": 32
+        },
+        {
+          "item_id": "ashen_scale_cuirass",
+          "name": "Ashen Scale Cuirass",
+          "base_price": 80,
+          "vendor_price": 80,
+          "limited": false,
+          "sell_value": 32,
+          "buyback": 32
+        },
+        {
+          "item_id": "basalt_warden_helm",
+          "name": "Basalt Warden Helm",
+          "base_price": 160,
+          "vendor_price": 160,
+          "limited": true,
+          "stock_per_player": 3,
+          "restock_seconds": 900,
+          "sell_value": 40,
+          "buyback": 40
+        }
+      ]
+    },
+    {
+      "entity_id": 1000202,
+      "name": "Mirelle Threadwhistle",
+      "role": "Tailor and Leatherworker (cloth and leather armor)",
+      "archetype": "vendor",
+      "building": "z3_tailor",
+      "position": {
+        "x": -42.0,
+        "y": 0.0,
+        "z": 10.0
+      },
+      "customer_point": {
+        "x": -38.0,
+        "z": 10.0
+      },
+      "greeting": "Cloth and leather, cut and stitched to last.",
+      "stationary": true,
+      "passive": true,
+      "stock": [
+        {
+          "item_id": "linen_cap",
+          "name": "Linen Cap",
+          "base_price": 16,
+          "vendor_price": 16,
+          "limited": false,
+          "sell_value": 6,
+          "buyback": 6
+        },
+        {
+          "item_id": "linen_tunic",
+          "name": "Linen Tunic",
+          "base_price": 20,
+          "vendor_price": 20,
+          "limited": false,
+          "sell_value": 8,
+          "buyback": 8
+        },
+        {
+          "item_id": "wolfhide_jerkin",
+          "name": "Wolfhide Jerkin",
+          "base_price": 36,
+          "vendor_price": 36,
+          "limited": false,
+          "sell_value": 15,
+          "buyback": 15
+        },
+        {
+          "item_id": "cured_leather_tunic",
+          "name": "Cured Leather Tunic",
+          "base_price": 48,
+          "vendor_price": 48,
+          "limited": false,
+          "sell_value": 19,
+          "buyback": 19
+        },
+        {
+          "item_id": "boarhide_helm",
+          "name": "Boarhide Helm",
+          "base_price": 88,
+          "vendor_price": 88,
+          "limited": false,
+          "sell_value": 22,
+          "buyback": 22
+        }
+      ]
+    },
+    {
+      "entity_id": 1000203,
+      "name": "Odette Vialbright",
+      "role": "Alchemist (potions and herbs)",
+      "archetype": "vendor",
+      "building": "z3_alchemist",
+      "position": {
+        "x": 42.0,
+        "y": 0.0,
+        "z": 10.0
+      },
+      "customer_point": {
+        "x": 38.0,
+        "z": 10.0
+      },
+      "greeting": "Potions, salves, and fresh herbs. Don't shake the blue ones.",
+      "stationary": true,
+      "passive": true,
+      "stock": [
+        {
+          "item_id": "minor_healing_potion",
+          "name": "Minor Healing Potion",
+          "base_price": 8,
+          "vendor_price": 8,
+          "limited": false,
+          "sell_value": 3,
+          "buyback": 3
+        },
+        {
+          "item_id": "minor_mana_draught",
+          "name": "Minor Mana Draught",
+          "base_price": 8,
+          "vendor_price": 8,
+          "limited": false,
+          "sell_value": 3,
+          "buyback": 3
+        },
+        {
+          "item_id": "greater_healing_potion",
+          "name": "Greater Healing Potion",
+          "base_price": 20,
+          "vendor_price": 20,
+          "limited": false,
+          "sell_value": 8,
+          "buyback": 8
+        },
+        {
+          "item_id": "greater_mana_draught",
+          "name": "Greater Mana Draught",
+          "base_price": 20,
+          "vendor_price": 20,
+          "limited": false,
+          "sell_value": 8,
+          "buyback": 8
+        },
+        {
+          "item_id": "silverleaf_salve",
+          "name": "Silverleaf Salve",
+          "base_price": 48,
+          "vendor_price": 48,
+          "limited": true,
+          "stock_per_player": 3,
+          "restock_seconds": 900,
+          "sell_value": 12,
+          "buyback": 12
+        },
+        {
+          "item_id": "weak_antidote",
+          "name": "Weak Antidote",
+          "base_price": 12,
+          "vendor_price": 12,
+          "limited": false,
+          "sell_value": 4,
+          "buyback": 4
+        },
+        {
+          "item_id": "silverleaf_herb",
+          "name": "Silverleaf Herb",
+          "base_price": 8,
+          "vendor_price": 8,
+          "limited": false,
+          "sell_value": 5,
+          "buyback": 5
+        },
+        {
+          "item_id": "empty_vial",
+          "name": "Empty Vial",
+          "base_price": 4,
+          "vendor_price": 4,
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
+        }
+      ]
+    },
+    {
+      "entity_id": 1000204,
+      "name": "Tobin Copperkettle",
+      "role": "General Goods (tools, reagents, trade goods)",
+      "archetype": "vendor",
+      "building": "z3_general_goods",
+      "position": {
+        "x": -28.0,
+        "y": 0.0,
+        "z": 39.0
+      },
+      "customer_point": {
+        "x": -24.0,
+        "z": 39.0
+      },
+      "greeting": "Tools, reagents, thread and ore. If you need it, it's probably here.",
+      "stationary": true,
+      "passive": true,
+      "stock": [
+        {
+          "item_id": "mining_pick",
+          "name": "Mining Pick",
+          "base_price": 20,
+          "vendor_price": 20,
+          "limited": false,
+          "sell_value": 8,
+          "buyback": 8
+        },
+        {
+          "item_id": "skinning_knife",
+          "name": "Skinning Knife",
+          "base_price": 16,
+          "vendor_price": 16,
+          "limited": false,
+          "sell_value": 6,
+          "buyback": 6
+        },
+        {
+          "item_id": "simple_torch",
+          "name": "Simple Torch",
+          "base_price": 4,
+          "vendor_price": 4,
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
+        },
+        {
+          "item_id": "empty_vial",
+          "name": "Empty Vial",
+          "base_price": 4,
+          "vendor_price": 4,
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
+        },
+        {
+          "item_id": "crystal_vial",
+          "name": "Crystal Vial",
+          "base_price": 12,
+          "vendor_price": 12,
+          "limited": false,
+          "sell_value": 4,
+          "buyback": 4
+        },
+        {
+          "item_id": "linen_cloth",
+          "name": "Linen Cloth",
+          "base_price": 6,
+          "vendor_price": 6,
+          "limited": false,
+          "sell_value": 2,
+          "buyback": 2
+        },
+        {
+          "item_id": "coarse_thread",
+          "name": "Coarse Thread",
+          "base_price": 4,
+          "vendor_price": 4,
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
+        },
+        {
+          "item_id": "iron_ore",
+          "name": "Iron Ore",
+          "base_price": 16,
+          "vendor_price": 16,
+          "limited": false,
+          "sell_value": 10,
+          "buyback": 10
+        }
+      ]
+    },
+    {
+      "entity_id": 1000205,
+      "name": "Hobb Barrelwick",
+      "role": "Provisioner, inn and tavern (food and drink)",
+      "archetype": "vendor",
+      "building": "z3_provisioner",
+      "position": {
+        "x": 28.0,
+        "y": 0.0,
+        "z": 39.0
+      },
+      "customer_point": {
+        "x": 24.0,
+        "z": 39.0
+      },
+      "greeting": "Warm bread, cold ale, and a stool by the fire. What'll it be?",
+      "stationary": true,
+      "passive": true,
+      "stock": [
+        {
+          "item_id": "loaf_of_bread",
+          "name": "Loaf of Bread",
+          "base_price": 4,
+          "vendor_price": 4,
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
+        },
+        {
+          "item_id": "cheese_wedge",
+          "name": "Cheese Wedge",
+          "base_price": 6,
+          "vendor_price": 6,
+          "limited": false,
+          "sell_value": 2,
+          "buyback": 2
+        },
+        {
+          "item_id": "smoked_boar_sausage",
+          "name": "Smoked Boar Sausage",
+          "base_price": 10,
+          "vendor_price": 10,
+          "limited": false,
+          "sell_value": 4,
+          "buyback": 4
+        },
+        {
+          "item_id": "mug_of_ale",
+          "name": "Mug of Ale",
+          "base_price": 4,
+          "vendor_price": 4,
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
+        },
+        {
+          "item_id": "apple_cider",
+          "name": "Apple Cider",
+          "base_price": 6,
+          "vendor_price": 6,
+          "limited": false,
+          "sell_value": 2,
+          "buyback": 2
+        },
+        {
+          "item_id": "hearty_stew",
+          "name": "Hearty Stew",
+          "base_price": 16,
+          "vendor_price": 16,
+          "limited": false,
+          "sell_value": 6,
+          "buyback": 6
+        }
+      ]
+    },
+    {
+      "entity_id": 1000206,
+      "name": "Wren Quickfletch",
+      "role": "Bowyer and Fletcher (bows)",
+      "archetype": "vendor",
+      "building": "z3_bowyer",
+      "position": {
+        "x": -38.0,
+        "y": 0.0,
+        "z": -46.0
+      },
+      "customer_point": {
+        "x": -38.0,
+        "z": -42.0
+      },
+      "greeting": "Straight shafts and true bows. Try the draw before you buy.",
+      "stationary": true,
+      "passive": true,
+      "stock": [
+        {
+          "item_id": "short_bow",
+          "name": "Short Bow",
+          "base_price": 36,
+          "vendor_price": 36,
+          "limited": false,
+          "sell_value": 14,
+          "buyback": 14
+        },
+        {
+          "item_id": "hunting_bow",
+          "name": "Hunting Bow",
+          "base_price": 60,
+          "vendor_price": 60,
+          "limited": false,
+          "sell_value": 24,
+          "buyback": 24
+        },
+        {
+          "item_id": "long_bow",
+          "name": "Long Bow",
+          "base_price": 90,
+          "vendor_price": 90,
+          "limited": false,
+          "sell_value": 36,
+          "buyback": 36
+        },
+        {
+          "item_id": "yew_longbow",
+          "name": "Yew Longbow",
+          "base_price": 130,
+          "vendor_price": 130,
+          "limited": false,
+          "sell_value": 52,
+          "buyback": 52
+        },
+        {
+          "item_id": "ash_recurve_bow",
+          "name": "Ash Recurve Bow",
+          "base_price": 180,
+          "vendor_price": 180,
+          "limited": true,
+          "stock_per_player": 3,
+          "restock_seconds": 900,
+          "sell_value": 72,
+          "buyback": 72
+        },
+        {
+          "item_id": "bowstring",
+          "name": "Bowstring",
+          "base_price": 8,
+          "vendor_price": 8,
+          "limited": false,
+          "sell_value": 3,
+          "buyback": 3
+        }
+      ]
+    },
+    {
+      "entity_id": 1000207,
+      "name": "Aldous Goldquill",
+      "role": "Auctioneer",
+      "archetype": "placeholder (passive friendly NPC, e.g. guard); real Auction House in M20",
+      "building": "z3_auction_house",
+      "position": {
+        "x": -4.0,
+        "y": 0.0,
+        "z": -46.0
+      },
+      "customer_point": {
+        "x": -4.0,
+        "z": -42.0
+      },
+      "greeting": "The Auction House opens soon.",
+      "stationary": true,
+      "passive": true,
+      "talk_response": "The Auction House opens soon."
+    }
+  ],
+  "proposed_new_items": [
+    {
+      "item_id": "copper_dagger",
+      "name": "Copper Dagger",
+      "kind": "equipment",
+      "slot": "weapon",
+      "base_price": 24,
+      "max_stack": 1,
+      "sell_value": 9
+    },
+    {
+      "item_id": "hunting_knife",
+      "name": "Hunting Knife",
+      "kind": "equipment",
+      "slot": "weapon",
+      "base_price": 40,
+      "max_stack": 1,
+      "sell_value": 16
+    },
+    {
+      "item_id": "iron_chain_coif",
+      "name": "Iron Chain Coif",
+      "kind": "equipment",
+      "slot": "head",
+      "base_price": 44,
+      "max_stack": 1,
+      "sell_value": 17
+    },
+    {
+      "item_id": "iron_chain_hauberk",
+      "name": "Iron Chain Hauberk",
+      "kind": "equipment",
+      "slot": "chest",
+      "base_price": 96,
+      "max_stack": 1,
+      "sell_value": 38
+    },
+    {
+      "item_id": "iron_plate_helm",
+      "name": "Iron Plate Helm",
+      "kind": "equipment",
+      "slot": "head",
+      "base_price": 72,
+      "max_stack": 1,
+      "sell_value": 28
+    },
+    {
+      "item_id": "iron_plate_cuirass",
+      "name": "Iron Plate Cuirass",
+      "kind": "equipment",
+      "slot": "chest",
+      "base_price": 140,
+      "max_stack": 1,
+      "sell_value": 56
+    },
+    {
+      "item_id": "linen_tunic",
+      "name": "Linen Tunic",
+      "kind": "equipment",
+      "slot": "chest",
+      "base_price": 20,
+      "max_stack": 1,
+      "sell_value": 8
+    },
+    {
+      "item_id": "linen_cap",
+      "name": "Linen Cap",
+      "kind": "equipment",
+      "slot": "head",
+      "base_price": 16,
+      "max_stack": 1,
+      "sell_value": 6
+    },
+    {
+      "item_id": "cured_leather_tunic",
+      "name": "Cured Leather Tunic",
+      "kind": "equipment",
+      "slot": "chest",
+      "base_price": 48,
+      "max_stack": 1,
+      "sell_value": 19
+    },
+    {
+      "item_id": "weak_antidote",
+      "name": "Weak Antidote",
+      "kind": "consumable",
+      "slot": null,
+      "base_price": 12,
+      "max_stack": 20,
+      "sell_value": 4
+    },
+    {
+      "item_id": "empty_vial",
+      "name": "Empty Vial",
+      "kind": "reagent",
+      "slot": null,
+      "base_price": 4,
+      "max_stack": 20,
+      "sell_value": 1
+    },
+    {
+      "item_id": "crystal_vial",
+      "name": "Crystal Vial",
+      "kind": "reagent",
+      "slot": null,
+      "base_price": 12,
+      "max_stack": 20,
+      "sell_value": 4
+    },
+    {
+      "item_id": "mining_pick",
+      "name": "Mining Pick",
+      "kind": "tool",
+      "slot": null,
+      "base_price": 20,
+      "max_stack": 1,
+      "sell_value": 8
+    },
+    {
+      "item_id": "skinning_knife",
+      "name": "Skinning Knife",
+      "kind": "tool",
+      "slot": null,
+      "base_price": 16,
+      "max_stack": 1,
+      "sell_value": 6
+    },
+    {
+      "item_id": "simple_torch",
+      "name": "Simple Torch",
+      "kind": "tool",
+      "slot": null,
+      "base_price": 4,
+      "max_stack": 20,
+      "sell_value": 1
+    },
+    {
+      "item_id": "linen_cloth",
+      "name": "Linen Cloth",
+      "kind": "trade_good",
+      "slot": null,
+      "base_price": 6,
+      "max_stack": 20,
+      "sell_value": 2
+    },
+    {
+      "item_id": "coarse_thread",
+      "name": "Coarse Thread",
+      "kind": "trade_good",
+      "slot": null,
+      "base_price": 4,
+      "max_stack": 20,
+      "sell_value": 1
+    },
+    {
+      "item_id": "loaf_of_bread",
+      "name": "Loaf of Bread",
+      "kind": "consumable",
+      "slot": null,
+      "base_price": 4,
+      "max_stack": 20,
+      "sell_value": 1,
+      "effect": "out-of-combat heal over time"
+    },
+    {
+      "item_id": "cheese_wedge",
+      "name": "Cheese Wedge",
+      "kind": "consumable",
+      "slot": null,
+      "base_price": 6,
+      "max_stack": 20,
+      "sell_value": 2,
+      "effect": "out-of-combat heal over time"
+    },
+    {
+      "item_id": "smoked_boar_sausage",
+      "name": "Smoked Boar Sausage",
+      "kind": "consumable",
+      "slot": null,
+      "base_price": 10,
+      "max_stack": 20,
+      "sell_value": 4,
+      "effect": "out-of-combat heal over time"
+    },
+    {
+      "item_id": "mug_of_ale",
+      "name": "Mug of Ale",
+      "kind": "consumable",
+      "slot": null,
+      "base_price": 4,
+      "max_stack": 20,
+      "sell_value": 1,
+      "effect": "out-of-combat heal over time"
+    },
+    {
+      "item_id": "apple_cider",
+      "name": "Apple Cider",
+      "kind": "consumable",
+      "slot": null,
+      "base_price": 6,
+      "max_stack": 20,
+      "sell_value": 2,
+      "effect": "out-of-combat heal over time"
+    },
+    {
+      "item_id": "hearty_stew",
+      "name": "Hearty Stew",
+      "kind": "consumable",
+      "slot": null,
+      "base_price": 16,
+      "max_stack": 20,
+      "sell_value": 6,
+      "effect": "out-of-combat heal over time"
+    },
+    {
+      "item_id": "short_bow",
+      "name": "Short Bow",
+      "kind": "equipment",
+      "slot": "weapon",
+      "base_price": 36,
+      "max_stack": 1,
+      "sell_value": 14
+    },
+    {
+      "item_id": "long_bow",
+      "name": "Long Bow",
+      "kind": "equipment",
+      "slot": "weapon",
+      "base_price": 90,
+      "max_stack": 1,
+      "sell_value": 36
+    },
+    {
+      "item_id": "hunting_bow",
+      "name": "Hunting Bow",
+      "kind": "equipment",
+      "slot": "weapon",
+      "base_price": 60,
+      "max_stack": 1,
+      "sell_value": 24
+    },
+    {
+      "item_id": "yew_longbow",
+      "name": "Yew Longbow",
+      "kind": "equipment",
+      "slot": "weapon",
+      "base_price": 130,
+      "max_stack": 1,
+      "sell_value": 52
+    },
+    {
+      "item_id": "ash_recurve_bow",
+      "name": "Ash Recurve Bow",
+      "kind": "equipment",
+      "slot": "weapon",
+      "base_price": 180,
+      "max_stack": 1,
+      "sell_value": 72
+    },
+    {
+      "item_id": "bowstring",
+      "name": "Bowstring",
+      "kind": "trade_good",
+      "slot": null,
+      "base_price": 8,
+      "max_stack": 20,
+      "sell_value": 3
+    }
+  ],
+  "drop_and_quest_items_buyback_only": [
+    {
+      "item_id": "wolf_pelt",
+      "sell_value": 4,
+      "buyback": 4
+    },
+    {
+      "item_id": "boar_tusk",
+      "sell_value": 6,
+      "buyback": 6
+    },
+    {
+      "item_id": "ashen_fang",
+      "sell_value": 8,
+      "buyback": 8
+    },
+    {
+      "item_id": "mossy_core",
+      "sell_value": 10,
+      "buyback": 10
+    },
+    {
+      "item_id": "basalt_shard",
+      "sell_value": 10,
+      "buyback": 10
+    },
+    {
+      "item_id": "ashen_cap_mushroom",
+      "sell_value": 8,
+      "buyback": 8
+    }
+  ],
+  "buyback_rule": "buyback = the item's sell_value from ITEM_CATALOG (about 40% of the vendor price); every vendor buys any item; every vendor price must be above the item's sell_value",
+  "world_map": {
+    "note": "World layout matches ADR-0022 (PR #188). North is -Z.",
+    "zones": [
+      {
+        "zone_id": 1,
+        "name": "Aethervale Starter Valley",
+        "world_origin": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "zone_id": 2,
+        "name": "Ashenwood Hollow",
+        "world_origin": [
+          240.0,
+          0.0
+        ]
+      },
+      {
+        "zone_id": 3,
+        "name": "Kingsmarket",
+        "world_origin": [
+          120.0,
+          -240.0
+        ]
+      }
+    ],
+    "links": [
+      [
+        1,
+        2
+      ],
+      [
+        1,
+        3
+      ],
+      [
+        2,
+        3
+      ]
+    ]
+  },
+  "max_gold": 9999999,
+  "deferred_items": [
+    {
+      "item_id": "bodkin_arrows",
+      "note": "deferred to future work"
+    },
+    {
+      "item_id": "iron_tipped_arrows",
+      "note": "deferred to future work"
+    },
+    {
+      "item_id": "leather_satchel",
+      "note": "deferred to future work"
+    },
+    {
+      "item_id": "rough_arrows",
+      "note": "deferred to future work"
+    },
+    {
+      "item_id": "small_linen_bag",
+      "note": "deferred to future work"
+    }
+  ]
+}
