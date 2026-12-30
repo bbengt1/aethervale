@@ -780,6 +780,27 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			.HAlign(HAlign_Right)
+			.Padding(0.0f, 0.0f, 0.0f, 6.0f)
+			[
+				SNew(SButton)
+				.Visibility_Lambda([this]() { return GetUnreadMailCount() > 0 ? EVisibility::Visible : EVisibility::Collapsed; })
+				.ButtonColorAndOpacity(FLinearColor(0.46f, 0.36f, 0.16f, 0.96f))
+				.OnClicked_Lambda([this]()
+				{
+					const int32 Unread = GetUnreadMailCount();
+					AppendChatMessage(FString::Printf(TEXT("[Mail] You have %d unread mail(s). Visit a mailbox to read them."), Unread));
+					return FReply::Handled();
+				})
+				[
+					SNew(STextBlock)
+					.Text_Lambda([this]() { return FText::FromString(FString::Printf(TEXT("Mail (%d unread)"), GetUnreadMailCount())); })
+					.Font(FAethervaleUITheme::MakeFont(9, true))
+					.ColorAndOpacity(FAethervaleUITheme::TextGold())
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.HAlign(HAlign_Right)
 			[
 				SAssignNew(QuestTrackerDragFrame, SAethervaleDraggableFrame)
 				.FrameId(TEXT("quest_tracker"))
@@ -886,6 +907,31 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					]
 				]
 			]
+		]
+		// Centered Direct Trade window (Phase 20.4, ADR-0023 §4)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		[
+			SAssignNew(TradeWindow, SAethervaleTradeWidget)
+			.OnSetOffer(InArgs._OnTradeSetOffer)
+			.OnConfirm(InArgs._OnTradeConfirm)
+			.OnCancel(InArgs._OnTradeCancel)
+		]
+		// Centered Mailbox window (Phase 20.4, ADR-0023 §5)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		[
+			SAssignNew(MailWindow, SAethervaleMailWidget)
+			.OnRequestPage(InArgs._OnMailRequestPage)
+			.OnReadMail(InArgs._OnMailRead)
+			.OnClaimMail(InArgs._OnMailClaim)
+			.OnReturnMail(InArgs._OnMailReturn)
+			.OnDeleteMail(InArgs._OnMailDelete)
+			.OnSendMail(InArgs._OnMailSend)
+			.OnBlockPlayer(InArgs._OnMailBlock)
+			.OnUnblockPlayer(InArgs._OnMailUnblock)
 		]
 		// Center-left tabbed Vendor window, inside the HUD DPI scaler so it follows the UI scale.
 		+ SOverlay::Slot()
@@ -1374,6 +1420,14 @@ void SAethervaleZoneChatWidget::SetInventory(const FAethervaleInventoryData& Inv
 	if (VendorWindow.IsValid())
 	{
 		VendorWindow->ApplyInventory(Inventory);
+	}
+	if (TradeWindow.IsValid())
+	{
+		TradeWindow->ApplyInventory(Inventory);
+	}
+	if (MailWindow.IsValid())
+	{
+		MailWindow->ApplyInventory(Inventory);
 	}
 }
 
@@ -1987,4 +2041,108 @@ void SAethervaleZoneChatWidget::ShowZoneBanner(int32 ZoneId, const FString& Zone
 	{
 		ZoneBannerWidget->ShowZone(ZoneId, ZoneName);
 	}
+}
+
+void SAethervaleZoneChatWidget::ShowTradeInvite(const FAethervaleTradeInvitedData& Invite)
+{
+	if (TradeInviteModal.IsValid())
+	{
+		TradeInviteModal->ShowInvite(Invite);
+	}
+}
+
+void SAethervaleZoneChatWidget::DismissTradeInvite()
+{
+	if (TradeInviteModal.IsValid())
+	{
+		TradeInviteModal->DismissInvite();
+	}
+}
+
+void SAethervaleZoneChatWidget::TickTradeInvite(float DeltaSeconds)
+{
+	if (TradeInviteModal.IsValid())
+	{
+		TradeInviteModal->TickCountdown(DeltaSeconds);
+	}
+}
+
+void SAethervaleZoneChatWidget::OpenTradeState(const FAethervaleTradeStateData& InState)
+{
+	DismissTradeInvite();
+	if (TradeWindow.IsValid())
+	{
+		TradeWindow->ApplyTradeState(InState, CachedInventory);
+	}
+}
+
+bool SAethervaleZoneChatWidget::HandleTradeClosed(const FAethervaleTradeClosedData& InClosed, FString& OutSummary)
+{
+	if (TradeInviteModal.IsValid() && TradeInviteModal->IsInviteActive()
+		&& (InClosed.TradeId == 0 || TradeInviteModal->GetState().GetTradeId() == InClosed.TradeId))
+	{
+		OutSummary = FAethervaleTradeWindowState::FormatClosedMessage(InClosed.Result, InClosed.Reason, TradeInviteModal->GetState().GetFromName());
+		TradeInviteModal->DismissInvite();
+		return true;
+	}
+	if (TradeWindow.IsValid())
+	{
+		return TradeWindow->ApplyTradeClosed(InClosed, OutSummary);
+	}
+	return false;
+}
+
+void SAethervaleZoneChatWidget::CloseTradeWindow()
+{
+	if (TradeWindow.IsValid())
+	{
+		TradeWindow->Close();
+	}
+}
+
+bool SAethervaleZoneChatWidget::IsTradeWindowOpen() const
+{
+	return TradeWindow.IsValid() && TradeWindow->IsOpen();
+}
+
+void SAethervaleZoneChatWidget::OpenMailWindowAtMailbox(int64 MailboxObjectId, const FString& MailboxName)
+{
+	if (MailWindow.IsValid())
+	{
+		MailWindow->OpenAtMailbox(MailboxObjectId, MailboxName, CachedInventory);
+	}
+}
+
+void SAethervaleZoneChatWidget::CloseMailWindow()
+{
+	if (MailWindow.IsValid())
+	{
+		MailWindow->Close();
+	}
+}
+
+bool SAethervaleZoneChatWidget::IsMailWindowOpen() const
+{
+	return MailWindow.IsValid() && MailWindow->IsOpen();
+}
+
+void SAethervaleZoneChatWidget::ResetMailAccountState()
+{
+	if (MailWindow.IsValid())
+	{
+		MailWindow->ResetAccountState();
+	}
+}
+
+void SAethervaleZoneChatWidget::ApplyMailNotice(const FAethervaleMailNoticeData& Notice)
+{
+	if (MailWindow.IsValid())
+	{
+		MailWindow->ApplyMailNotice(Notice);
+	}
+}
+
+int32 SAethervaleZoneChatWidget::GetUnreadMailCount() const
+{
+	return MailWindow.IsValid() ? MailWindow->GetState().GetUnreadCount() : 0;
 }

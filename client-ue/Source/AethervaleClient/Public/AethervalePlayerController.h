@@ -195,6 +195,14 @@ private:
 	void TickVendorWindow(float DeltaSeconds);
 	void OnNetZoneTransfer(const FAethervaleZoneTransferData& Data);
 	void OnNetEconomyResult(const FAethervaleEconomyResultData& Result);
+	void OnNetServerRequestError(const FString& Code, const FString& RequestId);
+	void OnNetTradeInvited(const FAethervaleTradeInvitedData& Invite);
+	void OnNetTradeState(const FAethervaleTradeStateData& InState);
+	void OnNetTradeClosed(const FAethervaleTradeClosedData& InClosed);
+	void OnNetMailPage(const FAethervaleMailPageData& PageData);
+	void OnNetMailDetail(const FAethervaleMailDetailData& Detail);
+	void OnNetMailNotice(const FAethervaleMailNoticeData& Notice);
+	void OnNetMailBlockList(const FAethervaleMailBlockListData& BlockList);
 	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
 	void OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data);
 	void OnNetWorldObjectUpdate(const FAethervaleWorldObjectEntry& Entry);
@@ -222,6 +230,18 @@ private:
 	void HandleGuildLeave();
 	void HandleGuildDisband();
 	void HandleCraftRequested(int64 StationObjectId, const FString& RecipeId);
+	void HandleTradeInviteResponded(int64 TradeId, bool bAccept);
+	void HandleTradeSetOffer(int64 TradeId, const TArray<FAethervaleEconomyItemEntry>& Items, int32 Gold);
+	void HandleTradeConfirm(int64 TradeId, int64 Revision);
+	void HandleTradeCancel(int64 TradeId);
+	void HandleMailRequestPage(int32 Page);
+	void HandleMailRead(int64 MailId);
+	void HandleMailClaim(int64 MailId);
+	void HandleMailReturn(int64 MailId);
+	void HandleMailDelete(int64 MailId);
+	void HandleMailSend(const FString& Recipient, const FString& Subject, const FString& Body, const TArray<FAethervaleEconomyItemEntry>& Items, int32 Gold);
+	void HandleMailBlock(const FString& CharacterName);
+	void HandleMailUnblock(const FString& CharacterName);
 
 	void UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds);
 

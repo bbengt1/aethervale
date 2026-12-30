@@ -72,6 +72,15 @@ void AAethervaleWorldObjectActor::ApplyUpdate(const FAethervaleWorldObjectEntry&
 
 double AAethervaleWorldObjectActor::GetInteractRangeMeters() const
 {
+	if (Entry.Kind == TEXT("mailbox"))
+	{
+		return 5.0;
+	}
+	if (Entry.Kind == TEXT("mailbox"))
+	{
+		const FString Display = Entry.Name.IsEmpty() ? TEXT("Mailbox") : Entry.Name;
+		return FString::Printf(TEXT("[E] Open %s"), *Display);
+	}
 	if (Entry.Kind == TEXT("crafting_station"))
 	{
 		return 4.0;
@@ -97,7 +106,7 @@ bool AAethervaleWorldObjectActor::IsInteractable(int64 LocalEntityId) const
 	{
 		return Entry.State == TEXT("ready");
 	}
-	if (Entry.Kind == TEXT("crafting_station"))
+	if (Entry.Kind == TEXT("crafting_station") || Entry.Kind == TEXT("mailbox"))
 	{
 		return true;
 	}
@@ -359,6 +368,18 @@ void AAethervaleWorldObjectActor::BuildVisualsForEntry()
 
 			if (LabelText) { LabelText->SetRelativeLocation(FVector(0.0, 0.0, 200.0)); }
 		}
+	}
+	else if (Entry.Kind == TEXT("mailbox"))
+	{
+		const FLinearColor BrassTrim(0.84f, 0.66f, 0.22f, 1.0f);
+		const FLinearColor RoyalBlue(0.16f, 0.30f, 0.56f, 1.0f);
+		AddPart(VisualRoot, TEXT("MailboxPost"), CubeMesh, FVector(0.0, 0.0, 58.0), FRotator::ZeroRotator, FVector(0.18, 0.18, 1.16), DarkWood, true);
+		AddPart(VisualRoot, TEXT("MailboxBase"), CubeMesh, FVector(0.0, 0.0, 8.0), FRotator::ZeroRotator, FVector(0.42, 0.42, 0.16), StonePlinth, false);
+		AddPart(VisualRoot, TEXT("MailboxBody"), CubeMesh, FVector(0.0, 0.0, 128.0), FRotator::ZeroRotator, FVector(0.46, 0.54, 0.56), RoyalBlue, false);
+		AddPart(VisualRoot, TEXT("MailboxRoof"), ConeMesh, FVector(0.0, 0.0, 168.0), FRotator::ZeroRotator, FVector(0.56, 0.62, 0.26), IronDark, false);
+		AddPart(VisualRoot, TEXT("MailboxSlot"), CubeMesh, FVector(24.0, 0.0, 136.0), FRotator::ZeroRotator, FVector(0.04, 0.30, 0.07), BrassTrim, false);
+		AddPart(VisualRoot, TEXT("MailboxEmblem"), SphereMesh, FVector(24.0, 0.0, 118.0), FRotator::ZeroRotator, FVector(0.05, 0.12, 0.12), BrassTrim, false);
+		if (LabelText) { LabelText->SetRelativeLocation(FVector(0.0, 0.0, 208.0)); }
 	}
 }
 

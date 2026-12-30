@@ -1910,6 +1910,59 @@ int main(int argc, char** argv) {
 	Expect(aethervale::FProtocolV5::MakeVendorSell(1000007, 0, 1, "req-2") ==
 		"{\"type\":\"VendorSell\",\"zone_epoch\":0,\"npc_entity_id\":1000007,\"bag_slot\":0,\"quantity\":1,\"request_id\":\"req-2\"}", "MakeVendorSell");
 
+	// Protocol v12 Direct Trade & Mail C->S builders & FEconomyRequestTracker (#220)
+	{
+		using aethervale::FProtocolV5;
+		using aethervale::FEconomyItemEntry;
+		using aethervale::EServerMessageEpochClass;
+		Expect(FProtocolV5::ClassifyServerMessageEpoch("MailBlockList") == EServerMessageEpochClass::AccountLevel,
+			"MailBlockList is AccountLevel");
+		Expect(FProtocolV5::MakeTradeRequest(42, 3) ==
+			"{\"type\":\"TradeRequest\",\"zone_epoch\":3,\"target_entity_id\":42}", "MakeTradeRequest");
+		Expect(FProtocolV5::MakeTradeRespond(7, true, 3) ==
+			"{\"type\":\"TradeRespond\",\"zone_epoch\":3,\"trade_id\":7,\"accept\":true}", "MakeTradeRespond");
+		Expect(FProtocolV5::MakeTradeSetOffer(7, {{"copper_ore", 5}, {"herb_leaf", 2}}, 150, 3) ==
+			"{\"type\":\"TradeSetOffer\",\"zone_epoch\":3,\"trade_id\":7,\"items\":[{\"item_id\":\"copper_ore\",\"quantity\":5},{\"item_id\":\"herb_leaf\",\"quantity\":2}],\"gold\":150}",
+			"MakeTradeSetOffer");
+		Expect(FProtocolV5::MakeTradeConfirm(7, 2, "req-trade-1", 3) ==
+			"{\"type\":\"TradeConfirm\",\"zone_epoch\":3,\"trade_id\":7,\"revision\":2,\"request_id\":\"req-trade-1\"}",
+			"MakeTradeConfirm");
+		Expect(FProtocolV5::MakeTradeCancel(7, 3) ==
+			"{\"type\":\"TradeCancel\",\"zone_epoch\":3,\"trade_id\":7}", "MakeTradeCancel");
+		Expect(FProtocolV5::MakeMailList(1, 4) ==
+			"{\"type\":\"MailList\",\"zone_epoch\":4,\"page\":1}", "MakeMailList");
+		Expect(FProtocolV5::MakeMailRead(99, 4) ==
+			"{\"type\":\"MailRead\",\"zone_epoch\":4,\"mail_id\":99}", "MakeMailRead");
+		Expect(FProtocolV5::MakeMailSend("Lyra", "Hi", "Line1\nLine2", {{"copper_ore", 3}}, 25, "req-mail-1", 4) ==
+			"{\"type\":\"MailSend\",\"zone_epoch\":4,\"recipient_name\":\"Lyra\",\"subject\":\"Hi\",\"body\":\"Line1\\nLine2\",\"items\":[{\"item_id\":\"copper_ore\",\"quantity\":3}],\"gold\":25,\"request_id\":\"req-mail-1\"}",
+			"MakeMailSend");
+		Expect(FProtocolV5::MakeMailClaim(99, "req-claim", 4) ==
+			"{\"type\":\"MailClaim\",\"zone_epoch\":4,\"mail_id\":99,\"request_id\":\"req-claim\"}", "MakeMailClaim");
+		Expect(FProtocolV5::MakeMailReturn(99, "req-ret", 4) ==
+			"{\"type\":\"MailReturn\",\"zone_epoch\":4,\"mail_id\":99,\"request_id\":\"req-ret\"}", "MakeMailReturn");
+		Expect(FProtocolV5::MakeMailDelete(99, "req-del", 4) ==
+			"{\"type\":\"MailDelete\",\"zone_epoch\":4,\"mail_id\":99,\"request_id\":\"req-del\"}", "MakeMailDelete");
+		Expect(FProtocolV5::MakeMailBlock("Spammer") ==
+			"{\"type\":\"MailBlock\",\"character_name\":\"Spammer\"}", "MakeMailBlock");
+		Expect(FProtocolV5::MakeMailUnblock("Spammer", "req-unblk") ==
+			"{\"type\":\"MailUnblock\",\"character_name\":\"Spammer\",\"request_id\":\"req-unblk\"}", "MakeMailUnblock");
+
+		aethervale::FEconomyRequestTracker tracker;
+		tracker.OnEnterWorld(10);
+		const std::string id1 = tracker.AcquireRequestId("trade_confirm:7:2");
+		Expect(FProtocolV5::IsValidRequestId(id1), "tracker id1 valid");
+		Expect(tracker.AcquireRequestId("trade_confirm:7:2") == id1, "tracker reuses id for same key");
+		tracker.OnError(id1, "economy_conflict");
+		Expect(tracker.HasPending(id1) && tracker.IsRetryable(id1), "economy_conflict keeps id retryable");
+		tracker.OnError(id1, "stale_state");
+		Expect(!tracker.HasPending(id1), "stale_state drops id");
+		const std::string id2 = tracker.AcquireRequestId("mail_claim:99");
+		tracker.OnEnterWorld(10);
+		Expect(tracker.HasPending(id2), "same character relog keeps pending");
+		tracker.OnEnterWorld(11);
+		Expect(!tracker.HasPending(id2), "different character clears pending");
+	}
+
 	TestProtocolV12Core();
 	TestLyraNpcCore();
 	if (g_failures > 0) {
