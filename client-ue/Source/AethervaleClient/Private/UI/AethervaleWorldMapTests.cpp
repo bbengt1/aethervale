@@ -210,7 +210,24 @@ bool FAethervaleWorldMapDataDrivenTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("Shipped zones do not overlap on the world map"), bOverlap);
 	}
 
-	// A fake third zone (e.g. the M20 city) dropped into the directory appears automatically.
+	// Kingsmarket (Zone 3, #197) ships with world_origin [120, -240]: north of the Meadow, between it and Ashenwood.
+	const FAethervaleWorldZone* R3 = RepoZones.FindByPredicate([](const FAethervaleWorldZone& Z) { return Z.ZoneId == 3; });
+	if (R1 && R2 && R3)
+	{
+		TestTrue(TEXT("Kingsmarket has world_origin in data"), R3->bHasWorldOrigin);
+		const FAethervaleWorldMapLayout RepoLayout = FAethervaleWorldMapData::BuildLayout(RepoZones, 1, FVector2D(600.0, 440.0));
+		const FAethervaleWorldZoneRect* M = RepoLayout.FindZoneRect(1);
+		const FAethervaleWorldZoneRect* A = RepoLayout.FindZoneRect(2);
+		const FAethervaleWorldZoneRect* K = RepoLayout.FindZoneRect(3);
+		if (M && A && K)
+		{
+			TestTrue(TEXT("Ashenwood is east of the Meadow"), A->MinPx.X > M->MaxPx.X);
+			TestTrue(TEXT("Kingsmarket is north of the Meadow"), K->MaxPx.Y < M->MinPx.Y);
+			TestTrue(TEXT("Kingsmarket sits between the Meadow and Ashenwood"), K->CenterPx.X > M->CenterPx.X && K->CenterPx.X < A->CenterPx.X);
+		}
+	}
+
+	// A fake extra zone (id 99) dropped into the directory appears automatically, with no code change.
 	const FString TempDir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("WorldMapDataDrivenTest")));
 	IFileManager::Get().DeleteDirectory(*TempDir, false, true);
 	IFileManager::Get().MakeDirectory(*TempDir, true);
@@ -226,17 +243,17 @@ bool FAethervaleWorldMapDataDrivenTest::RunTest(const FString& Parameters)
 	// Copy a heightmap descriptor too; it must not be mistaken for a zone.
 	FFileHelper::SaveStringToFile(TEXT("{\"zone_id\": 1}"), *FPaths::Combine(TempDir, TEXT("zone_1_heightmap.json")));
 	FFileHelper::SaveStringToFile(
-		TEXT("{\"schema_version\": 2, \"zone_id\": 3, \"name\": \"Kingsmarket (test)\", \"world_origin\": [0.0, -300.0], \"bounds\": {\"min_x\": -150, \"max_x\": 150, \"min_z\": -150, \"max_z\": 150}}"),
-		*FPaths::Combine(TempDir, TEXT("zone_3.json")));
+		TEXT("{\"schema_version\": 2, \"zone_id\": 99, \"name\": \"Test City\", \"world_origin\": [0.0, -600.0], \"bounds\": {\"min_x\": -150, \"max_x\": 150, \"min_z\": -150, \"max_z\": 150}}"),
+		*FPaths::Combine(TempDir, TEXT("zone_99.json")));
 
 	const TArray<FAethervaleWorldZone> WithCity = FAethervaleWorldMapData::LoadZonesFromDirectory(TempDir);
 	TestEqual(TEXT("Third zone file adds a third zone"), WithCity.Num(), RepoZones.Num() + 1);
-	const FAethervaleWorldMapLayout CityLayout = FAethervaleWorldMapData::BuildLayout(WithCity, 3, FVector2D(600.0, 440.0));
-	const FAethervaleWorldZoneRect* City = CityLayout.FindZoneRect(3);
+	const FAethervaleWorldMapLayout CityLayout = FAethervaleWorldMapData::BuildLayout(WithCity, 99, FVector2D(600.0, 440.0));
+	const FAethervaleWorldZoneRect* City = CityLayout.FindZoneRect(99);
 	TestNotNull(TEXT("Third zone appears in the layout"), City);
 	if (City)
 	{
-		TestEqual(TEXT("Third zone labeled from its data"), City->Label, FString(TEXT("Kingsmarket (test)")));
+		TestEqual(TEXT("Third zone labeled from its data"), City->Label, FString(TEXT("Test City")));
 		TestTrue(TEXT("Third zone highlighted when current"), City->bIsCurrentZone);
 		const FAethervaleWorldZoneRect* First = CityLayout.FindZoneRect(1);
 		if (First)
@@ -248,18 +265,18 @@ bool FAethervaleWorldMapDataDrivenTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("City rect is 1.5x Zone 1 (300 m vs 200 m)"), FMath::IsNearlyEqual(CitySize.X, FirstSize.X * 1.5, 0.01));
 		}
 		FVector2D Marker;
-		TestTrue(TEXT("Marker works in the third zone"), FAethervaleWorldMapData::ComputePlayerMarker(WithCity, CityLayout, 3, FVector2D(0.0, 0.0), Marker));
+		TestTrue(TEXT("Marker works in the third zone"), FAethervaleWorldMapData::ComputePlayerMarker(WithCity, CityLayout, 99, FVector2D(0.0, 0.0), Marker));
 		TestTrue(TEXT("Marker at third zone center"), NearlyPx(Marker, City->CenterPx));
 	}
 
 	// A zone without world_origin is auto-placed east of the placed zones and still appears.
 	FFileHelper::SaveStringToFile(
-		TEXT("{\"zone_id\": 4, \"name\": \"Unplaced Zone\", \"bounds\": {\"min_x\": -100, \"max_x\": 100, \"min_z\": -100, \"max_z\": 100}}"),
-		*FPaths::Combine(TempDir, TEXT("zone_4.json")));
+		TEXT("{\"zone_id\": 98, \"name\": \"Unplaced Zone\", \"bounds\": {\"min_x\": -100, \"max_x\": 100, \"min_z\": -100, \"max_z\": 100}}"),
+		*FPaths::Combine(TempDir, TEXT("zone_98.json")));
 	const TArray<FAethervaleWorldZone> WithUnplaced = FAethervaleWorldMapData::LoadZonesFromDirectory(TempDir);
 	TestEqual(TEXT("Unplaced zone still loads"), WithUnplaced.Num(), WithCity.Num() + 1);
 	const FAethervaleWorldMapLayout UnplacedLayout = FAethervaleWorldMapData::BuildLayout(WithUnplaced, 1, FVector2D(600.0, 440.0));
-	const FAethervaleWorldZoneRect* U4 = UnplacedLayout.FindZoneRect(4);
+	const FAethervaleWorldZoneRect* U4 = UnplacedLayout.FindZoneRect(98);
 	const FAethervaleWorldZoneRect* U2 = UnplacedLayout.FindZoneRect(2);
 	TestNotNull(TEXT("Unplaced zone appears"), U4);
 	if (U4 && U2)
