@@ -32,7 +32,7 @@ Data-only. No wire messages change and `protocol_version` stays 10. The server, 
 - `world_object_id` and `source` (the template id) are optional.
 - **Doors:** a collider linked to a world object of kind `door` is active only while that door is `"closed"`. Links to other kinds never switch. Only the gate leaf is linked; posts and fences always block.
 - **A gate never closes on anyone.** If any player or living NPC overlaps a door's colliders (grown by 0.4 m, `gap < -PUSH_OUT_EPS`) when the door should close, the door stays `"open"` and closes on the first tick after the doorway is clear. Clients just follow the door state the server sends.
-- Scenery (trees, boulders, tents, crates, campfires, signposts, ruin pillars) has `source` starting with `scenery:` and no `world_object_id`. Trees and boulders are baked from the client's biome scatter by `bake_biome_scatter.py`.
+- Scenery (trees, boulders, tents, crates, campfires, signposts, portal pillars, ruin pillars) has `source` starting with `scenery:` and no `world_object_id`. Trees and boulders are baked from the client's biome scatter by `bake_biome_scatter.py`.
 
 `protocol/terrain/generate_zone_colliders.py` writes the arrays from mesh footprints and world-object placements. CI runs it with `--check`.
 

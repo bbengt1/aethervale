@@ -212,6 +212,8 @@
     {"id": "z2_campfire", "type": "circle", "x": 0.0, "z": 1.8, "r": 0.8, "y_min": -1.5, "y_max": 0.7, "source": "scenery:campfire"},
     {"id": "z2_crate_1", "type": "circle", "x": 7.0, "z": 2.5, "r": 0.4, "y_min": -1.5, "y_max": 0.8, "source": "scenery:crate"},
     {"id": "z2_crate_2", "type": "circle", "x": 6.72, "z": 1.58, "r": 0.33, "y_min": -1.5, "y_max": 0.65, "source": "scenery:crate"},
+    {"id": "z2_portal_pillar_north", "type": "circle", "x": -14.0, "z": 10.55, "r": 0.4, "y_min": -1.5, "y_max": 3.0, "source": "scenery:portal_pillar"},
+    {"id": "z2_portal_pillar_south", "type": "circle", "x": -14.0, "z": 13.45, "r": 0.4, "y_min": -1.3882, "y_max": 3.1118, "source": "scenery:portal_pillar"},
     {"id": "z2_ruin_pillar_0", "type": "circle", "x": 10.8028, "z": -54.0567, "r": 0.5, "y_min": 5.0851, "y_max": 10.9851, "source": "scenery:ruin_pillar"},
     {"id": "z2_ruin_pillar_1", "type": "circle", "x": 1.9864, "z": -46.6729, "r": 0.5, "y_min": 5.3635, "y_max": 9.7635, "source": "scenery:ruin_pillar"},
     {"id": "z2_ruin_pillar_2", "type": "circle", "x": -8.8164, "z": -50.6162, "r": 0.5, "y_min": 5.3267, "y_max": 11.2267, "source": "scenery:ruin_pillar"},

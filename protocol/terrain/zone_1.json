@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "zone_id": 1,
-  "name": "Aethervale Starter Valley",
+  "name": "Aethervale Meadow",
   "bounds": {
     "min_x": -100.0,
     "max_x": 100.0,
@@ -260,6 +260,8 @@
     {"id": "z1_crate_1", "type": "circle", "x": -4.8, "z": 2.6, "r": 0.4, "y_min": -1.5, "y_max": 1.3, "source": "scenery:crate"},
     {"id": "z1_crate_2", "type": "circle", "x": -5.12, "z": 1.66, "r": 0.33, "y_min": -1.5, "y_max": 0.7, "source": "scenery:crate"},
     {"id": "z1_tent", "type": "obb", "x": -6.6, "z": -1.2, "half_w": 1.1, "half_d": 1.2, "yaw_deg": -20.0, "y_min": -1.5, "y_max": 1.85, "source": "scenery:tent"},
+    {"id": "z1_portal_pillar_north", "type": "circle", "x": 58.0, "z": -53.45, "r": 0.4, "y_min": 9.6212, "y_max": 14.1212, "source": "scenery:portal_pillar"},
+    {"id": "z1_portal_pillar_south", "type": "circle", "x": 58.0, "z": -50.55, "r": 0.4, "y_min": 8.9725, "y_max": 13.4725, "source": "scenery:portal_pillar"},
     {"id": "z1_pine_000", "type": "circle", "x": 28.898, "z": -11.944, "r": 0.295, "y_min": 4.3277, "y_max": 12.9077, "source": "scenery:pine"},
     {"id": "z1_pine_001", "type": "circle", "x": 36.329, "z": 35.433, "r": 0.3, "y_min": 0.9764, "y_max": 9.6764, "source": "scenery:pine"},
     {"id": "z1_pine_002", "type": "circle", "x": -69.511, "z": 38.485, "r": 0.2502, "y_min": 4.8833, "y_max": 12.3893, "source": "scenery:pine"},

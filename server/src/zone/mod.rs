@@ -5898,7 +5898,7 @@ fn lookup_portal(from_zone_id: u32, portal_id: &str) -> Option<&'static PortalDe
 /// Multi-zone authoritative coordinator (ADR-0015, Phase 14A).
 ///
 /// Owns `zone_id -> WorldState` for all active zones (Zone 1: *Aethervale
-/// Starter Valley*, Zone 2: *Ashenwood Hollow*), enforces strict per-zone
+/// Meadow*, Zone 2: *Ashenwood Hollow*), enforces strict per-zone
 /// broadcast isolation, handles atomic bidirectional portal transfers, and
 /// ticks the shared 24-hour `world_time_hours` clock.
 /// Pending cross-zone guild invite awaiting target response (`ADR-0019`).

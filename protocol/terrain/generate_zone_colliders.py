@@ -94,7 +94,6 @@ PLACEMENTS = {
 # (Fab, CC0, engine fallback) the client has.
 TRUNK_R = {"pine": 0.25, "oak": 0.28}  # times instance scale
 BOULDER_R = 0.55  # times mean horizontal scale
-MIN_BOULDER_HEIGHT = 0.5  # smaller rocks are clutter
 
 
 def s_circle(name, kind, x, z, r, top):
@@ -104,6 +103,12 @@ def s_circle(name, kind, x, z, r, top):
 def s_box(name, kind, x, z, half_w, half_d, ue_yaw, top):
     return {"name": name, "kind": kind, "x": x, "z": z, "half_w": half_w, "half_d": half_d,
             "yaw_deg": -ue_yaw, "top": top}
+
+
+def portal_pillars(x, z):
+    # BuildRunestonePortal: pillars 1.45 m either side along UE X (wire Z).
+    return [s_circle("portal_pillar_north", "portal_pillar", x, z - 1.45, 0.4, 3.0),
+            s_circle("portal_pillar_south", "portal_pillar", x, z + 1.45, 0.4, 3.0)]
 
 
 def ruin_pillars():
@@ -123,12 +128,12 @@ SCENERY = {
         s_circle("crate_2", "crate", -5.12, 1.66, 0.33, 0.7),
         # SM_Tent is 2.4 m along UE X (wire Z) and 2.3 m along UE Y (wire X).
         s_box("tent", "tent", -6.6, -1.2, 1.1, 1.2, 20.0, 1.85),
-    ],
+    ] + portal_pillars(58.0, -52.0),
     2: [
         s_circle("campfire", "campfire", 0.0, 1.8, 0.8, 0.7),
         s_circle("crate_1", "crate", 7.0, 2.5, 0.4, 0.8),
         s_circle("crate_2", "crate", 6.72, 1.58, 0.33, 0.65),
-    ] + ruin_pillars(),
+    ] + portal_pillars(-14.0, 12.0) + ruin_pillars(),
 }
 
 
@@ -139,8 +144,7 @@ def build_scenery(zone_id, height):
         name = f"{kind}_{i:03d}"
         if kind == "boulder":
             top = 1.2 * sz
-            if top >= MIN_BOULDER_HEIGHT:
-                items.append(s_circle(name, kind, x, z, BOULDER_R * (sx + sy) / 2.0, top))
+            items.append(s_circle(name, kind, x, z, BOULDER_R * (sx + sy) / 2.0, top))
         else:
             items.append(s_circle(name, kind, x, z, TRUNK_R[kind] * sx, 6.0 * sx))
     out = []
