@@ -750,7 +750,6 @@ void AAethervaleZonePropsActor::BuildRunestonePortal(
 			SecondaryPortalCoreMesh->SetupAttachment(PropsRoot);
 			SecondaryPortalCoreMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			SecondaryPortalCoreMesh->SetCastShadow(false);
-			SecondaryPortalCoreMesh->RegisterComponent();
 		}
 		if (!SecondaryPortalRingMesh)
 		{
@@ -759,7 +758,6 @@ void AAethervaleZonePropsActor::BuildRunestonePortal(
 			SecondaryPortalRingMesh->SetupAttachment(PropsRoot);
 			SecondaryPortalRingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			SecondaryPortalRingMesh->SetCastShadow(true);
-			SecondaryPortalRingMesh->RegisterComponent();
 		}
 		if (!SecondaryPortalLight)
 		{
@@ -769,7 +767,16 @@ void AAethervaleZonePropsActor::BuildRunestonePortal(
 			SecondaryPortalLight->SetAttenuationRadius(1400.0f);
 			SecondaryPortalLight->SetSourceRadius(28.0f);
 			SecondaryPortalLight->SetCastShadows(false);
-			SecondaryPortalLight->RegisterComponent();
+		}
+		// Tests may build props on an actor that has no world; register now or on a later build.
+		if (GetWorld())
+		{
+			USceneComponent* SecondaryComponents[] = {
+				SecondaryPortalCoreMesh.Get(), SecondaryPortalRingMesh.Get(), SecondaryPortalLight.Get() };
+			for (USceneComponent* Comp : SecondaryComponents)
+			{
+				if (!Comp->IsRegistered()) { Comp->RegisterComponent(); }
+			}
 		}
 		SecondaryPortalCoreMesh->SetVisibility(true);
 		SecondaryPortalRingMesh->SetVisibility(true);
