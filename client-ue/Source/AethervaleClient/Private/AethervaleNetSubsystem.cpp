@@ -114,7 +114,7 @@ void UAethervaleNetSubsystem::Disconnect()
 	const bool bWasConnected = bConnected;
 	bConnected = false;
 	CancelCharacterEnterRetry();
-	EnterRetry.Reset();
+	EnterRetry.ClearConnection();
 	RecvBuffer.clear();
 
 	if (Socket)
@@ -218,6 +218,7 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 			if (!SendJsonPayload(aethervale::FProtocolV5::MakeCharacterEnterWorld(
 				static_cast<uint64_t>(*RetryCharacter))))
 			{
+				EnterRetry.DiscardUnsentRetry();
 				CancelCharacterEnterRetry();
 				OnServerError.Broadcast(TEXT("Could not retry entering the world. Please try again."));
 				return;
@@ -324,6 +325,7 @@ bool UAethervaleNetSubsystem::SendCharacterDelete(int64 CharacterId)
 bool UAethervaleNetSubsystem::SendCharacterEnterWorld(int64 CharacterId)
 {
 	// A manual request replaces any previous attempt and starts a fresh retry budget.
+	EnterRetry.Supersede();
 	CancelCharacterEnterRetry();
 	EnterRetry.Reset();
 	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeCharacterEnterWorld(static_cast<uint64_t>(CharacterId)));
@@ -924,6 +926,9 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		case aethervale::ECharacterRejectDecision::Exhausted:
 			OnServerError.Broadcast(TEXT("Your character is still saving. Please try again in a moment."));
 			return true;
+		case aethervale::ECharacterRejectDecision::JoinFailed:
+			OnServerError.Broadcast(TEXT("Couldn't enter the world. Please try again."));
+			return true;
 		case aethervale::ECharacterRejectDecision::Ignored:
 			return true;
 		case aethervale::ECharacterRejectDecision::Other:
@@ -936,6 +941,7 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 	if (MsgType == TEXT("LoginOk"))
 	{
 		CancelCharacterEnterRetry();
+		EnterRetry.OnLoginOk();
 		const FAethervaleEntityState SelfState = ParseEntityJson(Root);
 		OnEnterWorldOk.Broadcast(SelfState.EntityId, SelfState);
 		return true;
@@ -1511,6 +1517,14 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 	{
 		FString Message;
 		Root->TryGetStringField(TEXT("message"), Message);
+		// This gateway error also answers an enter-world request and must keep the FIFO aligned.
+		if (Message.Equals(TEXT("failed to load character"), ESearchCase::CaseSensitive))
+		{
+			if (EnterRetry.OnEnterError())
+			{
+				return true;
+			}
+		}
 		if (Message.IsEmpty())
 		{
 			Root->TryGetStringField(TEXT("code"), Message);

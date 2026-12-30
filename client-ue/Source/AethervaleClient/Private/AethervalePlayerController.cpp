@@ -112,16 +112,28 @@ void AAethervalePlayerController::BeginPlay()
 	ShowPhaseWidget(EAethervaleClientPhase::Login);
 }
 
+UAethervaleNetSubsystem* AAethervalePlayerController::GetEnterRetryNet() const
+{
+#if WITH_DEV_AUTOMATION_TESTS
+	if (UAethervaleNetSubsystem* TestNet = EnterRetryTestNet.Get())
+	{
+		return TestNet;
+	}
+#endif
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		return GI->GetSubsystem<UAethervaleNetSubsystem>();
+	}
+	return nullptr;
+}
+
 void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	if (CurrentPhase == EAethervaleClientPhase::CharacterSelect)
 	{
-		if (UGameInstance* GI = GetGameInstance())
+		if (UAethervaleNetSubsystem* Net = GetEnterRetryNet())
 		{
-			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-			{
-				Net->CancelCharacterEnterRetry();
-			}
+			Net->CancelCharacterEnterRetry();
 		}
 	}
 	if (LyraClient)
@@ -408,12 +420,9 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 {
 	if (CurrentPhase == EAethervaleClientPhase::CharacterSelect && NewPhase != EAethervaleClientPhase::CharacterSelect)
 	{
-		if (UGameInstance* GI = GetGameInstance())
+		if (UAethervaleNetSubsystem* Net = GetEnterRetryNet())
 		{
-			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-			{
-				Net->CancelCharacterEnterRetry();
-			}
+			Net->CancelCharacterEnterRetry();
 		}
 	}
 	CurrentPhase = NewPhase;
@@ -2440,7 +2449,8 @@ void AAethervalePlayerController::OnNetServerError(const FString& Message)
 	}
 	else if (CharSelectWidget.IsValid())
 	{
-		if (Message.Equals(TEXT("Your character is still saving. Please try again in a moment."), ESearchCase::CaseSensitive))
+		if (Message.Equals(TEXT("Your character is still saving. Please try again in a moment."), ESearchCase::CaseSensitive)
+			|| Message.Equals(TEXT("Couldn't enter the world. Please try again."), ESearchCase::CaseSensitive))
 		{
 			CharSelectWidget->SetStatusText(Message);
 		}

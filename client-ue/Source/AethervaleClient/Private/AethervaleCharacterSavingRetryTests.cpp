@@ -27,6 +27,22 @@ struct FAethervaleCharacterSavingRetryTestAccess
 		Net->OnEnterWorldStatus.AddUObject(PC, &AAethervalePlayerController::OnNetEnterWorldStatus);
 	}
 
+	static void SetLifecycleNet(AAethervalePlayerController* PC, UAethervaleNetSubsystem* Net)
+	{
+		PC->CurrentPhase = EAethervaleClientPhase::CharacterSelect;
+		PC->EnterRetryTestNet = Net;
+	}
+
+	static void LeaveCharacterSelect(AAethervalePlayerController* PC)
+	{
+		PC->ShowPhaseWidget(EAethervaleClientPhase::Login);
+	}
+
+	static bool HasWidget(const AAethervalePlayerController* PC)
+	{
+		return PC->CharSelectWidget.IsValid();
+	}
+
 	static void Unbind(AAethervalePlayerController* PC, UAethervaleNetSubsystem* Net)
 	{
 		Net->OnServerError.RemoveAll(PC);
@@ -221,6 +237,10 @@ bool FAethervaleCharacterSavingRetrySchedulesTest::RunTest(const FString& Parame
 	TestTrue(TEXT("The same character is resent after the delay"), Sent.Num() == 1 && Sent[0] == EnterPayload(7));
 	TestFalse(TEXT("Sent retry is no longer pending"), Net->HasPendingCharacterEnterRetry());
 
+	// Finish the outstanding automatic retry before starting independent manual attempts.
+	Net->ProcessServerPayload(Saving);
+	TestTrue(TEXT("Automatic retry can receive another saving rejection"), Net->HasPendingCharacterEnterRetry());
+
 	// Older servers and missing or null fields use the 1000 ms default.
 	const TCHAR* const Defaults[] = {
 		TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"character_saving\"}"),
@@ -300,6 +320,9 @@ bool FAethervaleCharacterSavingRetryCancelTest::RunTest(const FString& Parameter
 		Net->PollNetwork(10.0f);
 		const TArray<FString> Sent = Loop.TakeEnterRequests();
 		TestTrue(TEXT("Only the newly chosen character is sent"), Sent.Num() == 1 && Sent[0] == EnterPayload(8));
+		// The server answers the newly chosen character before any later request.
+		Net->SendReturnToCharacterSelect();
+		Net->ProcessServerPayload(Saving);
 	}
 	{
 		TestTrue(TEXT("Retry starts before going back"), Loop.BeginRetry(7));
@@ -399,6 +422,296 @@ bool FAethervaleCharacterSavingRetryOtherRejectsTest::RunTest(const FString& Par
 	Loop.TakeEnterRequests();
 	Net->PollNetwork(10.0f);
 	TestTrue(TEXT("Other rejections send no retry"), Loop.TakeEnterRequests().IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleCharacterSavingRetryAuthRejectTest, "Aethervale.Net.CharacterSavingRetry.AccountAlreadyLoggedInDoesNotRetry",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleCharacterSavingRetryAuthRejectTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleCharacterSavingRetryTest;
+	FLoopback Loop;
+	if (!TestTrue(TEXT("Loopback connection opens"), Loop.Start()))
+	{
+		return false;
+	}
+	UAethervaleNetSubsystem* Net = Loop.Net;
+	TArray<FString> AuthErrors;
+	const FDelegateHandle Handle = Net->OnAuthError.AddLambda([&AuthErrors](const FString& Reason) { AuthErrors.Add(Reason); });
+	const TCHAR* const Reject = TEXT("{\"type\":\"AuthReject\",\"reason\":\"account_already_logged_in\",\"retry_after_ms\":1000}");
+
+	for (int32 Case = 0; Case < 3; ++Case)
+	{
+		if (Case == 0)
+		{
+			TestTrue(TEXT("Login is sent"), Net->SendAuthLogin(TEXT("player@example.com"), TEXT("test-password")));
+		}
+		else if (Case == 1)
+		{
+			TestTrue(TEXT("Enter-world request is sent"), Net->SendCharacterEnterWorld(7));
+		}
+		else
+		{
+			// Answer the enter-world request left outstanding by the previous case.
+			Net->ProcessServerPayload(Saving);
+			TestTrue(TEXT("Retry starts before the auth rejection"), Loop.BeginRetry(7));
+		}
+		Loop.TakeEnterRequests();
+		Loop.Statuses.Reset();
+
+		TestTrue(TEXT("account_already_logged_in parses"), Net->ProcessServerPayload(Reject));
+		TestTrue(TEXT("Auth rejection reaches the existing auth handler"),
+			AuthErrors.Num() == Case + 1 && AuthErrors.Last() == TEXT("account_already_logged_in"));
+		TestFalse(TEXT("Auth rejection leaves no pending retry"), Net->HasPendingCharacterEnterRetry());
+		TestEqual(TEXT("Auth rejection resets the retry count"), Net->GetCharacterEnterRetryCount(), 0);
+		TestFalse(TEXT("Auth rejection does not show retry progress"),
+			Loop.Statuses.Contains(FString(UTF8_TO_TCHAR("Finishing your last save…"))));
+		Net->PollNetwork(10.0f);
+		TestTrue(TEXT("Auth rejection sends no retry"), Loop.TakeEnterRequests().IsEmpty());
+	}
+	TestEqual(TEXT("Auth rejection keeps its own error channel"), Loop.Errors.Num(), 0);
+	Net->OnAuthError.Remove(Handle);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleCharacterSavingRetryDestroyTest, "Aethervale.Net.CharacterSavingRetry.DestroyingOwnerCancelsRetry",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleCharacterSavingRetryDestroyTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleCharacterSavingRetryTest;
+	FLoopback Loop;
+	if (!TestTrue(TEXT("Loopback connection opens"), Loop.Start()))
+	{
+		return false;
+	}
+	UAethervaleNetSubsystem* Net = Loop.Net;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world exists"), World))
+	{
+		return false;
+	}
+
+	for (int32 Case = 0; Case < 2; ++Case)
+	{
+		if (!Loop.Connect())
+		{
+			AddError(TEXT("Loopback reconnect failed"));
+			World->DestroyWorld(false);
+			return false;
+		}
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AAethervalePlayerController* PC = World->SpawnActor<AAethervalePlayerController>(
+			AAethervalePlayerController::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+		if (!PC)
+		{
+			AddError(TEXT("Player controller could not be spawned"));
+			World->DestroyWorld(false);
+			return false;
+		}
+		TSharedPtr<SAethervaleCharSelectWidget> Widget = SNew(SAethervaleCharSelectWidget);
+		const TWeakPtr<SAethervaleCharSelectWidget> WeakWidget = Widget;
+		FAethervaleCharacterSavingRetryTestAccess::Bind(PC, Net, Widget);
+		FAethervaleCharacterSavingRetryTestAccess::SetLifecycleNet(PC, Net);
+		Widget.Reset();
+
+		TestTrue(TEXT("Retry starts before closing character select"), Loop.BeginRetry(7));
+		Loop.TakeEnterRequests();
+		if (Case == 0)
+		{
+			FAethervaleCharacterSavingRetryTestAccess::LeaveCharacterSelect(PC);
+		}
+		else
+		{
+			PC->EndPlay(EEndPlayReason::Destroyed);
+		}
+		TestFalse(TEXT("Controller releases the character select widget"),
+			FAethervaleCharacterSavingRetryTestAccess::HasWidget(PC));
+		TestFalse(TEXT("Character select widget is destroyed"), WeakWidget.IsValid());
+		TestFalse(TEXT("Closing or destroying the owner cancels the pending retry"), Net->HasPendingCharacterEnterRetry());
+		TestEqual(TEXT("Retry count is cleared"), Net->GetCharacterEnterRetryCount(), 0);
+
+		// Destroy the owner without removing its delegates first: Unreal must skip a dead UObject.
+		const TWeakObjectPtr<AAethervalePlayerController> WeakPC(PC);
+		PC->MarkAsGarbage();
+		TestFalse(TEXT("Destroyed controller is no longer valid"), WeakPC.IsValid());
+
+		Net->PollNetwork(10.0f);
+		TestTrue(TEXT("No retry is sent after destruction"), Loop.TakeEnterRequests().IsEmpty());
+		TestTrue(TEXT("Late rejection still parses"), Net->ProcessServerPayload(Saving));
+		TestFalse(TEXT("Late rejection does not restart the retry"), Net->HasPendingCharacterEnterRetry());
+		Net->OnEnterWorldStatus.Broadcast(TEXT("Status after destruction"));
+		Net->OnServerError.Broadcast(TEXT("Error after destruction"));
+		Net->PollNetwork(10.0f);
+		TestTrue(TEXT("Late messages do not send a retry"), Loop.TakeEnterRequests().IsEmpty());
+		TestFalse(TEXT("Destroyed widget is never recreated by a callback"), WeakWidget.IsValid());
+
+		Net->OnServerError.RemoveAll(PC);
+		Net->OnEnterWorldStatus.RemoveAll(PC);
+	}
+
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleCharacterSavingRetryOverlapTest, "Aethervale.Net.CharacterSavingRetry.OverlappingRequestsIgnoreStaleRejects",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleCharacterSavingRetryOverlapTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleCharacterSavingRetryTest;
+	FLoopback Loop;
+	if (!TestTrue(TEXT("Loopback connection opens"), Loop.Start()))
+	{
+		return false;
+	}
+	UAethervaleNetSubsystem* Net = Loop.Net;
+	const TCHAR* const ZoneFull = TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"zone_full\"}");
+	const TCHAR* const LatestSaving = TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"character_saving\",\"retry_after_ms\":400}");
+
+	for (const int64 Latest : {int64(8), int64(7)})
+	{
+		Loop.Errors.Reset();
+		Loop.Statuses.Reset();
+		TestTrue(TEXT("First request is sent"), Net->SendCharacterEnterWorld(7));
+		TestTrue(TEXT("Second overlapping request is sent"), Net->SendCharacterEnterWorld(7));
+		TestTrue(TEXT("Latest overlapping request is sent"), Net->SendCharacterEnterWorld(Latest));
+		Loop.TakeEnterRequests();
+
+		Net->ProcessServerPayload(Saving);
+		TestFalse(TEXT("Earlier saving rejection does not start a retry"), Net->HasPendingCharacterEnterRetry());
+		Net->ProcessServerPayload(TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"delete\",\"reason\":\"not_found\"}"));
+		TestTrue(TEXT("Unrelated delete rejection is still reported"),
+			Loop.Errors.Num() == 1 && Loop.Errors[0] == TEXT("delete rejected: not_found"));
+		Loop.Errors.Reset();
+		Net->ProcessServerPayload(ZoneFull);
+		TestEqual(TEXT("Earlier terminal rejection does not show an error"), Loop.Errors.Num(), 0);
+		TestEqual(TEXT("Earlier rejections do not change the retry status"), Loop.Statuses.Num(), 0);
+		TestEqual(TEXT("Earlier rejections do not consume the retry budget"), Net->GetCharacterEnterRetryCount(), 0);
+
+		Net->ProcessServerPayload(LatestSaving);
+		TestTrue(TEXT("Latest rejection starts a retry"), Net->HasPendingCharacterEnterRetry());
+		TestEqual(TEXT("Latest rejection uses the first retry"), Net->GetCharacterEnterRetryCount(), 1);
+		TestTrue(TEXT("Latest rejection uses its own delay"),
+			FMath::IsNearlyEqual(Net->GetCharacterEnterRetryRemainingMs(), 400.0, 0.01));
+		Net->PollNetwork(0.4f);
+		const TArray<FString> Sent = Loop.TakeEnterRequests();
+		TestTrue(TEXT("Only the latest character is retried"), Sent.Num() == 1 && Sent[0] == EnterPayload(Latest));
+
+		Net->ProcessServerPayload(ZoneFull);
+		TestTrue(TEXT("Terminal rejection of the latest retry is reported"),
+			Loop.Errors.Num() == 1 && Loop.Errors[0] == TEXT("enter_world rejected: zone_full"));
+	}
+
+	Loop.Errors.Reset();
+	// A gateway error for an earlier request must also be matched to that request.
+	Net->SendCharacterEnterWorld(7);
+	Net->SendCharacterEnterWorld(9);
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"code\":\"bad_message\",\"message\":\"failed to load character\"}"));
+	TestEqual(TEXT("Earlier load error is ignored"), Loop.Errors.Num(), 0);
+	Net->ProcessServerPayload(Saving);
+	TestTrue(TEXT("Request after an earlier load error can retry"), Net->HasPendingCharacterEnterRetry());
+
+	// Entering the world clears outstanding overlap before returning to character select.
+	Net->SendCharacterEnterWorld(7);
+	Net->SendCharacterEnterWorld(9);
+	Net->ProcessServerPayload(LoginOk);
+	Net->ProcessServerPayload(TEXT("{\"type\":\"ReturnedToCharacterSelect\",\"characters\":[]}"));
+	TestTrue(TEXT("New request after returning to character select retries normally"), Loop.BeginRetry(9));
+
+	// Disconnect discards unanswered requests from the old connection.
+	Net->SendCharacterEnterWorld(7);
+	Net->SendCharacterEnterWorld(8);
+	Net->Disconnect();
+	if (!TestTrue(TEXT("Client reconnects"), Loop.Connect()))
+	{
+		return false;
+	}
+	TestTrue(TEXT("First rejection on the new connection belongs to its first request"), Loop.BeginRetry(10));
+	Loop.TakeEnterRequests();
+	Net->PollNetwork(10.0f);
+	const TArray<FString> Sent = Loop.TakeEnterRequests();
+	TestTrue(TEXT("Reconnected retry targets the new request"), Sent.Num() == 1 && Sent[0] == EnterPayload(10));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleCharacterSavingRetryZoneJoinFailedTest, "Aethervale.Net.CharacterSavingRetry.ZoneJoinFailedNeverRetries",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleCharacterSavingRetryZoneJoinFailedTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleCharacterSavingRetryTest;
+	FLoopback Loop;
+	if (!TestTrue(TEXT("Loopback connection opens"), Loop.Start()))
+	{
+		return false;
+	}
+	UAethervaleNetSubsystem* Net = Loop.Net;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world exists"), World))
+	{
+		return false;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervalePlayerController* PC = World->SpawnActor<AAethervalePlayerController>(
+		AAethervalePlayerController::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (!PC)
+	{
+		AddError(TEXT("Player controller could not be spawned"));
+		World->DestroyWorld(false);
+		return false;
+	}
+	TSharedPtr<SAethervaleCharSelectWidget> Widget = SNew(SAethervaleCharSelectWidget);
+	FAethervaleCharacterSavingRetryTestAccess::Bind(PC, Net, Widget);
+	const FString Message = TEXT("Couldn't enter the world. Please try again.");
+	const TCHAR* const JoinFailed = TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"zone_join_failed\"}");
+
+	// Initial request, a retry already sent to the server, and a pending retry.
+	for (int32 Case = 0; Case < 3; ++Case)
+	{
+		Widget->SetStatusText(FString());
+		Loop.Errors.Reset();
+		Loop.Statuses.Reset();
+		if (Case == 0)
+		{
+			TestTrue(TEXT("Manual request is sent"), Net->SendCharacterEnterWorld(7));
+		}
+		else
+		{
+			TestTrue(TEXT("Saving retry starts"), Loop.BeginRetry(7));
+			if (Case == 1)
+			{
+				Net->PollNetwork(1.0f);
+				TestFalse(TEXT("Retry was sent"), Net->HasPendingCharacterEnterRetry());
+			}
+		}
+		Loop.TakeEnterRequests();
+		Loop.Statuses.Reset();
+
+		TestTrue(TEXT("zone_join_failed parses"), Net->ProcessServerPayload(JoinFailed));
+		TestTrue(TEXT("Character select shows a clear join failure message"), Widget->GetStatusText().Equals(Message));
+		TestTrue(TEXT("Join failure reports one error"), Loop.Errors.Num() == 1 && Loop.Errors[0] == Message);
+		TestFalse(TEXT("Join failure leaves no pending retry"), Net->HasPendingCharacterEnterRetry());
+		TestEqual(TEXT("Join failure clears the retry count"), Net->GetCharacterEnterRetryCount(), 0);
+		TestTrue(TEXT("Join failure shows no retry progress"), Loop.Statuses.IsEmpty());
+
+		Net->PollNetwork(10.0f);
+		TestTrue(TEXT("Join failure never sends an automatic retry"), Loop.TakeEnterRequests().IsEmpty());
+		Net->ProcessServerPayload(Saving);
+		TestFalse(TEXT("Late saving rejection does not restart retries"), Net->HasPendingCharacterEnterRetry());
+		Net->PollNetwork(10.0f);
+		TestTrue(TEXT("No retry is sent after a late rejection"), Loop.TakeEnterRequests().IsEmpty());
+		TestTrue(TEXT("Character select keeps the join failure message"), Widget->GetStatusText().Equals(Message));
+	}
+
+	// Manual entry remains available after the failure.
+	Loop.TakeEnterRequests();
+	TestTrue(TEXT("Player can manually try again"), Net->SendCharacterEnterWorld(8));
+	const TArray<FString> Sent = Loop.TakeEnterRequests();
+	TestTrue(TEXT("Manual request sends the chosen character"), Sent.Num() == 1 && Sent[0] == EnterPayload(8));
+
+	FAethervaleCharacterSavingRetryTestAccess::Unbind(PC, Net);
+	Widget.Reset();
+	World->DestroyWorld(false);
 	return true;
 }
 
