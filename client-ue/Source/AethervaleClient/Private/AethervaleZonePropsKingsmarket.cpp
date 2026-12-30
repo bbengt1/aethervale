@@ -363,12 +363,20 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 		const FAethervaleKitSlot* Slot = Slots.FindByPredicate([&Place](const FAethervaleKitSlot& S) { return S.SlotId == Place.SlotId; });
 		const FVector Size = Slot ? Slot->Bounds.Size() : FVector::ZeroVector;
 		const FVector Sc = Place.Transform.GetScale3D();
+		FString Detail;
+		if (Place.bHasDoor)
+		{
+			Detail = FString::Printf(TEXT(" door (%.2f, %.2f) alignment error %.2f m; gaps north %.2f m, south %.2f m, east %.2f m, west %.2f m"),
+				Place.DoorWireX, Place.DoorWireZ, Place.DoorAlignErrorM, Place.GapNorthM, Place.GapSouthM, Place.GapEastM, Place.GapWestM);
+		}
+		else if (Place.SlotId == FAethervaleKingsmarketKit::GateSlot)
+		{
+			Detail = FString::Printf(TEXT(" inner opening %.2f m"), Place.GateOpeningM);
+		}
 		UE_LOG(LogTemp, Log, TEXT("Kingsmarket kit: slot %s owner %s mesh %s bounds %.0fx%.0fx%.0f cm scale %.3f (%.3f %.3f %.3f) yaw %.1f%s"),
 			*Place.SlotId, *Place.OwnerId, Slot ? *Slot->MeshName : TEXT("?"), Size.X, Size.Y, Size.Z,
 			Place.Scale, Sc.X, Sc.Y, Sc.Z, Place.YawDeg,
-			Place.bHasDoor ? *FString::Printf(TEXT(" door (%.2f, %.2f) alignment error %.2f m; gaps north %.2f m, south %.2f m, east %.2f m, west %.2f m"),
-				Place.DoorWireX, Place.DoorWireZ, Place.DoorAlignErrorM, Place.GapNorthM, Place.GapSouthM, Place.GapEastM, Place.GapWestM)
-				: (Place.SlotId == FAethervaleKingsmarketKit::GateSlot ? *FString::Printf(TEXT(" inner opening %.2f m"), Place.GateOpeningM) : TEXT(""));
+			*Detail);
 	}
 	if (TownKitPlan.Placements.Num() == 0)
 	{
