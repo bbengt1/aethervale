@@ -340,29 +340,44 @@ pub trait CharacterStore: Send + Sync {
         character_id: i64,
     ) -> BoxFuture<'a, Result<Option<CharacterRecord>, PersistenceError>>;
 
-    /// Persists an existing character's state by `record.id`.
-    fn save<'a>(&'a self, record: CharacterRecord) -> BoxFuture<'a, Result<(), PersistenceError>>;
-
     /// Hands out the next save sequence for `character_id`. Call it on the tick
-    /// thread when the snapshot is taken, and pass it to [`CharacterStore::save_seq`]
-    /// or [`CharacterStore::commit_vendor_trade`], so writes land in snapshot order.
-    fn next_save_seq(&self, _character_id: i64) -> i64 {
-        0
-    }
+    /// thread when the snapshot is taken, and pass it to [`CharacterStore::save_seq`],
+    /// [`CharacterStore::commit_character`], [`CharacterStore::commit_characters`],
+    /// [`CharacterStore::commit_vendor_trade`], or [`CharacterStore::commit_guild_create`],
+    /// so writes land strictly in snapshot order (`ADR-0023 §3.2`).
+    fn next_save_seq(&self, character_id: i64) -> i64;
 
-    /// Like [`CharacterStore::save`], but ignores the write when a newer
-    /// snapshot (higher `seq`) has already been written.
+    /// Persists an existing character's state by `record.id` only if `seq` is
+    /// strictly greater than the stored `save_seq`.
     fn save_seq<'a>(
         &'a self,
         record: CharacterRecord,
-        _seq: i64,
-    ) -> BoxFuture<'a, Result<(), PersistenceError>> {
-        self.save(record)
+        seq: i64,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>>;
+
+    /// Commits one character state mutation synchronously on the calling (tick)
+    /// thread as a single SQLite transaction. Returns `Ok(false)` if a newer or
+    /// equal snapshot (`save_seq >= seq`) was already stored or the row is missing.
+    fn commit_character(
+        &self,
+        record: &CharacterRecord,
+        seq: i64,
+    ) -> Result<bool, PersistenceError> {
+        self.commit_vendor_trade(record, seq, None)
     }
+
+    /// Commits multiple character state mutations synchronously in a single
+    /// `BEGIN IMMEDIATE` SQLite transaction (e.g. party gold split). If any
+    /// record is stale or missing, the entire transaction rolls back and returns
+    /// `Ok(false)`.
+    fn commit_characters(
+        &self,
+        records: &[(CharacterRecord, i64)],
+    ) -> Result<bool, PersistenceError>;
 
     /// Commits one vendor trade synchronously on the calling (tick) thread as a
     /// single SQLite transaction: gold and bag, plus the limited-stock row when
-    /// `stock` is given. Returns `Ok(false)` if a newer snapshot was already saved.
+    /// `stock` is given. Returns `Ok(false)` if a newer or equal snapshot was already saved.
     fn commit_vendor_trade(
         &self,
         record: &CharacterRecord,
@@ -416,6 +431,16 @@ pub trait CharacterStore: Send + Sync {
         &'a self,
         name: String,
         leader_character_id: i64,
+    ) -> BoxFuture<'a, Result<PersistedGuildRow, GuildCreateError>>;
+
+    /// Atomically creates a new persistent guild, adds `leader_record.id` as `Leader`,
+    /// and commits `leader_record` (with the creation gold deducted) at `seq` in one
+    /// SQLite transaction (`ADR-0023 §3.2`).
+    fn commit_guild_create<'a>(
+        &'a self,
+        name: String,
+        leader_record: CharacterRecord,
+        seq: i64,
     ) -> BoxFuture<'a, Result<PersistedGuildRow, GuildCreateError>>;
 
     /// Loads the guild `character_id` belongs to, if any.
@@ -538,7 +563,7 @@ impl SqliteStore {
 
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;",
         )?;
@@ -757,17 +782,17 @@ impl SqliteStore {
     }
 }
 
-/// Writes gold, bag, equipment, quests and position for a record in one
-/// transaction, unless a newer snapshot (save_seq > seq) is already stored.
-/// When stock is given, the limited vendor stock row is written in the same
-/// transaction. Returns Ok(false) when the write was skipped as stale.
-fn write_character_tx(
-    conn: &mut Connection,
+/// Writes gold, bag, equipment, quests and position for a record inside an
+/// existing transaction, requiring `seq` to be strictly greater than the stored
+/// `save_seq` (`ADR-0023 §3.2`). When `stock` is given, the limited vendor
+/// stock row is written in the same transaction. Returns `Ok(false)` when the
+/// character does not exist or `save_seq >= seq`.
+fn write_character_in_tx(
+    tx: &rusqlite::Transaction<'_>,
     record: &CharacterRecord,
     seq: i64,
     stock: Option<&VendorStockWrite>,
 ) -> Result<bool, PersistenceError> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let affected = tx.execute(
         "UPDATE characters
                      SET zone_id = ?2,
@@ -781,8 +806,8 @@ fn write_character_tx(
                          xp = ?10,
                          gold = ?11,
                          updated_at = unixepoch(),
-                         save_seq = MAX(save_seq, ?13)
-                     WHERE id = ?1 AND account_id = ?12 AND save_seq <= ?13",
+                         save_seq = ?13
+                     WHERE id = ?1 AND account_id = ?12 AND save_seq < ?13",
         params![
             record.id,
             record.zone_id,
@@ -860,8 +885,7 @@ fn write_character_tx(
     }
 
     if affected == 0 {
-        // Either the character does not exist or a newer snapshot is stored.
-        tx.rollback()?;
+        // Either the character does not exist or a newer/equal snapshot is stored.
         return Ok(false);
     }
     if let Some(stock) = stock {
@@ -880,6 +904,23 @@ fn write_character_tx(
                 stock.restock_at,
             ],
         )?;
+    }
+    Ok(true)
+}
+
+/// Writes gold, bag, equipment, quests and position for a record in one
+/// `BEGIN IMMEDIATE` transaction, unless a newer or equal snapshot
+/// (`save_seq >= seq`) is already stored.
+fn write_character_tx(
+    conn: &mut Connection,
+    record: &CharacterRecord,
+    seq: i64,
+    stock: Option<&VendorStockWrite>,
+) -> Result<bool, PersistenceError> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if !write_character_in_tx(&tx, record, seq, stock)? {
+        tx.rollback()?;
+        return Ok(false);
     }
     tx.commit()?;
     Ok(true)
@@ -1203,13 +1244,6 @@ impl CharacterStore for SqliteStore {
         })
     }
 
-    fn save<'a>(&'a self, record: CharacterRecord) -> BoxFuture<'a, Result<(), PersistenceError>> {
-        // Unsequenced saves (tests, seeding) always win and move the stored
-        // sequence forward so older sequenced snapshots cannot overwrite them.
-        let seq = self.next_save_seq(record.id);
-        self.save_seq(record, seq)
-    }
-
     fn next_save_seq(&self, character_id: i64) -> i64 {
         let mut seqs = self.save_seqs.lock().expect("save seq mutex poisoned");
         let entry = seqs.entry(character_id).or_insert_with(|| {
@@ -1245,6 +1279,25 @@ impl CharacterStore for SqliteStore {
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
         })
+    }
+
+    fn commit_characters(
+        &self,
+        records: &[(CharacterRecord, i64)],
+    ) -> Result<bool, PersistenceError> {
+        if records.is_empty() {
+            return Ok(true);
+        }
+        let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (record, seq) in records {
+            if !write_character_in_tx(&tx, record, *seq, None)? {
+                tx.rollback()?;
+                return Ok(false);
+            }
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     fn commit_vendor_trade(
@@ -1472,6 +1525,79 @@ impl CharacterStore for SqliteStore {
                     params![guild_id, leader_character_id, now],
                 )
                 .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+
+                let row = load_guild_by_id_tx(&tx, guild_id)
+                    .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?
+                    .expect("newly created guild must exist");
+                tx.commit()
+                    .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+                Ok(row)
+            })
+            .await
+            .map_err(|e| GuildCreateError::Persistence(PersistenceError::Join(e.to_string())))?
+        })
+    }
+
+    fn commit_guild_create<'a>(
+        &'a self,
+        name: String,
+        leader_record: CharacterRecord,
+        seq: i64,
+    ) -> BoxFuture<'a, Result<PersistedGuildRow, GuildCreateError>> {
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let mut guard = conn.lock().expect("sqlite mutex poisoned");
+                let tx = guard
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+
+                let leader_character_id = leader_record.id;
+                let existing_membership: Option<i64> = tx
+                    .query_row(
+                        "SELECT guild_id FROM guild_members WHERE character_id = ?1",
+                        params![leader_character_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+                if existing_membership.is_some() {
+                    return Err(GuildCreateError::AlreadyInGuild);
+                }
+
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+
+                match tx.execute(
+                    "INSERT INTO guilds (name, motd, leader_character_id, created_at)
+                     VALUES (?1, '', ?2, ?3)",
+                    params![name, leader_character_id, now],
+                ) {
+                    Ok(_) => {}
+                    Err(e) if is_unique_violation(&e) => return Err(GuildCreateError::NameTaken),
+                    Err(e) => {
+                        return Err(GuildCreateError::Persistence(PersistenceError::Sqlite(e)))
+                    }
+                }
+                let guild_id = tx.last_insert_rowid();
+
+                tx.execute(
+                    "INSERT INTO guild_members (guild_id, character_id, rank, joined_at)
+                     VALUES (?1, ?2, 'leader', ?3)",
+                    params![guild_id, leader_character_id, now],
+                )
+                .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
+
+                if !write_character_in_tx(&tx, &leader_record, seq, None)
+                    .map_err(GuildCreateError::Persistence)?
+                {
+                    let _ = tx.rollback();
+                    return Err(GuildCreateError::Persistence(PersistenceError::Join(
+                        "stale save sequence or missing character on guild create".to_string(),
+                    )));
+                }
 
                 let row = load_guild_by_id_tx(&tx, guild_id)
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?
@@ -1838,7 +1964,8 @@ mod tests {
         rec.max_hp = 120;
         rec.hp = 0;
         rec.xp = 45;
-        store.save(rec).await.unwrap();
+        let seq = store.next_save_seq(rec.id);
+        store.save_seq(rec, seq).await.unwrap();
 
         let loaded = store
             .load_owned_character(acc1.id, replacement.character_id)
@@ -2116,7 +2243,8 @@ mod tests {
         };
         loaded.hp = 175;
         loaded.max_hp = 175;
-        store.save(loaded.clone()).await.unwrap();
+        let seq = store.next_save_seq(loaded.id);
+        store.save_seq(loaded.clone(), seq).await.unwrap();
 
         let reloaded = store
             .load_owned_character(1, 1)
@@ -2251,7 +2379,8 @@ mod tests {
                 progress: 3,
             },
         );
-        store.save(loaded.clone()).await.unwrap();
+        let seq = store.next_save_seq(loaded.id);
+        store.save_seq(loaded.clone(), seq).await.unwrap();
 
         let reloaded = store
             .load_owned_character(1, 1)
@@ -2528,5 +2657,217 @@ mod tests {
         assert!(store.list_friends(1).await.unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pragma_synchronous_is_full_and_save_seq_is_strictly_increasing() {
+        let store = SqliteStore::open(":memory:").expect("open in-memory store");
+        {
+            let guard = store.conn.lock().unwrap();
+            let sync_mode: i64 = guard
+                .query_row("PRAGMA synchronous;", [], |r| r.get(0))
+                .unwrap();
+            // SQLite PRAGMA synchronous: 0 = OFF, 1 = NORMAL, 2 = FULL, 3 = EXTRA.
+            assert_eq!(sync_mode, 2, "PRAGMA synchronous must be FULL (2)");
+        }
+
+        let acc = store
+            .register_account("seq@test.invalid".into(), "seq@test.invalid".into(), "hash".into())
+            .await
+            .unwrap();
+        let ch = store
+            .create_character(
+                acc.id,
+                "SeqHero".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
+            .await
+            .unwrap();
+
+        let mut rec = store
+            .load_owned_character(acc.id, ch.character_id)
+            .await
+            .unwrap()
+            .unwrap();
+        // Unsequenced (seq = 0) must be rejected because stored save_seq == 0.
+        rec.gold = 111;
+        assert!(!store.commit_character(&rec, 0).unwrap());
+
+        let seq1 = store.next_save_seq(rec.id);
+        assert_eq!(seq1, 1);
+        rec.gold = 222;
+        assert!(store.commit_character(&rec, seq1).unwrap());
+
+        // Reusing the same seq (seq1) or a lower seq must be rejected.
+        rec.gold = 333;
+        assert!(!store.commit_character(&rec, seq1).unwrap());
+        assert!(!store.commit_character(&rec, seq1 - 1).unwrap());
+
+        let loaded = store
+            .load_owned_character(acc.id, ch.character_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.gold, 222);
+    }
+
+    #[tokio::test]
+    async fn commit_characters_is_atomic_on_stale_or_missing_member() {
+        let store = SqliteStore::open(":memory:").expect("open in-memory store");
+        let acc1 = store
+            .register_account("p1@test.invalid".into(), "p1@test.invalid".into(), "hash".into())
+            .await
+            .unwrap();
+        let acc2 = store
+            .register_account("p2@test.invalid".into(), "p2@test.invalid".into(), "hash".into())
+            .await
+            .unwrap();
+        let c1 = store
+            .create_character(
+                acc1.id,
+                "PartyOne".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
+            .await
+            .unwrap();
+        let c2 = store
+            .create_character(
+                acc2.id,
+                "PartyTwo".into(),
+                CharacterClass::Mage,
+                CharacterAppearance::default(),
+            )
+            .await
+            .unwrap();
+
+        let mut r1 = store
+            .load_owned_character(acc1.id, c1.character_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut r2 = store
+            .load_owned_character(acc2.id, c2.character_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Advance r2's save_seq so a stale seq for r2 will fail the multi-character tx.
+        let r2_live_seq = store.next_save_seq(r2.id);
+        r2.gold = 10;
+        assert!(store.commit_character(&r2, r2_live_seq).unwrap());
+
+        r1.gold = 50;
+        r2.gold = 60;
+        let r1_seq = store.next_save_seq(r1.id);
+        // Pass stale seq (r2_live_seq) for r2 -> whole tx must roll back, including r1!
+        assert!(!store
+            .commit_characters(&[(r1.clone(), r1_seq), (r2.clone(), r2_live_seq)])
+            .unwrap());
+
+        let db1 = store
+            .load_owned_character(acc1.id, c1.character_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let db2 = store
+            .load_owned_character(acc2.id, c2.character_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(db1.gold, 0, "first character must roll back when second fails");
+        assert_eq!(db2.gold, 10);
+
+        // Now with fresh sequences for both, both commit atomically.
+        let r1_seq2 = store.next_save_seq(r1.id);
+        let r2_seq2 = store.next_save_seq(r2.id);
+        assert!(store
+            .commit_characters(&[(r1.clone(), r1_seq2), (r2.clone(), r2_seq2)])
+            .unwrap());
+        assert_eq!(
+            store
+                .load_owned_character(acc1.id, c1.character_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .gold,
+            50
+        );
+        assert_eq!(
+            store
+                .load_owned_character(acc2.id, c2.character_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .gold,
+            60
+        );
+    }
+
+    #[tokio::test]
+    async fn commit_guild_create_is_atomic_with_gold_deduction() {
+        let store = SqliteStore::open(":memory:").expect("open in-memory store");
+        let acc = store
+            .register_account("g@test.invalid".into(), "g@test.invalid".into(), "hash".into())
+            .await
+            .unwrap();
+        let ch = store
+            .create_character(
+                acc.id,
+                "Founder".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
+            .await
+            .unwrap();
+        let mut rec = store
+            .load_owned_character(acc.id, ch.character_id)
+            .await
+            .unwrap()
+            .unwrap();
+        rec.gold = 200;
+        let init_seq = store.next_save_seq(rec.id);
+        assert!(store.commit_character(&rec, init_seq).unwrap());
+
+        // Stale seq must roll back guild creation too!
+        let mut proposed = rec.clone();
+        proposed.gold = 100;
+        let err = store
+            .commit_guild_create("Bronze Dawn".into(), proposed.clone(), init_seq)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GuildCreateError::Persistence(_)));
+        assert!(store
+            .load_guild_for_character(rec.id)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .load_owned_character(acc.id, rec.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .gold,
+            200
+        );
+
+        // Fresh seq commits guild + gold deduction together.
+        let seq = store.next_save_seq(rec.id);
+        let guild = store
+            .commit_guild_create("Bronze Dawn".into(), proposed, seq)
+            .await
+            .unwrap();
+        assert_eq!(guild.name, "Bronze Dawn");
+        assert_eq!(
+            store
+                .load_owned_character(acc.id, rec.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .gold,
+            100
+        );
     }
 }

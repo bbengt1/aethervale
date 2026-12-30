@@ -10396,7 +10396,8 @@ mod tests {
         rec.bag = bag;
         {
             use crate::persistence::CharacterStore;
-            sqlite.save(rec.clone()).await.unwrap();
+            let seq = sqlite.next_save_seq(rec.id);
+            sqlite.save_seq(rec.clone(), seq).await.unwrap();
         }
         let store: Arc<dyn CharacterStore> = sqlite.clone();
         let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
@@ -10963,7 +10964,8 @@ mod tests {
                 .handle_leave(1, DespawnReason::Disconnected, false)
                 .unwrap();
             // A disconnect save must agree with the committed database state.
-            store.save(disconnected.clone()).await.unwrap();
+            let seq = store.next_save_seq(disconnected.id);
+            store.save_seq(disconnected.clone(), seq).await.unwrap();
             let db = reload(&store, &rec).await;
             let swords: u32 = db
                 .bag
@@ -11448,7 +11450,8 @@ mod tests {
         rec.pos_x = -42.0;
         rec.pos_z = -12.0;
         rec.gold = 5_000;
-        store.save(rec.clone()).await.unwrap();
+        let seq = store.next_save_seq(rec.id);
+        store.save_seq(rec.clone(), seq).await.unwrap();
 
         let mut mgr = ZoneManager::new(
             1.0,

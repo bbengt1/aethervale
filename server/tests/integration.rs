@@ -1013,7 +1013,8 @@ async fn terrain_elevation_on_npcs_hill_walk_and_legacy_save() {
         legacy.pos_x = 20.0;
         legacy.pos_y = 0.0;
         legacy.pos_z = -20.0;
-        store.save(legacy).await.expect("seed legacy save");
+        let seq = store.next_save_seq(legacy.id);
+        store.save_seq(legacy, seq).await.expect("seed legacy save");
     }
 
     let mut cfg = test_config();
@@ -1709,7 +1710,8 @@ async fn m12_spawn_equipment_and_live_equipment_update_over_tcp() {
             item_id: "boarhide_helm".to_string(),
             quantity: 1,
         }];
-        store.save(seeded).await.expect("seed character");
+        let seq = store.next_save_seq(seeded.id);
+        store.save_seq(seeded, seq).await.expect("seed character");
     }
 
     let mut cfg = test_config();
