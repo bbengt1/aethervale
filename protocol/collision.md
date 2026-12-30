@@ -38,7 +38,7 @@ Data-only. No wire messages change and `protocol_version` stays 10. The server, 
 
 ## Geometry
 
-- A collider applies only when `pos.y < y_max && pos.y + 1.8 > y_min`. `pos.y` is the height at the start of the move.
+- For each sub-step (at most 0.25 m), a collider blocks if `(y0 < y_max && y0 + 1.8 > y_min) || (y1 < y_max && y1 + 1.8 > y_min)`. `y0` is the starting feet height and `y1` is the destination ground height for that sub-step. The first sub-step starts at the height passed to `resolve`; each later sub-step starts at the terrain height where the previous one ended. The destination is the intended end of the sub-step before sliding. Initial push-out and static overlap checks use the starting height.
 - Shapes grow by the radius `R`: a circle becomes `r + R`, a box becomes a rounded rectangle with corner radius `R`.
 - `gap(p)` is the distance from `p` to the footprint minus `R`, with the outward normal. At a circle's exact center the normal is `(0, -1)`. Inside a box it is the nearest face; on ties (within 1e-9) the order is local `-Z`, `+Z`, `-X`, `+X`, so a player stands up in front of a seat.
 
@@ -74,7 +74,7 @@ For each fixed 50 ms input with nonzero `forward` or `strafe`: compute the usual
 
 `protocol/terrain/collision_golden.json` has `constants` (the table above, plus `player_radius` and `player_height` aliases for lint tools), `tolerance` (0.001 m) and `cases`. Each case has:
 
-- `zone` (use that zone's file) or `colliders` (inline list);
+- `zone` (use that zone's file and heightmap) or `colliders` (inline list, resolved on flat ground);
 - optional `open_doors`: world object ids whose colliders are inactive;
 - optional `close_request` `{door, occupants, expected_closed}`: the door starts open and is asked to close. It closes only if no occupant overlaps it. When it stays open, `open_doors` also lists it, so a runner that ignores `close_request` still resolves the same move;
 - optional `client_predicted` `{open_doors, position}`: what a client one tick late on a gate close predicts. `expected` is the server's result and wins on reconciliation;

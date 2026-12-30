@@ -54,8 +54,8 @@ FMoveStepResult FMovementSim::StepMovement(
 			dz *= INV_SQRT2;
 		}
 		if (collision && !collision->IsEmpty()) {
-			const FCollisionVec2 moved = collision->Resolve(
-				{next_pos.x, next_pos.z}, next_pos.y, {dx * speed * dt, dz * speed * dt});
+			const FCollisionVec2 moved = collision->ResolveOnTerrain(
+				{next_pos.x, next_pos.z}, next_pos.y, {dx * speed * dt, dz * speed * dt}, heightmap);
 			next_pos.x = moved.x;
 			next_pos.z = moved.z;
 		} else {
