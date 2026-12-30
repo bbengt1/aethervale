@@ -299,6 +299,15 @@ public:
 		EAethervaleEmote InEmote = EAethervaleEmote::None,
 		bool bInTalkingEngaged = false);
 	int32 GetBuiltPartCount() const { return BuiltParts.Num(); }
+	/**
+	 * One shadow per character (#240): visible rig meshes cast the sun's dynamic shadow, hidden meshes
+	 * (covered base bodies, unequipped gear) cast none, and any blob/decal shadow is centered on the capsule.
+	 */
+	void EnforceCharacterShadow();
+	/** True when this rig has no blob shadow, or its blob sits at the capsule's XY. */
+	bool IsBlobShadowCenteredOrAbsent() const;
+	/** Number of blob/decal shadow components on this rig. */
+	int32 CountBlobShadows() const;
 	bool IsDead() const { return bIsDead; }
 
 	/** Distance-based animation update rate (ADR-0020). 0 restores full rate and cloth simulation. */

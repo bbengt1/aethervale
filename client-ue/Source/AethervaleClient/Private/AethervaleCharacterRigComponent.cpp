@@ -1,3 +1,4 @@
+#include "Components/DecalComponent.h"
 #include "AethervaleCharacterRigComponent.h"
 #include "AethervaleFabAssetRegistry.h"
 
@@ -400,6 +401,7 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 	// Phase 16C/16D (ADR-0017): Tier 1 local Fab skeletal mesh takes priority when bound on disk.
 	if (TryActivateLocalFabSkeletalRig(InArchetype))
 	{
+		EnforceCharacterShadow();
 		return;
 	}
 
@@ -416,6 +418,7 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 			if (TryActivateSkeletalRig(LoadedSkel, LoadedAnimClass))
 			{
 				bBuiltOnce = true;
+				EnforceCharacterShadow();
 				return;
 			}
 		}
@@ -445,6 +448,7 @@ void UAethervaleCharacterRigComponent::ConfigureVisual(
 	RefreshEquipmentVisuals();
 
 	bBuiltOnce = true;
+	EnforceCharacterShadow();
 	RefreshDeathTint();
 	UpdateAnimation(0.0f, CurrentSpeedCmPerSec);
 }
@@ -900,6 +904,7 @@ bool UAethervaleCharacterRigComponent::TryActivateLocalFabSkeletalRig(EAetherval
 	RenderMode = EAethervaleRigRenderMode::Skeletal;
 	bUsingLocalFabRig = true;
 	bBuiltOnce = true;
+	EnforceCharacterShadow();
 	FabBaseYawDeg = static_cast<float>(FabYawDeg);
 	FabBaseZOffsetCm = FabMeshZOffset;
 	const aethervale::FLocalFabBinding* ActiveBinding = FAethervaleFabAssetRegistry::Get().FindBinding(SlotId);
@@ -3451,4 +3456,98 @@ void UAethervaleCharacterRigComponent::ApplySkeletalBehaviorOverlay()
 
 	SkeletalPoseOverlay->MarkRefreshTransformDirty();
 	SkeletalPoseOverlay->RefreshBoneTransforms();
+}
+
+namespace AethervaleRigShadowDetail
+{
+	bool IsBlobShadow(const USceneComponent* Comp)
+	{
+		if (!Comp)
+		{
+			return false;
+		}
+		const FString Name = Comp->GetName();
+		if (Name.Contains(TEXT("BlobShadow")) || Name.Contains(TEXT("ShadowBlob")) || Name.Contains(TEXT("Blob")))
+		{
+			return true;
+		}
+		for (const FName& Tag : Comp->ComponentTags)
+		{
+			if (Tag.ToString().Contains(TEXT("BlobShadow")))
+			{
+				return true;
+			}
+		}
+		return Comp->IsA<UDecalComponent>() && Name.Contains(TEXT("Shadow"));
+	}
+}
+
+int32 UAethervaleCharacterRigComponent::CountBlobShadows() const
+{
+	int32 Count = 0;
+	TArray<USceneComponent*> Children;
+	GetChildrenComponents(true, Children);
+	for (const USceneComponent* Child : Children)
+	{
+		Count += AethervaleRigShadowDetail::IsBlobShadow(Child) ? 1 : 0;
+	}
+	return Count;
+}
+
+bool UAethervaleCharacterRigComponent::IsBlobShadowCenteredOrAbsent() const
+{
+	TArray<USceneComponent*> Children;
+	GetChildrenComponents(true, Children);
+	const FVector CapsuleXY = GetOwner() ? GetOwner()->GetActorLocation() : GetComponentLocation();
+	for (const USceneComponent* Child : Children)
+	{
+		if (AethervaleRigShadowDetail::IsBlobShadow(Child))
+		{
+			const FVector Loc = Child->GetComponentLocation();
+			if (FMath::Abs(Loc.X - CapsuleXY.X) > 1.0 || FMath::Abs(Loc.Y - CapsuleXY.Y) > 1.0)
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+void UAethervaleCharacterRigComponent::EnforceCharacterShadow()
+{
+	TArray<USceneComponent*> Children;
+	GetChildrenComponents(true, Children);
+	const bool bHasBlob = CountBlobShadows() > 0;
+	for (USceneComponent* Child : Children)
+	{
+		UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Child);
+		if (!Prim)
+		{
+			continue;
+		}
+		if (AethervaleRigShadowDetail::IsBlobShadow(Prim))
+		{
+			// Keep a blob only as the fallback when nothing casts a dynamic shadow; center it on the capsule.
+			const FVector Capsule = GetOwner() ? GetOwner()->GetActorLocation() : GetComponentLocation();
+			FVector Loc = Prim->GetComponentLocation();
+			Loc.X = Capsule.X;
+			Loc.Y = Capsule.Y;
+			Prim->SetWorldLocation(Loc);
+			// Dynamic shadows are on, so the blob would be a second, offset shadow: hide it.
+			Prim->SetVisibility(false, false);
+			Prim->SetHiddenInGame(true);
+			continue;
+		}
+		const bool bVisible = Prim->IsVisible() && !Prim->bHiddenInGame;
+		Prim->SetCastShadow(bVisible);
+		Prim->bCastDynamicShadow = bVisible;
+		Prim->bCastHiddenShadow = false;
+	}
+	(void)bHasBlob;
+	if (OptionalSkeletalMesh && SkeletalPoseOverlay)
+	{
+		// The pose overlay draws the body; the hidden source mesh must not add a second shadow.
+		OptionalSkeletalMesh->SetCastShadow(false);
+		OptionalSkeletalMesh->bCastHiddenShadow = false;
+	}
 }

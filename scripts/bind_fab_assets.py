@@ -50,6 +50,8 @@ class DiscoveredAsset:
     asset_name: str
     asset_kind: str  # "static_mesh" | "skeletal_mesh" | "material"
     measured_height_cm: float = 0.0
+    bounds_min_cm: tuple[float, float, float] | None = None
+    bounds_max_cm: tuple[float, float, float] | None = None
     forward_axis: str = "+X"
     nanite_enabled: bool = False
     ism_material_flags_ok: bool = True
@@ -229,11 +231,15 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
             measured_height = 0.0
             nanite_enabled = False
             ism_ok = True
+            bounds_min = None
+            bounds_max = None
 
             loaded = asset_data.get_asset()
             if kind == "static_mesh" and loaded is not None:
                 bounds = loaded.get_bounding_box()
                 measured_height = float(bounds.max.z - bounds.min.z)
+                bounds_min = (float(bounds.min.x), float(bounds.min.y), float(bounds.min.z))
+                bounds_max = (float(bounds.max.x), float(bounds.max.y), float(bounds.max.z))
                 nanite_settings = loaded.get_editor_property("nanite_settings")
                 if not nanite_settings.enabled:
                     nanite_settings.enabled = True
@@ -268,6 +274,8 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
                     asset_name=name,
                     asset_kind=kind,
                     measured_height_cm=measured_height,
+                    bounds_min_cm=bounds_min,
+                    bounds_max_cm=bounds_max,
                     forward_axis=infer_forward_axis_from_path(obj_path),
                     nanite_enabled=nanite_enabled,
                     ism_material_flags_ok=ism_ok,
@@ -327,6 +335,85 @@ def match_anim_clips_for_slot(
     return matched
 
 
+
+# Kingsmarket kit fitting (#240). The shared zone footprints (km_arch_* slots, zone_3.json) are
+# authoritative and never move. The binder records per-slot fit settings; the runtime applies the
+# fit from the loaded mesh bounds, because offline bindings cannot measure the kit.
+MAX_SHAPE_RATIO = 1.10
+
+
+class KitFitError(Exception):
+    """A kit piece would need a non-uniform stretch to fit its slot."""
+
+
+def kit_shape_ratio(size_x_cm: float, size_y_cm: float, target_width_cm: float, target_depth_cm: float) -> float:
+    """Ratio between the two horizontal per-axis scales needed to match the slot exactly (best orientation)."""
+    if min(size_x_cm, size_y_cm, target_width_cm, target_depth_cm) <= 1e-3:
+        return 1.0
+    ratios = []
+    for mesh_w, mesh_d in ((size_y_cm, size_x_cm), (size_x_cm, size_y_cm)):
+        sx = target_width_cm / mesh_w
+        sy = target_depth_cm / mesh_d
+        ratios.append(max(sx, sy) / min(sx, sy))
+    return min(ratios)
+
+
+def kit_uniform_scale(size_x_cm: float, size_y_cm: float, target_width_cm: float, target_depth_cm: float) -> float:
+    best = 0.0
+    for mesh_w, mesh_d in ((size_y_cm, size_x_cm), (size_x_cm, size_y_cm)):
+        best = max(best, min(target_width_cm / mesh_w, target_depth_cm / mesh_d))
+    return best
+
+
+def kit_fit_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[str, Any]:
+    """Fit record for one architecture slot. Raises KitFitError when the piece needs >10% shape change."""
+    if slot.get("pillar") != "architecture":
+        return {}
+    slot_id = str(slot.get("slot_id", ""))
+    out: dict[str, Any] = {"fit_scale_mode": "uniform", "fit_applied_by": "runtime_mesh_bounds"}
+    if "kit_open_sides" in slot:
+        out["kit_open_sides"] = [str(v) for v in slot.get("kit_open_sides", [])]
+    if "door_local_offset" in slot:
+        out["door_local_offset"] = [round(float(v), 2) for v in slot["door_local_offset"]]
+    if "max_uniform_scale" in slot:
+        out["max_uniform_scale"] = float(slot["max_uniform_scale"])
+    if asset.bounds_min_cm is None or asset.bounds_max_cm is None:
+        return out
+    lo, hi = asset.bounds_min_cm, asset.bounds_max_cm
+    size_x, size_y = hi[0] - lo[0], hi[1] - lo[1]
+    out["measured_bounds_min_cm"] = [round(v, 2) for v in lo]
+    out["measured_bounds_max_cm"] = [round(v, 2) for v in hi]
+    if "door_local_offset" not in out and not slot_id.endswith(("_roof", "city_wall", "_gate", "gate_tower")):
+        # Default kit door: center of the authored +X front face.
+        out["door_local_offset"] = [round(hi[0], 2), round(0.5 * (lo[1] + hi[1]), 2)]
+    target_w = float(slot.get("target_width_cm", 0.0))
+    target_d = float(slot.get("target_depth_cm", 0.0))
+    if slot_id == "km_arch_city_wall":
+        # Wall segments are repeated along the run; uniform scale from the wall thickness.
+        mesh_thick = min(size_x, size_y)
+        if mesh_thick > 1e-3 and target_w > 0.0:
+            out["fit_uniform_scale"] = round(target_w / mesh_thick, 4)
+        out["wall_segment_overlap"] = 0.02
+        return out
+    if slot_id == "km_arch_gate":
+        # Gate: uniform scale so the arch span equals the opening width (target_depth_cm).
+        span = max(size_x, size_y)
+        opening = max(target_w, target_d)
+        if span > 1e-3 and opening > 0.0:
+            out["fit_uniform_scale"] = round(opening / span, 4)
+        return out
+    if target_w > 0.0 and target_d > 0.0:
+        ratio = kit_shape_ratio(size_x, size_y, target_w, target_d)
+        out["fit_shape_ratio"] = round(ratio, 4)
+        out["fit_uniform_scale"] = round(kit_uniform_scale(size_x, size_y, target_w, target_d), 4)
+        if ratio > MAX_SHAPE_RATIO + 1e-9:
+            raise KitFitError(
+                f"slot {slot_id}: piece {asset.object_path} would need a {(ratio - 1.0) * 100.0:.0f}% shape change "
+                f"to fit its {target_w:.0f}x{target_d:.0f} cm footprint (limit {(MAX_SHAPE_RATIO - 1.0) * 100.0:.0f}%); "
+                "kit pieces are scaled uniformly only"
+            )
+    return out
+
 def footprint_fields(slot: dict[str, Any]) -> dict[str, Any]:
     """Per-slot footprint fit data for architecture slots (#240). Empty for other pillars."""
     if slot.get("pillar") != "architecture":
@@ -381,6 +468,7 @@ def resolve_bindings(
                 "ism_material_flags_ok": bool(best.ism_material_flags_ok),
                 "wpo_disable_distance_cm": int(slot.get("wpo_disable_distance_cm", 0)),
                 **footprint_fields(slot),
+                **kit_fit_fields(slot, best),
                 **(match_anim_clips_for_slot(best, slot, discovered) if slot.get("asset_kind") == "skeletal_mesh" else {}),
             }
         )
@@ -417,7 +505,11 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError:
             discovered = scan_content_dir_offline(DEFAULT_REPO_ROOT / "client-ue" / "Content")
 
-    result = resolve_bindings(slots_doc, discovered)
+    try:
+        result = resolve_bindings(slots_doc, discovered)
+    except KitFitError as err:
+        print(f"[ERROR] Kingsmarket kit fit: {err}", file=sys.stderr)
+        return 2
 
     if args.dry_run:
         print(

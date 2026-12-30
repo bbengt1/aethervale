@@ -309,7 +309,22 @@ TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots
 		Slot.bIncludesRoof = AethervaleTownKitDetail::IncludesRoof(Slot.SlotId);
 		if (const aethervale::FLocalFabBinding* Binding = Registry.FindBinding(Slot.SlotId))
 		{
-			Slot.YawOffsetDeg = Binding->forward_yaw_offset_deg;
+			// Architecture slots carry their door yaw in yaw_offset_deg; fall back to the forward-axis yaw.
+			Slot.YawOffsetDeg = Binding->yaw_offset_deg != 0.0 ? Binding->yaw_offset_deg : Binding->forward_yaw_offset_deg;
+			Slot.FitMode = UTF8_TO_TCHAR(Binding->footprint_fit.c_str());
+			Slot.TargetWidthCm = Binding->target_width_cm;
+			Slot.TargetDepthCm = Binding->target_depth_cm;
+			Slot.MaxUniformScale = Binding->max_uniform_scale;
+			Slot.bHasOpenSides = Binding->has_kit_open_sides;
+			for (const std::string& Side : Binding->kit_open_sides)
+			{
+				Slot.OpenSides.Add(UTF8_TO_TCHAR(Side.c_str()));
+			}
+			if (Binding->has_door_local_offset)
+			{
+			Slot.bHasDoorLocalOffset = true;
+			Slot.DoorLocalOffsetCm = FVector2D(Binding->door_local_offset_x_cm, Binding->door_local_offset_y_cm);
+			}
 			if (UStaticMesh* Mesh = Registry.TryLoadLocalFabStaticMesh(Slot.SlotId))
 			{
 				const FBox Box = Mesh->GetBoundingBox();
@@ -317,6 +332,7 @@ TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots
 				Slot.Bounds.Min = Box.Min;
 				Slot.Bounds.Max = Box.Max;
 				Slot.bBound = true;
+				Slot.MeshName = Mesh->GetName();
 				LoadedKitMeshes.Add(Slot.SlotId, Mesh);
 			}
 		}
@@ -328,6 +344,20 @@ TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots
 void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAethervaleKitSlot>& Slots)
 {
 	TownKitPlan = FAethervaleKingsmarketKit::BuildPlan(TownLayout, Slots);
+	for (const FAethervaleKitRejection& R : TownKitPlan.Rejections)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: slot %s (%s) not used: %s"), *R.SlotId, *R.OwnerId, *R.Reason);
+	}
+	for (const FAethervaleKitPlacement& Place : TownKitPlan.Placements)
+	{
+		const FAethervaleKitSlot* Slot = Slots.FindByPredicate([&Place](const FAethervaleKitSlot& S) { return S.SlotId == Place.SlotId; });
+		const FVector Size = Slot ? Slot->Bounds.Size() : FVector::ZeroVector;
+		const FVector Sc = Place.Transform.GetScale3D();
+		UE_LOG(LogTemp, Log, TEXT("Kingsmarket kit: slot %s owner %s mesh %s bounds %.0fx%.0fx%.0f cm scale %.3f (%.3f %.3f %.3f) yaw %.1f%s"),
+			*Place.SlotId, *Place.OwnerId, Slot ? *Slot->MeshName : TEXT("?"), Size.X, Size.Y, Size.Z,
+			Place.Scale, Sc.X, Sc.Y, Sc.Z, Place.YawDeg,
+			Place.bHasDoor ? *FString::Printf(TEXT(" door (%.2f, %.2f) alignment error %.2f m"), Place.DoorWireX, Place.DoorWireZ, Place.DoorAlignErrorM) : TEXT(""));
+	}
 	if (TownKitPlan.Placements.Num() == 0)
 	{
 		return;

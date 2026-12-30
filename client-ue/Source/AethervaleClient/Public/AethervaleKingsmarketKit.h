@@ -24,6 +24,21 @@ struct FAethervaleKitSlot
 	/** False for structures shipped with a separate roof mesh (smithy, tavern). */
 	bool bIncludesRoof = true;
 	FAethervaleKitMeshBounds Bounds;
+	/** Mesh asset name, for the per-slot debug log. */
+	FString MeshName;
+	/** Binding "footprint_fit"; only "fit_to_bounds" (the default) is supported. */
+	FString FitMode;
+	/** Binding target footprint, cm. Informational: the layout footprint derived from zone_3.json is authoritative. */
+	double TargetWidthCm = 0.0;
+	double TargetDepthCm = 0.0;
+	/** Door position in mesh-local cm. When unset, the center of the mesh's +X front face is used. */
+	bool bHasDoorLocalOffset = false;
+	FVector2D DoorLocalOffsetCm = FVector2D::ZeroVector;
+	/** Optional cap on the uniform scale (0 = uncapped). */
+	/** Binding kit_open_sides: sides where the kit piece has no wall (north, south, east, west). */
+	bool bHasOpenSides = false;
+	TArray<FString> OpenSides;
+	double MaxUniformScale = 0.0;
 };
 
 /** Axis-aligned wire-space rectangle a kit mesh must stay inside, plus the ground it stands on. */
@@ -49,6 +64,23 @@ struct FAethervaleKitPlacement
 	double PlacedMaxX = 0.0;
 	double PlacedMinZ = 0.0;
 	double PlacedMaxZ = 0.0;
+	/** Placed vertical extent in meters above the ground. */
+	double PlacedHeightM = 0.0;
+	/** Buildings: fitted kit door in wire meters, and its distance to the collider door-gap center. */
+	bool bHasDoor = false;
+	double DoorWireX = 0.0;
+	double DoorWireZ = 0.0;
+	double DoorAlignErrorM = 0.0;
+	/** Ratio between the two horizontal per-axis scales a non-uniform fit would need (1 = same shape). */
+	double ShapeRatio = 1.0;
+};
+
+/** A bound slot that was not used, so its CC0 fallback stays visible. */
+struct FAethervaleKitRejection
+{
+	FString SlotId;
+	FString OwnerId;
+	FString Reason;
 };
 
 /** Visual swap plan. Layout colliders, footprints and doors are never modified. */
@@ -57,6 +89,7 @@ struct FAethervaleKitPlan
 	TArray<FAethervaleKitPlacement> Placements;
 	/** Parallel to layout parts. True when the fallback part is hidden because a kit mesh replaced it. */
 	TArray<bool> HiddenParts;
+	TArray<FAethervaleKitRejection> Rejections;
 
 	int32 NumHidden() const;
 	bool IsPartHidden(int32 PartIndex) const { return HiddenParts.IsValidIndex(PartIndex) && HiddenParts[PartIndex]; }
@@ -77,6 +110,11 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 	static constexpr const TCHAR* GateSlot = TEXT("km_arch_gate");
 	static constexpr const TCHAR* TowerSlot = TEXT("km_arch_gate_tower");
 
+	/** Largest ratio between per-axis fit scales before a piece is refused and the CC0 fallback stays. */
+	static constexpr double MaxShapeRatio = 1.10;
+	/** Fractional overlap between neighbouring city-wall segments, so joins never show a slit. */
+	static constexpr double WallSegmentOverlap = 0.02;
+
 	/**
 	 * Unreal yaw that turns the mesh's authored front (+X, plus YawOffsetDeg) toward the outside
 	 * of the door. Outward is away from the building center through the door.
@@ -93,8 +131,26 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 		const FAethervaleKitFootprint& Footprint,
 		FAethervaleKitPlacement& OutPlacement);
 
+	/** Ratio of the larger to the smaller per-axis horizontal scale needed to match Footprint exactly. */
+	static double ShapeRatioForFootprint(
+		const FAethervaleKitMeshBounds& Bounds,
+		double YawDeg,
+		const FAethervaleKitFootprint& Footprint);
+
+	/** Mesh-local door point (cm) for a slot: its door_local_offset, or the center of the +X front face. */
+	static FVector2D DoorLocalCm(const FAethervaleKitSlot& Slot);
+
 	/** Builds the swap plan from the layout and the resolved slots. Unbound slots change nothing. */
 	static FAethervaleKitPlan BuildPlan(const FAethervaleTownLayout& Layout, const TArray<FAethervaleKitSlot>& Slots);
 
 	static const FAethervaleKitSlot* FindSlot(const TArray<FAethervaleKitSlot>& Slots, const FString& SlotId);
+
+	/**
+	 * Nameplate occlusion rule (pure): a nameplate is shown only when the base rules allow it and the
+	 * camera has line of sight to the NPC's head.
+	 */
+	static bool ShouldShowNameplate(bool bBaseVisible, bool bLineOfSightBlocked);
+
+	/** True when a throttle interval has elapsed since the last check (or the clock went backwards). */
+	static bool ShouldRecheckOcclusion(double NowSeconds, double LastCheckSeconds, double IntervalSeconds);
 };

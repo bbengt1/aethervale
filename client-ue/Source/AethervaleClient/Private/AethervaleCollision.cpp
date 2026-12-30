@@ -14,6 +14,12 @@ namespace AethervaleCollisionDetail
 		TEXT("Draw the prop colliders used for local movement prediction (0 = off, 1 = on)."),
 		ECVF_Default);
 
+	TAutoConsoleVariable<int32> CVarShowColliders(
+		TEXT("av.ShowColliders"),
+		0,
+		TEXT("Draw every shared server collider of the current zone as a debug box (0 = off, 1 = on). #240"),
+		ECVF_Default);
+
 	FVector ToUnreal(double X, double Y, double Z)
 	{
 		const aethervale::UnrealVec3 U = aethervale::FAethervaleCoords::WireToUnrealPos({X, Y, Z});
@@ -50,14 +56,15 @@ void FAethervaleCollision::ApplyWorldObjectState(const FAethervaleWorldObjectEnt
 void FAethervaleCollision::DrawDebugShapes(const UWorld* World, const aethervale::FCollisionWorld& Collision, const aethervale::WireVec3& Near)
 {
 	using namespace AethervaleCollisionDetail;
-	if (!World || CVarCollisionDebug.GetValueOnGameThread() == 0)
+	const bool bShowAll = CVarShowColliders.GetValueOnGameThread() != 0;
+	if (!World || (CVarCollisionDebug.GetValueOnGameThread() == 0 && !bShowAll))
 	{
 		return;
 	}
 	for (const aethervale::FCollider& C : Collision.Colliders())
 	{
-		// Zones hold hundreds of scenery shapes; draw only nearby ones.
-		if (FMath::Abs(C.x - Near.x) > 40.0 || FMath::Abs(C.z - Near.z) > 40.0)
+		// Zones hold hundreds of scenery shapes; draw only nearby ones unless av.ShowColliders is on.
+		if (!bShowAll && (FMath::Abs(C.x - Near.x) > 40.0 || FMath::Abs(C.z - Near.z) > 40.0))
 		{
 			continue;
 		}
@@ -77,4 +84,95 @@ void FAethervaleCollision::DrawDebugShapes(const UWorld* World, const aethervale
 				Rot, Color, false, -1.0f, 0, 2.0f);
 		}
 	}
+}
+
+
+namespace AethervaleCollisionDetail
+{
+	/** Segment vs circle / oriented box in wire space, slab method. */
+	bool SegmentHitsCollider(const aethervale::FCollider& C, double X0, double Z0, double X1, double Z1)
+	{
+		const double DX = X1 - X0;
+		const double DZ = Z1 - Z0;
+		if (C.shape == aethervale::EColliderShape::Circle)
+		{
+			const double FX = X0 - C.x;
+			const double FZ = Z0 - C.z;
+			const double A = DX * DX + DZ * DZ;
+			if (A < 1e-12)
+			{
+				return FX * FX + FZ * FZ <= C.r * C.r;
+			}
+			const double B = 2.0 * (FX * DX + FZ * DZ);
+			const double Cc = FX * FX + FZ * FZ - C.r * C.r;
+			const double Disc = B * B - 4.0 * A * Cc;
+			if (Disc < 0.0)
+			{
+				return false;
+			}
+			const double Sq = FMath::Sqrt(Disc);
+			const double T0 = (-B - Sq) / (2.0 * A);
+			const double T1 = (-B + Sq) / (2.0 * A);
+			return T1 >= 0.0 && T0 <= 1.0;
+		}
+		// Into the box's local frame (inverse yaw).
+		const double Cs = FMath::Cos(C.yaw);
+		const double Sn = FMath::Sin(C.yaw);
+		auto Local = [&](double X, double Z, double& LX, double& LZ)
+		{
+			const double RX = X - C.x;
+			const double RZ = Z - C.z;
+			LX = RX * Cs - RZ * Sn;
+			LZ = RX * Sn + RZ * Cs;
+		};
+		double AX, AZ, BX, BZ;
+		Local(X0, Z0, AX, AZ);
+		Local(X1, Z1, BX, BZ);
+		double TMin = 0.0;
+		double TMax = 1.0;
+		const double P[2] = { AX, AZ };
+		const double D[2] = { BX - AX, BZ - AZ };
+		const double H[2] = { C.half_w, C.half_d };
+		for (int32 Axis = 0; Axis < 2; ++Axis)
+		{
+			if (FMath::Abs(D[Axis]) < 1e-12)
+			{
+				if (FMath::Abs(P[Axis]) > H[Axis])
+				{
+					return false;
+				}
+				continue;
+			}
+			double T0 = (-H[Axis] - P[Axis]) / D[Axis];
+			double T1 = (H[Axis] - P[Axis]) / D[Axis];
+			if (T0 > T1)
+			{
+				Swap(T0, T1);
+			}
+			TMin = FMath::Max(TMin, T0);
+			TMax = FMath::Min(TMax, T1);
+			if (TMin > TMax)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
+bool FAethervaleCollision::SegmentCrossesWall(const aethervale::FCollisionWorld& Collision, double FromX, double FromZ, double ToX, double ToZ)
+{
+	for (const aethervale::FCollider& C : Collision.Colliders())
+	{
+		// Only colliders the server marks blocks_los count; a missing flag reads as false.
+		if (!C.active || !C.blocks_los)
+		{
+			continue;
+		}
+		if (AethervaleCollisionDetail::SegmentHitsCollider(C, FromX, FromZ, ToX, ToZ))
+		{
+			return true;
+		}
+	}
+	return false;
 }

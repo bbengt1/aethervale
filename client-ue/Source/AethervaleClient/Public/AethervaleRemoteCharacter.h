@@ -122,5 +122,11 @@ private:
 	bool bFarAnimationLod = false;
 	float SmoothedHorizontalSpeedCm = 0.0f;
 
+	/** Throttled nameplate line-of-sight result (#240). */
+	double LastNameplateOcclusionCheckSeconds = -1.0;
+	bool bNameplateOccluded = false;
+	bool bLoggedInsideKitMesh = false;
+	void CheckInsideKingsmarketKitMesh();
+
 	aethervale::FRemoteInterpolator Interpolator;
 };

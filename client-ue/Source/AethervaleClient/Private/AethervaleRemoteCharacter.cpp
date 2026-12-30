@@ -1,5 +1,9 @@
 #include "AethervaleRemoteCharacter.h"
 
+#include "AethervaleKingsmarketKit.h"
+#include "AethervaleZonePropsActor.h"
+#include "EngineUtils.h"
+
 #include "AethervaleCharacterRigComponent.h"
 #include "AethervaleCoords.h"
 #include "AethervaleGraphicsSettings.h"
@@ -285,6 +289,11 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 		SetActorLocationAndRotation(FVector(UePos.x, UePos.y, UePos.z + CapsuleHalfH), FRotator(0.0f, UeYawDeg, 0.0f));
 	}
 
+	if (!bLoggedInsideKitMesh && bHasLastWorldPos && (EntityKind == TEXT("npc") || EntityKind == TEXT("mob")))
+	{
+		CheckInsideKingsmarketKitMesh();
+	}
+
 	if (CharacterRig && DeltaSeconds > KINDA_SMALL_NUMBER)
 	{
 		const FVector CurrentPos = GetActorLocation();
@@ -330,9 +339,16 @@ void AAethervaleRemoteCharacter::Tick(float DeltaSeconds)
 					bool bShowNameplate = true;
 					float UnusedWorldSize = 0.0f;
 					ComputeNameplateDisplay(CamLoc, CamForward, NameplateLoc, bShowNameplate, UnusedWorldSize);
-					if (bShowNameplate && UAethervaleScreenLabelComponent::IsAnchorOccluded(World, CamLoc, NameplateLoc, this))
+					if (bShowNameplate)
 					{
-						bShowNameplate = false;
+						// Line of sight from the camera to the NPC's head, rechecked a few times per second.
+						const double Now = FPlatformTime::Seconds();
+						if (FAethervaleKingsmarketKit::ShouldRecheckOcclusion(Now, LastNameplateOcclusionCheckSeconds, 0.25))
+						{
+							bNameplateOccluded = UAethervaleScreenLabelComponent::IsAnchorOccluded(World, CamLoc, NameplateLoc, this);
+							LastNameplateOcclusionCheckSeconds = Now;
+						}
+						bShowNameplate = FAethervaleKingsmarketKit::ShouldShowNameplate(bShowNameplate, bNameplateOccluded);
 					}
 					NameplateWidget->SetVisibility(bShowNameplate, false);
 					if (bShowNameplate)
@@ -501,5 +517,50 @@ void AAethervaleRemoteCharacter::ApplyEquipment(const FAethervaleEquipmentLoadou
 	if (CharacterRig && EntityKind == TEXT("player"))
 	{
 		CharacterRig->ApplyEquipment(Loadout);
+	}
+}
+
+void AAethervaleRemoteCharacter::CheckInsideKingsmarketKitMesh()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const double WireX = LatestWirePosition.X;
+	const double WireZ = LatestWirePosition.Z;
+	for (TActorIterator<AAethervaleZonePropsActor> It(World); It; ++It)
+	{
+		const FAethervaleKitPlan& Plan = It->GetKingsmarketKitPlan();
+		if (Plan.Placements.Num() == 0)
+		{
+			continue;
+		}
+		bLoggedInsideKitMesh = true;
+		const FAethervaleTownLayout& Layout = It->GetKingsmarketLayout();
+		for (const FAethervaleTownCollider& C : Layout.Colliders)
+		{
+			const bool bWall = C.Id.Contains(TEXT("_wall_"));
+			if (!bWall || C.bCircle)
+			{
+				continue;
+			}
+			// Inside a wall or building collider footprint (the server keeps NPCs out of these).
+			if (FMath::Abs(WireX - C.X) <= C.HalfW && FMath::Abs(WireZ - C.Z) <= C.HalfD)
+			{
+				FString Slot = TEXT("none");
+				for (const FAethervaleKitPlacement& Place : Plan.Placements)
+				{
+					if (C.Id.StartsWith(Place.OwnerId) || Place.OwnerId == C.Id)
+					{
+						Slot = Place.SlotId;
+						break;
+					}
+				}
+				UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: NPC %lld (%s) at wire (%.2f, %.2f) is inside wall collider %s (slot %s); hand these coordinates to Server Dev"),
+					static_cast<long long>(EntityId), *DisplayName, WireX, WireZ, *C.Id, *Slot);
+			}
+		}
+		return;
 	}
 }
