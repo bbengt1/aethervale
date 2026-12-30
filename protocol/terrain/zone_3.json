@@ -1301,5 +1301,9 @@
       "y_max": 1.2,
       "source": "brazier"
     }
+  ],
+  "world_origin": [
+    120.0,
+    -240.0
   ]
 }

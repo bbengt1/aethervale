@@ -4,7 +4,7 @@
   "zone_id": 3,
   "name": "Kingsmarket",
   "zone_banner_text": "Kingsmarket",
-  "currency_unit": "gold (existing unit; the wire field is `gold`)",
+  "currency_unit": "gold (single unit, stored as u32; the wire field is `gold`)",
   "player_spawn": {
     "x": 0.0,
     "y": 0.0,
@@ -207,66 +207,74 @@
           "name": "Copper Dagger",
           "base_price": 24,
           "vendor_price": 24,
-          "buyback": 6,
-          "limited": false
+          "limited": false,
+          "sell_value": 9,
+          "buyback": 9
         },
         {
           "item_id": "hunting_knife",
           "name": "Hunting Knife",
           "base_price": 40,
           "vendor_price": 40,
-          "buyback": 10,
-          "limited": false
+          "limited": false,
+          "sell_value": 16,
+          "buyback": 16
         },
         {
           "item_id": "iron_broadsword",
           "name": "Iron Broadsword",
           "base_price": 30,
           "vendor_price": 30,
-          "buyback": 7,
-          "limited": false
+          "limited": false,
+          "sell_value": 12,
+          "buyback": 12
         },
         {
           "item_id": "apprentice_ash_staff",
           "name": "Apprentice Ash Staff",
           "base_price": 30,
           "vendor_price": 30,
-          "buyback": 7,
-          "limited": false
+          "limited": false,
+          "sell_value": 12,
+          "buyback": 12
         },
         {
           "item_id": "sanctified_mace",
           "name": "Sanctified Mace",
           "base_price": 30,
           "vendor_price": 30,
-          "buyback": 7,
-          "limited": false
+          "limited": false,
+          "sell_value": 12,
+          "buyback": 12
         },
         {
           "item_id": "forged_iron_blade",
           "name": "Forged Iron Blade",
           "base_price": 100,
           "vendor_price": 100,
-          "buyback": 25,
-          "limited": false
+          "limited": false,
+          "sell_value": 25,
+          "buyback": 25
         },
         {
           "item_id": "ashen_greatsword",
           "name": "Ashen Greatsword",
           "base_price": 70,
           "vendor_price": 70,
-          "buyback": 17,
-          "limited": false
+          "limited": false,
+          "sell_value": 28,
+          "buyback": 28
         },
         {
           "item_id": "ashen_iron_greatsword",
           "name": "Ashen Iron Greatsword",
           "base_price": 208,
           "vendor_price": 208,
-          "buyback": 52,
           "limited": true,
           "stock_per_player": 3,
-          "restock_seconds": 900
+          "restock_seconds": 900,
+          "sell_value": 52,
+          "buyback": 52
         }
       ]
     },
@@ -294,73 +302,81 @@
           "name": "Iron Chain Coif",
           "base_price": 44,
           "vendor_price": 44,
-          "buyback": 11,
-          "limited": false
+          "limited": false,
+          "sell_value": 17,
+          "buyback": 17
         },
         {
           "item_id": "iron_chain_hauberk",
           "name": "Iron Chain Hauberk",
           "base_price": 96,
           "vendor_price": 96,
-          "buyback": 24,
-          "limited": false
+          "limited": false,
+          "sell_value": 38,
+          "buyback": 38
         },
         {
           "item_id": "iron_plate_helm",
           "name": "Iron Plate Helm",
           "base_price": 72,
           "vendor_price": 72,
-          "buyback": 18,
-          "limited": false
+          "limited": false,
+          "sell_value": 28,
+          "buyback": 28
         },
         {
           "item_id": "iron_plate_cuirass",
           "name": "Iron Plate Cuirass",
           "base_price": 140,
           "vendor_price": 140,
-          "buyback": 35,
-          "limited": false
+          "limited": false,
+          "sell_value": 56,
+          "buyback": 56
         },
         {
           "item_id": "forged_iron_helm",
           "name": "Forged Iron Helm",
           "base_price": 96,
           "vendor_price": 96,
-          "buyback": 24,
-          "limited": false
+          "limited": false,
+          "sell_value": 24,
+          "buyback": 24
         },
         {
           "item_id": "forged_iron_chestplate",
           "name": "Forged Iron Chestplate",
           "base_price": 128,
           "vendor_price": 128,
-          "buyback": 32,
-          "limited": false
+          "limited": false,
+          "sell_value": 32,
+          "buyback": 32
         },
         {
           "item_id": "ashen_scale_cuirass",
           "name": "Ashen Scale Cuirass",
           "base_price": 80,
           "vendor_price": 80,
-          "buyback": 20,
-          "limited": false
+          "limited": false,
+          "sell_value": 32,
+          "buyback": 32
         },
         {
           "item_id": "basalt_warden_helm",
           "name": "Basalt Warden Helm",
           "base_price": 160,
           "vendor_price": 160,
-          "buyback": 40,
           "limited": true,
           "stock_per_player": 3,
-          "restock_seconds": 900
+          "restock_seconds": 900,
+          "sell_value": 40,
+          "buyback": 40
         }
       ]
     },
     {
       "entity_id": 1000202,
       "name": "Mirelle Threadwhistle",
-      "role": "Tailor and Leatherworker (cloth and leather armor, bags)",
+      "role": "Tailor and Leatherworker (cloth and leather armor)",
       "archetype": "vendor",
       "building": "z3_tailor",
       "position": {
@@ -372,7 +388,7 @@
         "x": -38.0,
         "z": 10.0
       },
-      "greeting": "Cloth, leather, and a bag big enough for all your loot.",
+      "greeting": "Cloth and leather, cut and stitched to last.",
       "stationary": true,
       "passive": true,
       "stock": [
@@ -381,58 +397,45 @@
           "name": "Linen Cap",
           "base_price": 16,
           "vendor_price": 16,
-          "buyback": 4,
-          "limited": false
+          "limited": false,
+          "sell_value": 6,
+          "buyback": 6
         },
         {
           "item_id": "linen_tunic",
           "name": "Linen Tunic",
           "base_price": 20,
           "vendor_price": 20,
-          "buyback": 5,
-          "limited": false
+          "limited": false,
+          "sell_value": 8,
+          "buyback": 8
         },
         {
           "item_id": "wolfhide_jerkin",
           "name": "Wolfhide Jerkin",
           "base_price": 36,
           "vendor_price": 36,
-          "buyback": 9,
-          "limited": false
+          "limited": false,
+          "sell_value": 15,
+          "buyback": 15
         },
         {
           "item_id": "cured_leather_tunic",
           "name": "Cured Leather Tunic",
           "base_price": 48,
           "vendor_price": 48,
-          "buyback": 12,
-          "limited": false
+          "limited": false,
+          "sell_value": 19,
+          "buyback": 19
         },
         {
           "item_id": "boarhide_helm",
           "name": "Boarhide Helm",
           "base_price": 88,
           "vendor_price": 88,
-          "buyback": 22,
-          "limited": false
-        },
-        {
-          "item_id": "small_linen_bag",
-          "name": "Small Linen Bag",
-          "base_price": 40,
-          "vendor_price": 40,
-          "buyback": 10,
-          "limited": false
-        },
-        {
-          "item_id": "leather_satchel",
-          "name": "Leather Satchel",
-          "base_price": 120,
-          "vendor_price": 120,
-          "buyback": 30,
-          "limited": true,
-          "stock_per_player": 3,
-          "restock_seconds": 900
+          "limited": false,
+          "sell_value": 22,
+          "buyback": 22
         }
       ]
     },
@@ -460,66 +463,74 @@
           "name": "Minor Healing Potion",
           "base_price": 8,
           "vendor_price": 8,
-          "buyback": 2,
-          "limited": false
+          "limited": false,
+          "sell_value": 3,
+          "buyback": 3
         },
         {
           "item_id": "minor_mana_draught",
           "name": "Minor Mana Draught",
           "base_price": 8,
           "vendor_price": 8,
-          "buyback": 2,
-          "limited": false
+          "limited": false,
+          "sell_value": 3,
+          "buyback": 3
         },
         {
           "item_id": "greater_healing_potion",
           "name": "Greater Healing Potion",
           "base_price": 20,
           "vendor_price": 20,
-          "buyback": 5,
-          "limited": false
+          "limited": false,
+          "sell_value": 8,
+          "buyback": 8
         },
         {
           "item_id": "greater_mana_draught",
           "name": "Greater Mana Draught",
           "base_price": 20,
           "vendor_price": 20,
-          "buyback": 5,
-          "limited": false
+          "limited": false,
+          "sell_value": 8,
+          "buyback": 8
         },
         {
           "item_id": "silverleaf_salve",
           "name": "Silverleaf Salve",
           "base_price": 48,
           "vendor_price": 48,
-          "buyback": 12,
           "limited": true,
           "stock_per_player": 3,
-          "restock_seconds": 900
+          "restock_seconds": 900,
+          "sell_value": 12,
+          "buyback": 12
         },
         {
           "item_id": "weak_antidote",
           "name": "Weak Antidote",
           "base_price": 12,
           "vendor_price": 12,
-          "buyback": 3,
-          "limited": false
+          "limited": false,
+          "sell_value": 4,
+          "buyback": 4
         },
         {
           "item_id": "silverleaf_herb",
           "name": "Silverleaf Herb",
           "base_price": 8,
           "vendor_price": 8,
-          "buyback": 2,
-          "limited": false
+          "limited": false,
+          "sell_value": 5,
+          "buyback": 5
         },
         {
           "item_id": "empty_vial",
           "name": "Empty Vial",
           "base_price": 4,
           "vendor_price": 4,
-          "buyback": 1,
-          "limited": false
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
         }
       ]
     },
@@ -547,64 +558,72 @@
           "name": "Mining Pick",
           "base_price": 20,
           "vendor_price": 20,
-          "buyback": 5,
-          "limited": false
+          "limited": false,
+          "sell_value": 8,
+          "buyback": 8
         },
         {
           "item_id": "skinning_knife",
           "name": "Skinning Knife",
           "base_price": 16,
           "vendor_price": 16,
-          "buyback": 4,
-          "limited": false
+          "limited": false,
+          "sell_value": 6,
+          "buyback": 6
         },
         {
           "item_id": "simple_torch",
           "name": "Simple Torch",
           "base_price": 4,
           "vendor_price": 4,
-          "buyback": 1,
-          "limited": false
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
         },
         {
           "item_id": "empty_vial",
           "name": "Empty Vial",
           "base_price": 4,
           "vendor_price": 4,
-          "buyback": 1,
-          "limited": false
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
         },
         {
           "item_id": "crystal_vial",
           "name": "Crystal Vial",
           "base_price": 12,
           "vendor_price": 12,
-          "buyback": 3,
-          "limited": false
+          "limited": false,
+          "sell_value": 4,
+          "buyback": 4
         },
         {
           "item_id": "linen_cloth",
           "name": "Linen Cloth",
           "base_price": 6,
           "vendor_price": 6,
-          "buyback": 1,
-          "limited": false
+          "limited": false,
+          "sell_value": 2,
+          "buyback": 2
         },
         {
           "item_id": "coarse_thread",
           "name": "Coarse Thread",
           "base_price": 4,
           "vendor_price": 4,
-          "buyback": 1,
-          "limited": false
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
         },
         {
           "item_id": "iron_ore",
           "name": "Iron Ore",
           "base_price": 16,
           "vendor_price": 16,
-          "buyback": 4,
-          "limited": false
+          "limited": false,
+          "sell_value": 10,
+          "buyback": 10
         }
       ]
     },
@@ -632,55 +651,61 @@
           "name": "Loaf of Bread",
           "base_price": 4,
           "vendor_price": 4,
-          "buyback": 1,
-          "limited": false
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
         },
         {
           "item_id": "cheese_wedge",
           "name": "Cheese Wedge",
           "base_price": 6,
           "vendor_price": 6,
-          "buyback": 1,
-          "limited": false
+          "limited": false,
+          "sell_value": 2,
+          "buyback": 2
         },
         {
           "item_id": "smoked_boar_sausage",
           "name": "Smoked Boar Sausage",
           "base_price": 10,
           "vendor_price": 10,
-          "buyback": 2,
-          "limited": false
+          "limited": false,
+          "sell_value": 4,
+          "buyback": 4
         },
         {
           "item_id": "mug_of_ale",
           "name": "Mug of Ale",
           "base_price": 4,
           "vendor_price": 4,
-          "buyback": 1,
-          "limited": false
+          "limited": false,
+          "sell_value": 1,
+          "buyback": 1
         },
         {
           "item_id": "apple_cider",
           "name": "Apple Cider",
           "base_price": 6,
           "vendor_price": 6,
-          "buyback": 1,
-          "limited": false
+          "limited": false,
+          "sell_value": 2,
+          "buyback": 2
         },
         {
           "item_id": "hearty_stew",
           "name": "Hearty Stew",
           "base_price": 16,
           "vendor_price": 16,
-          "buyback": 4,
-          "limited": false
+          "limited": false,
+          "sell_value": 6,
+          "buyback": 6
         }
       ]
     },
     {
       "entity_id": 1000206,
       "name": "Wren Quickfletch",
-      "role": "Bowyer and Fletcher (bows and ammunition)",
+      "role": "Bowyer and Fletcher (bows)",
       "archetype": "vendor",
       "building": "z3_bowyer",
       "position": {
@@ -701,58 +726,56 @@
           "name": "Short Bow",
           "base_price": 36,
           "vendor_price": 36,
-          "buyback": 9,
-          "limited": false
+          "limited": false,
+          "sell_value": 14,
+          "buyback": 14
+        },
+        {
+          "item_id": "hunting_bow",
+          "name": "Hunting Bow",
+          "base_price": 60,
+          "vendor_price": 60,
+          "limited": false,
+          "sell_value": 24,
+          "buyback": 24
         },
         {
           "item_id": "long_bow",
           "name": "Long Bow",
           "base_price": 90,
           "vendor_price": 90,
-          "buyback": 22,
-          "limited": false
+          "limited": false,
+          "sell_value": 36,
+          "buyback": 36
+        },
+        {
+          "item_id": "yew_longbow",
+          "name": "Yew Longbow",
+          "base_price": 130,
+          "vendor_price": 130,
+          "limited": false,
+          "sell_value": 52,
+          "buyback": 52
         },
         {
           "item_id": "ash_recurve_bow",
           "name": "Ash Recurve Bow",
           "base_price": 180,
           "vendor_price": 180,
-          "buyback": 45,
           "limited": true,
           "stock_per_player": 3,
-          "restock_seconds": 900
-        },
-        {
-          "item_id": "rough_arrows",
-          "name": "Rough Arrows (20)",
-          "base_price": 4,
-          "vendor_price": 4,
-          "buyback": 1,
-          "limited": false
-        },
-        {
-          "item_id": "iron_tipped_arrows",
-          "name": "Iron-tipped Arrows (20)",
-          "base_price": 12,
-          "vendor_price": 12,
-          "buyback": 3,
-          "limited": false
-        },
-        {
-          "item_id": "bodkin_arrows",
-          "name": "Bodkin Arrows (20)",
-          "base_price": 24,
-          "vendor_price": 24,
-          "buyback": 6,
-          "limited": false
+          "restock_seconds": 900,
+          "sell_value": 72,
+          "buyback": 72
         },
         {
           "item_id": "bowstring",
           "name": "Bowstring",
           "base_price": 8,
           "vendor_price": 8,
-          "buyback": 2,
-          "limited": false
+          "limited": false,
+          "sell_value": 3,
+          "buyback": 3
         }
       ]
     },
@@ -760,7 +783,7 @@
       "entity_id": 1000207,
       "name": "Aldous Goldquill",
       "role": "Auctioneer",
-      "archetype": "auctioneer (new; until then a passive friendly NPC such as guard)",
+      "archetype": "placeholder (passive friendly NPC, e.g. guard); real Auction House in M20",
       "building": "z3_auction_house",
       "position": {
         "x": -4.0,
@@ -771,9 +794,10 @@
         "x": -4.0,
         "z": -42.0
       },
-      "greeting": "The Auction House opens soon. Until then, the vendors around the square will gladly trade.",
+      "greeting": "The Auction House opens soon.",
       "stationary": true,
-      "passive": true
+      "passive": true,
+      "talk_response": "The Auction House opens soon."
     }
   ],
   "proposed_new_items": [
@@ -784,7 +808,7 @@
       "slot": "weapon",
       "base_price": 24,
       "max_stack": 1,
-      "buyback": 6
+      "sell_value": 9
     },
     {
       "item_id": "hunting_knife",
@@ -793,7 +817,7 @@
       "slot": "weapon",
       "base_price": 40,
       "max_stack": 1,
-      "buyback": 10
+      "sell_value": 16
     },
     {
       "item_id": "iron_chain_coif",
@@ -802,7 +826,7 @@
       "slot": "head",
       "base_price": 44,
       "max_stack": 1,
-      "buyback": 11
+      "sell_value": 17
     },
     {
       "item_id": "iron_chain_hauberk",
@@ -811,7 +835,7 @@
       "slot": "chest",
       "base_price": 96,
       "max_stack": 1,
-      "buyback": 24
+      "sell_value": 38
     },
     {
       "item_id": "iron_plate_helm",
@@ -820,7 +844,7 @@
       "slot": "head",
       "base_price": 72,
       "max_stack": 1,
-      "buyback": 18
+      "sell_value": 28
     },
     {
       "item_id": "iron_plate_cuirass",
@@ -829,7 +853,7 @@
       "slot": "chest",
       "base_price": 140,
       "max_stack": 1,
-      "buyback": 35
+      "sell_value": 56
     },
     {
       "item_id": "linen_tunic",
@@ -838,7 +862,7 @@
       "slot": "chest",
       "base_price": 20,
       "max_stack": 1,
-      "buyback": 5
+      "sell_value": 8
     },
     {
       "item_id": "linen_cap",
@@ -847,7 +871,7 @@
       "slot": "head",
       "base_price": 16,
       "max_stack": 1,
-      "buyback": 4
+      "sell_value": 6
     },
     {
       "item_id": "cured_leather_tunic",
@@ -856,25 +880,7 @@
       "slot": "chest",
       "base_price": 48,
       "max_stack": 1,
-      "buyback": 12
-    },
-    {
-      "item_id": "small_linen_bag",
-      "name": "Small Linen Bag",
-      "kind": "bag",
-      "slot": null,
-      "base_price": 40,
-      "max_stack": 1,
-      "buyback": 10
-    },
-    {
-      "item_id": "leather_satchel",
-      "name": "Leather Satchel",
-      "kind": "bag",
-      "slot": null,
-      "base_price": 120,
-      "max_stack": 1,
-      "buyback": 30
+      "sell_value": 19
     },
     {
       "item_id": "weak_antidote",
@@ -883,7 +889,7 @@
       "slot": null,
       "base_price": 12,
       "max_stack": 20,
-      "buyback": 3
+      "sell_value": 4
     },
     {
       "item_id": "empty_vial",
@@ -892,7 +898,7 @@
       "slot": null,
       "base_price": 4,
       "max_stack": 20,
-      "buyback": 1
+      "sell_value": 1
     },
     {
       "item_id": "crystal_vial",
@@ -901,7 +907,7 @@
       "slot": null,
       "base_price": 12,
       "max_stack": 20,
-      "buyback": 3
+      "sell_value": 4
     },
     {
       "item_id": "mining_pick",
@@ -910,7 +916,7 @@
       "slot": null,
       "base_price": 20,
       "max_stack": 1,
-      "buyback": 5
+      "sell_value": 8
     },
     {
       "item_id": "skinning_knife",
@@ -919,7 +925,7 @@
       "slot": null,
       "base_price": 16,
       "max_stack": 1,
-      "buyback": 4
+      "sell_value": 6
     },
     {
       "item_id": "simple_torch",
@@ -928,7 +934,7 @@
       "slot": null,
       "base_price": 4,
       "max_stack": 20,
-      "buyback": 1
+      "sell_value": 1
     },
     {
       "item_id": "linen_cloth",
@@ -937,7 +943,7 @@
       "slot": null,
       "base_price": 6,
       "max_stack": 20,
-      "buyback": 1
+      "sell_value": 2
     },
     {
       "item_id": "coarse_thread",
@@ -946,7 +952,7 @@
       "slot": null,
       "base_price": 4,
       "max_stack": 20,
-      "buyback": 1
+      "sell_value": 1
     },
     {
       "item_id": "loaf_of_bread",
@@ -955,7 +961,8 @@
       "slot": null,
       "base_price": 4,
       "max_stack": 20,
-      "buyback": 1
+      "sell_value": 1,
+      "effect": "out-of-combat heal over time"
     },
     {
       "item_id": "cheese_wedge",
@@ -964,7 +971,8 @@
       "slot": null,
       "base_price": 6,
       "max_stack": 20,
-      "buyback": 1
+      "sell_value": 2,
+      "effect": "out-of-combat heal over time"
     },
     {
       "item_id": "smoked_boar_sausage",
@@ -973,7 +981,8 @@
       "slot": null,
       "base_price": 10,
       "max_stack": 20,
-      "buyback": 2
+      "sell_value": 4,
+      "effect": "out-of-combat heal over time"
     },
     {
       "item_id": "mug_of_ale",
@@ -982,7 +991,8 @@
       "slot": null,
       "base_price": 4,
       "max_stack": 20,
-      "buyback": 1
+      "sell_value": 1,
+      "effect": "out-of-combat heal over time"
     },
     {
       "item_id": "apple_cider",
@@ -991,7 +1001,8 @@
       "slot": null,
       "base_price": 6,
       "max_stack": 20,
-      "buyback": 1
+      "sell_value": 2,
+      "effect": "out-of-combat heal over time"
     },
     {
       "item_id": "hearty_stew",
@@ -1000,7 +1011,8 @@
       "slot": null,
       "base_price": 16,
       "max_stack": 20,
-      "buyback": 4
+      "sell_value": 6,
+      "effect": "out-of-combat heal over time"
     },
     {
       "item_id": "short_bow",
@@ -1009,7 +1021,7 @@
       "slot": "weapon",
       "base_price": 36,
       "max_stack": 1,
-      "buyback": 9
+      "sell_value": 14
     },
     {
       "item_id": "long_bow",
@@ -1018,7 +1030,25 @@
       "slot": "weapon",
       "base_price": 90,
       "max_stack": 1,
-      "buyback": 22
+      "sell_value": 36
+    },
+    {
+      "item_id": "hunting_bow",
+      "name": "Hunting Bow",
+      "kind": "equipment",
+      "slot": "weapon",
+      "base_price": 60,
+      "max_stack": 1,
+      "sell_value": 24
+    },
+    {
+      "item_id": "yew_longbow",
+      "name": "Yew Longbow",
+      "kind": "equipment",
+      "slot": "weapon",
+      "base_price": 130,
+      "max_stack": 1,
+      "sell_value": 52
     },
     {
       "item_id": "ash_recurve_bow",
@@ -1027,34 +1057,7 @@
       "slot": "weapon",
       "base_price": 180,
       "max_stack": 1,
-      "buyback": 45
-    },
-    {
-      "item_id": "rough_arrows",
-      "name": "Rough Arrows (20)",
-      "kind": "ammunition",
-      "slot": null,
-      "base_price": 4,
-      "max_stack": 20,
-      "buyback": 1
-    },
-    {
-      "item_id": "iron_tipped_arrows",
-      "name": "Iron-tipped Arrows (20)",
-      "kind": "ammunition",
-      "slot": null,
-      "base_price": 12,
-      "max_stack": 20,
-      "buyback": 3
-    },
-    {
-      "item_id": "bodkin_arrows",
-      "name": "Bodkin Arrows (20)",
-      "kind": "ammunition",
-      "slot": null,
-      "base_price": 24,
-      "max_stack": 20,
-      "buyback": 6
+      "sell_value": 72
     },
     {
       "item_id": "bowstring",
@@ -1063,44 +1066,44 @@
       "slot": null,
       "base_price": 8,
       "max_stack": 20,
-      "buyback": 2
+      "sell_value": 3
     }
   ],
   "drop_and_quest_items_buyback_only": [
     {
       "item_id": "wolf_pelt",
-      "base_price": 4,
-      "buyback": 1
+      "sell_value": 4,
+      "buyback": 4
     },
     {
       "item_id": "boar_tusk",
-      "base_price": 6,
-      "buyback": 1
+      "sell_value": 6,
+      "buyback": 6
     },
     {
       "item_id": "ashen_fang",
-      "base_price": 8,
-      "buyback": 2
+      "sell_value": 8,
+      "buyback": 8
     },
     {
       "item_id": "mossy_core",
-      "base_price": 10,
-      "buyback": 2
+      "sell_value": 10,
+      "buyback": 10
     },
     {
       "item_id": "basalt_shard",
-      "base_price": 10,
-      "buyback": 2
+      "sell_value": 10,
+      "buyback": 10
     },
     {
       "item_id": "ashen_cap_mushroom",
-      "base_price": 8,
-      "buyback": 2
+      "sell_value": 8,
+      "buyback": 8
     }
   ],
-  "buyback_rule": "buyback = floor(base_price * 25 / 100); every vendor buys any item",
+  "buyback_rule": "buyback = the item's sell_value from ITEM_CATALOG (about 40% of the vendor price); every vendor buys any item; every vendor price must be above the item's sell_value",
   "world_map": {
-    "note": "Proposed world layout; no world placement exists in data today (ADR-0022 section 8 proposes optional world_origin). North is -Z.",
+    "note": "World layout matches ADR-0022 (PR #188). North is -Z.",
     "zones": [
       {
         "zone_id": 1,
@@ -1114,7 +1117,7 @@
         "zone_id": 2,
         "name": "Ashenwood Hollow",
         "world_origin": [
-          220.0,
+          240.0,
           0.0
         ]
       },
@@ -1122,7 +1125,7 @@
         "zone_id": 3,
         "name": "Kingsmarket",
         "world_origin": [
-          110.0,
+          120.0,
           -240.0
         ]
       }
@@ -1141,5 +1144,28 @@
         3
       ]
     ]
-  }
+  },
+  "max_gold": 9999999,
+  "deferred_items": [
+    {
+      "item_id": "bodkin_arrows",
+      "note": "deferred to future work"
+    },
+    {
+      "item_id": "iron_tipped_arrows",
+      "note": "deferred to future work"
+    },
+    {
+      "item_id": "leather_satchel",
+      "note": "deferred to future work"
+    },
+    {
+      "item_id": "rough_arrows",
+      "note": "deferred to future work"
+    },
+    {
+      "item_id": "small_linen_bag",
+      "note": "deferred to future work"
+    }
+  ]
 }
