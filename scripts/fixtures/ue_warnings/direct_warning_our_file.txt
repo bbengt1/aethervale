@@ -1,0 +1,5 @@
+[19/23] Compile Module.AethervaleClient.1.cpp
+/home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervaleChatPanel.cpp:42:13: warning: unused variable 'Foo' [-Wunused-variable]
+   42 |         int Foo = 1;
+      |             ^~~
+1 warning generated.

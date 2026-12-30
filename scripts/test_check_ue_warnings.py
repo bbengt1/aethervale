@@ -25,47 +25,47 @@ class CheckUeWarningsTest(unittest.TestCase):
         return warnings, ours
 
     def test_brent_mac_cast_warning_via_note_fails(self):
-        warnings, ours = self.ours("brent_cast_warning_mac.log")
+        warnings, ours = self.ours("brent_cast_warning_mac.txt")
         self.assertEqual(len(warnings), 1)
         self.assertEqual(len(ours), 1)
         # The warning itself is reported at an engine header; only a note points at our file.
         self.assertIn("Engine/Source/Runtime/CoreUObject/Public/Templates/Casts.h", warnings[0].text)
         self.assertTrue(any("requested here" in l for l in ours[0].block))
-        result = run_cli(FIXTURES / "brent_cast_warning_mac.log")
+        result = run_cli(FIXTURES / "brent_cast_warning_mac.txt")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("AethervaleLyraTests.cpp:882", result.stdout)
 
     def test_ci_linux_checkout_path_cast_warning_fails(self):
-        warnings, ours = self.ours("ci_cast_warning_linux.log")
+        warnings, ours = self.ours("ci_cast_warning_linux.txt")
         self.assertEqual(len(warnings), 1)
         self.assertEqual(len(ours), 1)
-        self.assertEqual(run_cli(FIXTURES / "ci_cast_warning_linux.log").returncode, 1)
+        self.assertEqual(run_cli(FIXTURES / "ci_cast_warning_linux.txt").returncode, 1)
 
     def test_clean_ci_build_passes(self):
-        warnings, ours = self.ours("ci_clean_after_cast_fix.log")
+        warnings, ours = self.ours("ci_clean_after_cast_fix.txt")
         self.assertEqual(warnings, [])
         self.assertEqual(ours, [])
-        self.assertEqual(run_cli(FIXTURES / "ci_clean_after_cast_fix.log").returncode, 0)
+        self.assertEqual(run_cli(FIXTURES / "ci_clean_after_cast_fix.txt").returncode, 0)
 
     def test_engine_only_warning_passes(self):
-        warnings, ours = self.ours("engine_only_warning.log")
+        warnings, ours = self.ours("engine_only_warning.txt")
         self.assertEqual(len(warnings), 1)
         self.assertEqual(ours, [])
-        self.assertEqual(run_cli(FIXTURES / "engine_only_warning.log").returncode, 0)
+        self.assertEqual(run_cli(FIXTURES / "engine_only_warning.txt").returncode, 0)
 
     def test_direct_warning_in_our_file_fails(self):
-        warnings, ours = self.ours("direct_warning_our_file.log")
+        warnings, ours = self.ours("direct_warning_our_file.txt")
         self.assertEqual(len(ours), 1)
-        self.assertEqual(run_cli(FIXTURES / "direct_warning_our_file.log").returncode, 1)
+        self.assertEqual(run_cli(FIXTURES / "direct_warning_our_file.txt").returncode, 1)
 
     def test_msvc_warning_in_our_path_fails(self):
-        warnings, ours = self.ours("msvc_warning_our_file.log")
+        warnings, ours = self.ours("msvc_warning_our_file.txt")
         self.assertEqual(len(warnings), 2)
         self.assertEqual(len(ours), 2)
-        self.assertEqual(run_cli(FIXTURES / "msvc_warning_our_file.log").returncode, 1)
+        self.assertEqual(run_cli(FIXTURES / "msvc_warning_our_file.txt").returncode, 1)
 
     def test_msvc_engine_only_warning_passes(self):
-        warnings, ours = self.ours("msvc_engine_only_warning.log")
+        warnings, ours = self.ours("msvc_engine_only_warning.txt")
         self.assertEqual(len(warnings), 1)
         self.assertEqual(ours, [])
 
@@ -106,7 +106,7 @@ class CheckUeWarningsTest(unittest.TestCase):
         self.assertEqual(len(ours), 1)
 
     def test_missing_log_exits_2(self):
-        self.assertEqual(run_cli(FIXTURES / "does_not_exist.log").returncode, 2)
+        self.assertEqual(run_cli(FIXTURES / "does_not_exist.txt").returncode, 2)
 
 
 if __name__ == "__main__":
