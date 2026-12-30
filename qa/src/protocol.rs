@@ -222,6 +222,8 @@ pub struct VendorCatalogItem {
     pub item_id: String,
     pub buy_price: u32,
     pub sell_price: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_remaining: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

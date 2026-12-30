@@ -201,6 +201,23 @@ impl HeadlessClient {
         Ok(())
     }
 
+    /// Close the connection normally (TCP FIN).
+    pub(crate) async fn close_normally(mut self) -> Result<(), String> {
+        self.stream
+            .shutdown()
+            .await
+            .map_err(|e| format!("failed to shut down TCP stream: {e}"))
+    }
+
+    /// Close the connection abruptly with a TCP reset.
+    pub(crate) fn abort_connection(self) -> Result<(), String> {
+        self.stream
+            .set_zero_linger()
+            .map_err(|e| format!("failed to set TCP reset: {e}"))?;
+        drop(self);
+        Ok(())
+    }
+
     /// Send arbitrary raw bytes on the TCP stream (for negative framing tests).
     pub async fn send_raw_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.stream

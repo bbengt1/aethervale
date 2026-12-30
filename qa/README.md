@@ -56,6 +56,18 @@ The default command is `--suite smoke --addr 127.0.0.1:7777`. The container exit
 - `--suite m19_1_collision`: walks and runs into every collider in Zone 1, Zone 2 and Zone 3 (774 colliders), checking for inside-shape hits and pass-throughs. Also part of `--suite all`; adds about 4–5 minutes.
 - `--suite m19_1_interact`: `m19_1_interact_range_boundary` — NPC requests 0.1 m outside the 5.0 m interact range get `out_of_range` and 0.1 m inside are accepted, in Zone 1 and Zone 2. `m19_1_cross_zone_interact_rejected` (also in `negative`) — spoofed requests for an NPC in the other zone get `invalid_target`, in both directions. See `docs/qa/m19_1_acceptance.md`.
 
+### Milestone 20 Suites
+
+- `--suite m20_relog_race`: runs six Kingsmarket characters concurrently, each reconnecting 100 times by abruptly resetting its socket after vendor trades, movement and an item drop. Every cycle drops an item before disconnecting, and 40 cycles per character send a buy or sell without waiting for a response. Checks gold, bag, limited stock and position after every reconnect and after restarting the server. Only `character_saving` is retried, up to five times, waiting `retry_after_ms` between attempts. Reports retry counts and the longest reconnect.
+  - The suite starts its own isolated server on a random local port with a temporary SQLite database, so it ignores `--addr`.
+  - Build the server first. Select its binary with `--server-bin PATH` (or `AETHERVALE_SERVER_BIN`). By default the harness looks next to its own executable and in the repository's `server/target` directories.
+  - Also part of `--suite all`, in the same strict mode. Account-login rejections, including `account_already_logged_in`, fail immediately and are never retried.
+
+```bash
+cargo build --manifest-path server/Cargo.toml
+cargo run --manifest-path qa/Cargo.toml -- --suite m20_relog_race --server-bin server/target/debug/aethervale-server
+```
+
 ### M20 opt-in tick load check
 
 - `--suite m20_tick_load --addr HOST:PORT --server-log PATH [--duration-secs 120] [--require-server-ticks]`: 20 fresh players fight, loot, harvest, craft and trade on a separate test server. Not part of `--suite all`. See [`docs/qa/m20_tick_load.md`](../docs/qa/m20_tick_load.md).
