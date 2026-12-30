@@ -1616,20 +1616,33 @@ async fn m10_quests_vendor_and_persistence_across_reconnect() {
     assert!(matches!(accepted, ServerMessage::QuestSync { .. }));
 
     // Disconnect and reconnect to verify SQLite v4 persistence.
+    // Under #208 + PRAGMA synchronous = FULL, the gateway holds the session until
+    // the departing leave and final save have committed, so retry briefly if
+    // AccountAlreadyLoggedIn is returned while the disconnect flush finishes.
     drop(c);
-    tokio::time::sleep(Duration::from_millis(150)).await;
-
-    let mut c2 = TestClient::connect(server.local_addr).await;
-    c2.hello().await;
-    c2.send(&ClientMessage::AuthLogin {
-        email: "m10hero@example.com".into(),
-        password: "Password123!".into(),
-    })
-    .await;
-    assert!(matches!(
-        c2.recv().await,
-        Some(ServerMessage::AuthOk { .. })
-    ));
+    let mut c2 = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut attempt = TestClient::connect(server.local_addr).await;
+            attempt.hello().await;
+            attempt
+                .send(&ClientMessage::AuthLogin {
+                    email: "m10hero@example.com".into(),
+                    password: "Password123!".into(),
+                })
+                .await;
+            match attempt.recv().await {
+                Some(ServerMessage::AuthOk { .. }) => break attempt,
+                Some(ServerMessage::AuthReject {
+                    reason: aethervale_server::protocol::AuthRejectReason::AccountAlreadyLoggedIn,
+                }) if tokio::time::Instant::now() < deadline => {
+                    drop(attempt);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                other => panic!("expected AuthOk on reconnect, got {other:?}"),
+            }
+        }
+    };
 
     c2.send(&ClientMessage::CharacterEnterWorld {
         character_id: char_id,
