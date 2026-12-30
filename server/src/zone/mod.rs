@@ -312,6 +312,39 @@ impl ZoneHandle {
         reply_rx.await.map_err(|_| "zone join reply dropped")?
     }
 
+    /// Test proxy that forwards commands to this zone and rejects one join
+    /// when `fail_next_join` is set.
+    #[cfg(test)]
+    pub(crate) fn with_join_failure_proxy(
+        &self,
+        fail_next_join: Arc<std::sync::atomic::AtomicBool>,
+    ) -> ZoneHandle {
+        let (tx, mut rx) = mpsc::channel::<ZoneCommand>(1024);
+        let inner = self.clone();
+        tokio::spawn(async move {
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    ZoneCommand::Join { reply, .. }
+                        if fail_next_join.swap(false, Ordering::SeqCst) =>
+                    {
+                        let _ = reply.send(Err("injected zone join failure"));
+                    }
+                    other => {
+                        if inner.tx.send(other).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        ZoneHandle {
+            zone_id: self.zone_id,
+            tx,
+            current_tick: Arc::clone(&self.current_tick),
+            voice: None,
+        }
+    }
+
     /// Blocks until any pending final-save barrier for `character_id` has been
     /// retried and committed, and confirms no live entity exists for the character.
     pub async fn ensure_save_barrier_cleared(&self, character_id: i64) -> Result<(), &'static str> {
@@ -3971,7 +4004,8 @@ impl WorldState {
             if let Some((gold, items)) =
                 roll_mob_loot(kill.archetype, killer_class, self.tick, kill.npc_entity_id)
             {
-                let mut excess_party_gold: u32 = 0;
+                // A failed split publishes the original rolled gold and items.
+                let mut drop_gold: u32 = 0;
                 if gold > 0 {
                     let gold_share = (gold / count).max(1);
                     let mut commits: Vec<(CharacterRecord, i64)> = Vec::new();
@@ -4031,10 +4065,14 @@ impl WorldState {
                         }
                         // Until M20.2 (#218) adds system mail delivery, preserve excess
                         // party gold above MAX_GOLD in the loot drop rather than losing it.
-                        excess_party_gold = pending_excess;
+                        drop_gold = pending_excess;
+                    } else {
+                        // The transaction rolled back: no member received any gold.
+                        // Restore the original drop, including any division remainder.
+                        drop_gold = gold;
                     }
                 }
-                if !items.is_empty() || excess_party_gold > 0 {
+                if !items.is_empty() || drop_gold > 0 {
                     let eligible_cids: Vec<i64> = eligible.iter().map(|&(_, cid)| cid).collect();
                     let chosen_cid = party_id.and_then(|pid| {
                         parties
@@ -4056,7 +4094,7 @@ impl WorldState {
                         loot_id,
                         owner_entity_id,
                         position: kill.position,
-                        gold: excess_party_gold,
+                        gold: drop_gold,
                         items,
                         exclusive_until_tick: self.tick + LOOT_OWNER_EXCLUSIVITY_TICKS,
                         expires_at_tick: self.tick + LOOT_DESPAWN_TICKS,
@@ -6786,7 +6824,7 @@ pub fn spawn_zone(
                                             error = %err,
                                             "final save failed on leave; holding save barrier"
                                         );
-                                        save_barriers.insert(record.id, record);
+                                        save_barriers.insert(record.id, record, &err);
                                         Err("final save failed; save barrier held")
                                     }
                                 }
@@ -8576,7 +8614,7 @@ impl ZoneManager {
                                 error = %err,
                                 "final save failed on leave; holding save barrier"
                             );
-                            self.save_barriers.insert(record.id, record);
+                            self.save_barriers.insert(record.id, record, &err);
                             Err("final save failed; save barrier held")
                         }
                     }
@@ -14624,6 +14662,393 @@ mod tests {
             .await;
             assert!(j2_rx.await.unwrap().is_err());
             assert_eq!(mgr.zones[&STARTER_ZONE_ID].players.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn f0_party_gold_failed_commit_restores_original_drop_for_single_pickup() {
+            for stale in [false, true] {
+                let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+                let mut r1 = create_test_persisted_character(
+                    &sqlite,
+                    "restore1@test.invalid",
+                    "RestoreOne",
+                    CharacterClass::Warrior,
+                )
+                .await;
+                let mut r2 = create_test_persisted_character(
+                    &sqlite,
+                    "restore2@test.invalid",
+                    "RestoreTwo",
+                    CharacterClass::Mage,
+                )
+                .await;
+                r1.gold = 20;
+                r2.gold = 10;
+                let position = Vec3::new(20.0, 0.0, -18.0);
+                r1.pos_x = position.x;
+                r1.pos_z = position.z;
+                r2.pos_x = position.x;
+                r2.pos_z = position.z;
+                persist_seed(&sqlite, &r1).await;
+                persist_seed(&sqlite, &r2).await;
+
+                let (failing, fail_flag) = FailingCommitStore::new(Arc::clone(&sqlite));
+                let mut world = WorldState::new(1, 1.0, Arc::new(failing), Arc::new(FlatTerrain));
+                let (tx1, mut rx1) = mpsc::channel(256);
+                let (tx2, mut rx2) = mpsc::channel(256);
+                world.handle_join(1, "RestoreOne".into(), r1.clone(), false, tx1);
+                world.handle_join(2, "RestoreTwo".into(), r2.clone(), false, tx2);
+                world.players.get_mut(&1).unwrap().position = position;
+                world.players.get_mut(&2).unwrap().position = position;
+
+                let mut parties = PartyManager::new();
+                let inv = parties
+                    .create_invite(r1.id, "RestoreOne".into(), r2.id, 0)
+                    .unwrap();
+                parties
+                    .respond_invite(r2.id, inv.invite_id, true, true, 0)
+                    .unwrap();
+                while rx1.try_recv().is_ok() {}
+                while rx2.try_recv().is_ok() {}
+
+                // Choose a tick with an odd gold amount so the original drop
+                // includes a division remainder.
+                let npc = 1_000_001;
+                world.tick = (0..10)
+                    .find(|tick| {
+                        roll_mob_loot(ARCHETYPE_WILD_BOAR, CharacterClass::Warrior, *tick, npc)
+                            .unwrap()
+                            .0
+                            % 2
+                            == 1
+                    })
+                    .unwrap();
+                let (gold, items) = roll_mob_loot(
+                    ARCHETYPE_WILD_BOAR,
+                    CharacterClass::Warrior,
+                    world.tick,
+                    npc,
+                )
+                .unwrap();
+                assert!(gold > 0);
+                assert_eq!(gold % 2, 1);
+
+                if stale {
+                    sqlite.test_sql(&format!(
+                        "CREATE TRIGGER ignore_stale_party BEFORE UPDATE ON characters
+                         WHEN NEW.id = {} BEGIN SELECT RAISE(IGNORE); END;",
+                        r2.id
+                    ));
+                } else {
+                    fail_flag.store(true, Ordering::SeqCst);
+                }
+                world.pending_npc_kills.push(NpcKillRecord {
+                    killer_entity_id: 1,
+                    npc_entity_id: npc,
+                    archetype: ARCHETYPE_WILD_BOAR,
+                    position,
+                    xp_reward: 0,
+                });
+                world.drain_pending_kills(Some(&mut parties));
+
+                assert_eq!(world.players[&1].gold, 20);
+                assert_eq!(world.players[&2].gold, 10);
+                assert_eq!(world.loot_drops.len(), 1);
+                let drop = world.loot_drops.values().next().unwrap().clone();
+                assert_eq!(drop.gold, gold);
+                assert_eq!(drop.items, items);
+                assert_eq!(drop.position, position);
+                assert_eq!(drop.owner_entity_id, 1);
+                assert_eq!(
+                    drop.exclusive_until_tick,
+                    world.tick + LOOT_OWNER_EXCLUSIVITY_TICKS
+                );
+                assert_eq!(drop.expires_at_tick, world.tick + LOOT_DESPAWN_TICKS);
+
+                for rx in [&mut rx1, &mut rx2] {
+                    let mut spawns = 0;
+                    while let Ok(msg) = rx.try_recv() {
+                        if let ServerMessage::LootSpawn {
+                            loot_id,
+                            gold: announced,
+                            items: announced_items,
+                            ..
+                        } = msg
+                        {
+                            spawns += 1;
+                            assert_eq!(loot_id, drop.loot_id);
+                            assert_eq!(announced, gold);
+                            assert_eq!(announced_items, items);
+                        }
+                    }
+                    assert_eq!(spawns, 1);
+                }
+                let db1 = sqlite
+                    .load_owned_character(r1.account_id, r1.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let db2 = sqlite
+                    .load_owned_character(r2.account_id, r2.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(db1.gold, 20);
+                assert_eq!(db2.gold, 10);
+
+                // A failed pickup must leave the restored drop intact as well.
+                if !stale {
+                    world.handle_loot_pickup(1, drop.loot_id);
+                    assert_eq!(world.loot_drops.len(), 1);
+                    assert_eq!(world.loot_drops[&drop.loot_id].gold, gold);
+                    assert_eq!(world.loot_drops[&drop.loot_id].items, items);
+                    assert_eq!(world.players[&1].gold, 20);
+                    assert_eq!(world.players[&2].gold, 10);
+                }
+
+                fail_flag.store(false, Ordering::SeqCst);
+                if stale {
+                    sqlite.test_sql("DROP TRIGGER ignore_stale_party;");
+                }
+                world.handle_loot_pickup(1, drop.loot_id);
+                assert!(world.loot_drops.is_empty());
+                assert_eq!(world.players[&1].gold, 20 + gold);
+
+                // Neither member can collect the same drop a second time.
+                world.tick = drop.exclusive_until_tick;
+                world.handle_loot_pickup(1, drop.loot_id);
+                world.handle_loot_pickup(2, drop.loot_id);
+                let db1 = sqlite
+                    .load_owned_character(r1.account_id, r1.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let db2 = sqlite
+                    .load_owned_character(r2.account_id, r2.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(world.players[&1].gold, 20 + gold);
+                assert_eq!(world.players[&2].gold, 10);
+                assert_eq!(db1.gold + db2.gold, 30 + gold);
+                assert_eq!(db2.gold, 10);
+                assert!(!db1.bag.is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn f0_stale_final_saves_hold_barriers_and_preserve_newer_state() {
+            use crate::zone::save_barrier::SaveBarriers;
+
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut original = create_test_persisted_character(
+                &sqlite,
+                "stalebarrier@test.invalid",
+                "StaleHero",
+                CharacterClass::Warrior,
+            )
+            .await;
+            original.gold = 100;
+            let old_seq = sqlite.next_save_seq(original.id);
+            let mut newer = original.clone();
+            newer.gold = 250;
+            let current_seq = sqlite.next_save_seq(original.id);
+            sqlite.save_seq(newer, current_seq).await.unwrap();
+
+            for rejected in [old_seq, current_seq] {
+                let result = sqlite.save_seq(original.clone(), rejected).await;
+                assert!(
+                    matches!(
+                        result,
+                        Err(PersistenceError::StaleSave { character_id, seq })
+                            if character_id == original.id && seq == rejected
+                    ),
+                    "{result:?}"
+                );
+            }
+            let mut missing = original.clone();
+            missing.id = 999_999;
+            assert!(matches!(
+                sqlite.save_seq(missing, 1).await,
+                Err(PersistenceError::StaleSave { .. })
+            ));
+
+            let store: Arc<dyn CharacterStore> = sqlite.clone();
+
+            sqlite.test_sql("UPDATE characters SET save_seq = 1000;");
+
+            let barriers = SaveBarriers::default();
+            barriers.start(&store, original.clone());
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if barriers.ensure_cleared(&store, original.id).await
+                        == Err("pending final save could not be committed")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("stale background save must retain its barrier");
+            assert!(barriers.contains_key(&original.id));
+            barriers.flush(&store).await;
+            assert!(barriers.contains_key(&original.id));
+
+            // The synchronous final leave in the zone manager must also hold it.
+            sqlite.test_sql("UPDATE characters SET save_seq = 2;");
+            let mut mgr = ZoneManager::new(
+                1.0,
+                WorldClockConfig::Synthetic {
+                    day_length_secs: 1200.0,
+                    start_time_hours: 12.0,
+                },
+                Arc::clone(&store),
+                Arc::new(FlatTerrain),
+                Arc::new(FlatTerrain),
+            );
+            let (tx, _rx) = mpsc::channel(64);
+            let (join_tx, join_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 1,
+                name: "StaleHero".into(),
+                record: Box::new(original.clone()),
+                is_new_character: false,
+                outbound: tx,
+                reply: join_tx,
+            })
+            .await;
+            join_rx.await.unwrap().unwrap();
+            sqlite.test_sql("UPDATE characters SET save_seq = 1000;");
+            let (leave_tx, leave_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Leave {
+                entity_id: 1,
+                reason: DespawnReason::Disconnected,
+                reply: Some(leave_tx),
+            })
+            .await;
+            assert!(leave_rx.await.unwrap().is_err());
+            assert!(mgr.save_barriers.contains_key(&original.id));
+
+            // Set storage to the last allocated sequence. A retry with a fresh
+            // sequence could overwrite it; both barriers must reuse their stale
+            // sequences and leave the newer state untouched.
+            let last = sqlite.next_save_seq(original.id);
+            sqlite.test_sql(&format!("UPDATE characters SET save_seq = {last};"));
+            assert!(barriers.ensure_cleared(&store, original.id).await.is_err());
+            assert!(mgr
+                .save_barriers
+                .ensure_cleared(&store, original.id)
+                .await
+                .is_err());
+            barriers.flush(&store).await;
+            assert!(barriers.contains_key(&original.id));
+            assert!(mgr.save_barriers.contains_key(&original.id));
+            assert_eq!(
+                sqlite
+                    .load_owned_character(original.account_id, original.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .gold,
+                250
+            );
+
+            // Once the conflict is resolved, an actual committed write clears it.
+            sqlite.test_sql("UPDATE characters SET save_seq = 0;");
+            barriers.ensure_cleared(&store, original.id).await.unwrap();
+            assert!(!barriers.contains_key(&original.id));
+            assert_eq!(
+                sqlite
+                    .load_owned_character(original.account_id, original.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .gold,
+                100
+            );
+            sqlite.test_sql("UPDATE characters SET save_seq = 0;");
+            mgr.save_barriers.flush(&store).await;
+            assert!(!mgr.save_barriers.contains_key(&original.id));
+        }
+
+        #[tokio::test]
+        async fn f0_stale_commit_first_mutations_leave_memory_and_database_unchanged() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "stalecommit@test.invalid",
+                "StaleCommit",
+                CharacterClass::Warrior,
+            )
+            .await;
+            rec.gold = 40;
+            rec.pos_x = 10.0;
+            rec.pos_z = 10.0;
+            persist_seed(&sqlite, &rec).await;
+            let mut world = WorldState::new(
+                1,
+                1.0,
+                Arc::clone(&sqlite) as Arc<dyn CharacterStore>,
+                Arc::new(FlatTerrain),
+            );
+            let (tx, mut rx) = mpsc::channel(64);
+            world.handle_join(1, "StaleCommit".into(), rec.clone(), false, tx);
+            world.players.get_mut(&1).unwrap().position = Vec3::new(10.0, 0.0, 10.0);
+            let loot_id = LOOT_ID_BASE + 1;
+            world.next_loot_id = loot_id + 1;
+            world.loot_drops.insert(
+                loot_id,
+                WorldLoot {
+                    loot_id,
+                    owner_entity_id: 1,
+                    position: Vec3::new(10.0, 0.0, 10.0),
+                    gold: 15,
+                    items: vec![],
+                    exclusive_until_tick: 1000,
+                    expires_at_tick: 5000,
+                },
+            );
+            while rx.try_recv().is_ok() {}
+
+            sqlite.test_sql("UPDATE characters SET save_seq = 1000, gold = 90;");
+            world.handle_loot_pickup(1, loot_id);
+            assert_eq!(world.players[&1].gold, 40);
+            assert_eq!(world.loot_drops[&loot_id].gold, 15);
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                ServerMessage::Error {
+                    code: ErrorCode::BadMessage,
+                    ..
+                }
+            ));
+
+            let mut proposed = rec.clone();
+            proposed.gold = 30;
+            assert!(!world.commit_trade(&proposed, 1_000_007, "minor_healing_potion", None));
+            let seq = sqlite.next_save_seq(rec.id);
+            assert!(sqlite
+                .commit_guild_create("Stale Guild".into(), proposed.clone(), seq)
+                .await
+                .is_err());
+            let seq = sqlite.next_save_seq(rec.id);
+            assert!(!sqlite.commit_characters(&[(proposed, seq)]).unwrap());
+            assert!(sqlite
+                .load_guild_for_character(rec.id)
+                .await
+                .unwrap()
+                .is_none());
+            let db = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(db.gold, 90);
+
+            sqlite.test_sql("UPDATE characters SET save_seq = 0, gold = 40;");
+            world.handle_loot_pickup(1, loot_id);
+            assert_eq!(world.players[&1].gold, 55);
+            assert!(world.loot_drops.is_empty());
         }
     }
 }

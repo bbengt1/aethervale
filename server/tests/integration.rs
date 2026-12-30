@@ -2154,29 +2154,23 @@ async fn f0_instant_relog_50x_preserves_gold_items_and_position() {
 
     const ITERATIONS: u32 = 50;
     for iter in 0..ITERATIONS {
-        // Immediately reconnect with zero delay. If the previous connection's
-        // acknowledged leave + save is still in flight, gateway holds the session
-        // and returns AccountAlreadyLoggedIn until the final save commits.
-        let mut client = loop {
-            let mut c = TestClient::connect(server.local_addr).await;
-            c.hello().await;
-            c.send(&ClientMessage::AuthLogin {
+        // Immediately reconnect with zero delay. The first login attempt must
+        // succeed; any account_already_logged_in response fails the test.
+        let mut client = TestClient::connect(server.local_addr).await;
+        client.hello().await;
+        client
+            .send(&ClientMessage::AuthLogin {
                 email: "relog50@aethervale.test".into(),
                 password: "Password123!".into(),
             })
             .await;
-            match c.recv().await {
-                Some(ServerMessage::AuthOk { .. }) => break c,
-                Some(ServerMessage::AuthReject {
-                    reason: AuthRejectReason::AccountAlreadyLoggedIn,
-                }) => {
-                    drop(c);
-                    tokio::task::yield_now().await;
-                    continue;
-                }
-                other => panic!("iter {iter}: unexpected auth response: {other:?}"),
-            }
-        };
+        match client.recv().await {
+            Some(ServerMessage::AuthOk { .. }) => {}
+            Some(ServerMessage::AuthReject {
+                reason: AuthRejectReason::AccountAlreadyLoggedIn,
+            }) => panic!("iter {iter}: instant relog must not return account_already_logged_in"),
+            other => panic!("iter {iter}: unexpected auth response: {other:?}"),
+        }
 
         client
             .send(&ClientMessage::CharacterEnterWorld {

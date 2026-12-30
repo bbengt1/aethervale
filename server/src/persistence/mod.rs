@@ -214,6 +214,12 @@ pub enum PersistenceError {
     Io(std::io::Error),
     Sqlite(rusqlite::Error),
     Join(String),
+    /// The character write was skipped: the sequence was not newer than the
+    /// stored one, or the character row does not exist for this account.
+    StaleSave {
+        character_id: i64,
+        seq: i64,
+    },
 }
 
 impl std::fmt::Display for PersistenceError {
@@ -222,6 +228,10 @@ impl std::fmt::Display for PersistenceError {
             Self::Io(e) => write!(f, "persistence I/O error: {e}"),
             Self::Sqlite(e) => write!(f, "sqlite error: {e}"),
             Self::Join(msg) => write!(f, "persistence task join error: {msg}"),
+            Self::StaleSave { character_id, seq } => write!(
+                f,
+                "character save skipped: character {character_id} save sequence {seq} is stale or the character is missing"
+            ),
         }
     }
 }
@@ -349,6 +359,11 @@ pub trait CharacterStore: Send + Sync {
 
     /// Persists an existing character's state by `record.id` only if `seq` is
     /// strictly greater than the stored `save_seq`.
+    ///
+    /// Returns OK only when this snapshot was committed. If the stored sequence
+    /// is equal or newer, or the character is missing, returns
+    /// [`PersistenceError::StaleSave`] and leaves SQLite unchanged. Callers must
+    /// not confirm a skipped write or clear a save barrier because of it.
     fn save_seq<'a>(
         &'a self,
         record: CharacterRecord,
@@ -886,6 +901,11 @@ fn write_character_in_tx(
 
     if affected == 0 {
         // Either the character does not exist or a newer/equal snapshot is stored.
+        tracing::warn!(
+            character_id = record.id,
+            save_seq = seq,
+            "character write skipped: save sequence is stale or character is missing"
+        );
         return Ok(false);
     }
     if let Some(stock) = stock {
@@ -1315,7 +1335,14 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let mut guard = conn.lock().expect("sqlite mutex poisoned");
-                write_character_tx(&mut guard, &record, seq, None).map(|_| ())
+                if write_character_tx(&mut guard, &record, seq, None)? {
+                    Ok(())
+                } else {
+                    Err(PersistenceError::StaleSave {
+                        character_id: record.id,
+                        seq,
+                    })
+                }
             })
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
@@ -1639,9 +1666,10 @@ impl CharacterStore for SqliteStore {
                     .map_err(GuildCreateError::Persistence)?
                 {
                     let _ = tx.rollback();
-                    return Err(GuildCreateError::Persistence(PersistenceError::Join(
-                        "stale save sequence or missing character on guild create".to_string(),
-                    )));
+                    return Err(GuildCreateError::Persistence(PersistenceError::StaleSave {
+                        character_id: leader_record.id,
+                        seq,
+                    }));
                 }
 
                 let row = load_guild_by_id_tx(&tx, guild_id)

@@ -949,7 +949,7 @@ async fn handle_connection<S: SessionStore>(
                             && char_record.level == 1
                             && char_record.xp == 0;
 
-                        if zone
+                        if let Err(err) = zone
                             .join(
                                 world.entity_id,
                                 world.name.clone(),
@@ -958,10 +958,31 @@ async fn handle_connection<S: SessionStore>(
                                 outbound_tx.clone(),
                             )
                             .await
-                            .is_err()
                         {
+                            // Release only the world slot; keep the authenticated
+                            // account session at character select.
                             sessions.leave_world(session_id).await;
-                            break;
+                            tracing::error!(
+                                session_id,
+                                account_id,
+                                character_id,
+                                entity_id = world.entity_id,
+                                zone_id = world.zone_id,
+                                error = err,
+                                "CharacterEnterWorld failed to join zone"
+                            );
+                            if outbound_tx
+                                .send(ServerMessage::CharacterActionReject {
+                                    action: CharacterAction::EnterWorld,
+                                    reason: CharacterActionRejectReason::ZoneJoinFailed,
+                                    retry_after_ms: None,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
                         }
 
                         info!(

@@ -62,6 +62,8 @@ Sale proceeds, refunds and other deliveries are always mail. They never write di
 - Before enabling player trading, move loot pickup (including party gold), quest rewards, harvesting, crafting, item use, item drop, equip/unequip and guild creation onto commit-first transactions. Today several of these only mark the player dirty or save asynchronously. Movement saves may remain asynchronous and sequenced.
 - Loot gold above the cap stays in the loot drop after the player takes what fits. Excess party gold is mailed to that member as system mail in the same transaction. A quest turn-in that would exceed the cap fails with `gold_cap` and changes nothing.
 - Use `PRAGMA synchronous = FULL` instead of the current `NORMAL`, so acknowledged commits survive power loss in WAL mode.
+- A skipped character write (equal or older `save_seq`, or a missing character) is never a success. The server logs `warn!` and leaves the stored row unchanged. `save_seq` returns `PersistenceError::StaleSave`; commit-first mutations roll back the whole transaction, including all party members or a guild creation, and do not change live memory.
+- A final save that is skipped keeps its barrier. Retries of that stale snapshot reuse the rejected sequence so they cannot overwrite a newer stored state; the character remains blocked while the conflict persists. Transient database failures are retried with a fresh sequence. If a party-gold split fails, the original rolled gold and items are placed in the mob's loot drop so they can be picked up once.
 
 ### 3.3 Disconnect and reconnect
 
@@ -178,6 +180,7 @@ Reuse the vendor codes `caster_dead`, `invalid_target`, `out_of_range`, `bad_mes
 | `zone_loading` | Action sent before acknowledging a transfer |
 | `character_has_economy` | Character deletion blocked by outstanding assets |
 | `character_saving` | Previous session's final save is still pending after the 3 s server-side wait (`CharacterActionReject` for `enter_world`, with `retry_after_ms: 1000`) |
+| `zone_join_failed` | After the save-barrier wait, the zone refused or could not complete the join (`CharacterActionReject` for `enter_world`, no `retry_after_ms`). The server logs `error!`, releases the world slot and keeps the authenticated session at character select. Never retried automatically; the player may try again manually. Distinct from `character_saving` |
 
 Also add a corresponding `CharacterActionRejectReason` for `CharacterDelete` and `CharacterEnterWorld` (`character_saving`, with optional `retry_after_ms`).
 

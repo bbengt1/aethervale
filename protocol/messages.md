@@ -380,8 +380,10 @@ Sent when `CharacterCreate`, `CharacterDelete`, or `CharacterEnterWorld` fails. 
 - `reason`:
   - for `"create"`: `"name_invalid"` | `"name_taken"` | `"max_characters_reached"` | `"invalid_appearance"` | `"invalid_class"`.
   - for `"delete"`: `"not_found"` (also returned for another account's `character_id` — prevents cross-account IDOR / enumeration).
-  - for `"enter_world"`: `"not_found"` (including another account's `character_id`) | `"zone_full"` | `"already_in_world"` | `"character_saving"` (previous session's final save did not finish within the 3 s server-side wait).
+  - for `"enter_world"`: `"not_found"` (including another account's `character_id`) | `"zone_full"` | `"already_in_world"` | `"character_saving"` (previous session's final save did not finish within the 3 s server-side wait) | `"zone_join_failed"` (the zone refused or could not complete the join after the save-barrier wait; logged by the server at `error!`).
 - `retry_after_ms` (optional `u32`, omitted when `None`): suggested client retry delay in milliseconds (set to `1000` for `"character_saving"`).
+
+For `"zone_join_failed"`, `retry_after_ms` is omitted. The server releases the reserved world slot and keeps the authenticated session at character select. Neither the server nor the client retries this request automatically; the player may send a new `CharacterEnterWorld` request manually. This reason is distinct from `"character_saving"`.
 
 ### `LoginOk` — S -> C
 Sent in response to `CharacterEnterWorld` when the character enters Zone 1; transitions session to `InWorld`.
