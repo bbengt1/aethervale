@@ -268,8 +268,8 @@ No vendor sells these, so the buyback is their only price. Buyback is the existi
 | `wolf_pelt` | 4 |
 | `boar_tusk` | 6 |
 | `ashen_fang` | 8 |
-| `mossy_core` | 10 |
-| `basalt_shard` | 10 |
+| `mossy_core` | 14 |
+| `basalt_shard` | 24 |
 | `ashen_cap_mushroom` | 8 |
 
 ## 6. Vendor buy and sell rules
