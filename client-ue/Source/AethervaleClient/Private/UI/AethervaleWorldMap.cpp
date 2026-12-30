@@ -1,4 +1,5 @@
 #include "UI/AethervaleWorldMap.h"
+#include "AethervaleKingsmarket.h"
 
 #include "UI/AethervaleWorldMapLayout.h"
 
@@ -28,7 +29,7 @@ public:
 
 	void SetZoneId(int32 InZoneId)
 	{
-		const int32 Clamped = (InZoneId == 2) ? 2 : 1;
+		const int32 Clamped = FAethervaleZones::Resolve(InZoneId);
 		if (ActiveZoneId != Clamped)
 		{
 			ActiveZoneId = Clamped;
@@ -521,7 +522,7 @@ FReply SAethervaleWorldMap::OnMouseButtonDown(const FGeometry& MyGeometry, const
 
 void SAethervaleWorldMap::SetZoneId(int32 InZoneId)
 {
-	const int32 Clamped = (InZoneId == 2) ? 2 : 1;
+	const int32 Clamped = FAethervaleZones::Resolve(InZoneId);
 	ActiveZoneId = Clamped;
 	CurrentZoneId = (InZoneId > 0) ? InZoneId : 1;
 	if (CanvasWidget.IsValid())

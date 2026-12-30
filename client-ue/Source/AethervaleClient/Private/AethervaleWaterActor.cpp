@@ -1,6 +1,7 @@
 #include "AethervaleWaterActor.h"
 
 #include "AethervaleTerrainActor.h"
+#include "AethervaleKingsmarket.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/App.h"
@@ -52,7 +53,7 @@ void AAethervaleWaterActor::BeginPlay()
 
 bool AAethervaleWaterActor::SetZoneId(int32 NewZoneId)
 {
-	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(NewZoneId);
 	if (ActiveZoneId == ClampedZone && bWaterBuilt)
 	{
 		return true;

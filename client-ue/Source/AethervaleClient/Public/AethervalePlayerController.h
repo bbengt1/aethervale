@@ -23,6 +23,7 @@ class SWidget;
 class SAethervaleFpsOverlay;
 class UAethervaleNetSubsystem;
 class UAethervaleLyraClient;
+struct FAethervaleTownPortal;
 
 /**
  * Drives the Aethervale client flow (Login -> CharacterSelect -> InWorld),
@@ -73,6 +74,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAethervaleSelectedInteractionPromptTest;
 	friend struct FAethervaleVendorCatalogTestFixture;
+	friend struct FAethervaleKingsmarketInteractionTestAccess;
 #endif
 	/** Prompt for the current target only; empty when nothing usable is targeted. */
 	FString BuildCurrentInteractionPrompt() const;
@@ -99,7 +101,7 @@ private:
 	 * Nearest entity or world object under the cursor along the left-click targeting ray.
 	 * Sets OutEntityId or OutObjectId (0 when none). Returns false when nothing is under the cursor.
 	 */
-	bool PickUnderCursor(int64& OutEntityId, int64& OutObjectId, int64* OutLootId = nullptr, bool* bOutPortal = nullptr) const;
+	bool PickUnderCursor(int64& OutEntityId, int64& OutObjectId, int64* OutLootId = nullptr, bool* bOutPortal = nullptr, int32* OutPortalIndex = nullptr) const;
 	/** Left-click landed on a world object: make it the current target (clears any entity target). */
 	void SelectWorldObjectTarget(int64 ObjectId);
 	void ClearWorldObjectTarget();
@@ -110,7 +112,7 @@ private:
 	AAethervaleLootActor* GetTargetedLoot() const;
 	void SelectLootTarget(int64 LootId);
 	void ClearLootTarget();
-	void SelectPortalTarget();
+	void SelectPortalTarget(int32 PortalIndex = 0);
 	void ClearPortalTarget();
 	AAethervaleZonePropsActor* FindZoneProps() const;
 	double DistanceToLootMeters(const AAethervaleLootActor* Loot) const;
@@ -268,6 +270,9 @@ private:
 	int64 TargetedLootId = 0;
 	/** True while the zone's Runestone Portal is the current target. */
 	bool bPortalTargeted = false;
+	/** Index into FAethervaleKingsmarket::GetZonePortals(ActiveZoneId) of the targeted portal. */
+	int32 TargetedPortalIndex = 0;
+	const FAethervaleTownPortal& GetSelectedPortal() const;
 	FAethervaleEntityState LocalSelfState;
 	TArray<FAethervaleQuestEntry> CachedQuests;
 	FAethervalePartySyncData CachedPartyState;

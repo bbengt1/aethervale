@@ -1,4 +1,5 @@
 #include "AethervaleAtmosphereActor.h"
+#include "AethervaleKingsmarket.h"
 
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -304,7 +305,7 @@ void AAethervaleAtmosphereActor::SyncWorldTime(float TimeOfDayHours, float InDay
 
 void AAethervaleAtmosphereActor::SetZoneId(int32 NewZoneId)
 {
-	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(NewZoneId);
 	if (ActiveZoneId == ClampedZone)
 	{
 		return;

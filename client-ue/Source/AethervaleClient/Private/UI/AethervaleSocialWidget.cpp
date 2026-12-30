@@ -18,6 +18,7 @@ FString SAethervaleSocialWidget::GetZoneDisplayName(int32 ZoneId)
 	{
 	case 1: return TEXT("Aethervale Meadow");
 	case 2: return TEXT("Ashenwood Hollow");
+	case 3: return TEXT("Kingsmarket");
 	default: return FString::Printf(TEXT("Zone %d"), ZoneId);
 	}
 }

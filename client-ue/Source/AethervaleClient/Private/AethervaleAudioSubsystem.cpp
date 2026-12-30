@@ -1,4 +1,5 @@
 #include "AethervaleAudioSubsystem.h"
+#include "AethervaleKingsmarket.h"
 
 #include "AethervaleConfigStore.h"
 #include "Components/AudioComponent.h"
@@ -686,7 +687,7 @@ void UAethervaleAudioSubsystem::RefreshTargets(bool bImmediate)
 
 void UAethervaleAudioSubsystem::SetZone(int32 ZoneId)
 {
-	const int32 Clamped = ZoneId == 2 ? 2 : 1;
+	const int32 Clamped = FAethervaleZones::Resolve(ZoneId);
 	const bool bWasActive = bWorldAudioActive;
 	CurrentZoneId = Clamped;
 	bWorldAudioActive = true;

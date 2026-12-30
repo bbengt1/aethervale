@@ -21,6 +21,7 @@
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleZonePropsActor.h"
+#include "AethervaleKingsmarket.h"
 #include "EngineUtils.h"
 #include "AethervaleNetSubsystem.h"
 #include "AethervaleAudioSubsystem.h"
@@ -244,13 +245,16 @@ void AAethervalePlayerController::TryLoadHeightmap()
 
 void AAethervalePlayerController::TryLoadHeightmapForZone(int32 ZoneId)
 {
-	const int32 ClampedZone = (ZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(ZoneId);
 	const FString RelativePath = FPaths::Combine(
 		FPaths::ProjectDir(),
 		FString::Printf(TEXT("../protocol/terrain/zone_%d_heightmap.r16"), ClampedZone));
 	const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
 	const FTCHARToUTF8 PathUtf8(*FullPath);
-	HeightmapSampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length()));
+	if (!HeightmapSampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length())) && ClampedZone == FAethervaleZones::Kingsmarket)
+	{
+		FAethervaleKingsmarket::LoadHeightmap(ClampedZone, HeightmapSampler);
+	}
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
 		LocalChar->LoadZoneCollision(ClampedZone);
@@ -259,7 +263,7 @@ void AAethervalePlayerController::TryLoadHeightmapForZone(int32 ZoneId)
 
 void AAethervalePlayerController::ApplyZoneSwap(int32 NewZoneId, const FString& ZoneName)
 {
-	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(NewZoneId);
 	ActiveZoneId = ClampedZone;
 	TryLoadHeightmapForZone(ClampedZone);
 	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
@@ -300,6 +304,12 @@ void AAethervalePlayerController::ApplyZoneSwap(int32 NewZoneId, const FString& 
 	}
 }
 
+const FAethervaleTownPortal& AAethervalePlayerController::GetSelectedPortal() const
+{
+	const TArray<FAethervaleTownPortal>& Portals = FAethervaleKingsmarket::GetZonePortals(ActiveZoneId);
+	return Portals.IsValidIndex(TargetedPortalIndex) ? Portals[TargetedPortalIndex] : Portals[0];
+}
+
 bool AAethervalePlayerController::IsNearActivePortal(FString* OutPortalId, FString* OutDestName) const
 {
 	const APawn* LocalPawn = GetPawn();
@@ -309,21 +319,24 @@ bool AAethervalePlayerController::IsNearActivePortal(FString* OutPortalId, FStri
 	}
 	const FVector Pos = LocalPawn->GetActorLocation();
 	const aethervale::WireVec3 WirePos = aethervale::FAethervaleCoords::UnrealToWirePos({Pos.X, Pos.Y, Pos.Z});
-	const FVector2D PortalXZ = (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
-	const double DistMeters = FVector2D::Distance(FVector2D(WirePos.x, WirePos.z), PortalXZ);
-	if (DistMeters <= 4.5)
+	const FAethervaleTownPortal* Best = nullptr;
+	double BestDist = aethervale::interaction::kPortalInteractRangeMeters;
+	for (const FAethervaleTownPortal& Portal : FAethervaleKingsmarket::GetZonePortals(ActiveZoneId))
 	{
-		if (OutPortalId)
+		const double DistMeters = aethervale::interaction::PlanarDistanceXZ(WirePos.x, WirePos.z, Portal.WireXZ.X, Portal.WireXZ.Y);
+		if (DistMeters <= BestDist)
 		{
-			*OutPortalId = (ActiveZoneId == 2) ? TEXT("portal_z2_to_z1") : TEXT("portal_z1_to_z2");
+			BestDist = DistMeters;
+			Best = &Portal;
 		}
-		if (OutDestName)
-		{
-			*OutDestName = (ActiveZoneId == 2) ? TEXT("Aethervale Meadow") : TEXT("Ashenwood Hollow");
-		}
-		return true;
 	}
-	return false;
+	if (!Best)
+	{
+		return false;
+	}
+	if (OutPortalId) { *OutPortalId = Best->Id; }
+	if (OutDestName) { *OutDestName = FAethervaleMapProjection::GetZoneDisplayName(Best->ToZoneId); }
+	return true;
 }
 
 void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
@@ -655,7 +668,7 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 
 FString AAethervalePlayerController::FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos)
 {
-	const int32 ClampedZone = (InZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(InZoneId);
 	return FString::Printf(
 		TEXT("Zone %d: %s | %.0f ms | Pos (%.1f, %.1f, %.1f)"),
 		ClampedZone,
@@ -1541,14 +1554,15 @@ void AAethervalePlayerController::HandleClickTarget()
 	int64 PickedObjectId = 0;
 	int64 PickedLootId = 0;
 	bool bPickedPortal = false;
-	PickUnderCursor(PickedEntityId, PickedObjectId, &PickedLootId, &bPickedPortal);
+	int32 PickedPortalIndex = 0;
+	PickUnderCursor(PickedEntityId, PickedObjectId, &PickedLootId, &bPickedPortal, &PickedPortalIndex);
 	if (PickedLootId > 0)
 	{
 		SelectLootTarget(PickedLootId);
 	}
 	else if (bPickedPortal)
 	{
-		SelectPortalTarget();
+		SelectPortalTarget(PickedPortalIndex);
 	}
 	else if (PickedObjectId > 0)
 	{
@@ -1641,9 +1655,7 @@ FString AAethervalePlayerController::BuildCurrentInteractionPrompt() const
 	}
 	if (bPortalTargeted)
 	{
-		const AAethervaleZonePropsActor* Props = FindZoneProps();
-		const FString DestName = Props ? Props->GetActivePortalDestinationName()
-			: FString((ActiveZoneId == 2) ? TEXT("Aethervale Meadow") : TEXT("Ashenwood Hollow"));
+		const FString DestName = FAethervaleMapProjection::GetZoneDisplayName(GetSelectedPortal().ToZoneId);
 		return MakePrompt(true, true, FString::Printf(TEXT("Enter Runestone Portal -> %s"), *DestName));
 	}
 	if (const AAethervaleWorldObjectActor* Obj = GetTargetedWorldObject())
@@ -1991,7 +2003,7 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	ClearLootActors();
 	ClearWorldObjectActors();
 	ShowPhaseWidget(EAethervaleClientPhase::InWorld);
-	const int32 SpawnZoneId = (SelfState.ZoneId == 2) ? 2 : 1;
+	const int32 SpawnZoneId = FAethervaleZones::Resolve(SelfState.ZoneId);
 	ApplyZoneSwap(SpawnZoneId, FAethervaleMapProjection::GetZoneDisplayName(SpawnZoneId));
 
 	// M19.1 item 9: zone entry banner on login (and on reconnect, unless disabled).
@@ -2712,12 +2724,13 @@ double AAethervalePlayerController::DistanceToNpcMeters(const AAethervaleRemoteC
 }
 
 
-bool AAethervalePlayerController::PickUnderCursor(int64& OutEntityId, int64& OutObjectId, int64* OutLootId, bool* bOutPortal) const
+bool AAethervalePlayerController::PickUnderCursor(int64& OutEntityId, int64& OutObjectId, int64* OutLootId, bool* bOutPortal, int32* OutPortalIndex) const
 {
 	OutEntityId = 0;
 	OutObjectId = 0;
 	if (OutLootId) { *OutLootId = 0; }
 	if (bOutPortal) { *bOutPortal = false; }
+	if (OutPortalIndex) { *OutPortalIndex = 0; }
 	FVector RayOrigin = FVector::ZeroVector;
 	FVector RayDir = FVector::ForwardVector;
 	if (!DeprojectMousePositionToWorld(RayOrigin, RayDir))
@@ -2849,13 +2862,20 @@ bool AAethervalePlayerController::PickUnderCursor(int64& OutEntityId, int64& Out
 
 	float BestPortalT = MaxPickDistCm;
 	bool bPortalHit = false;
+	int32 HitPortalIndex = 0;
 	if (const AAethervaleZonePropsActor* Props = FindZoneProps())
 	{
-		float EntryT = 0.0f;
-		if (RayBoxEntry(Props->GetPortalPickBounds(), EntryT))
+		const int32 PortalCount = FAethervaleKingsmarket::GetZonePortals(ActiveZoneId).Num();
+		for (int32 PortalIndex = 0; PortalIndex < PortalCount; ++PortalIndex)
 		{
-			BestPortalT = EntryT;
-			bPortalHit = true;
+			float EntryT = 0.0f;
+			if (RayBoxEntry(Props->GetPortalPickBounds(PortalIndex), EntryT)
+				&& (!bPortalHit || EntryT < BestPortalT))
+			{
+				BestPortalT = EntryT;
+				bPortalHit = true;
+				HitPortalIndex = PortalIndex;
+			}
 		}
 	}
 
@@ -2870,6 +2890,7 @@ bool AAethervalePlayerController::PickUnderCursor(int64& OutEntityId, int64& Out
 	if (BestKind != 2) { OutObjectId = 0; }
 	if (OutLootId && BestKind == 3) { *OutLootId = BestLootId; }
 	if (bOutPortal && BestKind == 4) { *bOutPortal = true; }
+	if (OutPortalIndex && BestKind == 4) { *OutPortalIndex = HitPortalIndex; }
 	return BestKind != 0;
 }
 
@@ -2942,9 +2963,10 @@ void AAethervalePlayerController::ClearPortalTarget()
 		}
 	}
 	bPortalTargeted = false;
+	TargetedPortalIndex = 0;
 }
 
-void AAethervalePlayerController::SelectPortalTarget()
+void AAethervalePlayerController::SelectPortalTarget(int32 PortalIndex)
 {
 	ClearLootTarget();
 	ClearWorldObjectTarget();
@@ -2953,9 +2975,10 @@ void AAethervalePlayerController::SelectPortalTarget()
 		SelectTargetById(0);
 	}
 	bPortalTargeted = true;
+	TargetedPortalIndex = FAethervaleKingsmarket::GetZonePortals(ActiveZoneId).IsValidIndex(PortalIndex) ? PortalIndex : 0;
 	if (AAethervaleZonePropsActor* Props = FindZoneProps())
 	{
-		Props->SetPortalTargeted(true);
+		Props->SetPortalTargeted(true, TargetedPortalIndex);
 	}
 }
 
@@ -2979,7 +3002,7 @@ double AAethervalePlayerController::DistanceToPortalMeters() const
 		return TNumericLimits<double>::Max();
 	}
 	const FVector P = LocalChar->GetPredictedWirePosition();
-	const FVector2D PortalXZ = (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
+	const FVector2D PortalXZ = GetSelectedPortal().WireXZ;
 	return aethervale::interaction::PlanarDistanceXZ(P.X, P.Z, PortalXZ.X, PortalXZ.Y);
 }
 
@@ -3003,7 +3026,7 @@ void AAethervalePlayerController::FocusNearestUsable()
 		SelectLootTarget(Id);
 		break;
 	case EAethervaleFocusKind::Portal:
-		SelectPortalTarget();
+		SelectPortalTarget(static_cast<int32>(Id));
 		break;
 	default:
 		break;
@@ -3048,14 +3071,10 @@ void AAethervalePlayerController::InteractTargetedPortal()
 		}
 		return;
 	}
-	FString PortalId;
-	FString DestName;
-	IsNearActivePortal(&PortalId, &DestName);
-	if (PortalId.IsEmpty())
-	{
-		PortalId = (ActiveZoneId == 2) ? TEXT("portal_z2_to_z1") : TEXT("portal_z1_to_z2");
-		DestName = (ActiveZoneId == 2) ? TEXT("Aethervale Meadow") : TEXT("Ashenwood Hollow");
-	}
+	// Use the selected portal itself: the same portal whose range was just checked.
+	const FAethervaleTownPortal& SelectedPortal = GetSelectedPortal();
+	const FString PortalId = SelectedPortal.Id;
+	const FString DestName = FAethervaleMapProjection::GetZoneDisplayName(SelectedPortal.ToZoneId);
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -3163,8 +3182,12 @@ bool AAethervalePlayerController::FindNearestUsableWithin(double MaxRangeMeters,
 		Consider(aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, LootPos.X, LootPos.Z), EAethervaleFocusKind::Loot, Loot->GetLootId());
 	}
 	{
-		const FVector2D PortalXZ = (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
-		Consider(aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, PortalXZ.X, PortalXZ.Y), EAethervaleFocusKind::Portal, 0);
+		const TArray<FAethervaleTownPortal>& Portals = FAethervaleKingsmarket::GetZonePortals(ActiveZoneId);
+		for (int32 PortalIndex = 0; PortalIndex < Portals.Num(); ++PortalIndex)
+		{
+			const FVector2D PortalXZ = Portals[PortalIndex].WireXZ;
+			Consider(aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, PortalXZ.X, PortalXZ.Y), EAethervaleFocusKind::Portal, PortalIndex);
+		}
 	}
 	return OutKind != EAethervaleFocusKind::None;
 }
@@ -3279,7 +3302,8 @@ void AAethervalePlayerController::HandleRightClickInteract()
 	int64 PickedObjectId = 0;
 	int64 PickedLootId = 0;
 	bool bPickedPortal = false;
-	PickUnderCursor(PickedId, PickedObjectId, &PickedLootId, &bPickedPortal);
+	int32 PickedPortalIndex = 0;
+	PickUnderCursor(PickedId, PickedObjectId, &PickedLootId, &bPickedPortal, &PickedPortalIndex);
 
 	if (PickedLootId > 0)
 	{
@@ -3291,7 +3315,7 @@ void AAethervalePlayerController::HandleRightClickInteract()
 	if (bPickedPortal)
 	{
 		// Right-clicking the portal targets it and uses it (range checked).
-		SelectPortalTarget();
+		SelectPortalTarget(PickedPortalIndex);
 		InteractTargetedPortal();
 		return;
 	}
@@ -3548,7 +3572,7 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	// ApplyZoneSwap clamps unknown ids the same way, so the banner matches the loaded zone.
 	if (ZoneChatWidget.IsValid())
 	{
-		const int32 BannerZoneId = (Data.ToZoneId == 2) ? 2 : 1;
+		const int32 BannerZoneId = FAethervaleZones::Resolve(Data.ToZoneId);
 		ZoneChatWidget->ShowZoneBanner(BannerZoneId, FAethervaleMapProjection::GetZoneDisplayName(BannerZoneId));
 	}
 
