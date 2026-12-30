@@ -821,6 +821,9 @@ bool FAethervaleCharacterSavingRetryLoadFailedTest::RunTest(const FString& Param
 
 			// The player can manually try again with a fresh retry budget.
 			TestTrue(TEXT("Player can manually try again"), Net->SendCharacterEnterWorld(8));
+			const TArray<FString> Manual = Loop.TakeEnterRequests();
+			TestTrue(TEXT("Manual request sends the newly chosen character"),
+				Manual.Num() == 1 && Manual[0] == EnterPayload(8));
 			TestTrue(TEXT("Manual request holds the newly chosen character"), Net->HasEnterWorldCharacter());
 			Net->ProcessServerPayload(Saving);
 			TestTrue(TEXT("New manual attempt can retry"), Net->HasPendingCharacterEnterRetry());
