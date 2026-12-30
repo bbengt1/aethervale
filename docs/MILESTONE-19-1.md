@@ -18,7 +18,7 @@ Fix the issues Brent raised in his Dec 29, 2026 playtest: interaction should hap
 - Zone 1 display name changed to "Aethervale Meadow" in the zone data files, `ZONE_1_NAME` and `protocol/messages.md` (zone id unchanged).
 - New authoring script `protocol/terrain/generate_zone_colliders.py`.
 - New shared golden cases `protocol/terrain/collision_golden.json`, with the binding constants (capsule radius 0.4 m, height 1.8 m, strict height overlap, shapes grown by 0.4 m, sub-steps of at most 0.25 m) in its header.
-- New CI data lint `protocol/terrain/validate_zone_colliders.py` (new): schema check, spawn/respawn/NPC/quest giver/portal placement check, interactable reachability check, patrol segment check, world-object drift check against the server's `WorldObjectSync`, a check that every linked `world_object_id` exists in that zone's world objects, and the same checks for scenery colliders.
+- New CI data lint `scripts/qa/lint_zone_colliders.py` (new, from QA's #192; runs in the `UE Core C++ & Python` check): schema check, spawn/respawn/NPC/quest giver/portal placement check, interactable reachability check, patrol segment check, world-object drift check against the server's `WorldObjectSync`, a check that every linked `world_object_id` exists in that zone's world objects, and the same checks for scenery colliders.
 
 ### Phase 19.1B — Server Collision & NPC Pathing (Server Dev)
 - Load colliders per zone into a spatial grid; resolve player movement with slide-along-edge and swept tests in `step_movement_on_terrain`.
@@ -37,7 +37,7 @@ Fix the issues Brent raised in his Dec 29, 2026 playtest: interaction should hap
 - World view on the `M` map.
 
 ### Phase 19.1D — QA (QA)
-- `docs/QA-MILESTONE-19-1-CHECKLIST.md` (new), headless scenarios in `qa/`, and a playtest pass in both zones.
+- `docs/qa/m19_1_acceptance.md` (QA's acceptance plan, #192), headless scenarios in `qa/`, and a playtest pass in both zones.
 - Brent's in-game check and sign-off.
 
 ## Acceptance Criteria
@@ -93,7 +93,7 @@ Each criterion is checked in **both zones**.
 - **Server unit tests:** slide resolution, swept no-tunneling, push-out, door state and postponed gate close, grid queries, startup patrol check, golden cases.
 - **UE automation / core tests:** interaction inputs, play rate vs ground speed, golden cases, NPC idle/engaged state, banner timing and replacement, map view switching.
 - **QA harness (`qa/`):** new headless scenarios for walking into each blocker, out-of-range NPC interaction, and the 10-minute patrol run.
-- **CI lint:** collider schema, placement and patrol checks in the existing Python step of `.github/workflows/ci.yml`.
+- **CI lint:** `scripts/qa/lint_zone_colliders.py` checks the collider schema, placement and patrols, in the `UE Core C++ & Python` check.
 - **Manual:** Brent's playtest in both zones.
 
 ## Work Breakdown by Role
