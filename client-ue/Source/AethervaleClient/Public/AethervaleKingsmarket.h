@@ -99,6 +99,8 @@ struct FAethervaleTownPortal
 	FString Id;
 	int32 ToZoneId = 1;
 	FVector2D WireXZ = FVector2D::ZeroVector;
+	/** Zone the portal stands in. */
+	int32 FromZoneId = 3;
 };
 
 struct FAethervaleTownLayout
@@ -142,4 +144,8 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarket
 	/** Return portals inside the south gate (Kingsmarket spec 3.3). */
 	static const TArray<FAethervaleTownPortal>& GetPortals();
 	static const FAethervaleTownPortal* FindPortalNear(const FVector2D& WireXZ, double RangeMeters);
+	/** The Runestone Portals in Zones 1 and 2 that lead to Kingsmarket (server #202). */
+	static const TArray<FAethervaleTownPortal>& GetEntrances();
+	/** An entrance standing in FromZoneId within RangeMeters (planar X/Z), or null. */
+	static const FAethervaleTownPortal* FindEntranceNear(int32 FromZoneId, const FVector2D& WireXZ, double RangeMeters);
 };

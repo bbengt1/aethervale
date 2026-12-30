@@ -992,6 +992,14 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 			bCampTentOverride);
 		BuildRunestonePortal(Sampler, 58.0, -52.0, FLinearColor(0.22f, 0.90f, 0.76f, 1.0f));
 	}
+	// Runestone Portals to Kingsmarket (server #202), in royal gold.
+	for (const FAethervaleTownPortal& Entrance : FAethervaleKingsmarket::GetEntrances())
+	{
+		if (Entrance.FromZoneId == ActiveZoneId)
+		{
+			BuildRunestonePortal(Sampler, Entrance.WireXZ.X, Entrance.WireXZ.Y, FLinearColor(0.95f, 0.78f, 0.30f, 1.0f));
+		}
+	}
 
 	// 2. ADR-0016 Phase 15B: deterministic 4-layer forest biome scatter via AethervaleCore::BiomeScatter.
 	aethervale::BiomeScatterConfig ScatterCfg = aethervale::DefaultBiomeScatterConfig(static_cast<uint32_t>(ActiveZoneId));

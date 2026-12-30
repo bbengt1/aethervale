@@ -314,6 +314,12 @@ bool AAethervalePlayerController::IsNearActivePortal(FString* OutPortalId, FStri
 		if (OutDestName) { *OutDestName = FAethervaleMapProjection::GetZoneDisplayName(TownPortal->ToZoneId); }
 		return true;
 	}
+	if (const FAethervaleTownPortal* Entrance = FAethervaleKingsmarket::FindEntranceNear(FAethervaleZones::Resolve(ActiveZoneId), FVector2D(WirePos.x, WirePos.z), 4.5))
+	{
+		if (OutPortalId) { *OutPortalId = Entrance->Id; }
+		if (OutDestName) { *OutDestName = FAethervaleMapProjection::GetZoneDisplayName(Entrance->ToZoneId); }
+		return true;
+	}
 	const FVector2D PortalXZ = (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
 	const double DistMeters = FVector2D::Distance(FVector2D(WirePos.x, WirePos.z), PortalXZ);
 	if (DistMeters <= 4.5)

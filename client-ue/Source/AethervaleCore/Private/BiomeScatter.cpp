@@ -118,6 +118,7 @@ BiomeScatterConfig DefaultBiomeScatterConfig(uint32_t zone_id) {
 			{ -5.0,  -4.0, 10.5, false }, // Ranger Lyra (Quest Giver — extra crown clearance)
 			{  5.0,  -4.0, 10.5, false }, // Quartermaster Bram (Vendor — extra crown clearance)
 			{-14.0,  12.0,  9.5, false }, // Zone 2 Runestone Portal back to Zone 1
+			{ 14.0,  12.0,  9.5, false }, // Zone 2 Runestone Portal to Kingsmarket (portal_z2_to_z3)
 			{ 24.0, -18.0,  5.5, false }, // Ashen Stalker 1
 			{-26.0, -22.0,  5.5, false }, // Ashen Stalker 2
 			{ 18.0,  26.0,  5.5, false }, // Ashen Stalker 3
@@ -147,6 +148,7 @@ BiomeScatterConfig DefaultBiomeScatterConfig(uint32_t zone_id) {
 			{ -4.5,  -3.5,  8.0, false }, // Captain Aldric (Quest Giver)
 			{  4.5,  -3.5,  8.0, false }, // Merchant Mara (Vendor)
 			{ 58.0, -52.0,  9.5, false }, // Zone 1 Runestone Portal to Ashenwood Hollow
+			{-58.0, -52.0,  9.5, false }, // Zone 1 Runestone Portal to Kingsmarket (portal_z1_to_z3)
 			{  8.0,  -8.0,  5.5, false }, // Training Dummy
 			{ 20.0, -20.0,  5.5, false }, // Timber Wolf 1
 			{-22.0, -18.0,  5.5, false }, // Timber Wolf 2
