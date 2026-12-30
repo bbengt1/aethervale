@@ -203,6 +203,14 @@ impl Collider {
         y < self.y_max && y + height > self.y_min
     }
 
+    /// Band test for one sub-step (#211): the collider blocks when the body
+    /// overlaps its band at the sub-step's starting feet height `y0` or at
+    /// the ground height `y1` of its intended destination.
+    #[inline]
+    pub fn blocks_in_substep(&self, y0: f64, y1: f64, height: f64) -> bool {
+        self.overlaps_band(y0, height) || self.overlaps_band(y1, height)
+    }
+
     #[inline]
     fn to_local(v: V2, cos: f64, sin: f64) -> V2 {
         (v.0 * cos - v.1 * sin, v.0 * sin + v.1 * cos)
@@ -471,8 +479,18 @@ impl CollisionWorld {
         })
     }
 
-    /// Active colliders overlapping the band whose bounds touch the box.
-    fn query(&self, lo: V2, hi: V2, y: f64, body: Body) -> Candidates {
+    /// Active colliders whose bounds touch the box. With `destination_y`,
+    /// those blocking a sub-step from feet height `y` to that destination
+    /// ground height; otherwise those overlapping the band at `y`.
+    fn query(
+        &self,
+        lo: V2,
+        hi: V2,
+        y: f64,
+        destination_y: Option<f64>,
+        band: bool,
+        body: Body,
+    ) -> Candidates {
         let mut out = Candidates {
             buf: [0; MAX_CANDIDATES],
             count: 0,
@@ -494,7 +512,7 @@ impl CollisionWorld {
                 for &i in &self.cell_items[range] {
                     let c = &self.colliders[i as usize];
                     if !c.active
-                        || !c.overlaps_band(y, body.height)
+                        || (band && !Self::blocks(c, y, destination_y, body))
                         || c.max.0 < lo.0
                         || c.min.0 > hi.0
                         || c.max.1 < lo.1
@@ -518,14 +536,53 @@ impl CollisionWorld {
     }
 
     #[inline]
+    fn blocks(c: &Collider, y: f64, destination_y: Option<f64>, body: Body) -> bool {
+        match destination_y {
+            Some(y1) => c.blocks_in_substep(y, y1, body.height),
+            None => c.overlaps_band(y, body.height),
+        }
+    }
+
+    #[inline]
     fn usable(&self, cands: &Candidates, k: usize, y: f64, body: Body) -> Option<&Collider> {
+        self.usable_in_substep(cands, k, y, None, body)
+    }
+
+    #[inline]
+    fn usable_in_substep(
+        &self,
+        cands: &Candidates,
+        k: usize,
+        y: f64,
+        destination_y: Option<f64>,
+        body: Body,
+    ) -> Option<&Collider> {
         let c = &self.colliders[cands.get(k)];
-        (!cands.all || (c.active && c.overlaps_band(y, body.height))).then_some(c)
+        (!cands.all || (c.active && Self::blocks(c, y, destination_y, body))).then_some(c)
     }
 
     fn around(&self, p: V2, reach: f64, y: f64, body: Body) -> Candidates {
         let m = reach + body.radius + 0.01;
-        self.query((p.0 - m, p.1 - m), (p.0 + m, p.1 + m), y, body)
+        self.query((p.0 - m, p.1 - m), (p.0 + m, p.1 + m), y, None, true, body)
+    }
+
+    fn around_in_substep(
+        &self,
+        p: V2,
+        reach: f64,
+        y0: f64,
+        destination_y: Option<f64>,
+        body: Body,
+    ) -> Candidates {
+        let m = reach + body.radius + 0.01;
+        self.query(
+            (p.0 - m, p.1 - m),
+            (p.0 + m, p.1 + m),
+            y0,
+            destination_y,
+            true,
+            body,
+        )
     }
 
     /// First active collider the mover overlaps by more than `PUSH_OUT_EPS`.
@@ -585,9 +642,29 @@ impl CollisionWorld {
         p
     }
 
-    /// Resolves a move from `p` by `d`. Returns `p + d` unchanged when
-    /// nothing is in the way.
+    /// Resolves a move from `p` by `d` on flat ground at height `y`.
+    /// Returns `p + d` unchanged when nothing is in the way.
     pub fn resolve(&self, p: V2, y: f64, d: V2, body: Body) -> V2 {
+        self.resolve_on_ground(p, y, d, body, None)
+    }
+
+    /// Resolves a move from `p` by `d` (#211). `ground`, when given, is the
+    /// terrain height at a point; `y` is the feet height at the start `p`.
+    ///
+    /// For each sub-step, a collider blocks when the body overlaps its band
+    /// at the sub-step's starting feet height `y0` or at the ground height
+    /// `y1` of the sub-step's intended end before sliding. The first sub-step
+    /// starts at `y`; each later sub-step starts at the terrain height where
+    /// the previous one ended. Without `ground` the height is fixed at `y`,
+    /// as before. Mirrors `FCollisionWorld::ResolveOnTerrain` in the client.
+    pub fn resolve_on_ground(
+        &self,
+        p: V2,
+        y: f64,
+        d: V2,
+        body: Body,
+        ground: Option<&dyn Fn(f64, f64) -> f64>,
+    ) -> V2 {
         let dist = len(d);
         if self.colliders.is_empty() || dist <= 0.0 {
             return add(p, d, 1.0);
@@ -595,7 +672,9 @@ impl CollisionWorld {
         let m = body.radius + 0.01;
         let lo = (p.0.min(p.0 + d.0) - m, p.1.min(p.1 + d.1) - m);
         let hi = (p.0.max(p.0 + d.0) + m, p.1.max(p.1 + d.1) + m);
-        if self.query(lo, hi, y, body).count == 0 {
+        // With terrain, a collider clear at the initial height may still
+        // block a later sub-step.
+        if ground.is_none() && self.query(lo, hi, y, None, true, body).count == 0 {
             return add(p, d, 1.0);
         }
 
@@ -605,8 +684,11 @@ impl CollisionWorld {
         let sub_len = dist / steps;
         let mut pos = start;
         let mut touched = start != p;
+        let mut y0 = y;
         for _ in 0..steps as usize {
-            let cands = self.around(pos, sub_len, y, body);
+            let destination = add(pos, sub, 1.0);
+            let destination_y = ground.map(|g| g(destination.0, destination.1));
+            let cands = self.around_in_substep(pos, sub_len, y0, destination_y, body);
             let mut rem = sub;
             let mut prev: Option<V2> = None;
             for _ in 0..MAX_SLIDE_ITERATIONS {
@@ -616,7 +698,7 @@ impl CollisionWorld {
                 }
                 let mut hit: Option<(f64, V2, &Collider)> = None;
                 for k in 0..cands.count {
-                    let Some(c) = self.usable(&cands, k, y, body) else {
+                    let Some(c) = self.usable_in_substep(&cands, k, y0, destination_y, body) else {
                         continue;
                     };
                     if let Some((t, n)) = c.sweep(pos, rem, body.radius) {
@@ -645,6 +727,10 @@ impl CollisionWorld {
                     break;
                 }
                 prev = Some(n);
+            }
+            // The next sub-step starts where this one actually ended.
+            if let Some(g) = ground {
+                y0 = g(pos.0, pos.1);
             }
         }
         if touched {

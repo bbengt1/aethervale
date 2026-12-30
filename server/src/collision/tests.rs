@@ -61,7 +61,16 @@ fn golden_cases_match() {
     let mut failures = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap();
+        // Zone cases are resolved on that zone's heightmap (#211); inline
+        // synthetic cases stay on flat ground at `start.y`.
+        let mut terrain: Option<&'static crate::terrain::HeightmapTerrain> = None;
         let mut world = if let Some(z) = case["zone"].as_u64() {
+            terrain = Some(match z {
+                1 => crate::terrain::HeightmapTerrain::zone_1(),
+                2 => crate::terrain::HeightmapTerrain::zone_2(),
+                3 => crate::terrain::HeightmapTerrain::zone_3(),
+                other => panic!("{name}: no heightmap for zone {other}"),
+            });
             CollisionWorld::for_zone(z as u32).unwrap()
         } else {
             let defs: Vec<ColliderDef> = serde_json::from_value(case["colliders"].clone()).unwrap();
@@ -101,14 +110,21 @@ fn golden_cases_match() {
             (m[0].hypot(m[1]) - want).abs() < 1e-4,
             "{name}: move length"
         );
-        let out = world.resolve((s[0], s[2]), s[1], (m[0], m[1]), Body::PLAYER);
+        let ground = |x: f64, z: f64| terrain.map_or(s[1], |t| t.height_at_f64(x, z));
+        let sampler: Option<&dyn Fn(f64, f64) -> f64> = if terrain.is_some() {
+            Some(&ground)
+        } else {
+            None
+        };
+        let out = world.resolve_on_ground((s[0], s[2]), s[1], (m[0], m[1]), Body::PLAYER, sampler);
         if let Some(pred) = case.get("client_predicted") {
             // The client still thought the gate was open; `expected` is the
             // server's result, which wins on reconciliation.
             for id in pred["open_doors"].as_array().unwrap() {
                 world.set_object_active(id.as_u64().unwrap(), false);
             }
-            let q = world.resolve((s[0], s[2]), s[1], (m[0], m[1]), Body::PLAYER);
+            let q =
+                world.resolve_on_ground((s[0], s[2]), s[1], (m[0], m[1]), Body::PLAYER, sampler);
             let want = nums(&pred["position"]);
             assert!((q.0 - want[0]).hypot(q.1 - want[2]) <= tol, "{name}");
         }
@@ -254,4 +270,88 @@ fn segment_checks() {
     assert!(w
         .segment_hit([0.0, 5.0, -5.0], [0.0, 5.0, 5.0], Body::NPC)
         .is_none());
+}
+
+// ---- #211: height band checked at the sub-step destination ----
+
+fn boulder_212() -> CollisionWorld {
+    CollisionWorld::from_defs(&[ColliderDef {
+        id: "z1_boulder_212".into(),
+        kind: "circle".into(),
+        x: -69.055,
+        z: -40.246,
+        r: Some(0.9771),
+        half_w: None,
+        half_d: None,
+        yaw_deg: None,
+        y_min: 2.574,
+        y_max: 4.6164,
+        world_object_id: None,
+        source: Some("scenery:boulder".into()),
+    }])
+    .unwrap()
+}
+
+fn zone1_ground(x: f64, z: f64) -> f64 {
+    crate::terrain::HeightmapTerrain::zone_1().height_at_f64(x, z)
+}
+
+fn gap_212(p: (f64, f64)) -> f64 {
+    (p.0 + 69.055).hypot(p.1 + 40.246) - 0.9771 - PLAYER_COLLISION_RADIUS
+}
+
+#[test]
+fn issue_211_boulder_212_downhill_step_is_blocked() {
+    let w = boulder_212();
+    // Issue #211, step 1: feet above y_max (4.6164), already 0.084 m inside.
+    let p = (-70.0089, -41.1187);
+    let y = 4.6279;
+    assert!((zone1_ground(p.0, p.1) - y).abs() < 2e-4);
+    assert!((gap_212(p) + 0.084).abs() < 1e-3, "{}", gap_212(p));
+    let d = (-69.9166 + 70.0089, -41.0343 + 41.1187);
+    // Old rule: band tested at the start height only, so no block; the next
+    // position (-69.9166, y 4.5714, -41.0343) is 0.209 m inside.
+    let old = w.resolve(p, y, d, Body::PLAYER);
+    assert!((old.0 + 69.9166).abs() < 1e-9 && (old.1 + 41.0343).abs() < 1e-9);
+    assert!((gap_212(old) + 0.209).abs() < 1e-3, "{}", gap_212(old));
+    // New rule: the destination ground height 4.5714 is inside the band.
+    let out = w.resolve_on_ground(p, y, d, Body::PLAYER, Some(&zone1_ground));
+    // Already inside, so the hit at t = 0 settles back onto the surface.
+    assert!(
+        gap_212(out) >= -PUSH_OUT_EPS,
+        "{out:?} gap {}",
+        gap_212(out)
+    );
+    assert!(
+        (out.0 + 70.071019).abs() < 1e-5 && (out.1 + 41.175575).abs() < 1e-5,
+        "{out:?}"
+    );
+}
+
+#[test]
+fn issue_211_boulder_212_downhill_walk() {
+    let w = boulder_212();
+    let d: (f64, f64) = (-69.9166 + 70.0089, -41.0343 + 41.1187);
+    let l = d.0.hypot(d.1);
+    let dir = (d.0 / l, d.1 / l);
+    let mut p = (-71.3, -42.3);
+    for i in 0..24 {
+        let y = zone1_ground(p.0, p.1);
+        p = w.resolve_on_ground(
+            p,
+            y,
+            (dir.0 * 0.125, dir.1 * 0.125),
+            Body::PLAYER,
+            Some(&zone1_ground),
+        );
+        p = (f64::from(p.0 as f32), f64::from(p.1 as f32));
+        let y = zone1_ground(p.0, p.1);
+        let in_band = y < 4.6164 && y + PLAYER_COLLISION_HEIGHT > 2.574;
+        // While the feet are inside the band the player is never inside.
+        assert!(
+            !in_band || gap_212(p) >= -PUSH_OUT_EPS - 1e-6,
+            "step {i}: {p:?} y {y} gap {}",
+            gap_212(p)
+        );
+    }
 }
