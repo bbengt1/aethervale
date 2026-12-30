@@ -286,5 +286,39 @@ class RepoDataTest(unittest.TestCase):
                 assert_golden(self, case, consts, doc.get("tolerance", 0.001), height)
 
 
+class ZoneLinksSchemaTest(unittest.TestCase):
+    def lint(self, mutate):
+        doc = json.loads((lint.TERRAIN_DIR / "zone_links.json").read_text())
+        mutate(doc)
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            for f in lint.TERRAIN_DIR.iterdir():
+                if f.is_file() and (f.suffix in (".json", ".r16")) and f.name != "zone_links.json":
+                    (tmp / f.name).symlink_to(f)
+            (tmp / "zone_links.json").write_text(json.dumps(doc))
+            report = Report()
+            lint.lint_zone_links(tmp, Constants(), report)
+            return report
+
+    def test_repository_links_match_schema(self):
+        self.assertEqual(self.lint(lambda d: None).errors, [])
+
+    def test_schema_mismatches_fail(self):
+        mutations = [
+            lambda d: d.pop("version"),
+            lambda d: d.update(version=2),
+            lambda d: d.update(version=True),
+            lambda d: d.update(extra=1),
+            lambda d: d["links"][0].pop("width"),
+            lambda d: d["links"][0].update(start=[100]),
+            lambda d: d["links"][0].update(zone_ids=[1, 1]),
+            lambda d: d["links"][0].update(id=3),
+        ]
+        for i, m in enumerate(mutations):
+            with self.subTest(i=i):
+                errors = self.lint(m).errors
+                self.assertTrue(any("schema mismatch" in e for e in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main()
