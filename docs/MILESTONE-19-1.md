@@ -29,7 +29,7 @@ Fix the issues Brent raised in his Dec 29, 2026 playtest: interaction should hap
 - Rust side of the golden-case tests.
 
 ### Phase 19.1C — Client Interaction, Animation, Banner, Prediction & Map (Client Dev)
-- Right-click (without drag) / targeted `E` interaction on NPCs, seats, gates, harvest nodes and crafting stations; `F` stays as a world-object alias; untargeted `E` keeps the nearest-in-range fallback; remove the NPC proximity prompt.
+- Right-click (without drag) / targeted `E` interaction on NPCs, seats, gates, harvest nodes and crafting stations; `F` stays as a world-object alias; untargeted `E` only selects the nearest interactable within 5 m (focus and highlight) and never interacts; remove the NPC proximity prompt.
 - Locomotion play-rate scaling (after #187).
 - Client prediction against the same collider data; C++ core side of the golden-case tests; collision debug draw.
 - Quest giver / vendor idle and engaged talking, with facing; update the `Idle_Talking_Loop` tests for Aldric, Mara, Lyra and Bram.
@@ -47,7 +47,9 @@ Each criterion is checked in **both zones**.
 1. **Interaction (item 1).**
    - Right-clicking (without a drag) a usable target in range, or pressing `E` with that target selected while in range, interacts with it: an NPC opens its quest dialog or vendor panel; a seat, gate, harvest node or crafting station does what `F` does today.
    - `F` still interacts with the nearest world object as today.
-   - With nothing targeted, `E` keeps its old behavior of picking the nearest thing in range.
+   - With nothing targeted, `E` selects the nearest interactable within 5 m as the target, putting it in focus and highlighting it, but does not interact. A second `E`, or a right-click, then interacts.
+   - An untargeted `E` never opens a conversation, vendor window or object use.
+   - Being close never interacts.
    - Doing either out of range shows a "too far away" message and opens nothing.
    - Walking close to an NPC shows no proximity prompt.
    - A headless client that sends an NPC request from out of range is still rejected by the server with `OutOfRange`.
