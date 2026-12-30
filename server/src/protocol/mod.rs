@@ -517,6 +517,9 @@ pub enum CharacterActionRejectReason {
     /// The zone refused or could not complete the join after the save-barrier
     /// wait. Not retried automatically; the client remains at character select.
     ZoneJoinFailed,
+    /// The character could not be loaded from persistence. Not retried
+    /// automatically; the client remains at character select.
+    CharacterLoadFailed,
 }
 
 /// Reason for `Despawn`.

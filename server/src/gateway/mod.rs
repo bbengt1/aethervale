@@ -908,12 +908,13 @@ async fn handle_connection<S: SessionStore>(
                                 continue;
                             }
                             Err(err) => {
-                                warn!(session_id, account_id, character_id, %err, "failed to load character");
+                                tracing::error!(session_id, account_id, character_id, %err, "failed to load character");
                                 let _ = outbound_tx
-                                    .send(ServerMessage::error(
-                                        ErrorCode::BadMessage,
-                                        "failed to load character",
-                                    ))
+                                    .send(ServerMessage::CharacterActionReject {
+                                        action: CharacterAction::EnterWorld,
+                                        reason: CharacterActionRejectReason::CharacterLoadFailed,
+                                        retry_after_ms: None,
+                                    })
                                     .await;
                                 continue;
                             }

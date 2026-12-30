@@ -575,3 +575,53 @@ async fn zone_join_failure_after_save_wait_rejects_and_keeps_character_select_se
     enter(&mut stream, f.first).await;
     f.finish().await;
 }
+
+#[tokio::test]
+async fn character_load_failure_rejects_and_keeps_character_select_session() {
+    let f = Fixture::new().await;
+    let mut stream = f.logged_in().await;
+
+    f.sqlite
+        .test_sql("ALTER TABLE character_inventory RENAME TO unavailable_character_inventory;");
+    send_frame(
+        &mut stream,
+        &ClientMessage::CharacterEnterWorld {
+            character_id: f.first,
+        },
+    )
+    .await;
+
+    let rejected = wait_enter(&mut stream).await;
+    assert_eq!(
+        rejected,
+        ServerMessage::CharacterActionReject {
+            action: CharacterAction::EnterWorld,
+            reason: CharacterActionRejectReason::CharacterLoadFailed,
+            retry_after_ms: None,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&rejected).unwrap(),
+        serde_json::json!({
+            "type": "CharacterActionReject",
+            "action": "enter_world",
+            "reason": "character_load_failed"
+        })
+    );
+    assert_no_message(&mut stream, Duration::from_millis(150)).await;
+    f.sqlite
+        .test_sql("ALTER TABLE unavailable_character_inventory RENAME TO character_inventory;");
+
+    send_frame(&mut stream, &ClientMessage::CharacterList).await;
+    let list = tokio::time::timeout(QUICK, recv_frame(&mut stream))
+        .await
+        .expect("character list response");
+    assert!(
+        matches!(list, ServerMessage::CharacterListOk { .. }),
+        "expected character select session, got {list:?}"
+    );
+
+    // The player can manually enter with the same authenticated connection.
+    enter(&mut stream, f.first).await;
+    f.finish().await;
+}

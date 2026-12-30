@@ -181,6 +181,7 @@ Reuse the vendor codes `caster_dead`, `invalid_target`, `out_of_range`, `bad_mes
 | `character_has_economy` | Character deletion blocked by outstanding assets |
 | `character_saving` | Previous session's final save is still pending after the 3 s server-side wait (`CharacterActionReject` for `enter_world`, with `retry_after_ms: 1000`) |
 | `zone_join_failed` | After the save-barrier wait, the zone refused or could not complete the join (`CharacterActionReject` for `enter_world`, no `retry_after_ms`). The server logs `error!`, releases the world slot and keeps the authenticated session at character select. Never retried automatically; the player may try again manually. Distinct from `character_saving` |
+| `character_load_failed` | After the save-barrier wait, loading the character from persistence failed (`CharacterActionReject` for `enter_world`, no `retry_after_ms`). The server logs `error!` and keeps the authenticated session at character select without reserving a world slot. Never retried automatically; the player may try again manually. |
 
 Also add a corresponding `CharacterActionRejectReason` for `CharacterDelete` and `CharacterEnterWorld` (`character_saving`, with optional `retry_after_ms`).
 

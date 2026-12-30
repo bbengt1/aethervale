@@ -8702,6 +8702,24 @@ pub fn spawn_zone_manager(
     })
 }
 
+/// Accumulates command and simulation time between emitted tick timings.
+/// Idle time waiting for commands or the next interval is not included.
+#[derive(Default)]
+struct TickTiming {
+    busy: Duration,
+}
+
+impl TickTiming {
+    fn record(&mut self, elapsed: Duration) {
+        self.busy += elapsed;
+    }
+
+    fn take_ms(&mut self) -> f64 {
+        let busy = std::mem::take(&mut self.busy);
+        busy.as_secs_f64() * 1000.0
+    }
+}
+
 /// Like [`spawn_zone_manager`], attaching an AI NPC service to Zone 2.
 pub fn spawn_zone_manager_with_ai(
     respawn_scale: f32,
@@ -8734,6 +8752,8 @@ pub fn spawn_zone_manager_with_ai(
         let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
+        let mut timing = TickTiming::default();
+
         info!(
             zones = manager.zones.len(),
             respawn_scale,
@@ -8754,10 +8774,21 @@ pub fn spawn_zone_manager_with_ai(
                     }
                 }
                 Some(cmd) = rx.recv() => {
+                    let started = std::time::Instant::now();
                     manager.handle_command(cmd).await;
+                    timing.record(started.elapsed());
                 }
                 _ = interval.tick() => {
+                    let started = std::time::Instant::now();
                     manager.step_tick();
+                    timing.record(started.elapsed());
+                    let busy_ms = timing.take_ms();
+                    debug!(
+                        target: "aethervale_server::tick_timing",
+                        tick = manager.tick,
+                        busy_ms = busy_ms,
+                        "server tick timing"
+                    );
                     tick_counter.store(manager.tick, Ordering::Relaxed);
                 }
             }
@@ -8772,6 +8803,99 @@ mod tests {
     use super::*;
     use crate::persistence::SqliteCharacterStore;
     use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn tick_timing_accumulates_commands_and_steps_and_resets_each_tick() {
+        let mut timing = TickTiming::default();
+        timing.record(Duration::from_micros(1500));
+        timing.record(Duration::from_micros(2500));
+        timing.record(Duration::from_micros(3000));
+        assert_eq!(timing.take_ms(), 7.0);
+        assert_eq!(timing.take_ms(), 0.0);
+        timing.record(Duration::from_micros(500));
+        assert_eq!(timing.take_ms(), 0.5);
+    }
+
+    #[tokio::test]
+    async fn zone_manager_emits_tick_timing_debug_log() {
+        use tracing_subscriber::prelude::*;
+
+        type Events = Arc<std::sync::Mutex<Vec<(String, tracing::Level, String)>>>;
+        struct Capture(Events);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _ctx: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if event.metadata().target() == "aethervale_server::tick_timing" {
+                    struct Text(String);
+                    impl tracing::field::Visit for Text {
+                        fn record_debug(
+                            &mut self,
+                            field: &tracing::field::Field,
+                            value: &dyn std::fmt::Debug,
+                        ) {
+                            self.0.push_str(&format!("{}={:?};", field.name(), value));
+                        }
+                    }
+                    let mut text = Text(String::new());
+                    event.record(&mut text);
+                    self.0.lock().unwrap().push((
+                        event.metadata().target().to_string(),
+                        *event.metadata().level(),
+                        text.0,
+                    ));
+                }
+            }
+        }
+
+        let events: Events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&events)));
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let sqlite = Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let (shutdown, rx) = watch::channel(false);
+        let (zone, task) = spawn_zone_manager_with_ai(
+            1.0,
+            WorldClockConfig::Synthetic {
+                day_length_secs: 1200.0,
+                start_time_hours: 12.0,
+            },
+            sqlite,
+            rx,
+            |_| crate::ai_npc::AiNpcHandle::default(),
+        );
+        assert_eq!(zone.ensure_save_barrier_cleared(1).await, Ok(()));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while events.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("zone manager must emit tick timing");
+        shutdown.send(true).unwrap();
+        task.await.unwrap();
+
+        let events = events.lock().unwrap();
+        let mut previous = 0;
+        for (target, level, fields) in events.iter() {
+            assert_eq!(target, "aethervale_server::tick_timing");
+            assert_eq!(*level, tracing::Level::DEBUG);
+            assert!(fields.contains("message=server tick timing;"), "{fields}");
+            let value = |name: &str| -> String {
+                fields
+                    .split(';')
+                    .find_map(|part| part.strip_prefix(&format!("{name}=")))
+                    .unwrap()
+                    .to_string()
+            };
+            let tick: u64 = value("tick").parse().unwrap();
+            let busy: f64 = value("busy_ms").parse().unwrap();
+            assert!(tick > previous);
+            assert!(busy.is_finite() && busy >= 0.0);
+            previous = tick;
+        }
+    }
 
     #[test]
     fn forward_at_yaw_zero_moves_negative_z() {
