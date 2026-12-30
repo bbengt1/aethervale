@@ -14,6 +14,7 @@ enum class ECharacterRejectDecision {
 	Other,
 	Retry,
 	Exhausted,
+	JoinFailed,
 	Ignored
 };
 
@@ -114,7 +115,7 @@ public:
 					return ECharacterRejectDecision::Ignored;
 				}
 				// Preserve the existing error for a terminal rejection after cancellation.
-				return ECharacterRejectDecision::Other;
+				return IsJoinFailed(reason) ? ECharacterRejectDecision::JoinFailed : ECharacterRejectDecision::Other;
 			}
 			current_sequence_.reset();
 			return HandleReject(action, reason, retry_after_ms, connected);
@@ -125,6 +126,12 @@ public:
 private:
 	ECharacterRejectDecision HandleReject(std::string_view action, std::string_view reason,
 		std::optional<double> retry_after_ms, bool connected) {
+		if (action == "enter_world" && IsJoinFailed(reason)) {
+			// Joining the zone failed: this is terminal and is never retried automatically.
+			Cancel();
+			cancelled_ = true;
+			return ECharacterRejectDecision::JoinFailed;
+		}
 		if (!Matches(action, reason)) {
 			if (action == "enter_world") {
 				Cancel();
@@ -198,6 +205,8 @@ public:
 	std::optional<int64_t> Character() const { return character_; }
 
 private:
+	static bool IsJoinFailed(std::string_view reason) { return reason == "zone_join_failed"; }
+
 	struct FOutstandingRequest {
 		uint64_t sequence = 0;
 		int64_t character_id = 0;

@@ -997,6 +997,37 @@ void TestCharacterEnterRetry() {
 	{
 		FCharacterEnterRetry r;
 		r.Begin(7);
+		Expect(r.OnReject("enter_world", "zone_join_failed", std::nullopt, true) == ECharacterRejectDecision::JoinFailed,
+			"character retry: zone join failure is terminal");
+		Expect(!r.IsPending() && !r.Character().has_value() && !r.Advance(10000.0, true).has_value(),
+			"character retry: zone join failure schedules no retry");
+
+		r.Begin(7);
+		r.OnReject("enter_world", "character_saving", 1000.0, true);
+		Expect(r.IsPending(), "character retry: saving retry is pending before zone join failure");
+		Expect(r.OnReject("enter_world", "zone_join_failed", 1000.0, true) == ECharacterRejectDecision::JoinFailed,
+			"character retry: zone join failure remains terminal even with a delay");
+		Expect(!r.IsPending() && r.RetryCount() == 0 && !r.Advance(10000.0, true).has_value(),
+			"character retry: zone join failure cancels pending retry");
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Ignored
+			&& !r.IsPending(), "character retry: late saving rejection cannot restart after zone join failure");
+
+		r.Begin(7);
+		r.OnReject("enter_world", "character_saving", 1000.0, true);
+		r.Advance(1000.0, true);
+		Expect(r.OnReject("enter_world", "zone_join_failed", std::nullopt, true) == ECharacterRejectDecision::JoinFailed
+			&& !r.IsPending(), "character retry: zone join failure on a retry stops retrying");
+
+		r.Begin(7);
+		r.Begin(8);
+		Expect(r.OnReject("enter_world", "zone_join_failed", std::nullopt, true) == ECharacterRejectDecision::Ignored
+			&& r.Character() == 8, "character retry: stale zone join failure preserves latest request");
+		Expect(r.OnReject("create", "zone_join_failed", std::nullopt, true) == ECharacterRejectDecision::Other
+			&& r.Character() == 8, "character retry: other actions do not become zone join failures");
+	}
+	{
+		FCharacterEnterRetry r;
+		r.Begin(7);
 		Expect(r.OnReject("enter_world", "zone_full", std::nullopt, true) == ECharacterRejectDecision::Other,
 			"character retry: other reasons keep existing behavior");
 		Expect(!r.IsPending(), "character retry: other reason schedules nothing");

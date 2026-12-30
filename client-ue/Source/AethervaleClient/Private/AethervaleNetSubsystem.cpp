@@ -926,6 +926,9 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		case aethervale::ECharacterRejectDecision::Exhausted:
 			OnServerError.Broadcast(TEXT("Your character is still saving. Please try again in a moment."));
 			return true;
+		case aethervale::ECharacterRejectDecision::JoinFailed:
+			OnServerError.Broadcast(TEXT("Couldn't enter the world. Please try again."));
+			return true;
 		case aethervale::ECharacterRejectDecision::Ignored:
 			return true;
 		case aethervale::ECharacterRejectDecision::Other:

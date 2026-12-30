@@ -2449,7 +2449,8 @@ void AAethervalePlayerController::OnNetServerError(const FString& Message)
 	}
 	else if (CharSelectWidget.IsValid())
 	{
-		if (Message.Equals(TEXT("Your character is still saving. Please try again in a moment."), ESearchCase::CaseSensitive))
+		if (Message.Equals(TEXT("Your character is still saving. Please try again in a moment."), ESearchCase::CaseSensitive)
+			|| Message.Equals(TEXT("Couldn't enter the world. Please try again."), ESearchCase::CaseSensitive))
 		{
 			CharSelectWidget->SetStatusText(Message);
 		}
