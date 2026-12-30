@@ -1,6 +1,9 @@
 {
   "version": 1,
   "links_version": 1,
+  "walkable_floor_deg": 45,
+  "corridor_and_approach_max_slope_deg": 35,
+  "side_band_max_slope_deg": 60,
   "links": [
     {
       "id": "z1_z2",

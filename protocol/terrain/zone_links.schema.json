@@ -5,6 +5,9 @@
   "required": [
     "version",
     "links_version",
+    "walkable_floor_deg",
+    "corridor_and_approach_max_slope_deg",
+    "side_band_max_slope_deg",
     "links"
   ],
   "additionalProperties": false,
@@ -16,6 +19,21 @@
     "links_version": {
       "type": "integer",
       "const": 1
+    },
+    "walkable_floor_deg": {
+      "type": "number",
+      "const": 45,
+      "description": "Walkable floor angle for the client (UE WalkableFloorAngle). The server does not enforce slope on movement in M20."
+    },
+    "corridor_and_approach_max_slope_deg": {
+      "type": "number",
+      "const": 35,
+      "description": "Lint maximum slope for corridor and approach cells within the walkable width plus the 0.4 m side margin."
+    },
+    "side_band_max_slope_deg": {
+      "type": "number",
+      "const": 60,
+      "description": "Lint maximum slope for the remaining side-band cells."
     },
     "links": {
       "type": "array",
