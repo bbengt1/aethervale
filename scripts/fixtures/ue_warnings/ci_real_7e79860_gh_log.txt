@@ -1,0 +1,64 @@
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:02.4742622Z /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervaleLyraClient.cpp(1): error: Expected AethervaleLyraClient.h to be first header included.
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:02.4772359Z /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervalePlayerController.cpp(1): error: Expected AethervalePlayerController.h to be first header included.
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:02.4786592Z /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/UI/AethervaleSettingsWidget.cpp(1): error: Expected AethervaleSettingsWidget.h to be first header included.
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.7862823Z UHT processed AethervaleEditor in 5.3807422 seconds (39 generated files written)
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9027610Z Building AethervaleEditor...
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9066573Z ===== Toolchain Information =====
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9080243Z Using ISPC compiler (/opt/unreal/UE_5.9/Engine/Source/ThirdParty/Intel/ISPC/bin/Linux/ispc)
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9082205Z   Intel(r) Implicit SPMD Program Compiler (Intel(r) ISPC), 1.24.0 (build commit  @ 20240919, LLVM 18.1.6)
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9083356Z Using Clang compiler 20.1.8 (/opt/unreal/UE_5.9/Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/v26_clang-20.1.8-rockylinux8/x86_64-unknown-linux-gnu/bin/clang++)
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9085073Z   clang version 20.1.8 (github.com/llvm/llvm-project 87f0227cb60147a26a1eeb4fb06e3b505e9c7261) Target: x86_64-unknown-linux-gnu Thread model: posix InstalledDir: /opt/unreal/UE_5.9/Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/v26_clang-20.1.8-rockylinux8/x86_64-unknown-linux-gnu/bin
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9086670Z Using Clang archiver (/opt/unreal/UE_5.9/Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/v26_clang-20.1.8-rockylinux8/x86_64-unknown-linux-gnu/bin/llvm-ar)
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9087846Z   LLVM (http://llvm.org/):   LLVM version 20.1.8   Optimized build.
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9089323Z Using toolchain located at '/opt/unreal/UE_5.9/Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/v26_clang-20.1.8-rockylinux8/x86_64-unknown-linux-gnu'
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9090154Z Using bundled libc++ standard C++ library.
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9090512Z Compressing debug files
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9090838Z ===== End Toolchain Information =====
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:06.9157267Z Using Unreal Build Accelerator local executor to run 23 action(s)
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:07.9202987Z   CPU 8 physical cores, 8 logical cores
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:07.9219468Z   Memory 30.29 GB physical, 2.41 GB/23.15 GB committed
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:07.9219963Z   UBA Storage capacity 40 GB
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:14.1725499Z [1/23] Compile SharedPCH.Core.Project.ValApi.ValExpApi.Cpp20.h
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:15.3743638Z [2/23] Compile AethervaleCoreModule.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:15.7844787Z [3/23] Compile ItemCatalog.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:15.9399932Z [4/23] Compile AssetSlotResolver.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:16.0410426Z [5/23] Compile BiomeScatter.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:16.0731340Z [6/23] Compile HeightmapSampler.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:16.0871567Z [7/23] Compile PerModuleInline.gen.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:16.1174484Z [8/23] Compile AudioModel.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:16.8601763Z [9/23] Compile CombatState.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:17.0856152Z [10/23] Compile MovementSim.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:17.1326685Z [11/23] Compile LyraNpc.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:17.3572498Z [12/23] Compile test_aethervale_core.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:18.3282388Z [13/23] Compile RemoteInterpolator.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:18.5745924Z [14/23] Compile ProtocolV5.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:18.5846863Z [15/23] Compile TileManifest.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:18.5847860Z [16/23] Stub libUnrealEditor-AethervaleCore.so
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:09:18.7892844Z [17/23] Link libUnrealEditor-AethervaleCore.so
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:17.9660698Z [18/23] Compile SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.h
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9018587Z [19/23] Compile Module.AethervaleClient.1.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9235204Z [20/23] Compile Module.AethervaleClient.2.cpp
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9242224Z In file included from /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Intermediate/Build/Linux/x64/UnrealEditor/Development/AethervaleClient/Module.AethervaleClient.2.cpp:1:
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9243829Z In file included from /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Intermediate/Build/Linux/x64/AethervaleEditor/Development/UnrealEd/SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.h:4:
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9244978Z In file included from /opt/unreal/UE_5.9/Engine/Source/Editor/UnrealEd/Public/UnrealEdSharedPCH.h:6:
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9245646Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/Engine/Public/EngineSharedPCH.h:6:
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9246306Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/Slate/Public/SlateSharedPCH.h:6:
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9247008Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/CoreUObjectSharedPCH.h:13:
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9248487Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Serialization/ArchiveUObjectFromStructuredArchive.h:14:
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9249353Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/UObject/LazyObjectPtr.h:19:
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9250484Z /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Templates/Casts.h:156:6: warning: 'condition' is deprecated: Attempting to use Cast<> on types that are not related [-Wdeprecated-declarations]
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9255552Z   156 |                     UE_STATIC_ASSERT_WARN((std::is_base_of_v<From, To>), "Attempting to use Cast<> on types that are not related");
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9256105Z       |                     ^
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9256770Z /opt/unreal/UE_5.9/Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h:443:100: note: expanded from macro 'UE_STATIC_ASSERT_WARN'
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9315182Z   443 |     enum class UE_JOIN(EStaticWarningMsg_, __LINE__) { Value = UE_JOIN(FStaticWarningMsg_, __LINE__)::condition(TStaticDeprecateExpression<!(bExpression)>()) }
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9316951Z       |                                                                                                       ^
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9319391Z /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervaleLyraTests.cpp:882:65: note: in instantiation of function template specialization 'Cast<AAethervalePlayerCharacter, AAethervaleRemoteCharacter>' requested here
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9322668Z   882 |     TestNull(TEXT("Local pawn is not the player character class"), Cast<AAethervalePlayerCharacter>(OtherPawn));
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9323242Z       |                                                                    ^
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9323922Z /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Templates/Casts.h:156:6: note: 'condition' has been explicitly marked deprecated here
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9324829Z   156 |                     UE_STATIC_ASSERT_WARN((std::is_base_of_v<From, To>), "Attempting to use Cast<> on types that are not related");
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9325351Z       |                     ^
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9325920Z /opt/unreal/UE_5.9/Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h:439:5: note: expanded from macro 'UE_STATIC_ASSERT_WARN'
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9326721Z   439 |         [[deprecated(Message)]] \
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9327459Z       |           ^
+UE 5.9 Compile & Automation Tests	Compile AethervaleEditor (Linux Development)	2026-12-30T01:10:20.9327706Z 1 warning generated.
