@@ -9,6 +9,8 @@
 
 namespace aethervale {
 
+class FCollisionWorld;
+
 struct FMoveInputCmd {
 	uint32_t seq = 0;
 	int32_t forward = 0;
@@ -57,7 +59,8 @@ public:
 		int32_t strafe,
 		bool run,
 		double dt = TICK_DT,
-		const FHeightmapSampler* heightmap = nullptr
+		const FHeightmapSampler* heightmap = nullptr,
+		const FCollisionWorld* collision = nullptr
 	) noexcept;
 };
 
@@ -67,6 +70,9 @@ public:
 	static constexpr size_t MAX_PENDING_INPUTS = 128;
 
 	void Reset(const WireVec3& pos, double yaw_rad) noexcept;
+
+	/// Colliders used by both local prediction and reconciliation replay (not owned; null = none).
+	void SetCollisionWorld(const FCollisionWorld* collision) noexcept { collision_ = collision; }
 
 	FMoveStepResult ApplyLocalInput(
 		const FMoveInputCmd& cmd,
@@ -88,6 +94,7 @@ private:
 	WireVec3 position_{};
 	double yaw_rad_ = 0.0;
 	std::deque<FMoveInputCmd> pending_;
+	const FCollisionWorld* collision_ = nullptr;
 };
 
 
