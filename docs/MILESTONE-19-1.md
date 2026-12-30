@@ -46,7 +46,7 @@ Each criterion is checked in **both zones**.
 
 1. **Interaction (item 1).**
    - Right-clicking (without a drag) a usable target in range, or pressing `E` with that target selected while in range, interacts with it: an NPC opens its quest dialog or vendor panel; a seat, gate, harvest node or crafting station does what `F` does today.
-   - `F` still interacts with the nearest world object as today.
+   - `F` follows the same rule as `E`: untargeted, the first press selects and highlights the nearest seat, gate or station; a second press uses it. An untargeted `F` never interacts.
    - With nothing targeted, `E` selects the nearest interactable within 5 m as the target, putting it in focus and highlighting it, but does not interact. A second `E`, or a right-click, then interacts.
    - An untargeted `E` never opens a conversation, vendor window or object use.
    - Being close never interacts.
