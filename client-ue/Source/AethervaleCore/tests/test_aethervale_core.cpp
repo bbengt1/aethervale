@@ -1,5 +1,6 @@
 
 #include "LyraNpc.h"
+#include "NpcInteraction.h"
 // Standalone clang++ unit test (Tier 1 CI). UBT also compiles every .cpp under
 // Source/AethervaleCore/, so the body is compiled out inside Unreal Engine builds.
 #if !defined(__UNREAL__)
@@ -533,6 +534,33 @@ void TestLocalMovementSmoother(const std::string& r16_path) {
 // ---------------------------------------------------------------------------
 // Side quest 21C (ADR-0021): Ranger Lyra client core logic
 // ---------------------------------------------------------------------------
+static void TestNpcInteractionM191() {
+	using namespace aethervale::interaction;
+	// E with a targeted friendly NPC in range -> interact.
+	Expect(DecideKeyInteract(true, true, 2.0) == EInteractDecision::Interact, "m19.1 interact: E, targeted friendly NPC in range");
+	Expect(DecideKeyInteract(true, true, 5.0) == EInteractDecision::Interact, "m19.1 interact: E, exactly 5.0 m is in range");
+	// E with a targeted friendly NPC out of range -> too far away.
+	Expect(DecideKeyInteract(true, true, 5.01) == EInteractDecision::TooFarAway, "m19.1 interact: E, targeted friendly NPC out of range");
+	Expect(DecideKeyInteract(true, true, 30.0) == EInteractDecision::TooFarAway, "m19.1 interact: E, targeted friendly NPC far away");
+	// E with no target, even standing next to an NPC -> no NPC interaction (no proximity interact).
+	Expect(DecideKeyInteract(false, false, 0.5) == EInteractDecision::None, "m19.1 interact: E, no target near NPC does nothing to NPCs");
+	// E with a non-friendly target (mob, player, guard) -> falls through to loot / portal.
+	Expect(DecideKeyInteract(true, false, 1.0) == EInteractDecision::None, "m19.1 interact: E, non-friendly target falls through");
+
+	// Right-click on a friendly NPC.
+	Expect(DecideRightClickInteract(true, 3.0) == EInteractDecision::Interact, "m19.1 interact: right-click friendly NPC in range");
+	Expect(DecideRightClickInteract(true, 7.5) == EInteractDecision::TooFarAway, "m19.1 interact: right-click friendly NPC out of range");
+	Expect(DecideRightClickInteract(false, 1.0) == EInteractDecision::None, "m19.1 interact: right-click elsewhere is not an interaction");
+
+	// Click vs camera drag.
+	Expect(IsRightClickNotDrag(100.0, 100.0, 104.0, 106.0), "m19.1 interact: right-click within 8 px is a click");
+	Expect(IsRightClickNotDrag(100.0, 100.0, 108.0, 100.0), "m19.1 interact: right-click exactly 8 px is a click");
+	Expect(!IsRightClickNotDrag(100.0, 100.0, 109.0, 100.0), "m19.1 interact: right-click drag over 8 px steers the camera");
+
+	// Walking close no longer shows the NPC prompt.
+	Expect(!ShouldShowFriendlyNpcProximityPrompt(true), "m19.1 interact: no proximity prompt near a friendly NPC");
+}
+
 static void TestLyraNpcCore() {
 	using namespace aethervale::lyra;
 	Expect(IsTalkCommand("/talk hello"), "lyra: /talk is a talk command");
@@ -1138,6 +1166,7 @@ int main(int argc, char** argv) {
 		"{\"type\":\"VendorSell\",\"npc_entity_id\":1000007,\"bag_slot\":0,\"quantity\":1}", "MakeVendorSell");
 
 	TestLyraNpcCore();
+	TestNpcInteractionM191();
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
 	return 0;
 }

@@ -66,6 +66,7 @@
 #include "ProtocolV5.h"
 #include "CombatState.h"
 #include "RemoteInterpolator.h"
+#include "NpcInteraction.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -4203,6 +4204,37 @@ bool FAethervalePhase18CraftingWindowStaysOpenTest::RunTest(const FString& Param
 	TestTrue(TEXT("Crafting closes when combined X/Z distance is 5 m"),
 		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleTargetedNpcInteractionTest,
+	"Aethervale.Interaction.TargetedNpcM191",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleTargetedNpcInteractionTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::interaction;
+	TestTrue(TEXT("E with targeted friendly NPC in range interacts"),
+		DecideKeyInteract(true, true, 2.0) == EInteractDecision::Interact);
+	TestTrue(TEXT("E with targeted friendly NPC at exactly 5 m interacts"),
+		DecideKeyInteract(true, true, kNpcInteractRangeMeters) == EInteractDecision::Interact);
+	TestTrue(TEXT("E with targeted friendly NPC out of range shows too far away"),
+		DecideKeyInteract(true, true, 6.0) == EInteractDecision::TooFarAway);
+	TestTrue(TEXT("E with no target while standing next to an NPC does not interact"),
+		DecideKeyInteract(false, false, 0.5) == EInteractDecision::None);
+	TestTrue(TEXT("E with a non-friendly target falls through to loot/portal"),
+		DecideKeyInteract(true, false, 1.0) == EInteractDecision::None);
+	TestTrue(TEXT("Right-click friendly NPC in range interacts"),
+		DecideRightClickInteract(true, 3.0) == EInteractDecision::Interact);
+	TestTrue(TEXT("Right-click friendly NPC out of range shows too far away"),
+		DecideRightClickInteract(true, 9.0) == EInteractDecision::TooFarAway);
+	TestTrue(TEXT("Right-click not on a friendly NPC is not an interaction"),
+		DecideRightClickInteract(false, 1.0) == EInteractDecision::None);
+	TestTrue(TEXT("Right-click within 8 px counts as a click"), IsRightClickNotDrag(10.0, 10.0, 15.0, 14.0));
+	TestFalse(TEXT("Right-click drag beyond 8 px is camera steering"), IsRightClickNotDrag(10.0, 10.0, 30.0, 10.0));
+	TestFalse(TEXT("No proximity prompt when a friendly NPC is near"), ShouldShowFriendlyNpcProximityPrompt(true));
 	return true;
 }
 

@@ -1,0 +1,76 @@
+#pragma once
+
+// Milestone 19.1 item 1 (ADR-0022 section 2): WoW-style NPC interaction.
+//
+// Friendly NPCs (quest givers and vendors) are talked to by right-clicking them,
+// or by pressing E while that NPC is the current target. Walking up to an NPC no
+// longer interacts or shows a prompt by itself.
+//
+// Plain C++20 with no Unreal dependency, so the same decision logic is covered by
+// the standalone "UE Core C++ & Python" job and by the UE automation tests.
+
+#include <cstdint>
+
+namespace aethervale::interaction {
+
+/** Same radius as the server's INTERACT_RANGE for friendly NPCs (meters, planar). */
+inline constexpr double kNpcInteractRangeMeters = 5.0;
+
+/** Right-click travel (screen px) at or below which a press/release counts as a click, not a camera drag. */
+inline constexpr double kRightClickDragTolerancePx = 8.0;
+
+enum class EInteractDecision : std::uint8_t {
+	/** Not an NPC interaction: the caller keeps its existing loot / portal / world-object behavior. */
+	None,
+	/** Talk to / browse the NPC. */
+	Interact,
+	/** The NPC is targeted but out of range: show "too far away" and send nothing. */
+	TooFarAway,
+};
+
+/** True when the planar distance is within the NPC interact range (inclusive, like the server). */
+inline bool IsWithinNpcInteractRange(double DistanceMeters) {
+	return DistanceMeters <= kNpcInteractRangeMeters;
+}
+
+/**
+ * E pressed (or the prompt's [E] button).
+ * bTargetIsFriendlyNpc: the current target exists, is alive, and is a quest giver or vendor.
+ * Proximity to any NPC is deliberately not an input: no target means no NPC interaction.
+ */
+inline EInteractDecision DecideKeyInteract(bool bHasTarget, bool bTargetIsFriendlyNpc, double TargetDistanceMeters) {
+	if (!bHasTarget || !bTargetIsFriendlyNpc) {
+		return EInteractDecision::None;
+	}
+	return IsWithinNpcInteractRange(TargetDistanceMeters) ? EInteractDecision::Interact : EInteractDecision::TooFarAway;
+}
+
+/**
+ * Right-click released.
+ * bClickedFriendlyNpc: the entity picked under the cursor is a living quest giver or vendor.
+ * A right-click that hit nothing, or hit something that is not a friendly NPC, decides None
+ * (right-click keeps steering the camera and does not change the target).
+ */
+inline EInteractDecision DecideRightClickInteract(bool bClickedFriendlyNpc, double ClickedDistanceMeters) {
+	if (!bClickedFriendlyNpc) {
+		return EInteractDecision::None;
+	}
+	return IsWithinNpcInteractRange(ClickedDistanceMeters) ? EInteractDecision::Interact : EInteractDecision::TooFarAway;
+}
+
+/** True when a right-click press/release moved no more than the drag tolerance (a click, not a drag). */
+inline bool IsRightClickNotDrag(double PressX, double PressY, double ReleaseX, double ReleaseY) {
+	const double Dx = ReleaseX - PressX;
+	const double Dy = ReleaseY - PressY;
+	return Dx * Dx + Dy * Dy <= kRightClickDragTolerancePx * kRightClickDragTolerancePx;
+}
+
+/**
+ * The proximity prompt for friendly NPCs ("Talk to X (Quests)" / "Browse X (Vendor)") is removed.
+ * Always false; kept as a named rule so tests pin the behavior.
+ */
+inline bool ShouldShowFriendlyNpcProximityPrompt(bool /*bFriendlyNpcWithinRange*/) {
+	return false;
+}
+
+}  // namespace aethervale::interaction

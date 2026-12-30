@@ -1,6 +1,7 @@
+#include "AethervalePlayerController.h"
 #include "AethervaleLyraClient.h"
 #include "LyraNpc.h"
-#include "AethervalePlayerController.h"
+#include "NpcInteraction.h"
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -531,6 +532,30 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 		}
 	}
 
+	// ADR-0022 section 2: a right-click (released within the same 8 px tolerance the left-click uses)
+	// on a friendly NPC targets it and interacts. A right-click drag still steers the camera.
+	if (WasInputKeyJustPressed(EKeys::RightMouseButton))
+	{
+		float MouseX = 0.0f;
+		float MouseY = 0.0f;
+		if (GetMousePosition(MouseX, MouseY))
+		{
+			RmbPressScreenPos = FVector2D(MouseX, MouseY);
+			bRmbTrackingClick = true;
+		}
+	}
+	if (bRmbTrackingClick && WasInputKeyJustReleased(EKeys::RightMouseButton))
+	{
+		bRmbTrackingClick = false;
+		float MouseX = 0.0f;
+		float MouseY = 0.0f;
+		if (GetMousePosition(MouseX, MouseY)
+			&& aethervale::interaction::IsRightClickNotDrag(RmbPressScreenPos.X, RmbPressScreenPos.Y, MouseX, MouseY))
+		{
+			HandleRightClickInteract();
+		}
+	}
+
 	if (WasInputKeyJustPressed(EKeys::Tab)) { HandleCycleTarget(); }
 	if (WasInputKeyJustPressed(FAethervaleHotkeys::Back()))
 	{
@@ -795,15 +820,10 @@ void AAethervalePlayerController::RefreshInWorldHud()
 			}
 		}
 	}
-	else if (AAethervaleRemoteCharacter* FriendlyNpc = FindNearestFriendlyNpc(5.0))
-	{
-		const FString ActionText = FriendlyNpc->IsVendor()
-			? FString::Printf(TEXT("Browse %s (Vendor)"), *FriendlyNpc->GetDisplayName())
-			: FString::Printf(TEXT("Talk to %s (Quests)"), *FriendlyNpc->GetDisplayName());
-		ZoneChatWidget->SetNearbyLoot(true, ActionText);
-	}
 	else
 	{
+		// ADR-0022 section 2: no proximity prompt for friendly NPCs. Talk to them by right-clicking,
+		// or by targeting them and pressing E.
 		FString PortalId;
 		FString DestName;
 		if (IsNearActivePortal(&PortalId, &DestName))
@@ -1607,6 +1627,26 @@ void AAethervalePlayerController::HandleUseAbilitySlot(int32 SlotIndex)
 
 void AAethervalePlayerController::HandleLootNearby()
 {
+	// ADR-0022 section 2: E talks to the current target when it is a friendly NPC. It no longer
+	// picks the nearest friendly NPC by proximity. With no friendly NPC targeted, E keeps the
+	// loot / portal / world-object behavior below.
+	if (CurrentTargetId > 0)
+	{
+		AAethervaleRemoteCharacter* TargetNpc = nullptr;
+		if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(CurrentTargetId))
+		{
+			TargetNpc = Found->Get();
+		}
+		const bool bTargetFriendly = TargetNpc && TargetNpc->IsAlive() && (TargetNpc->IsQuestGiver() || TargetNpc->IsVendor());
+		const aethervale::interaction::EInteractDecision Decision = aethervale::interaction::DecideKeyInteract(
+			TargetNpc != nullptr, bTargetFriendly, bTargetFriendly ? DistanceToNpcMeters(TargetNpc) : 0.0);
+		if (Decision != aethervale::interaction::EInteractDecision::None)
+		{
+			ApplyNpcInteractDecision(TargetNpc, Decision);
+			return;
+		}
+	}
+
 	const int64 LootId = FindNearestLootDropId(6.0);
 	if (LootId > 0)
 	{
@@ -1617,31 +1657,6 @@ void AAethervalePlayerController::HandleLootNearby()
 				Net->SendLootPickup(LootId);
 				PendingLootPickupId = LootId;
 			}
-		}
-		return;
-	}
-
-	if (AAethervaleRemoteCharacter* FriendlyNpc = FindNearestFriendlyNpc(5.0))
-	{
-		if (FriendlyNpc->IsQuestGiver())
-		{
-			if (ZoneChatWidget.IsValid())
-			{
-				ZoneChatWidget->SetQuests(CachedQuests);
-				ZoneChatWidget->OpenQuestDialog(FriendlyNpc->GetEntityId(), FriendlyNpc->GetDisplayName());
-			}
-			BeginNpcInteraction(FriendlyNpc);
-		}
-		else if (FriendlyNpc->IsVendor())
-		{
-			if (UGameInstance* GI = GetGameInstance())
-			{
-				if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-				{
-					Net->SendVendorCatalogRequest(FriendlyNpc->GetEntityId());
-				}
-			}
-			BeginNpcInteraction(FriendlyNpc);
 		}
 		return;
 	}
@@ -2454,36 +2469,130 @@ void AAethervalePlayerController::UpsertRemoteEntity(const FAethervaleEntityStat
 	}
 }
 
-AAethervaleRemoteCharacter* AAethervalePlayerController::FindNearestFriendlyNpc(double MaxRangeMeters) const
+double AAethervalePlayerController::DistanceToNpcMeters(const AAethervaleRemoteCharacter* Npc) const
 {
 	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
-	if (!LocalChar)
+	if (!LocalChar || !Npc)
 	{
-		return nullptr;
+		return TNumericLimits<double>::Max();
 	}
-	const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
-	const double MaxDistSq = MaxRangeMeters * MaxRangeMeters;
-	double BestDistSq = MaxDistSq + 1.0;
-	AAethervaleRemoteCharacter* BestNpc = nullptr;
+	// Wire positions are meters; the server range-checks the planar X/Z distance.
+	return FVector::Dist2D(LocalChar->GetPredictedWirePosition(), Npc->GetLatestWirePosition());
+}
+
+int64 AAethervalePlayerController::PickEntityUnderCursor() const
+{
+	FVector RayOrigin = FVector::ZeroVector;
+	FVector RayDir = FVector::ForwardVector;
+	if (!DeprojectMousePositionToWorld(RayOrigin, RayDir))
+	{
+		return 0;
+	}
+	RayDir = RayDir.GetSafeNormal();
+
+	// Same ray pick as HandleClickTarget (left-click targeting).
+	constexpr float MaxPickDistCm = 6000.0f;
+	constexpr float PickRadiusCm = 110.0f;
+	constexpr float PickRadiusSq = PickRadiusCm * PickRadiusCm;
+
+	int64 BestEntityId = 0;
+	float BestRayT = MaxPickDistCm;
 
 	for (const auto& Pair : RemoteEntities)
 	{
-		AAethervaleRemoteCharacter* Actor = Pair.Value.Get();
-		if (!Actor || (!Actor->IsQuestGiver() && !Actor->IsVendor()))
+		const AAethervaleRemoteCharacter* Actor = Pair.Value.Get();
+		if (!Actor)
 		{
 			continue;
 		}
-		const FVector NpcPos = Actor->GetLatestWirePosition();
-		const double Dx = NpcPos.X - PlayerPos.X;
-		const double Dz = NpcPos.Z - PlayerPos.Z;
-		const double DistSq = Dx * Dx + Dz * Dz;
-		if (DistSq <= MaxDistSq && DistSq < BestDistSq)
+		const FVector Center = Actor->GetActorLocation();
+		const FVector ToCenter = Center - RayOrigin;
+		const float ProjT = FVector::DotProduct(ToCenter, RayDir);
+		if (ProjT <= 0.0f || ProjT >= BestRayT)
 		{
-			BestDistSq = DistSq;
-			BestNpc = Actor;
+			continue;
+		}
+		const FVector ClosestPt = RayOrigin + RayDir * ProjT;
+		const float DistSq = FVector::DistSquared(ClosestPt, Center);
+		if (DistSq <= PickRadiusSq)
+		{
+			BestRayT = ProjT;
+			BestEntityId = Actor->GetEntityId();
 		}
 	}
-	return BestNpc;
+	return BestEntityId;
+}
+
+void AAethervalePlayerController::ApplyNpcInteractDecision(
+	AAethervaleRemoteCharacter* Npc,
+	aethervale::interaction::EInteractDecision Decision)
+{
+	if (!Npc)
+	{
+		return;
+	}
+	if (Decision == aethervale::interaction::EInteractDecision::TooFarAway)
+	{
+		// Client-side range check with the server's 5.0 m INTERACT_RANGE; nothing is sent.
+		// The server's own range checks stay in place for modified clients.
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Error] You are too far away to interact with %s."), *Npc->GetDisplayName()));
+		}
+		return;
+	}
+	if (Decision != aethervale::interaction::EInteractDecision::Interact)
+	{
+		return;
+	}
+
+	if (Npc->IsQuestGiver())
+	{
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->SetQuests(CachedQuests);
+			ZoneChatWidget->OpenQuestDialog(Npc->GetEntityId(), Npc->GetDisplayName());
+		}
+		BeginNpcInteraction(Npc);
+	}
+	else if (Npc->IsVendor())
+	{
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+			{
+				Net->SendVendorCatalogRequest(Npc->GetEntityId());
+			}
+		}
+		BeginNpcInteraction(Npc);
+	}
+}
+
+void AAethervalePlayerController::HandleRightClickInteract()
+{
+	const int64 PickedId = PickEntityUnderCursor();
+	if (PickedId <= 0)
+	{
+		return;
+	}
+	AAethervaleRemoteCharacter* Picked = nullptr;
+	if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(PickedId))
+	{
+		Picked = Found->Get();
+	}
+	const bool bFriendly = Picked && Picked->IsAlive() && (Picked->IsQuestGiver() || Picked->IsVendor());
+	const aethervale::interaction::EInteractDecision Decision = aethervale::interaction::DecideRightClickInteract(
+		bFriendly, bFriendly ? DistanceToNpcMeters(Picked) : 0.0);
+	if (Decision == aethervale::interaction::EInteractDecision::None)
+	{
+		// Right-clicking anything other than a friendly NPC keeps today's behavior (camera only).
+		return;
+	}
+	if (CurrentTargetId != PickedId)
+	{
+		SelectTargetById(PickedId);
+	}
+	ApplyNpcInteractDecision(Picked, Decision);
 }
 
 void AAethervalePlayerController::RefreshFriendlyNpcQuestMarkers()

@@ -9,6 +9,7 @@
 #include "CombatState.h"
 #include "GraphicsPresets.h"
 #include "HeightmapSampler.h"
+#include "NpcInteraction.h"
 #include "AethervalePlayerController.generated.h"
 
 class AAethervaleLootActor;
@@ -73,7 +74,14 @@ private:
 	int64 FindNearestLootDropId(double MaxRangeMeters) const;
 	AAethervaleWorldObjectActor* FindNearestWorldObject() const;
 	void HandleInteractWorldObject();
-	AAethervaleRemoteCharacter* FindNearestFriendlyNpc(double MaxRangeMeters) const;
+	/** Planar wire distance (meters) from the local player to Npc; a large value if either is missing. */
+	double DistanceToNpcMeters(const AAethervaleRemoteCharacter* Npc) const;
+	/** Entity under the mouse cursor using the same ray pick as left-click targeting, or 0. */
+	int64 PickEntityUnderCursor() const;
+	/** Right-click released without dragging: targets and interacts with a friendly NPC under the cursor. */
+	void HandleRightClickInteract();
+	/** Opens the NPC dialog / requests the vendor catalog, or shows the "too far away" error. */
+	void ApplyNpcInteractDecision(AAethervaleRemoteCharacter* Npc, aethervale::interaction::EInteractDecision Decision);
 	void RefreshFriendlyNpcQuestMarkers();
 	FString ResolveEntityDisplayName(int64 EntityId) const;
 
@@ -186,6 +194,8 @@ private:
 	int64 CurrentTargetId = 0;
 	FVector2D LmbPressScreenPos = FVector2D::ZeroVector;
 	bool bLmbTrackingClick = false;
+	FVector2D RmbPressScreenPos = FVector2D::ZeroVector;
+	bool bRmbTrackingClick = false;
 	FAethervaleEntityState LocalSelfState;
 	TArray<FAethervaleQuestEntry> CachedQuests;
 	FAethervalePartySyncData CachedPartyState;
