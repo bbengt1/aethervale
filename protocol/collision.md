@@ -31,6 +31,8 @@ Data-only. No wire messages change and `protocol_version` stays 10. The server, 
   local to world is `(lx*c + lz*s, -lx*s + lz*c)`; world to local is `(x*c - z*s, x*s + z*c)`.
 - `world_object_id` and `source` (the template id) are optional.
 - **Doors:** a collider linked to a world object of kind `door` is active only while that door is `"closed"`. Links to other kinds never switch. Only the gate leaf is linked; posts and fences always block.
+- **A gate never closes on anyone.** If any player or living NPC overlaps a door's colliders (grown by 0.4 m, `gap < -PUSH_OUT_EPS`) when the door should close, the door stays `"open"` and closes on the first tick after the doorway is clear. Clients just follow the door state the server sends.
+- Scenery (trees, boulders, tents, crates, campfires, signposts, ruin pillars) has `source` starting with `scenery:` and no `world_object_id`. Trees and boulders are baked from the client's biome scatter by `bake_biome_scatter.py`.
 
 `protocol/terrain/generate_zone_colliders.py` writes the arrays from mesh footprints and world-object placements. CI runs it with `--check`.
 
@@ -62,12 +64,20 @@ Data-only. No wire messages change and `protocol_version` stays 10. The server, 
 
 For each fixed 50 ms input with nonzero `forward` or `strafe`: compute the usual displacement, resolve it with `y = start.y`, clamp to the zone bounds, then snap `y` to the terrain. Inputs with no movement never push out, so a seated player stays on the seat.
 
+## Server behavior
+
+- The server pushes a player out of colliders when they stand up from a seat, and when a saved position is loaded. A client that predicts the first move off a seat gets the same push-out from `resolve`.
+- Patrol, chase and leash movement use the same `resolve`. A leashing NPC held back by a prop for 3 s is returned home.
+- The server refuses to start if a patrol segment crosses a collider, a spawn, portal or NPC home is inside one, or colliders have drifted from the world objects.
+
 ## Golden cases
 
 `protocol/terrain/collision_golden.json` has `constants` (the table above, plus `player_radius` and `player_height` aliases for lint tools), `tolerance` (0.001 m) and `cases`. Each case has:
 
 - `zone` (use that zone's file) or `colliders` (inline list);
 - optional `open_doors`: world object ids whose colliders are inactive;
+- optional `close_request` `{door, occupants, expected_closed}`: the door starts open and is asked to close. It closes only if no occupant overlaps it. When it stays open, `open_doors` also lists it, so a runner that ignores `close_request` still resolves the same move;
+- optional `client_predicted` `{open_doors, position}`: what a client one tick late on a gate close predicts. `expected` is the server's result and wins on reconciliation;
 - `start` `[x, y, z]` and `move` `[dx, dz]`, passed to one `resolve` call;
 - `dt` and `run`, informational: `|move| = speed * dt`;
 - `expected` `[x, y, z]`. The planar distance must be within `tolerance`; `y` is unchanged.

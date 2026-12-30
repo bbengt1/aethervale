@@ -14,6 +14,11 @@ and converted to wire-local meters with the ADR-0009 mapping:
 Placements mirror build_zone_1_world_objects / build_zone_2_world_objects in
 server/src/zone/mod.rs. A server unit test fails if the two drift apart.
 Harvest nodes get no collider: they are small and vanish when gathered.
+
+Solid scenery comes from client-ue/Source/AethervaleClient/Private/
+AethervaleZonePropsActor.cpp (camp landmarks) and biome_scatter_baked.json
+(trees and boulders, see bake_biome_scatter.py). Grass, shrubs and ferns
+do not block. Scenery entries have no world_object_id.
 """
 
 import argparse
@@ -85,6 +90,75 @@ PLACEMENTS = {
 }
 
 
+# Scenery sizes are nominal: the visible mesh depends on which asset tier
+# (Fab, CC0, engine fallback) the client has.
+TRUNK_R = {"pine": 0.25, "oak": 0.28}  # times instance scale
+BOULDER_R = 0.55  # times mean horizontal scale
+MIN_BOULDER_HEIGHT = 0.5  # smaller rocks are clutter
+
+
+def s_circle(name, kind, x, z, r, top):
+    return {"name": name, "kind": kind, "x": x, "z": z, "r": r, "top": top}
+
+
+def s_box(name, kind, x, z, half_w, half_d, ue_yaw, top):
+    return {"name": name, "kind": kind, "x": x, "z": z, "half_w": half_w, "half_d": half_d,
+            "yaw_deg": -ue_yaw, "top": top}
+
+
+def ruin_pillars():
+    out = []
+    for i in range(6):
+        a = 2.0 * math.pi * i / 6 + 0.35
+        out.append(s_circle(f"ruin_pillar_{i}", "ruin_pillar", math.cos(a) * 11.5,
+                            -58.0 + math.sin(a) * 11.5, 0.5, 4.4 if i % 2 == 0 else 2.9))
+    return out
+
+
+SCENERY = {
+    1: [
+        s_circle("campfire", "campfire", -1.2, -5.2, 0.75, 0.7),
+        s_circle("signpost", "signpost", 6.4, 1.6, 0.12, 2.4),
+        s_circle("crate_1", "crate", -4.8, 2.6, 0.4, 1.3),
+        s_circle("crate_2", "crate", -5.12, 1.66, 0.33, 0.7),
+        # SM_Tent is 2.4 m along UE X (wire Z) and 2.3 m along UE Y (wire X).
+        s_box("tent", "tent", -6.6, -1.2, 1.1, 1.2, 20.0, 1.85),
+    ],
+    2: [
+        s_circle("campfire", "campfire", 0.0, 1.8, 0.8, 0.7),
+        s_circle("crate_1", "crate", 7.0, 2.5, 0.4, 0.8),
+        s_circle("crate_2", "crate", 6.72, 1.58, 0.33, 0.65),
+    ] + ruin_pillars(),
+}
+
+
+def build_scenery(zone_id, height):
+    items = list(SCENERY[zone_id])
+    baked = json.loads((TERRAIN_DIR / "biome_scatter_baked.json").read_text(encoding="utf-8"))
+    for i, (kind, x, z, sx, sy, sz) in enumerate(baked[str(zone_id)]):
+        name = f"{kind}_{i:03d}"
+        if kind == "boulder":
+            top = 1.2 * sz
+            if top >= MIN_BOULDER_HEIGHT:
+                items.append(s_circle(name, kind, x, z, BOULDER_R * (sx + sy) / 2.0, top))
+        else:
+            items.append(s_circle(name, kind, x, z, TRUNK_R[kind] * sx, 6.0 * sx))
+    out = []
+    for it in items:
+        base = height(it["x"], it["z"])
+        e = {"id": f"z{zone_id}_{it['name']}", "type": "circle" if "r" in it else "obb",
+             "x": rnd(it["x"]), "z": rnd(it["z"])}
+        for k in ("r", "half_w", "half_d", "yaw_deg"):
+            if k in it:
+                e[k] = rnd(it[k])
+        # Scenery often stands on slopes, so reach further down.
+        e["y_min"] = rnd(base - 1.5)
+        e["y_max"] = rnd(base + it["top"])
+        e["source"] = f"scenery:{it['kind']}"
+        out.append(e)
+    return out
+
+
 def load_height(zone_id):
     meta = json.loads((TERRAIN_DIR / f"zone_{zone_id}_heightmap.json").read_text(encoding="utf-8"))
     raw = (TERRAIN_DIR / meta["heightmap_file"]).read_bytes()
@@ -137,14 +211,15 @@ def build(zone_id):
                 entry["world_object_id"] = oid
             entry["source"] = template
             out.append(entry)
-    return out
+    return out + build_scenery(zone_id, height)
 
 
 def render(zone_id, meta):
-    meta = dict(meta)
+    meta = {k: v for k, v in meta.items() if k not in ("colliders_version", "colliders")}
     meta["colliders_version"] = COLLIDERS_VERSION
-    meta["colliders"] = build(zone_id)
-    return json.dumps(meta, indent=2) + "\n"
+    head = json.dumps(meta, indent=2)[:-2]
+    rows = ",\n".join("    " + json.dumps(c) for c in build(zone_id))
+    return f'{head},\n  "colliders": [\n{rows}\n  ]\n}}\n'
 
 
 def main():
