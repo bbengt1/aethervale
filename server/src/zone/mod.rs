@@ -8485,6 +8485,8 @@ impl ZoneManager {
             let Some(source_zone) = self.zones.get_mut(&from_zone_id) else {
                 return;
             };
+            // Save and carry the restored assets if an earlier economy commit was discarded.
+            source_zone.restore_discarded_economy_memory();
             let Some(player) = source_zone.players.get(&entity_id) else {
                 return;
             };
@@ -8509,6 +8511,13 @@ impl ZoneManager {
                 }
                 return;
             }
+        }
+
+        // Cancel before moving either participant or sending ZoneTransfer.
+        // Unsettled offers never moved assets, so cancellation changes no
+        // asset revision and leaves both inventories and gold balances intact.
+        if let Some(source) = self.zones.get_mut(&from_zone_id) {
+            source.cancel_trades_for_player(entity_id, "zone_transfer");
         }
 
         let Some(player) = self
@@ -8658,6 +8667,8 @@ impl ZoneManager {
             let Some(source_zone) = self.zones.get_mut(&from_zone_id) else {
                 return;
             };
+            // Save and carry the restored assets if an earlier economy commit was discarded.
+            source_zone.restore_discarded_economy_memory();
             let Some(player) = source_zone.players.get(&entity_id) else {
                 return;
             };
@@ -19391,6 +19402,134 @@ mod tests {
     #[tokio::test]
     async fn m20_221_in_flight_economy_refuses_crossing_until_complete() {
         assert_refused_crossing_at_seam(ErrorCode::EconomyConflict, "economy").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_border_handoff_cancels_trade_for_either_participant() {
+        for crossing in [1_u64, 2_u64] {
+            for refused in [false, true] {
+                let (mut mgr, store) = border_mgr().await;
+                let (mut rx1, _, c1) =
+                    border_join_rec(&mut mgr, &store, 1, "TraderOne", 1, 0.0, 0.0).await;
+                let (mut rx2, _, c2) =
+                    border_join_rec(&mut mgr, &store, 2, "TraderTwo", 1, 0.0, 0.0).await;
+                let partner = 3 - crossing;
+                let trade_id;
+                let before;
+                {
+                    let z = mgr.zones.get_mut(&1).unwrap();
+                    z.npcs.clear();
+                    for id in [1_u64, 2_u64] {
+                        let x = if id == crossing { 119.98 } else { 119.0 };
+                        let y = z.terrain.height_at(x, 0.0);
+                        let p = z.players.get_mut(&id).unwrap();
+                        p.position = Vec3::new(x, y, 0.0);
+                        p.assets.set_gold(100);
+                        p.last_combat_tick = 0;
+                    }
+                    z.flush_asset_notifications();
+                    z.handle_trade_request(1, 2);
+                    trade_id = *z.active_trades.keys().next().expect("trade invitation");
+                    z.handle_trade_respond(2, trade_id, true);
+                    z.handle_trade_set_offer(1, trade_id, vec![], 10);
+                    z.handle_trade_set_offer(2, trade_id, vec![], 20);
+                    let revision = z.active_trades[&trade_id].revision;
+                    z.handle_trade_confirm(1, trade_id, revision, "border-confirm-a".into());
+                    assert!(z.active_trades[&trade_id].confirm_a.is_some());
+                    before = [1_u64, 2_u64].map(|id| {
+                        let p = &z.players[&id];
+                        (
+                            p.assets.gold(),
+                            p.assets.bag().to_vec(),
+                            p.assets.asset_rev(),
+                        )
+                    });
+                }
+                drain_msgs(&mut rx1);
+                drain_msgs(&mut rx2);
+                let character = if crossing == 1 { c1 } else { c2 };
+                let guard = refused.then(|| store.test_economy_in_flight(character));
+                let mut seq = 0;
+                walk_steps(&mut mgr, crossing, &mut seq, YAW_POS_X, 1, true).await;
+                let m1 = drain_msgs(&mut rx1);
+                let m2 = drain_msgs(&mut rx2);
+                let closed = |msgs: &[ServerMessage]| {
+                    msgs.iter()
+                        .enumerate()
+                        .filter_map(|(i, m)| match m {
+                            ServerMessage::TradeClosed {
+                                zone_epoch,
+                                trade_id: id,
+                                result,
+                                reason,
+                            } if *id == trade_id => {
+                                Some((i, *zone_epoch, result.clone(), reason.clone()))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let (cross_msgs, partner_msgs) = if crossing == 1 {
+                    (&m1, &m2)
+                } else {
+                    (&m2, &m1)
+                };
+
+                if refused {
+                    assert_eq!(mgr.entity_zones[&crossing], 1);
+                    assert!(border_transfers(cross_msgs).is_empty());
+                    assert!(mgr.zones[&1].active_trades.contains_key(&trade_id));
+                    assert!(closed(&m1).is_empty() && closed(&m2).is_empty());
+                    // The stale/in-flight trade must not settle. The existing
+                    // #251 rule resets confirmations instead.
+                    let z = mgr.zones.get_mut(&1).unwrap();
+                    let revision = z.active_trades[&trade_id].revision;
+                    z.handle_trade_confirm(2, trade_id, revision, "border-confirm-b".into());
+                    assert!(z.active_trades.contains_key(&trade_id));
+                } else {
+                    assert_eq!(mgr.entity_zones[&crossing], 2);
+                    assert_eq!(mgr.entity_zones[&partner], 1);
+                    let transferred = cross_msgs
+                        .iter()
+                        .position(|m| matches!(m, ServerMessage::ZoneTransfer { .. }))
+                        .expect("crossing player receives ZoneTransfer");
+                    for msgs in [cross_msgs, partner_msgs] {
+                        let c = closed(msgs);
+                        assert_eq!(c.len(), 1, "{msgs:?}");
+                        assert_eq!(c[0].1, 0, "cancel is sent in the source zone epoch");
+                        assert_eq!(c[0].2, "cancelled");
+                        assert_eq!(c[0].3.as_deref(), Some("zone_transfer"));
+                    }
+                    assert!(closed(cross_msgs)[0].0 < transferred);
+                    assert!(mgr
+                        .zones
+                        .values()
+                        .all(|z| !z.active_trades.contains_key(&trade_id)));
+
+                    // A late confirmation in either zone cannot settle the trade.
+                    for zid in [1_u32, 2_u32] {
+                        mgr.zones.get_mut(&zid).unwrap().settle_trade(
+                            trade_id,
+                            if zid == 2 { crossing } else { partner },
+                            "border-late-confirm".into(),
+                        );
+                    }
+                }
+                drop(guard);
+                for (idx, id) in [1_u64, 2_u64].into_iter().enumerate() {
+                    let p = &mgr.zones[&mgr.entity_zones[&id]].players[&id];
+                    assert_eq!(
+                        (
+                            p.assets.gold(),
+                            p.assets.bag().to_vec(),
+                            p.assets.asset_rev()
+                        ),
+                        before[idx],
+                        "cancelling or refusing transfer must not change assets"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]
