@@ -317,6 +317,32 @@ class VectorizedLoudnessTest(unittest.TestCase):
                 self.assertEqual(got.shape, ref.shape)
                 self.assertLessEqual(float(np.max(np.abs(got - ref))), 1e-9)
 
+    def test_input_is_never_modified(self):
+        import numpy as np
+
+        rng = np.random.default_rng(181)
+        n = 20 * self.rate  # well over the 32768-sample (256 KiB float64) elision size
+        base = 0.1 * _pink_noise(n, rng)
+        for dtype in (np.float64, np.float32):
+            for label, size in (("32768 samples", 32768), ("20 s", n)):
+                with self.subTest(f"{np.dtype(dtype).name} {label}"):
+                    # A fresh array that nothing else references, so it (or the
+                    # float64 copy made from it) is eligible for buffer reuse.
+                    x = np.array(base[:size], dtype=dtype, copy=True)
+                    saved = x.copy()
+                    loud = sc.integrated_loudness(x, self.rate)
+                    self.assertTrue(np.array_equal(x, saved), "integrated_loudness modified its input")
+                    out = sc.normalize_loudness(x, -16.0, self.rate)
+                    self.assertTrue(np.array_equal(x, saved), "normalize_loudness modified its input")
+                    self.assertFalse(np.shares_memory(out, x))
+                    # Corrupting an internal copy would also change the result.
+                    ref = _reference_integrated_loudness(saved, self.rate)
+                    self.assertLessEqual(abs(loud - ref), 0.01)
+                    for c in sc._k_weighting_coeffs(self.rate):
+                        y = sc._biquad(x, c)
+                        self.assertFalse(np.shares_memory(y, x))
+                        self.assertTrue(np.array_equal(x, saved), "_biquad modified its input")
+
     def test_twenty_second_clip_normalizes_quickly(self):
         import numpy as np
 
@@ -324,9 +350,10 @@ class VectorizedLoudnessTest(unittest.TestCase):
         x = (0.1 * _pink_noise(20 * self.rate, rng)).astype(np.float32)
         sc.normalize_loudness(x[:self.rate], -16.0, self.rate)  # warm up
         best = min(self._timed(x) for _ in range(3))
-        # Generous bound so slow CI runners don't flake; the per-sample loop
-        # took ~450-520 ms here, the vectorized filter well under 50 ms.
-        self.assertLess(best, 0.5)
+        # The per-sample loop took ~435-520 ms for a 20 s clip; the vectorized
+        # filter takes ~25 ms. 150 ms leaves headroom for slow CI runners while
+        # still failing if the filter slides back to the per-sample loop.
+        self.assertLess(best, 0.15)
 
     def _timed(self, x):
         start = time.perf_counter()

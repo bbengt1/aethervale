@@ -1,0 +1,10 @@
+# Python dependencies of scripts/tts_sidecar.py beyond Kokoro itself.
+# Installed into the Kokoro venv (see docs/AI-NPC-RUNBOOK.md).
+#
+# numpy >= 2.3 carries the fix for broken temporary elision on Python 3.14
+# (numpy/numpy#28681). The upper bound leaves room for the next major
+# release to be checked before it is adopted. The range allows the numpy
+# 2.6.0 already installed in the production Kokoro venv (Python 3.12).
+# Neither kokoro 0.9.4 nor torch 2.8.0 constrains the numpy version.
+# CI installs its own exact pin, numpy==2.5.5, which satisfies this range.
+numpy>=2.3,<3

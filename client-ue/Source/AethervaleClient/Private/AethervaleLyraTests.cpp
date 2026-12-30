@@ -879,7 +879,7 @@ bool FAethervaleLyraWalkAwayFallbackPawnTest::RunTest(const FString& Parameters)
 	// A remote character is an ACharacter but not the player character class, so Tick takes the fallback.
 	AAethervaleRemoteCharacter* OtherPawn = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
 	if (!TestNotNull(TEXT("Lyra actor"), LyraActor) || !TestNotNull(TEXT("Other pawn"), OtherPawn)) { return false; }
-	TestNull(TEXT("Local pawn is not the player character class"), Cast<AAethervalePlayerCharacter>(OtherPawn));
+	TestFalse(TEXT("Local pawn is not the player character class"), OtherPawn->IsA<AAethervalePlayerCharacter>());
 
 	TArray<int16> Samples;
 	for (int32 i = 0; i < 480; ++i) { Samples.Add(static_cast<int16>(1000 + i)); }
