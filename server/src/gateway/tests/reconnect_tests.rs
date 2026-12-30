@@ -411,6 +411,70 @@ async fn login_supersedes_closed_connection_still_waiting_for_save_barrier() {
 }
 
 #[tokio::test]
+async fn relog_after_stale_final_save_enters_with_newer_stored_state() {
+    let f = Fixture::new().await;
+    let mut stream = f.playing().await;
+
+    // Simulate another committed writer advancing the stored character.
+    f.sqlite.test_sql(&format!(
+        "UPDATE characters SET gold = 250, save_seq = save_seq + 1 WHERE id = {};",
+        f.first
+    ));
+
+    // Return to character select saves the old in-memory session, which loses
+    // the compare-and-swap against the newer stored character.
+    return_to_select(&mut stream).await;
+    send_frame(
+        &mut stream,
+        &ClientMessage::CharacterEnterWorld {
+            character_id: f.first,
+        },
+    )
+    .await;
+
+    let mut entered = false;
+    let mut gold = None;
+    tokio::time::timeout(QUICK, async {
+        while !(entered && gold.is_some()) {
+            match recv_frame(&mut stream).await {
+                ServerMessage::CharacterActionReject { .. } => {
+                    panic!("relog after discarded stale save must not be rejected")
+                }
+                ServerMessage::LoginOk { character_id, .. } => {
+                    assert_eq!(character_id, f.first);
+                    entered = true;
+                }
+                ServerMessage::InventorySync { gold: g, .. } => gold = Some(g),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("character must enter immediately after stale final save");
+    assert_eq!(gold, Some(250));
+    assert_eq!(
+        f.zone.ensure_save_barrier_cleared(f.first).await,
+        Err("character still active in zone")
+    );
+
+    // Saving the new session must continue from the stored version.
+    return_to_select(&mut stream).await;
+    wait_for_save_barrier(&f.zone, f.first, QUICK, Duration::from_millis(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.sqlite
+            .load_owned_character(f.account_id, f.first)
+            .await
+            .unwrap()
+            .unwrap()
+            .gold,
+        250
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn failed_background_save_keeps_barrier_until_retry_commits() {
     let f = Fixture::new().await;
     let old = f.playing().await;

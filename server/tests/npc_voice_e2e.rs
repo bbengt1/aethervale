@@ -5,8 +5,8 @@ use aethervale_server::ai_npc::tts::{encode_tts_frame, TTS_CONTENT_TYPE};
 use aethervale_server::ai_npc::{LYRA_ENTITY_ID, THINKING_LINE};
 use aethervale_server::config::{ApiKey, Argon2Profile, ServerConfig, TtsCodec};
 use aethervale_server::protocol::{
-    decode_server_payload, encode_frame, CharacterAppearance, ClientMessage, HelloRejectReason,
-    ServerMessage, PROTOCOL_VERSION,
+    decode_server_payload, CharacterAppearance, ClientMessage, HelloRejectReason, ServerMessage,
+    PROTOCOL_VERSION,
 };
 use aethervale_server::{start_server, RunningServer};
 use base64::Engine;
@@ -216,6 +216,7 @@ struct Chunk {
 
 struct Client {
     s: TcpStream,
+    zone_epoch: u64,
     tick: u64,
     /// Voice chunks seen while waiting for something else.
     seen: Vec<Chunk>,
@@ -225,12 +226,19 @@ impl Client {
     async fn connect(addr: SocketAddr) -> Self {
         Self {
             s: TcpStream::connect(addr).await.unwrap(),
+            zone_epoch: 0,
             tick: 0,
             seen: Vec::new(),
         }
     }
     async fn send(&mut self, m: ClientMessage) {
-        self.s.write_all(&encode_frame(&m).unwrap()).await.unwrap();
+        self.s
+            .write_all(
+                &aethervale_server::protocol::encode_client_frame_with_epoch(&m, self.zone_epoch)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
     }
     async fn recv(&mut self) -> ServerMessage {
         let mut h = [0u8; 4];
@@ -241,6 +249,7 @@ impl Client {
         let mut b = vec![0u8; u32::from_be_bytes(h) as usize];
         self.s.read_exact(&mut b).await.unwrap();
         let m = decode_server_payload(&b).unwrap();
+        aethervale_server::protocol::update_client_zone_epoch(&m, &mut self.zone_epoch);
         match &m {
             ServerMessage::WorldSnapshot { server_tick, .. } => self.tick = *server_tick,
             ServerMessage::NpcVoice {
@@ -251,6 +260,7 @@ impl Client {
                 chunk_index,
                 is_final,
                 audio_b64,
+                ..
             } => {
                 assert_eq!((*npc_entity_id, *sample_rate), (LYRA_ENTITY_ID, 24000));
                 let audio = base64::engine::general_purpose::STANDARD
@@ -471,34 +481,34 @@ async fn voiced(name: &str, tts_url: &str, f: impl FnOnce(&mut ServerConfig)) ->
 }
 
 #[tokio::test]
-async fn v11_accepted_and_v10_refused() {
+async fn v12_accepted_and_v11_refused() {
     let env = Env::start("hello", |_| {}).await;
     let v: i64 = env
         .db()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 6);
+    assert_eq!(v, 7);
     let hello = |protocol_version| ClientMessage::Hello {
         protocol_version,
         client_version: "test".into(),
     };
     let mut c = Client::connect(env.server.local_addr).await;
-    c.send(hello(11)).await;
+    c.send(hello(12)).await;
     assert_eq!(
         c.recv().await,
         ServerMessage::HelloAck {
-            protocol_version: 11,
+            protocol_version: 12,
             server_tick_rate: 20
         }
     );
-    for old in [10, 12] {
+    for old in [11, 13] {
         let mut c = Client::connect(env.server.local_addr).await;
         c.send(hello(old)).await;
         assert_eq!(
             c.recv().await,
             ServerMessage::HelloReject {
                 reason: HelloRejectReason::UnsupportedProtocolVersion,
-                supported_version: 11,
+                supported_version: 12,
             }
         );
         let mut b = [0u8; 1];

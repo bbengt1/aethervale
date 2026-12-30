@@ -8,7 +8,17 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
 /// Protocol v0.11 (M19: Kingsmarket zone 3, vendors and trading).
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
+
+/// Maximum length in bytes of a client idempotency `request_id` (ADR-0023 §3.4).
+pub const MAX_REQUEST_ID_LEN: usize = 64;
+
+/// Validates a client idempotency `request_id`: 1–64 non-control ASCII characters (ADR-0023 §3.4).
+pub fn is_valid_request_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_REQUEST_ID_LEN
+        && id.bytes().all(|b| b.is_ascii() && !b.is_ascii_control())
+}
 
 /// Maximum decoded `audio_b64` length of one `NpcVoice` chunk.
 pub const NPC_VOICE_MAX_CHUNK_BYTES: usize = 8192;
@@ -520,6 +530,8 @@ pub enum CharacterActionRejectReason {
     /// The character could not be loaded from persistence. Not retried
     /// automatically; the client remains at character select.
     CharacterLoadFailed,
+    /// Character deletion blocked by active auctions or open mail with assets (v12).
+    CharacterHasEconomy,
 }
 
 /// Reason for `Despawn`.
@@ -585,6 +597,37 @@ pub enum ErrorCode {
     RecipeNotFound,
     WrongStation,
     MissingReagents,
+    /// Database transaction failed; nothing changed (v12).
+    PersistenceFailed,
+    /// Outdated trade revision, auction version, or zone epoch (v12).
+    StaleState,
+    /// A compare-and-swap economy commit lost because the character changed (v12).
+    /// Retryable: the losing commit is not recorded, so the same request_id can be retried.
+    EconomyConflict,
+    /// Participant already has an open trade or invitation (v12).
+    TradeBusy,
+    /// Trade missing or caller is not a participant (v12).
+    TradeNotFound,
+    /// Trade or border crossing attempted during combat (v12).
+    InCombat,
+    /// Item cannot be transferred in player economy (v12).
+    ItemNotTradable,
+    /// Not enough items in the bag (v12).
+    InsufficientItems,
+    /// Sender or recipient mail cap reached (v12).
+    MailboxFull,
+    /// Mail missing, no longer open, or owned by someone else (v12).
+    MailNotFound,
+    /// Seller already has 10 active auctions (v12).
+    AuctionLimit,
+    /// Auction sold, expired, canceled, or missing (v12).
+    AuctionClosed,
+    /// Bid below the minimum (v12).
+    BidTooLow,
+    /// Seller tried to cancel an auction with a bid (v12).
+    AuctionHasBids,
+    /// Action sent before acknowledging a zone transfer (v12).
+    ZoneLoading,
 }
 
 /// Canonical equipment slot (`ADR-0008`).
@@ -978,14 +1021,19 @@ pub enum ClientMessage {
         npc_entity_id: u64,
         item_id: String,
         quantity: u32,
+        request_id: String,
     },
     VendorSell {
         npc_entity_id: u64,
         bag_slot: u8,
         quantity: u32,
+        request_id: String,
     },
     PortalUse {
         portal_id: String,
+    },
+    ZoneTransferReady {
+        transfer_epoch: u64,
     },
     WorldObjectInteract {
         object_id: u64,
@@ -1105,12 +1153,15 @@ pub enum ServerMessage {
         level: u32,
         xp: u32,
         xp_to_next: u32,
+        #[serde(default)]
+        transfer_epoch: u64,
     },
     ReturnedToCharacterSelect {
         max_characters: usize,
         characters: Vec<CharacterSummary>,
     },
     Spawn {
+        zone_epoch: u64,
         entity_id: u64,
         kind: EntityKind,
         archetype: String,
@@ -1135,10 +1186,12 @@ pub enum ServerMessage {
         equipment: Option<EquipmentLoadout>,
     },
     Despawn {
+        zone_epoch: u64,
         entity_id: u64,
         reason: DespawnReason,
     },
     WorldSnapshot {
+        zone_epoch: u64,
         server_tick: u64,
         last_processed_seq: u32,
         entities: Vec<EntitySnapshot>,
@@ -1151,6 +1204,7 @@ pub enum ServerMessage {
         gcd_ready_at_tick: u64,
     },
     CombatEvent {
+        zone_epoch: u64,
         server_tick: u64,
         source_id: u64,
         target_id: u64,
@@ -1176,11 +1230,14 @@ pub enum ServerMessage {
         stats: CharacterStats,
     },
     EquipmentUpdate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_epoch: Option<u64>,
         entity_id: u64,
         equipment: EquipmentLoadout,
         server_tick: u64,
     },
     LootSpawn {
+        zone_epoch: u64,
         loot_id: u64,
         owner_entity_id: u64,
         position: Vec3,
@@ -1188,6 +1245,7 @@ pub enum ServerMessage {
         items: Vec<LootItem>,
     },
     LootDespawn {
+        zone_epoch: u64,
         loot_id: u64,
         reason: LootDespawnReason,
     },
@@ -1195,6 +1253,7 @@ pub enum ServerMessage {
         quests: Vec<QuestEntry>,
     },
     VendorCatalog {
+        zone_epoch: u64,
         npc_entity_id: u64,
         npc_name: String,
         items: Vec<VendorCatalogItem>,
@@ -1207,6 +1266,11 @@ pub enum ServerMessage {
         yaw: f32,
         world_time_hours: f32,
         day_length_seconds: f32,
+        transfer_reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_id: Option<String>,
+        transfer_epoch: u64,
+        last_processed_seq: u32,
     },
     WorldTimeSync {
         time_of_day_hours: f32,
@@ -1214,6 +1278,8 @@ pub enum ServerMessage {
         server_tick: u64,
     },
     ChatBroadcast {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_epoch: Option<u64>,
         channel: String,
         from_entity_id: u64,
         from_name: String,
@@ -1225,6 +1291,7 @@ pub enum ServerMessage {
     },
     /// One chunk of synthesized speech for an AI NPC reply (v10, ADR-0021).
     NpcVoice {
+        zone_epoch: u64,
         npc_entity_id: u64,
         utterance_id: u64,
         codec: String,
@@ -1235,10 +1302,12 @@ pub enum ServerMessage {
         audio_b64: String,
     },
     WorldObjectSync {
+        zone_epoch: u64,
         zone_id: u32,
         objects: Vec<WorldObjectEntry>,
     },
     WorldObjectUpdate {
+        zone_epoch: u64,
         object: WorldObjectEntry,
     },
     PartyInviteReceived {
@@ -1271,6 +1340,8 @@ pub enum ServerMessage {
         guild: Option<GuildInfo>,
     },
     CraftRecipesSync {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_epoch: Option<u64>,
         recipes: Vec<CraftRecipeDef>,
     },
     CraftResult {
@@ -1286,22 +1357,256 @@ pub enum ServerMessage {
         client_time_ms: u64,
         server_tick: u64,
     },
+    /// Account-level result for a mutating economy request carrying `request_id` (v12).
+    EconomyResult {
+        request_id: String,
+        status: String,
+    },
     Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_epoch: Option<u64>,
         code: ErrorCode,
         message: String,
         /// Present only on `sold_out` (v0.11): seconds until the item restocks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restock_seconds: Option<u32>,
+        /// Echoed on an `Error` that answers `VendorBuy` or `VendorSell` (v12).
+        /// Omitted when the error does not answer a vendor buy or sell, or when
+        /// the command's `request_id` could not be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
     },
 }
 
+/// `zone_epoch` message classification from ADR-0023 §8.4.
+///
+/// Every `ServerMessage` variant belongs to exactly one class, enforced by an
+/// exhaustive match in `ServerMessage::epoch_class`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerMessageEpochClass {
+    /// Sets the client's current zone epoch (`LoginOk`, `ZoneTransfer`).
+    SetsEpoch,
+    /// Always carries a top-level `zone_epoch: u64`.
+    ZoneScoped,
+    /// Carries `zone_epoch: Option<u64>` only in the §8.4 zone-scoped cases.
+    Mixed,
+    /// Never carries `zone_epoch`; always applied regardless of zone transfers.
+    AccountLevel,
+}
+
+/// Returns `true` if a `ChatBroadcast` channel is zone-scoped per ADR-0023 §8.4.
+/// `party`, `guild`, and `system` are account-level; `say`, `yell`, `zone`,
+/// `npc` (and any unknown channel) are zone-scoped.
+pub fn is_zone_scoped_chat_channel(channel: &str) -> bool {
+    !matches!(channel, "party" | "guild" | "system")
+}
+
 impl ServerMessage {
+    /// Account-level error (no `zone_epoch`; used for auth, character select,
+    /// mail, party, guild, friend, whisper, chat, and gateway/framing errors).
     pub fn error(code: ErrorCode, message: impl Into<String>) -> Self {
         Self::Error {
+            zone_epoch: None,
             code,
             message: message.into(),
             restock_seconds: None,
+            request_id: None,
         }
+    }
+
+    /// Zone-scoped error (carries `zone_epoch: Some(epoch)`; used for vendor,
+    /// loot, world object, crafting, quest NPC, portal, targeting, combat, trade,
+    /// and Auction House requests).
+    pub fn zone_error(code: ErrorCode, message: impl Into<String>, zone_epoch: u64) -> Self {
+        Self::Error {
+            zone_epoch: Some(zone_epoch),
+            code,
+            message: message.into(),
+            restock_seconds: None,
+            request_id: None,
+        }
+    }
+
+    /// Attaches the vendor `request_id` to an `Error`. Other messages are unchanged.
+    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
+        if let Self::Error {
+            request_id: slot, ..
+        } = &mut self
+        {
+            *slot = request_id;
+        }
+        self
+    }
+
+    /// Exhaustive ADR-0023 §8.4 classification of every `ServerMessage` variant.
+    /// Adding a new `ServerMessage` variant without classifying it fails to compile.
+    pub fn epoch_class(&self) -> ServerMessageEpochClass {
+        match self {
+            Self::LoginOk { .. } | Self::ZoneTransfer { .. } => ServerMessageEpochClass::SetsEpoch,
+
+            Self::Spawn { .. }
+            | Self::Despawn { .. }
+            | Self::WorldSnapshot { .. }
+            | Self::CombatEvent { .. }
+            | Self::LootSpawn { .. }
+            | Self::LootDespawn { .. }
+            | Self::WorldObjectSync { .. }
+            | Self::WorldObjectUpdate { .. }
+            | Self::VendorCatalog { .. }
+            | Self::NpcVoice { .. } => ServerMessageEpochClass::ZoneScoped,
+
+            Self::EquipmentUpdate { .. }
+            | Self::ChatBroadcast { .. }
+            | Self::CraftRecipesSync { .. }
+            | Self::Error { .. } => ServerMessageEpochClass::Mixed,
+
+            Self::HelloAck { .. }
+            | Self::HelloReject { .. }
+            | Self::AuthOk { .. }
+            | Self::AuthReject { .. }
+            | Self::AuthLoggedOut
+            | Self::CharacterListOk { .. }
+            | Self::CharacterCreated { .. }
+            | Self::CharacterDeleted { .. }
+            | Self::CharacterActionReject { .. }
+            | Self::ReturnedToCharacterSelect { .. }
+            | Self::Pong { .. }
+            | Self::WorldTimeSync { .. }
+            | Self::AbilityCooldown { .. }
+            | Self::ProgressionUpdate { .. }
+            | Self::InventorySync { .. }
+            | Self::QuestSync { .. }
+            | Self::CraftResult { .. }
+            | Self::WhisperReceived { .. }
+            | Self::PartyInviteReceived { .. }
+            | Self::PartySync { .. }
+            | Self::FriendListSync { .. }
+            | Self::GuildInviteReceived { .. }
+            | Self::GuildSync { .. }
+            | Self::EconomyResult { .. } => ServerMessageEpochClass::AccountLevel,
+        }
+    }
+
+    /// Returns the `zone_epoch` carried by this message, if any.
+    pub fn zone_epoch(&self) -> Option<u64> {
+        match self {
+            Self::Spawn { zone_epoch, .. }
+            | Self::Despawn { zone_epoch, .. }
+            | Self::WorldSnapshot { zone_epoch, .. }
+            | Self::CombatEvent { zone_epoch, .. }
+            | Self::LootSpawn { zone_epoch, .. }
+            | Self::LootDespawn { zone_epoch, .. }
+            | Self::WorldObjectSync { zone_epoch, .. }
+            | Self::WorldObjectUpdate { zone_epoch, .. }
+            | Self::VendorCatalog { zone_epoch, .. }
+            | Self::NpcVoice { zone_epoch, .. } => Some(*zone_epoch),
+
+            Self::EquipmentUpdate { zone_epoch, .. }
+            | Self::ChatBroadcast { zone_epoch, .. }
+            | Self::CraftRecipesSync { zone_epoch, .. }
+            | Self::Error { zone_epoch, .. } => *zone_epoch,
+
+            Self::LoginOk { .. }
+            | Self::ZoneTransfer { .. }
+            | Self::HelloAck { .. }
+            | Self::HelloReject { .. }
+            | Self::AuthOk { .. }
+            | Self::AuthReject { .. }
+            | Self::AuthLoggedOut
+            | Self::CharacterListOk { .. }
+            | Self::CharacterCreated { .. }
+            | Self::CharacterDeleted { .. }
+            | Self::CharacterActionReject { .. }
+            | Self::ReturnedToCharacterSelect { .. }
+            | Self::Pong { .. }
+            | Self::WorldTimeSync { .. }
+            | Self::AbilityCooldown { .. }
+            | Self::ProgressionUpdate { .. }
+            | Self::InventorySync { .. }
+            | Self::QuestSync { .. }
+            | Self::CraftResult { .. }
+            | Self::WhisperReceived { .. }
+            | Self::PartyInviteReceived { .. }
+            | Self::PartySync { .. }
+            | Self::FriendListSync { .. }
+            | Self::GuildInviteReceived { .. }
+            | Self::GuildSync { .. }
+            | Self::EconomyResult { .. } => None,
+        }
+    }
+
+    /// Returns a copy of this message stamped with `recipient_epoch` for
+    /// `recipient_entity_id` per ADR-0023 §8.4.
+    pub fn stamped_for_recipient(&self, recipient_entity_id: u64, recipient_epoch: u64) -> Self {
+        let mut msg = self.clone();
+        match &mut msg {
+            Self::Spawn { zone_epoch, .. }
+            | Self::Despawn { zone_epoch, .. }
+            | Self::WorldSnapshot { zone_epoch, .. }
+            | Self::CombatEvent { zone_epoch, .. }
+            | Self::LootSpawn { zone_epoch, .. }
+            | Self::LootDespawn { zone_epoch, .. }
+            | Self::WorldObjectSync { zone_epoch, .. }
+            | Self::WorldObjectUpdate { zone_epoch, .. }
+            | Self::VendorCatalog { zone_epoch, .. }
+            | Self::NpcVoice { zone_epoch, .. } => {
+                *zone_epoch = recipient_epoch;
+            }
+            Self::EquipmentUpdate {
+                zone_epoch,
+                entity_id,
+                ..
+            } => {
+                *zone_epoch = if *entity_id == recipient_entity_id {
+                    None
+                } else {
+                    Some(recipient_epoch)
+                };
+            }
+            Self::ChatBroadcast {
+                zone_epoch,
+                channel,
+                ..
+            } => {
+                *zone_epoch = if is_zone_scoped_chat_channel(channel) {
+                    Some(recipient_epoch)
+                } else {
+                    None
+                };
+            }
+            Self::CraftRecipesSync { zone_epoch, .. } | Self::Error { zone_epoch, .. } => {
+                if zone_epoch.is_some() {
+                    *zone_epoch = Some(recipient_epoch);
+                }
+            }
+            Self::LoginOk { .. }
+            | Self::ZoneTransfer { .. }
+            | Self::HelloAck { .. }
+            | Self::HelloReject { .. }
+            | Self::AuthOk { .. }
+            | Self::AuthReject { .. }
+            | Self::AuthLoggedOut
+            | Self::CharacterListOk { .. }
+            | Self::CharacterCreated { .. }
+            | Self::CharacterDeleted { .. }
+            | Self::CharacterActionReject { .. }
+            | Self::ReturnedToCharacterSelect { .. }
+            | Self::Pong { .. }
+            | Self::WorldTimeSync { .. }
+            | Self::AbilityCooldown { .. }
+            | Self::ProgressionUpdate { .. }
+            | Self::InventorySync { .. }
+            | Self::QuestSync { .. }
+            | Self::CraftResult { .. }
+            | Self::WhisperReceived { .. }
+            | Self::PartyInviteReceived { .. }
+            | Self::PartySync { .. }
+            | Self::FriendListSync { .. }
+            | Self::GuildInviteReceived { .. }
+            | Self::GuildSync { .. }
+            | Self::EconomyResult { .. } => {}
+        }
+        msg
     }
 }
 
@@ -1347,6 +1652,115 @@ pub fn encode_frame<T: Serialize>(msg: &T) -> Result<Vec<u8>, FrameError> {
     frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     frame.extend_from_slice(&payload);
     Ok(frame)
+}
+
+/// Checks whether a client message is a gameplay command requiring a zone epoch.
+pub fn is_client_gameplay_command(msg: &ClientMessage) -> bool {
+    match msg {
+        ClientMessage::MoveInput { .. }
+        | ClientMessage::TargetSelect { .. }
+        | ClientMessage::AbilityUse { .. }
+        | ClientMessage::LootPickup { .. }
+        | ClientMessage::ItemEquip { .. }
+        | ClientMessage::ItemUnequip { .. }
+        | ClientMessage::ItemUse { .. }
+        | ClientMessage::ItemDrop { .. }
+        | ClientMessage::QuestAccept { .. }
+        | ClientMessage::QuestAbandon { .. }
+        | ClientMessage::QuestTurnIn { .. }
+        | ClientMessage::VendorCatalogRequest { .. }
+        | ClientMessage::VendorBuy { .. }
+        | ClientMessage::VendorSell { .. }
+        | ClientMessage::PortalUse { .. }
+        | ClientMessage::WorldObjectInteract { .. }
+        | ClientMessage::EmoteSit
+        | ClientMessage::CraftRequest { .. } => true,
+        ClientMessage::ChatSend { channel, .. } => {
+            matches!(channel.as_str(), "say" | "yell" | "zone")
+        }
+        _ => false,
+    }
+}
+
+/// Encodes a client message for test clients, adding the epoch to gameplay commands.
+#[doc(hidden)]
+pub fn encode_client_frame_with_epoch(
+    msg: &ClientMessage,
+    zone_epoch: u64,
+) -> Result<Vec<u8>, FrameError> {
+    if !is_client_gameplay_command(msg) {
+        return encode_frame(msg);
+    }
+    let mut value =
+        serde_json::to_value(msg).map_err(|e| FrameError::MalformedJson(e.to_string()))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("zone_epoch".into(), zone_epoch.into());
+    }
+    encode_frame(&value)
+}
+
+/// Tracks the epoch set by `LoginOk` or `ZoneTransfer`.
+pub fn update_client_zone_epoch(msg: &ServerMessage, zone_epoch: &mut u64) {
+    match msg {
+        ServerMessage::LoginOk { transfer_epoch, .. }
+        | ServerMessage::ZoneTransfer { transfer_epoch, .. } => *zone_epoch = *transfer_epoch,
+        _ => {}
+    }
+}
+
+/// If a raw client payload is a `VendorBuy` or `VendorSell` with a string
+/// `request_id`, returns that id so an `Error` answering it can echo it.
+pub fn vendor_request_id_from_payload(payload: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    let kind = value.get("type")?.as_str()?;
+    if kind != "VendorBuy" && kind != "VendorSell" {
+        return None;
+    }
+    value.get("request_id")?.as_str().map(str::to_string)
+}
+
+/// `request_id` carried by a decoded vendor buy or sell.
+pub fn client_vendor_request_id(msg: &ClientMessage) -> Option<String> {
+    match msg {
+        ClientMessage::VendorBuy { request_id, .. }
+        | ClientMessage::VendorSell { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    }
+}
+
+/// Extracts the top-level `zone_epoch` field from a raw client JSON payload.
+///
+/// Used by the gateway to reject stale-epoch gameplay commands after a zone transfer
+/// without adding the field to every `ClientMessage` variant (ADR-0023 §8.3).
+pub fn extract_client_zone_epoch(payload: &[u8]) -> Option<u64> {
+    if !payload
+        .windows(b"zone_epoch".len())
+        .any(|w| w == b"zone_epoch")
+    {
+        return None;
+    }
+    #[derive(Deserialize)]
+    struct EpochPeek {
+        #[serde(default)]
+        zone_epoch: Option<u64>,
+    }
+    serde_json::from_slice::<EpochPeek>(payload)
+        .ok()
+        .and_then(|p| p.zone_epoch)
+}
+
+/// Whether a client payload contains a top-level `zone_epoch` field.
+pub fn client_has_zone_epoch(payload: &[u8]) -> bool {
+    if !payload
+        .windows(b"zone_epoch".len())
+        .any(|w| w == b"zone_epoch")
+    {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|v| v.as_object().map(|o| o.contains_key("zone_epoch")))
+        .unwrap_or(false)
 }
 
 /// Decodes a raw frame payload into a `ClientMessage`, distinguishing malformed
@@ -1578,6 +1992,7 @@ mod tests {
         assert_eq!(decode_client_payload(&frame[4..]).unwrap(), au);
 
         let ev = ServerMessage::CombatEvent {
+            zone_epoch: 0,
             server_tick: 100,
             source_id: 1,
             target_id: 1_000_001,
@@ -1754,6 +2169,7 @@ mod tests {
         assert_eq!(decoded, sync);
 
         let loot = ServerMessage::LootSpawn {
+            zone_epoch: 0,
             loot_id: LOOT_ID_BASE + 1,
             owner_entity_id: 42,
             position: Vec3::new(19.5, 1.2, -19.8),
@@ -1799,6 +2215,7 @@ mod tests {
         assert_eq!(decode_server_payload(&encoded[4..]).unwrap(), qsync);
 
         let catalog = ServerMessage::VendorCatalog {
+            zone_epoch: 0,
             npc_entity_id: 1_000_007,
             npc_name: "Merchant Mara".to_string(),
             items: vec![VendorCatalogItem {
@@ -1831,11 +2248,13 @@ mod tests {
                 npc_entity_id: 1_000_007,
                 item_id: "minor_healing_potion".to_string(),
                 quantity: 2,
+                request_id: "req-1".to_string(),
             },
             ClientMessage::VendorSell {
                 npc_entity_id: 1_000_007,
                 bag_slot: 0,
                 quantity: 2,
+                request_id: "req-1".to_string(),
             },
         ] {
             let encoded = encode_frame(&cmsg).unwrap();
@@ -1852,6 +2271,7 @@ mod tests {
             trinket: None,
         };
         let player_spawn = ServerMessage::Spawn {
+            zone_epoch: 0,
             entity_id: 43,
             kind: EntityKind::Player,
             archetype: ARCHETYPE_PLAYER.to_string(),
@@ -1875,6 +2295,7 @@ mod tests {
         assert_eq!(decoded, player_spawn);
 
         let npc_spawn = ServerMessage::Spawn {
+            zone_epoch: 0,
             entity_id: 1_000_006,
             kind: EntityKind::Npc,
             archetype: ARCHETYPE_QUEST_GIVER.to_string(),
@@ -1901,6 +2322,7 @@ mod tests {
         assert_eq!(decoded_npc, npc_spawn);
 
         let update = ServerMessage::EquipmentUpdate {
+            zone_epoch: None,
             entity_id: 43,
             equipment: loadout,
             server_tick: 1042,
@@ -1929,6 +2351,10 @@ mod tests {
             yaw: 0.0,
             world_time_hours: 18.5,
             day_length_seconds: 1200.0,
+            transfer_reason: "portal".to_string(),
+            link_id: None,
+            transfer_epoch: 1,
+            last_processed_seq: 0,
         };
         let frame = encode_frame(&transfer).unwrap();
         let decoded = decode_server_payload(&frame[4..]).unwrap();
@@ -1946,7 +2372,7 @@ mod tests {
 
     #[test]
     fn protocol_v9_social_and_crafting_round_trip_and_validators() {
-        assert_eq!(PROTOCOL_VERSION, 11);
+        assert_eq!(PROTOCOL_VERSION, 12);
         assert_eq!(
             validate_chat("guild", "  For the Vale!  ").unwrap(),
             "For the Vale!"
@@ -1993,8 +2419,8 @@ mod tests {
 
     #[test]
     fn protocol_v10_npc_voice_wire_format() {
-        assert_eq!(PROTOCOL_VERSION, 11);
-        let voice = r#"{"type":"NpcVoice","npc_entity_id":1000100,"utterance_id":42,"codec":"opus","sample_rate":24000,"chunk_index":0,"final":true,"audio_b64":"AwCqu8w="}"#;
+        assert_eq!(PROTOCOL_VERSION, 12);
+        let voice = r#"{"type":"NpcVoice","zone_epoch":0,"npc_entity_id":1000100,"utterance_id":42,"codec":"opus","sample_rate":24000,"chunk_index":0,"final":true,"audio_b64":"AwCqu8w="}"#;
         let m: ServerMessage = serde_json::from_str(voice).unwrap();
         assert!(matches!(
             &m,

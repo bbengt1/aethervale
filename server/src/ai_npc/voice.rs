@@ -183,6 +183,7 @@ impl VoiceLane {
         self.begin(7, None);
         for i in 0..n {
             let m = ServerMessage::NpcVoice {
+                zone_epoch: 0,
                 npc_entity_id: LYRA_ENTITY_ID,
                 utterance_id: 7,
                 codec: "pcm16".into(),
@@ -420,12 +421,13 @@ impl VoiceService {
     pub fn speak(
         &self,
         outbound: &mpsc::Sender<ServerMessage>,
+        zone_epoch: u64,
         id: u64,
         text: String,
         sent: Instant,
         log: Option<PendingLog>,
     ) -> Option<Arc<VoiceLane>> {
-        self.start(outbound, id, text, sent, log, false)
+        self.start(outbound, zone_epoch, id, text, sent, log, false)
     }
 
     /// Like [`Self::speak`] for a scripted line. The sidecar pre-renders these,
@@ -433,17 +435,20 @@ impl VoiceService {
     pub fn speak_scripted(
         &self,
         outbound: &mpsc::Sender<ServerMessage>,
+        zone_epoch: u64,
         id: u64,
         text: String,
         sent: Instant,
         log: Option<PendingLog>,
     ) -> Option<Arc<VoiceLane>> {
-        self.start(outbound, id, text, sent, log, true)
+        self.start(outbound, zone_epoch, id, text, sent, log, true)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start(
         &self,
         outbound: &mpsc::Sender<ServerMessage>,
+        zone_epoch: u64,
         id: u64,
         text: String,
         sent: Instant,
@@ -472,6 +477,7 @@ impl VoiceService {
         let job = Job {
             inner: Arc::clone(&self.inner),
             lane: Arc::clone(&lane),
+            zone_epoch,
             id,
             sent,
         };
@@ -501,6 +507,7 @@ impl Drop for LaneGuard {
 struct Job {
     inner: Arc<Inner>,
     lane: Arc<VoiceLane>,
+    zone_epoch: u64,
     id: u64,
     sent: Instant,
 }
@@ -613,6 +620,7 @@ impl Job {
             }
             let is_final = chunk.is_final || total >= MAX_UTTERANCE_SAMPLES;
             let msg = ServerMessage::NpcVoice {
+                zone_epoch: self.zone_epoch,
                 npc_entity_id: LYRA_ENTITY_ID,
                 utterance_id: self.id,
                 codec: self.inner.codec.as_str().to_string(),
@@ -743,7 +751,9 @@ mod tests {
         let (tx, _rx) = conn(&s);
         let c = opus_records(60, 60); // 1.2 s
         *fake.steps.lock().unwrap() = vec![(0, Some(c.clone()), false); 25];
-        let lane = s.speak(&tx, 1, "hi".into(), Instant::now(), None).unwrap();
+        let lane = s
+            .speak(&tx, 0, 1, "hi".into(), Instant::now(), None)
+            .unwrap();
         settle(&fake).await;
         let got = drain(&lane);
         assert_eq!(got.len(), 17);
@@ -768,7 +778,7 @@ mod tests {
         {
             *fake.steps.lock().unwrap() = vec![ok.clone(), ok.clone(), (0, bad, false)];
             let lane = s
-                .speak(&tx, i as u64 + 1, "hi".into(), Instant::now(), None)
+                .speak(&tx, 0, i as u64 + 1, "hi".into(), Instant::now(), None)
                 .unwrap();
             settle(&fake).await;
             let got = drain(&lane);
@@ -777,7 +787,9 @@ mod tests {
             assert_eq!((got[1].0, got[1].1), (1, true));
             assert_eq!(lane.current(), None);
         }
-        assert!(s.speak(&tx, 4, "hi".into(), Instant::now(), None).is_none());
+        assert!(s
+            .speak(&tx, 0, 4, "hi".into(), Instant::now(), None)
+            .is_none());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 3);
     }
 
@@ -789,7 +801,7 @@ mod tests {
         let lanes: Vec<_> = conns
             .iter()
             .enumerate()
-            .map(|(i, (tx, _))| s.speak(tx, i as u64 + 1, "hi".into(), Instant::now(), None))
+            .map(|(i, (tx, _))| s.speak(tx, 0, i as u64 + 1, "hi".into(), Instant::now(), None))
             .collect();
         assert!(lanes[..6].iter().all(Option::is_some));
         assert!(lanes[6].is_none());
@@ -808,14 +820,18 @@ mod tests {
         let (tx, _rx) = conn(&s);
         let ok = (0, Some(vec![0; 960]), false);
         *fake.steps.lock().unwrap() = vec![ok.clone(), (0, None, false)];
-        let lane = s.speak(&tx, 1, "hi".into(), Instant::now(), None).unwrap();
+        let lane = s
+            .speak(&tx, 0, 1, "hi".into(), Instant::now(), None)
+            .unwrap();
         settle(&fake).await;
         assert_eq!(lane.current(), Some(1));
         lane.clear("out_of_range");
         assert!(lane.pop().is_none());
 
         *fake.steps.lock().unwrap() = vec![ok.clone(), (5000, Some(vec![0; 960]), true)];
-        let lane = s.speak(&tx, 2, "hi".into(), Instant::now(), None).unwrap();
+        let lane = s
+            .speak(&tx, 0, 2, "hi".into(), Instant::now(), None)
+            .unwrap();
         settle(&fake).await;
         assert_eq!(lane.current(), None);
         assert!(lane.pop().is_none());
@@ -829,7 +845,9 @@ mod tests {
         let (tx2, _rx2) = mpsc::channel(1);
         let g1 = s.attach(&tx1);
         let g2 = s.attach(&tx2);
-        let lane = s.speak(&tx1, 1, "hi".into(), Instant::now(), None).unwrap();
+        let lane = s
+            .speak(&tx1, 0, 1, "hi".into(), Instant::now(), None)
+            .unwrap();
         settle(&fake).await;
         assert_eq!(lane.current(), Some(1));
         // Removed immediately, even while a sender is still alive.
@@ -868,7 +886,9 @@ mod tests {
             conns
                 .iter()
                 .enumerate()
-                .map(|(i, (tx, _))| s.speak(tx, base + i as u64, "hi".into(), Instant::now(), None))
+                .map(|(i, (tx, _))| {
+                    s.speak(tx, 0, base + i as u64, "hi".into(), Instant::now(), None)
+                })
                 .collect()
         };
         // No estimate yet: the queued pair misses after waiting.
@@ -903,7 +923,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, (tx, _))| {
-                s.speak(tx, i as u64 + 1, "hi".into(), Instant::now(), None)
+                s.speak(tx, 0, i as u64 + 1, "hi".into(), Instant::now(), None)
                     .unwrap()
             })
             .collect();
@@ -919,7 +939,8 @@ mod tests {
         let (tx, _rx) = conn(&s);
         *fake.steps.lock().unwrap() = vec![(5000, Some(vec![0; 960]), true)];
         for id in 1..=3 {
-            s.speak(&tx, id, "hi".into(), Instant::now(), None).unwrap();
+            s.speak(&tx, 0, id, "hi".into(), Instant::now(), None)
+                .unwrap();
             idle(&s).await;
         }
         assert!(!breaker_closed(&s));
@@ -934,14 +955,14 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, (tx, _))| {
-                s.speak(tx, i as u64 + 1, "hi".into(), Instant::now(), None)
+                s.speak(tx, 0, i as u64 + 1, "hi".into(), Instant::now(), None)
                     .unwrap()
             })
             .collect();
         tokio::time::sleep(Duration::from_millis(50)).await;
         *fake.steps.lock().unwrap() = vec![(0, Some(vec![0; 960]), true)];
         let lane = s
-            .speak_scripted(&conns[6].0, 100, "line".into(), Instant::now(), None)
+            .speak_scripted(&conns[6].0, 0, 100, "line".into(), Instant::now(), None)
             .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(drain(&lane).len(), 1);
@@ -958,7 +979,7 @@ mod tests {
         let (tx, _rx) = conn(&s);
         *fake.steps.lock().unwrap() = vec![(0, Some(vec![0; 960]), true)];
         let sent = Instant::now() - Duration::from_millis(400);
-        let lane = s.speak(&tx, 1, "hi".into(), sent, None).unwrap();
+        let lane = s.speak(&tx, 0, 1, "hi".into(), sent, None).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(lane.current(), None);
     }

@@ -242,11 +242,9 @@ pub async fn two_client_walk_chat_despawn(addr: &str) -> Result<(), String> {
     // Clean disconnect of B -> A must receive Despawn("disconnected") within 5s.
     drop(b);
     a.recv_until(Duration::from_secs(5), |msg| match msg {
-        ServerMessage::Despawn { entity_id, reason }
-            if entity_id == info_b.entity_id && reason == "disconnected" =>
-        {
-            Some(())
-        }
+        ServerMessage::Despawn {
+            entity_id, reason, ..
+        } if entity_id == info_b.entity_id && reason == "disconnected" => Some(()),
         _ => None,
     })
     .await
@@ -633,9 +631,9 @@ pub async fn idle_timeout_despawn(addr: &str, idle_timeout_ms: u64) -> Result<()
             last_ping = Instant::now();
         }
         match observer.recv(Duration::from_millis(250)).await {
-            Ok(Some(ServerMessage::Despawn { entity_id, reason }))
-                if entity_id == info_silent.entity_id =>
-            {
+            Ok(Some(ServerMessage::Despawn {
+                entity_id, reason, ..
+            })) if entity_id == info_silent.entity_id => {
                 if reason != "timeout" {
                     return Err(format!("expected Despawn reason 'timeout', got '{reason}'"));
                 }
@@ -1720,9 +1718,9 @@ pub async fn character_switch_and_persistence(addr: &str) -> Result<(), String> 
 
     observer
         .recv_until(Duration::from_secs(3), |msg| match msg {
-            ServerMessage::Despawn { entity_id, reason }
-                if entity_id == info_a.entity_id && reason == "returned_to_character_select" =>
-            {
+            ServerMessage::Despawn {
+                entity_id, reason, ..
+            } if entity_id == info_a.entity_id && reason == "returned_to_character_select" => {
                 Some(())
             }
             _ => None,
@@ -2431,6 +2429,7 @@ pub async fn loot_inventory_and_equipment(addr: &str) -> Result<(), String> {
                     position,
                     gold,
                     items,
+                    ..
                 })) if owner_entity_id == killer_info.entity_id => {
                     let item_pairs = items
                         .into_iter()
@@ -2562,6 +2561,7 @@ pub async fn loot_inventory_and_equipment(addr: &str) -> Result<(), String> {
             Some(ServerMessage::LootDespawn {
                 loot_id: despawned_id,
                 reason,
+                ..
             }) if despawned_id == loot_id && reason == "looted" => {
                 got_despawn = true;
             }
@@ -3992,11 +3992,9 @@ pub async fn m14_world_expansion_portals_isolation_and_persistence(
     // 4. Watcher in Zone 1 must see Despawn(zone_transfer) for Traveler.
     watcher
         .recv_until(Duration::from_secs(3), |msg| match msg {
-            ServerMessage::Despawn { entity_id, reason }
-                if entity_id == trav_info.entity_id && reason == "zone_transfer" =>
-            {
-                Some(())
-            }
+            ServerMessage::Despawn {
+                entity_id, reason, ..
+            } if entity_id == trav_info.entity_id && reason == "zone_transfer" => Some(()),
             _ => None,
         })
         .await
@@ -4227,7 +4225,9 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
     a.world_object_interact(seat.object_id).await?;
     let upd_a = a
         .recv_until(Duration::from_secs(2), |msg| match msg {
-            ServerMessage::WorldObjectUpdate { object } if object.object_id == seat.object_id => {
+            ServerMessage::WorldObjectUpdate { object, .. }
+                if object.object_id == seat.object_id =>
+            {
                 Some(object)
             }
             _ => None,
@@ -4243,7 +4243,7 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
 
     let upd_b = b
         .recv_until(Duration::from_secs(2), |msg| match msg {
-            ServerMessage::WorldObjectUpdate { object }
+            ServerMessage::WorldObjectUpdate { object, .. }
                 if object.object_id == seat.object_id
                     && object.occupied_by == Some(info_a.entity_id) =>
             {
@@ -4285,7 +4285,7 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
     let _ = a.send_move(1, 0, 0, 0.0, false).await?;
     let freed_a = a
         .recv_until(Duration::from_secs(2), |msg| match msg {
-            ServerMessage::WorldObjectUpdate { object }
+            ServerMessage::WorldObjectUpdate { object, .. }
                 if object.object_id == seat.object_id && object.occupied_by.is_none() =>
             {
                 Some(object)
@@ -4313,7 +4313,7 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
     b.emote_sit().await?;
     let b_seated = a
         .recv_until(Duration::from_secs(2), |msg| match msg {
-            ServerMessage::WorldObjectUpdate { object }
+            ServerMessage::WorldObjectUpdate { object, .. }
                 if object.object_id == seat.object_id
                     && object.occupied_by == Some(info_b.entity_id) =>
             {
@@ -4333,7 +4333,7 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
     drop(b);
     let freed_dc = a
         .recv_until(Duration::from_secs(3), |msg| match msg {
-            ServerMessage::WorldObjectUpdate { object }
+            ServerMessage::WorldObjectUpdate { object, .. }
                 if object.object_id == seat.object_id && object.occupied_by.is_none() =>
             {
                 Some(object)
@@ -4388,7 +4388,9 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
     a.world_object_interact(door.object_id).await?;
     let door_open = a
         .recv_until(Duration::from_secs(2), |msg| match msg {
-            ServerMessage::WorldObjectUpdate { object } if object.object_id == door.object_id => {
+            ServerMessage::WorldObjectUpdate { object, .. }
+                if object.object_id == door.object_id =>
+            {
                 Some(object)
             }
             _ => None,
@@ -4410,7 +4412,7 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
     a.world_object_interact(door.object_id).await?;
     let door_toggled = a
         .recv_until(Duration::from_secs(2), |msg| match msg {
-            ServerMessage::WorldObjectUpdate { object }
+            ServerMessage::WorldObjectUpdate { object, .. }
                 if object.object_id == door.object_id && object.state != door_open.state =>
             {
                 Some(object)
@@ -4435,7 +4437,7 @@ pub async fn m17_world_objects_seats_doors_and_harvest(addr: &str) -> Result<(),
     while (!saw_depleted || !saw_item) && Instant::now() < deadline {
         if let Some(msg) = a.recv(Duration::from_millis(500)).await? {
             match msg {
-                ServerMessage::WorldObjectUpdate { object }
+                ServerMessage::WorldObjectUpdate { object, .. }
                     if object.object_id == herb.object_id && object.state == "depleted" =>
                 {
                     saw_depleted = true;
@@ -5102,7 +5104,7 @@ async fn m18_transfer_zone(
             ServerMessage::ZoneTransfer { to_zone_id, .. } if to_zone_id == to_zone => {
                 Some(Ok::<(), String>(()))
             }
-            ServerMessage::Error { code, message } => {
+            ServerMessage::Error { code, message, .. } => {
                 last_error = Some(format!("{code}: {message}"));
                 None
             }
@@ -5999,12 +6001,12 @@ pub async fn m18_crafting_stations_recipes_and_negative_guards(addr: &str) -> Re
     while Instant::now() < join_deadline {
         let remaining = join_deadline.saturating_duration_since(Instant::now());
         match crafter.recv(remaining).await {
-            Ok(Some(ServerMessage::CraftRecipesSync { recipes })) if recipes_opt.is_none() => {
+            Ok(Some(ServerMessage::CraftRecipesSync { recipes, .. })) if recipes_opt.is_none() => {
                 recipes_opt = Some(recipes);
             }
-            Ok(Some(ServerMessage::WorldObjectSync { zone_id, objects }))
-                if objects_opt.is_none() =>
-            {
+            Ok(Some(ServerMessage::WorldObjectSync {
+                zone_id, objects, ..
+            })) if objects_opt.is_none() => {
                 objects_opt = Some((zone_id, objects));
             }
             Ok(Some(ServerMessage::InventorySync { bag, .. })) if start_inv_opt.is_none() => {
