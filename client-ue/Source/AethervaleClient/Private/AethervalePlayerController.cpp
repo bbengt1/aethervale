@@ -1625,6 +1625,22 @@ void AAethervalePlayerController::HandleLootNearby()
 		return;
 	}
 
+	// The placeholder Auctioneer is not a vendor or quest giver, so talk to him here without a request.
+	if (const TWeakObjectPtr<AAethervaleRemoteCharacter>* Auctioneer = RemoteEntities.Find(FAethervaleVendorWindowState::AuctioneerEntityId))
+	{
+		const AAethervaleRemoteCharacter* Npc = Auctioneer->Get();
+		const AAethervalePlayerCharacter* Talker = Cast<AAethervalePlayerCharacter>(GetPawn());
+		if (Npc && Talker && Npc->IsAlive() && !FindNearestFriendlyNpc(5.0)
+			&& !FAethervaleVendorWindowState::ShouldAutoClose(true, Talker->GetPredictedWirePosition(), Npc->GetLatestWirePosition()))
+		{
+			if (ZoneChatWidget.IsValid())
+			{
+				ZoneChatWidget->AppendChatMessage(TEXT("[Vendor] ") + FAethervaleVendorWindowState::PlaceholderLine(Npc->GetEntityId(), Npc->GetDisplayName()));
+			}
+			return;
+		}
+	}
+
 	if (AAethervaleRemoteCharacter* FriendlyNpc = FindNearestFriendlyNpc(5.0))
 	{
 		if (FriendlyNpc->IsQuestGiver())
@@ -1642,7 +1658,10 @@ void AAethervalePlayerController::HandleLootNearby()
 			{
 				if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 				{
-					Net->SendVendorCatalogRequest(FriendlyNpc->GetEntityId());
+					if (Net->SendVendorCatalogRequest(FriendlyNpc->GetEntityId()))
+				{
+					PendingVendorCatalogNpcId = FriendlyNpc->GetEntityId();
+				}
 				}
 			}
 			BeginNpcInteraction(FriendlyNpc);
@@ -2615,18 +2634,23 @@ void AAethervalePlayerController::OnNetVendorCatalog(const FAethervaleVendorCata
 	{
 		return;
 	}
-	// The Auctioneer only greets until the Auction House opens in M20.
-	if (Catalog.NpcEntityId == FAethervaleVendorWindowState::AuctioneerEntityId)
-	{
-		ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Vendor] %s: %s"), *Catalog.NpcName,
-			*FAethervaleVendorWindowState::GetGreeting(Catalog.NpcEntityId)));
-		return;
-	}
+	PendingVendorCatalogNpcId = 0;
+	// OpenVendorPanel shows the Auctioneer's line instead of a window.
 	ZoneChatWidget->OpenVendorPanel(Catalog);
 }
 
 void AAethervalePlayerController::OnNetServerErrorCode(const FString& Code, int32 RestockSeconds)
 {
+	// A catalog request to the placeholder Auctioneer comes back invalid_target: say his line instead.
+	if (Code == TEXT("invalid_target") && FAethervaleVendorWindowState::IsPlaceholderVendor(PendingVendorCatalogNpcId))
+	{
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(TEXT("[Vendor] ") + FAethervaleVendorWindowState::PlaceholderLine(PendingVendorCatalogNpcId, FString()));
+		}
+		PendingVendorCatalogNpcId = 0;
+		return;
+	}
 	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid())
 	{
 		if (!ZoneChatWidget->GetVendorWindow()->ApplyError(Code, RestockSeconds)

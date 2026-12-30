@@ -1556,6 +1556,12 @@ void SAethervaleZoneChatWidget::CloseQuestDialog()
 
 void SAethervaleZoneChatWidget::OpenVendorPanel(const FAethervaleVendorCatalogData& Catalog)
 {
+	// Ruling: the Auctioneer only says his line until the Auction House opens; no vendor window.
+	if (FAethervaleVendorWindowState::IsPlaceholderVendor(Catalog.NpcEntityId))
+	{
+		AppendChatMessage(TEXT("[Vendor] ") + FAethervaleVendorWindowState::PlaceholderLine(Catalog.NpcEntityId, Catalog.NpcName));
+		return;
+	}
 	CloseQuestDialog();
 	bVendorPanelOpen = true;
 	if (BagGridWidget.IsValid()) { BagGridWidget->SetVendorOpen(true); }

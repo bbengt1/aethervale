@@ -174,6 +174,8 @@ private:
 	void UpdateNpcInteraction();
 	/** Vendor whose stock refresh reply is still outstanding. */
 	int64 PendingVendorRefreshNpcId = 0;
+	/** Last NPC asked for a catalog, so an invalid_target reply can be explained. */
+	int64 PendingVendorCatalogNpcId = 0;
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	FVector LastAudioSamplePos = FVector::ZeroVector;

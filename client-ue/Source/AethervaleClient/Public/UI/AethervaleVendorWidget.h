@@ -39,6 +39,12 @@ struct AETHERVALECLIENT_API FAethervaleVendorWindowState
 	/** "1,234g" with the value clamped to 0..9,999,999. */
 	static FString FormatGold(int64 Gold);
 	static FString GetGreeting(int64 NpcEntityId);
+	/** NPCs that talk like vendors but do not trade yet (the Auctioneer until M20). */
+	static bool IsPlaceholderVendor(int64 NpcEntityId) { return NpcEntityId == AuctioneerEntityId; }
+	/** What the player sees when talking to a placeholder, e.g. "Aldous Goldquill: The Auction House opens soon." */
+	static FString PlaceholderLine(int64 NpcEntityId, const FString& NpcName);
+	/** Friendly text for a reason code from a vendor request to this NPC. */
+	static FString ReasonToMessageFor(int64 NpcEntityId, const FString& NpcName, const FString& Code, int32 RestockSeconds = 0);
 	static FString ResolveItemName(const FString& ItemId);
 	static bool ShouldAutoClose(bool bNpcPresent, const FVector& PlayerWirePos, const FVector& NpcWirePos);
 

@@ -139,6 +139,21 @@ FString FAethervaleVendorWindowState::GetGreeting(int64 NpcEntityId)
 	}
 }
 
+FString FAethervaleVendorWindowState::PlaceholderLine(int64 NpcEntityId, const FString& NpcName)
+{
+	const FString Name = NpcName.IsEmpty() ? FString(TEXT("Aldous Goldquill")) : NpcName;
+	return FString::Printf(TEXT("%s: %s"), *Name, *GetGreeting(NpcEntityId));
+}
+
+FString FAethervaleVendorWindowState::ReasonToMessageFor(int64 NpcEntityId, const FString& NpcName, const FString& Code, int32 RestockSeconds)
+{
+	if (IsPlaceholderVendor(NpcEntityId) && Code == TEXT("invalid_target"))
+	{
+		return PlaceholderLine(NpcEntityId, NpcName);
+	}
+	return ReasonToMessage(Code, RestockSeconds);
+}
+
 FString FAethervaleVendorWindowState::ResolveItemName(const FString& ItemId)
 {
 	if (const aethervale::FItemDef* Def = AethervaleVendorUi::FindDef(ItemId))
@@ -306,7 +321,7 @@ bool FAethervaleVendorWindowState::ApplyError(const FString& Code, int32 Restock
 	{
 		bRefreshWanted = true;
 	}
-	EndTrade(ReasonToMessage(Code, RestockSeconds), true);
+	EndTrade(ReasonToMessageFor(Catalog.NpcEntityId, Catalog.NpcName, Code, RestockSeconds), true);
 	return true;
 }
 

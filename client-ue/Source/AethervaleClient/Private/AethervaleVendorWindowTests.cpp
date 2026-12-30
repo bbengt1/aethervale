@@ -226,4 +226,27 @@ bool FAethervaleVendorCloseTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleVendorAuctioneerTest, "Aethervale.UI.Vendor.AuctioneerPlaceholder",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleVendorAuctioneerTest::RunTest(const FString& Parameters)
+{
+	using VState = FAethervaleVendorWindowState;
+	const FString Line = TEXT("Aldous Goldquill: The Auction House opens soon.");
+	TestTrue(TEXT("Auctioneer is a placeholder"), VState::IsPlaceholderVendor(1000207));
+	TestFalse(TEXT("Garrick trades"), VState::IsPlaceholderVendor(1000200));
+	TestEqual(TEXT("Placeholder line"), VState::PlaceholderLine(1000207, TEXT("Aldous Goldquill")), Line);
+	TestEqual(TEXT("invalid_target from the Auctioneer says his line"), VState::ReasonToMessageFor(1000207, TEXT("Aldous Goldquill"), TEXT("invalid_target")), Line);
+	TestEqual(TEXT("invalid_target elsewhere is generic"), VState::ReasonToMessageFor(1000200, TEXT("Garrick Ironhand"), TEXT("invalid_target")),
+		FString(TEXT("You can't trade with that.")));
+
+	FAethervaleVendorCatalogData Catalog;
+	Catalog.NpcEntityId = 1000207;
+	Catalog.NpcName = TEXT("Aldous Goldquill");
+	TSharedRef<SAethervaleZoneChatWidget> Hud = SNew(SAethervaleZoneChatWidget);
+	Hud->OpenVendorPanel(Catalog);
+	TestFalse(TEXT("No vendor window for the Auctioneer"), Hud->IsVendorPanelOpen());
+	TestFalse(TEXT("Window state stays closed"), Hud->GetVendorWindow().IsValid() && Hud->GetVendorWindow()->GetState().IsOpen());
+	return true;
+}
+
 #endif
