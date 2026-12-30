@@ -172,9 +172,12 @@ public:
 	/// World transform of the instance that carries ColliderId's footprint.
 	bool GetKingsmarketBodyTransform(const FString& ColliderId, FTransform& OutTransform) const;
 	int32 GetKingsmarketInstanceCount() const;
-	/// Hides the roof of the building at this point so the camera can see inside.
+	/// Keeps every roof and ceiling visible, including the building the player is inside.
 	void UpdateKingsmarketRoofs(double WireX, double WireZ);
 	bool IsKingsmarketRoofHidden(int32 BuildingIndex) const;
+	const UInstancedStaticMeshComponent* GetKingsmarketRoof(int32 BuildingIndex) const;
+	/// How many times a roof's visibility was actually changed back to visible (QA nit: no writes when nothing changed).
+	int32 GetKingsmarketRoofVisibilityWrites() const;
 	/// Resolves local architecture bindings and swaps in kit meshes when they load.
 	void ApplyKingsmarketKit();
 	/// Applies an explicit slot table (automation tests pass mock bindings).
@@ -257,7 +260,7 @@ private:
 	FAethervaleKitPlan TownKitPlan;
 	UPROPERTY(Transient)
 	mutable TMap<FString, TObjectPtr<UStaticMesh>> LoadedKitMeshes;
-	int32 TownOpenRoof = INDEX_NONE;
+	int32 TownRoofVisibilityWrites = 0;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> PropsRoot;

@@ -254,12 +254,64 @@ bool FAethervaleKitCollisionUnchangedTest::RunTest(const FString& Parameters)
 		{
 			for (const FAethervaleTownBuilding& B : After.Buildings)
 			{
-				if (FMath::IsNearlyEqual(P.YMax, B.WallHeight, 0.01) && P.X > B.MinX && P.X < B.MaxX && P.Z > B.MinZ && P.Z < B.MaxZ)
+				if (P.CeilingOf != INDEX_NONE || (FMath::IsNearlyEqual(P.YMax, B.WallHeight, 0.01) && P.X > B.MinX && P.X < B.MaxX && P.Z > B.MinZ && P.Z < B.MaxZ))
 				{
 					TestFalse(TEXT("Interior ceiling stays visible"), Props->IsKingsmarketFallbackPartHidden(i));
 				}
 			}
 		}
+	}
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleRoofVisibilityWritesTest, "Aethervale.Kingsmarket.RoofVisibilityOnlyWhenChanged",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleRoofVisibilityWritesTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!World)
+	{
+		AddError(TEXT("Could not create test world"));
+		return false;
+	}
+	AAethervaleZonePropsActor* Props = World->SpawnActor<AAethervaleZonePropsActor>();
+	if (!Props)
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+	TArray<FAethervaleTownCollider> Colliders;
+	FAethervaleKingsmarket::LoadColliders(Colliders);
+	Props->BuildKingsmarket(Colliders);
+	const int32 Buildings = Props->GetKingsmarketLayout().Buildings.Num();
+	TestTrue(TEXT("Town has roofs"), Buildings > 0);
+
+	// Roofs are already visible, so repeated updates must not write visibility.
+	for (int32 i = 0; i < 5; ++i)
+	{
+		Props->UpdateKingsmarketRoofs(0.0, 0.0);
+	}
+	TestEqual(TEXT("No visibility writes while every roof is already visible"), Props->GetKingsmarketRoofVisibilityWrites(), 0);
+
+	// A roof that was hidden is restored once, and only that roof is written.
+	if (UInstancedStaticMeshComponent* Roof = const_cast<UInstancedStaticMeshComponent*>(Props->GetKingsmarketRoof(0)))
+	{
+		Roof->SetVisibility(false, false);
+		Props->UpdateKingsmarketRoofs(0.0, 0.0);
+		TestEqual(TEXT("One write restores the hidden roof"), Props->GetKingsmarketRoofVisibilityWrites(), 1);
+		TestTrue(TEXT("Hidden roof is visible again"), Roof->IsVisible() && !Roof->bHiddenInGame);
+		Props->UpdateKingsmarketRoofs(0.0, 0.0);
+		TestEqual(TEXT("Next update writes nothing"), Props->GetKingsmarketRoofVisibilityWrites(), 1);
+	}
+	else
+	{
+		AddError(TEXT("Roof 0 missing"));
+	}
+	for (int32 i = 0; i < Buildings; ++i)
+	{
+		TestFalse(FString::Printf(TEXT("Roof %d stays visible"), i), Props->IsKingsmarketRoofHidden(i));
 	}
 	World->DestroyWorld(false);
 	return true;

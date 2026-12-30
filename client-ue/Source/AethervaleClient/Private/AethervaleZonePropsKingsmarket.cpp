@@ -48,8 +48,8 @@ void AAethervaleZonePropsActor::ClearKingsmarket()
 	}
 	TownKitMeshes.Reset();
 	TownKitPlan = FAethervaleKitPlan();
+	TownRoofVisibilityWrites = 0;
 	TownLayout = FAethervaleTownLayout();
-	TownOpenRoof = INDEX_NONE;
 }
 
 void AAethervaleZonePropsActor::BuildKingsmarket(const TArray<FAethervaleTownCollider>& Colliders)
@@ -84,13 +84,26 @@ void AAethervaleZonePropsActor::BuildKingsmarket(const TArray<FAethervaleTownCol
 
 	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 	UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-	auto MakeComp = [this](UStaticMesh* Mesh, EAethervaleTownPaint Paint, bool bShadow) -> UInstancedStaticMeshComponent*
+	auto MakeComp = [this](UStaticMesh* Mesh, EAethervaleTownPaint Paint, bool bShadow, bool bCameraBlocker) -> UInstancedStaticMeshComponent*
 	{
 		UInstancedStaticMeshComponent* Comp = NewObject<UInstancedStaticMeshComponent>(this);
 		Comp->SetupAttachment(PropsRoot);
 		Comp->SetStaticMesh(Mesh);
 		Comp->SetCastShadow(bShadow);
-		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		if (bCameraBlocker)
+		{
+			// Camera queries only: movement, NPC placement and interaction remain governed by the server colliders.
+			Comp->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+			Comp->SetCollisionObjectType(ECC_WorldStatic);
+			Comp->SetCollisionResponseToAllChannels(ECR_Ignore);
+			Comp->SetCollisionResponseToChannel(ECC_Camera, ECR_Block);
+			Comp->SetGenerateOverlapEvents(false);
+			Comp->SetCanEverAffectNavigation(false);
+		}
+		else
+		{
+			Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		}
 		Comp->SetCullDistances(0, 0); // the whole town stays visible
 		if (GetWorld())
 		{
@@ -120,13 +133,14 @@ void AAethervaleZonePropsActor::BuildKingsmarket(const TArray<FAethervaleTownCol
 				{
 					return O.RoofOf == Part.RoofOf && O.Paint != EAethervaleTownPaint::DarkTimber;
 				});
-				TownRoofs[Part.RoofOf] = MakeComp(Cube, Tinted ? Tinted->Paint : Part.Paint, true);
+				TownRoofs[Part.RoofOf] = MakeComp(Cube, Tinted ? Tinted->Paint : Part.Paint, true, true);
 			}
 			const int32 RoofInstance = TownRoofs[Part.RoofOf]->AddInstance(FAethervaleKingsmarket::PartTransform(Part));
 			TownPartInstances.Add(TPair<int32, int32>(-(Part.RoofOf + 1), RoofInstance));
 			continue;
 		}
-		const int32 Key = static_cast<int32>(Part.Paint) * 2 + (Part.bCylinder ? 1 : 0);
+		const bool bCameraBlocker = Part.CeilingOf != INDEX_NONE || Part.WallOf != INDEX_NONE;
+		const int32 Key = (static_cast<int32>(Part.Paint) * 2 + (Part.bCylinder ? 1 : 0)) * 2 + (bCameraBlocker ? 1 : 0);
 		int32 Bucket = INDEX_NONE;
 		if (const int32* Found = Buckets.Find(Key))
 		{
@@ -136,7 +150,7 @@ void AAethervaleZonePropsActor::BuildKingsmarket(const TArray<FAethervaleTownCol
 		{
 			const bool bShadow = Part.Paint != EAethervaleTownPaint::Paving && Part.Paint != EAethervaleTownPaint::Glow
 				&& Part.Paint != EAethervaleTownPaint::Fire && Part.Paint != EAethervaleTownPaint::PortalGlow;
-			Bucket = TownMeshes.Add(MakeComp(Part.bCylinder ? Cylinder : Cube, Part.Paint, bShadow));
+			Bucket = TownMeshes.Add(MakeComp(Part.bCylinder ? Cylinder : Cube, Part.Paint, bShadow, bCameraBlocker));
 			Buckets.Add(Key, Bucket);
 		}
 		const int32 Instance = TownMeshes[Bucket]->AddInstance(FAethervaleKingsmarket::PartTransform(Part));
@@ -230,19 +244,34 @@ int32 AAethervaleZonePropsActor::GetKingsmarketInstanceCount() const
 
 void AAethervaleZonePropsActor::UpdateKingsmarketRoofs(double WireX, double WireZ)
 {
-	const int32 Inside = TownLayout.FindBuildingAt(WireX, WireZ);
-	if (Inside == TownOpenRoof)
+	(void)WireX;
+	(void)WireZ;
+	for (UInstancedStaticMeshComponent* Roof : TownRoofs)
 	{
-		return;
+		// Only touch a roof whose visibility actually differs, so repeated calls do no render-state work.
+		if (Roof && (!Roof->IsVisible() || Roof->bHiddenInGame))
+		{
+			Roof->SetVisibility(true, false);
+			Roof->SetHiddenInGame(false);
+			++TownRoofVisibilityWrites;
+		}
 	}
-	if (TownRoofs.IsValidIndex(TownOpenRoof) && TownRoofs[TownOpenRoof]) { TownRoofs[TownOpenRoof]->SetVisibility(true, false); }
-	if (TownRoofs.IsValidIndex(Inside) && TownRoofs[Inside]) { TownRoofs[Inside]->SetVisibility(false, false); }
-	TownOpenRoof = Inside;
+}
+
+int32 AAethervaleZonePropsActor::GetKingsmarketRoofVisibilityWrites() const
+{
+	return TownRoofVisibilityWrites;
 }
 
 bool AAethervaleZonePropsActor::IsKingsmarketRoofHidden(int32 BuildingIndex) const
 {
-	return TownRoofs.IsValidIndex(BuildingIndex) && TownRoofs[BuildingIndex] && !TownRoofs[BuildingIndex]->IsVisible();
+	const UInstancedStaticMeshComponent* Roof = GetKingsmarketRoof(BuildingIndex);
+	return Roof && (!Roof->IsVisible() || Roof->bHiddenInGame);
+}
+
+const UInstancedStaticMeshComponent* AAethervaleZonePropsActor::GetKingsmarketRoof(int32 BuildingIndex) const
+{
+	return TownRoofs.IsValidIndex(BuildingIndex) ? TownRoofs[BuildingIndex].Get() : nullptr;
 }
 
 namespace AethervaleTownKitDetail

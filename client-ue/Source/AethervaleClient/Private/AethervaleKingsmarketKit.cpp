@@ -70,6 +70,10 @@ namespace AethervaleKitDetail
 	/** A ceiling slab added by the roof work sits just under the wall top and spans the interior. */
 	bool IsCeilingPart(const FAethervaleTownPart& P, const FAethervaleTownBuilding& B)
 	{
+		if (P.CeilingOf != INDEX_NONE)
+		{
+			return true;
+		}
 		if (P.RoofOf != INDEX_NONE || !P.ColliderId.IsEmpty() || P.bCylinder)
 		{
 			return false;
