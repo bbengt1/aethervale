@@ -1,5 +1,5 @@
 //! Milestone 19.1 collision harness (ADR-0022): headless clients walk and run
-//! into every collider of Zone 1 and Zone 2 and check the server never lets a
+//! into every collider of Zone 1, Zone 2 and Zone 3 (Kingsmarket) and check the server never lets a
 //! player stand inside a grown shape or pass through to its far side.
 //!
 //! The server exposes no teleport, so clients walk between colliders along an
@@ -18,6 +18,12 @@ use std::time::{Duration, Instant};
 
 const ZONE_1_JSON: &str = include_str!("../../../protocol/terrain/zone_1.json");
 const ZONE_2_JSON: &str = include_str!("../../../protocol/terrain/zone_2.json");
+const ZONE_3_JSON: &str = include_str!("../../../protocol/terrain/zone_3.json");
+
+const ZONE_3_ID: u32 = 3;
+/// Zone 1 portal to Kingsmarket (`portal_z1_to_z3`) and its position.
+const PORTAL_Z1_TO_Z3: &str = "portal_z1_to_z3";
+const ZONE_1_TO_Z3_PORTAL: (f64, f64) = (-61.0, -52.0);
 
 const RADIUS: f64 = 0.4;
 const HEIGHT: f64 = 1.8;
@@ -135,6 +141,32 @@ impl Col {
         }
     }
 
+    /// True when `p` lies beyond the grown shape on the side opposite `start`,
+    /// i.e. the move from `start` to `p` went across the shape. Sliding along a
+    /// long face past the shape's centre stays on the start side. For an OBB the
+    /// side is the face the start is most outside of (normalised by half-size).
+    fn on_far_side(&self, start: (f64, f64), p: (f64, f64)) -> bool {
+        let local = |q: (f64, f64)| {
+            let (rx, rz) = (q.0 - self.x, q.1 - self.z);
+            match self.obb {
+                None => (rx, rz),
+                Some((_, _, c, s)) => (rx * c - rz * s, rx * s + rz * c),
+            }
+        };
+        let (sx, sz) = local(start);
+        let (px, pz) = local(p);
+        match self.obb {
+            None => sx * px + sz * pz < 0.0,
+            Some((hw, hd, _, _)) => {
+                if sx.abs() / hw.max(1e-9) > sz.abs() / hd.max(1e-9) {
+                    sx * px < 0.0 && px.abs() > hw
+                } else {
+                    sz * pz < 0.0 && pz.abs() > hd
+                }
+            }
+        }
+    }
+
     /// Half-width of the grown shape perpendicular to unit direction `u`.
     fn lateral_extent(&self, ux: f64, uz: f64) -> f64 {
         let (px, pz) = (-uz, ux);
@@ -157,13 +189,17 @@ struct Zone {
 
 impl Zone {
     fn load(id: u32) -> Result<Self, String> {
-        let json = if id == 2 { ZONE_2_JSON } else { ZONE_1_JSON };
+        let json = match id {
+            2 => ZONE_2_JSON,
+            3 => ZONE_3_JSON,
+            _ => ZONE_1_JSON,
+        };
         let file: ZoneFile = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let cols = file.colliders.iter().map(Col::from_def).collect();
-        let terrain = if id == 2 {
-            HeightmapTerrain::zone_2()
-        } else {
-            HeightmapTerrain::zone_1()
+        let terrain = match id {
+            2 => HeightmapTerrain::zone_2(),
+            3 => HeightmapTerrain::zone_3(),
+            _ => HeightmapTerrain::zone_1(),
         };
         let mut z = Zone {
             id,
@@ -819,6 +855,7 @@ async fn approach(
             if c.in_band(me.pos.y as f64)
                 && proj > c.extent(ux, uz) - TOLERANCE
                 && lat < c.lateral_extent(ux, uz) * 0.8
+                && c.on_far_side(s0, p)
             {
                 let msg = format!(
                     "{}: zone {} passed through '{}' ({mode:?}) from ({:.3}, {:.3}) to ({:.3}, {:.3})",
@@ -839,6 +876,31 @@ async fn approach(
         }
     }
     Ok(())
+}
+
+/// Use the Zone 1 -> Kingsmarket portal and wait for the transfer to Zone 3.
+async fn transfer_to_zone_3(bot: &mut Bot) -> Result<(), String> {
+    bot.client.use_portal(PORTAL_Z1_TO_Z3).await?;
+    let mut last_error: Option<String> = None;
+    let res = bot
+        .client
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::ZoneTransfer { to_zone_id, .. } if to_zone_id == ZONE_3_ID => {
+                Some(Ok::<(), String>(()))
+            }
+            ServerMessage::Error { code, message } => {
+                last_error = Some(format!("{code}: {message}"));
+                None
+            }
+            _ => None,
+        })
+        .await;
+    res.map(|_| ()).map_err(|e| {
+        format!(
+            "{}: ZoneTransfer to zone {ZONE_3_ID} failed: {e} (last error: {last_error:?})",
+            bot.label
+        )
+    })
 }
 
 struct ClusterReport {
@@ -885,6 +947,13 @@ async fn run_cluster(
         let _ = travel(&mut bot, &z1, (12.0, 0.0), 1.0).await;
         let mut nonce = 0u64;
         m18_transfer_zone(&mut bot.client, bot.id, ZONE_2_ID, &mut [], &mut nonce).await?;
+    } else if zone_id == ZONE_3_ID {
+        // Walk to the Zone 1 -> Kingsmarket portal on the Zone 1 plan, then use it.
+        let z1 = Zone::load(1)?;
+        travel(&mut bot, &z1, ZONE_1_TO_Z3_PORTAL, 3.0)
+            .await
+            .map_err(|e| format!("{}: walking to {PORTAL_Z1_TO_Z3}: {e}", bot.label))?;
+        transfer_to_zone_3(&mut bot).await?;
     }
     bot.refresh(&zone).await?;
 
@@ -978,7 +1047,7 @@ fn split(zone: &Zone, k: usize) -> Vec<Vec<usize>> {
 pub async fn m19_1_collision(addr: &str) -> Result<(), String> {
     let started = Instant::now();
     let mut tasks = Vec::new();
-    for zone_id in [1u32, 2u32] {
+    for zone_id in [1u32, 2u32, ZONE_3_ID] {
         let zone = Zone::load(zone_id)?;
         for (w, cluster) in split(&zone, CLIENTS_PER_ZONE).into_iter().enumerate() {
             if cluster.is_empty() {
