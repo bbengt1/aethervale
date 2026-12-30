@@ -15,6 +15,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tts_sidecar as sc  # noqa: E402
 
 
+
+def _numpy_missing():
+    """Skip when numpy is absent locally; fail in CI (AETHERVALE_REQUIRE_NUMPY=1)."""
+    if os.environ.get("AETHERVALE_REQUIRE_NUMPY") == "1":
+        raise AssertionError("numpy is required (AETHERVALE_REQUIRE_NUMPY=1) but not installed")
+    raise unittest.SkipTest("numpy not installed")
+
 class Engine:
     def __init__(self, delay=0.0):
         self.delay = delay
@@ -118,7 +125,7 @@ class LoudnessTest(unittest.TestCase):
         try:
             import numpy  # noqa: F401
         except ImportError:
-            raise unittest.SkipTest("numpy not installed")
+            _numpy_missing()
 
     def tone(self, seconds, amp, freq=440.0):
         import numpy as np
@@ -260,7 +267,7 @@ class VectorizedLoudnessTest(unittest.TestCase):
         try:
             import numpy  # noqa: F401
         except ImportError:
-            raise unittest.SkipTest("numpy not installed")
+            _numpy_missing()
 
     def peak(self, x):
         import numpy as np
