@@ -89,24 +89,6 @@ public:
 		outstanding_.clear();
 	}
 
-	/// Legacy generic gateway error for a failed character load. New servers report this
-	/// as CharacterActionReject with reason "character_load_failed".
-	/// TODO: Remove this legacy fallback after #217.
-	/// Returns true if the error belongs to a superseded request.
-	bool OnEnterError() {
-		if (!outstanding_.empty()) {
-			const FOutstandingRequest request = outstanding_.front();
-			outstanding_.pop_front();
-			const bool current = current_sequence_.has_value() && *current_sequence_ == request.sequence;
-			if (!current && request.superseded) {
-				return true;
-			}
-		}
-		// Final failure: cancel any retry and forget the character.
-		Cancel();
-		cancelled_ = true;
-		return false;
-	}
 
 	size_t OutstandingCount() const { return outstanding_.size(); }
 

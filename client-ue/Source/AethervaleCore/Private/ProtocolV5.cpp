@@ -1,9 +1,155 @@
 #include "ProtocolV5.h"
 
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <mutex>
+#include <random>
 #include <sstream>
 
 namespace aethervale {
+
+namespace {
+
+uint64_t NextUuidRandomWord() {
+	static std::mutex rng_mutex;
+	static std::mt19937_64 rng = []() {
+		std::random_device rd;
+		const uint64_t s0 = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+		const uint64_t s1 = static_cast<uint64_t>(
+			std::chrono::steady_clock::now().time_since_epoch().count());
+		const uint64_t s2 = static_cast<uint64_t>(
+			std::chrono::system_clock::now().time_since_epoch().count());
+		std::seed_seq seq{
+			static_cast<uint32_t>(s0 & 0xFFFFFFFFu),
+			static_cast<uint32_t>(s0 >> 32),
+			static_cast<uint32_t>(s1 & 0xFFFFFFFFu),
+			static_cast<uint32_t>(s1 >> 32),
+			static_cast<uint32_t>(s2 & 0xFFFFFFFFu),
+			static_cast<uint32_t>(s2 >> 32),
+		};
+		return std::mt19937_64(seq);
+	}();
+	static std::atomic<uint64_t> counter{0};
+	std::lock_guard<std::mutex> lock(rng_mutex);
+	const uint64_t c = counter.fetch_add(1, std::memory_order_relaxed);
+	// Mix counter into the PRNG output via splitmix64 so even identical seeds cannot collide.
+	uint64_t z = rng() ^ (c * 0x9E3779B97F4A7C15ULL);
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+	return z ^ (z >> 31);
+}
+
+} // namespace
+
+std::string FVendorRequestTracker::AcquireRequestId(const FVendorRequestKey& key) {
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		if (entries_[i].key == key) {
+			FEntry entry = std::move(entries_[i]);
+			entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+			entry.retryable = false;
+			entries_.push_back(std::move(entry));
+			return entries_.back().request_id;
+		}
+	}
+	FEntry entry{key, FProtocolV5::GenerateEconomyRequestId(), std::string(), false};
+	entries_.push_back(std::move(entry));
+	return entries_.back().request_id;
+}
+
+void FVendorRequestTracker::SetPayload(std::string_view request_id, std::string_view payload) {
+	for (FEntry& entry : entries_) {
+		if (entry.request_id == request_id) {
+			entry.payload = std::string(payload);
+			return;
+		}
+	}
+}
+
+std::optional<FVendorRequestKey> FVendorRequestTracker::MostRecentRequest() const {
+	if (entries_.empty()) {
+		return std::nullopt;
+	}
+	return entries_.back().key;
+}
+
+void FVendorRequestTracker::MarkRetryableFailure() {
+	for (FEntry& entry : entries_) {
+		entry.retryable = true;
+	}
+}
+
+void FVendorRequestTracker::OnEnterWorld(int64_t character_id) {
+	if (character_id_.has_value() && *character_id_ != character_id) {
+		Clear();
+	} else {
+		MarkRetryableFailure();
+	}
+	character_id_ = character_id;
+}
+
+void FVendorRequestTracker::Complete(std::string_view request_id) {
+	if (request_id.empty()) {
+		return;
+	}
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		if (entries_[i].request_id == request_id) {
+			entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+			return;
+		}
+	}
+}
+
+void FVendorRequestTracker::OnError(std::string_view request_id, std::string_view code) {
+	if (request_id.empty()) {
+		return;
+	}
+	if (code == "persistence_failed" || code == "economy_conflict") {
+		for (FEntry& entry : entries_) {
+			if (entry.request_id == request_id) {
+				entry.retryable = true;
+				return;
+			}
+		}
+		return;
+	}
+	Complete(request_id);
+}
+
+void FVendorRequestTracker::Clear() {
+	entries_.clear();
+}
+
+const std::string& FVendorRequestTracker::InFlightRequestId() const {
+	static const std::string empty;
+	for (size_t i = entries_.size(); i > 0; --i) {
+		if (!entries_[i - 1].retryable) {
+			return entries_[i - 1].request_id;
+		}
+	}
+	return empty;
+}
+
+const std::string& FVendorRequestTracker::RetryableRequestId() const {
+	static const std::string empty;
+	for (size_t i = entries_.size(); i > 0; --i) {
+		if (entries_[i - 1].retryable) {
+			return entries_[i - 1].request_id;
+		}
+	}
+	return empty;
+}
+
+const std::string& FVendorRequestTracker::Payload(std::string_view request_id) const {
+	static const std::string empty;
+	for (const FEntry& entry : entries_) {
+		if (entry.request_id == request_id) {
+			return entry.payload;
+		}
+	}
+	return empty;
+}
 
 std::optional<std::vector<uint8_t>> FProtocolV5::EncodeFrame(std::string_view json_payload) {
 	if (json_payload.empty() || json_payload.size() > MAX_FRAME_BYTES) {
@@ -103,6 +249,156 @@ std::optional<std::string> FProtocolV5::ExtractMessageType(std::string_view json
 	return std::string(json_payload.substr(first_quote + 1, end_quote - first_quote - 1));
 }
 
+bool FProtocolV5::IsValidRequestId(std::string_view id) {
+	if (id.empty() || id.size() > MAX_REQUEST_ID_LEN) {
+		return false;
+	}
+	for (const unsigned char b : id) {
+		if (b >= 0x80 || b < 0x20 || b == 0x7F) {
+			return false;
+		}
+	}
+	return true;
+}
+
+std::string FProtocolV5::GenerateEconomyRequestId() {
+	std::array<uint8_t, 16> bytes{};
+	const uint64_t hi = NextUuidRandomWord();
+	const uint64_t lo = NextUuidRandomWord();
+	for (size_t i = 0; i < 8; ++i) {
+		bytes[i] = static_cast<uint8_t>((hi >> (56 - i * 8)) & 0xFFu);
+		bytes[8 + i] = static_cast<uint8_t>((lo >> (56 - i * 8)) & 0xFFu);
+	}
+	// RFC 4122 UUIDv4 version and variant bits.
+	bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0Fu) | 0x40u);
+	bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3Fu) | 0x80u);
+
+	char buf[37];
+	std::snprintf(
+		buf,
+		sizeof(buf),
+		"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		bytes[0], bytes[1], bytes[2], bytes[3],
+		bytes[4], bytes[5],
+		bytes[6], bytes[7],
+		bytes[8], bytes[9],
+		bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+	);
+	return std::string(buf, 36);
+}
+
+EServerMessageEpochClass FProtocolV5::ClassifyServerMessageEpoch(std::string_view msg_type) {
+	if (msg_type == "LoginOk" || msg_type == "ZoneTransfer") {
+		return EServerMessageEpochClass::SetsEpoch;
+	}
+	if (msg_type == "Spawn"
+		|| msg_type == "Despawn"
+		|| msg_type == "WorldSnapshot"
+		|| msg_type == "CombatEvent"
+		|| msg_type == "LootSpawn"
+		|| msg_type == "LootDespawn"
+		|| msg_type == "WorldObjectSync"
+		|| msg_type == "WorldObjectUpdate"
+		|| msg_type == "VendorCatalog"
+		|| msg_type == "NpcVoice"
+		|| msg_type == "TradeInvited"
+		|| msg_type == "TradeState"
+		|| msg_type == "TradeClosed"
+		|| msg_type == "AuctionPage"
+		|| msg_type == "AuctionUpdated") {
+		return EServerMessageEpochClass::ZoneScoped;
+	}
+	if (msg_type == "EquipmentUpdate"
+		|| msg_type == "ChatBroadcast"
+		|| msg_type == "CraftRecipesSync"
+		|| msg_type == "Error") {
+		return EServerMessageEpochClass::Mixed;
+	}
+	if (msg_type == "HelloAck"
+		|| msg_type == "HelloReject"
+		|| msg_type == "AuthOk"
+		|| msg_type == "AuthReject"
+		|| msg_type == "AuthLoggedOut"
+		|| msg_type == "CharacterListOk"
+		|| msg_type == "CharacterCreated"
+		|| msg_type == "CharacterDeleted"
+		|| msg_type == "CharacterActionReject"
+		|| msg_type == "ReturnedToCharacterSelect"
+		|| msg_type == "Pong"
+		|| msg_type == "WorldTimeSync"
+		|| msg_type == "AbilityCooldown"
+		|| msg_type == "ProgressionUpdate"
+		|| msg_type == "InventorySync"
+		|| msg_type == "QuestSync"
+		|| msg_type == "CraftResult"
+		|| msg_type == "WhisperReceived"
+		|| msg_type == "PartyInviteReceived"
+		|| msg_type == "PartySync"
+		|| msg_type == "FriendListSync"
+		|| msg_type == "GuildInviteReceived"
+		|| msg_type == "GuildSync"
+		|| msg_type == "EconomyResult"
+		|| msg_type == "MailPage"
+		|| msg_type == "MailDetail"
+		|| msg_type == "MailNotice") {
+		return EServerMessageEpochClass::AccountLevel;
+	}
+	return EServerMessageEpochClass::Unknown;
+}
+
+bool FProtocolV5::IsZoneScopedChatChannel(std::string_view channel) {
+	return channel != "party" && channel != "guild" && channel != "system";
+}
+
+bool FProtocolV5::IsClientGameplayChatChannel(std::string_view channel) {
+	return channel == "say" || channel == "yell" || channel == "zone";
+}
+
+EEpochFilterAction FProtocolV5::EvaluateServerMessageEpoch(
+	std::string_view msg_type,
+	std::optional<uint64_t> msg_epoch,
+	uint64_t current_epoch,
+	const FServerEpochContext& ctx
+) {
+	const EServerMessageEpochClass cls = ClassifyServerMessageEpoch(msg_type);
+	switch (cls) {
+		case EServerMessageEpochClass::SetsEpoch:
+		case EServerMessageEpochClass::AccountLevel:
+		case EServerMessageEpochClass::Unknown:
+			return EEpochFilterAction::Accept;
+
+		case EServerMessageEpochClass::ZoneScoped:
+			if (!msg_epoch.has_value()) {
+				return EEpochFilterAction::RejectMissingEpoch;
+			}
+			return (*msg_epoch == current_epoch)
+				? EEpochFilterAction::Accept
+				: EEpochFilterAction::DropStale;
+
+		case EServerMessageEpochClass::Mixed:
+			if (msg_epoch.has_value()) {
+				return (*msg_epoch == current_epoch)
+					? EEpochFilterAction::Accept
+					: EEpochFilterAction::DropStale;
+			}
+			if (msg_type == "EquipmentUpdate") {
+				if (ctx.local_entity_id > 0 && ctx.entity_id.has_value()
+					&& *ctx.entity_id == ctx.local_entity_id) {
+					return EEpochFilterAction::Accept;
+				}
+				return EEpochFilterAction::RejectMissingEpoch;
+			}
+			if (msg_type == "ChatBroadcast") {
+				return IsZoneScopedChatChannel(ctx.chat_channel)
+					? EEpochFilterAction::RejectMissingEpoch
+					: EEpochFilterAction::Accept;
+			}
+			// CraftRecipesSync and Error without zone_epoch are account-level.
+			return EEpochFilterAction::Accept;
+	}
+	return EEpochFilterAction::Accept;
+}
+
 std::string FProtocolV5::MakeHello(std::string_view client_version) {
 	std::ostringstream oss;
 	oss << "{\"type\":\"Hello\",\"protocol_version\":" << PROTOCOL_VERSION
@@ -168,10 +464,12 @@ std::string FProtocolV5::MakeMoveInput(
 	int32_t strafe,
 	int32_t turn,
 	double yaw_rad,
-	bool run
+	bool run,
+	uint64_t zone_epoch
 ) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"MoveInput\",\"seq\":" << seq
+	oss << "{\"type\":\"MoveInput\",\"zone_epoch\":" << zone_epoch
+		<< ",\"seq\":" << seq
 		<< ",\"forward\":" << forward
 		<< ",\"strafe\":" << strafe
 		<< ",\"turn\":" << turn
@@ -180,9 +478,10 @@ std::string FProtocolV5::MakeMoveInput(
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeTargetSelect(std::optional<uint64_t> target_id) {
+std::string FProtocolV5::MakeTargetSelect(std::optional<uint64_t> target_id, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"TargetSelect\",\"target_id\":";
+	oss << "{\"type\":\"TargetSelect\",\"zone_epoch\":" << zone_epoch
+		<< ",\"target_id\":";
 	if (target_id.has_value()) {
 		oss << *target_id;
 	} else {
@@ -192,9 +491,14 @@ std::string FProtocolV5::MakeTargetSelect(std::optional<uint64_t> target_id) {
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeAbilityUse(std::string_view ability_id, std::optional<uint64_t> target_id) {
+std::string FProtocolV5::MakeAbilityUse(
+	std::string_view ability_id,
+	std::optional<uint64_t> target_id,
+	uint64_t zone_epoch
+) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"AbilityUse\",\"ability_id\":\"" << EscapeJsonString(ability_id)
+	oss << "{\"type\":\"AbilityUse\",\"zone_epoch\":" << zone_epoch
+		<< ",\"ability_id\":\"" << EscapeJsonString(ability_id)
 		<< "\",\"target_id\":";
 	if (target_id.has_value()) {
 		oss << *target_id;
@@ -205,9 +509,13 @@ std::string FProtocolV5::MakeAbilityUse(std::string_view ability_id, std::option
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeChatSend(std::string_view text, std::string_view channel) {
+std::string FProtocolV5::MakeChatSend(std::string_view text, std::string_view channel, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"ChatSend\",\"channel\":\"" << EscapeJsonString(channel)
+	oss << "{\"type\":\"ChatSend\"";
+	if (IsClientGameplayChatChannel(channel)) {
+		oss << ",\"zone_epoch\":" << zone_epoch;
+	}
+	oss << ",\"channel\":\"" << EscapeJsonString(channel)
 		<< "\",\"text\":\"" << EscapeJsonString(text) << "\"}";
 	return oss.str();
 }
@@ -219,92 +527,127 @@ std::string FProtocolV5::MakePing(uint64_t nonce, uint64_t client_time_ms) {
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeLootPickup(uint64_t loot_id) {
+std::string FProtocolV5::MakeLootPickup(uint64_t loot_id, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"LootPickup\",\"loot_id\":" << loot_id << "}";
+	oss << "{\"type\":\"LootPickup\",\"zone_epoch\":" << zone_epoch
+		<< ",\"loot_id\":" << loot_id << "}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeItemEquip(uint32_t bag_slot) {
+std::string FProtocolV5::MakeItemEquip(uint32_t bag_slot, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"ItemEquip\",\"bag_slot\":" << bag_slot << "}";
+	oss << "{\"type\":\"ItemEquip\",\"zone_epoch\":" << zone_epoch
+		<< ",\"bag_slot\":" << bag_slot << "}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeItemUnequip(std::string_view equip_slot) {
+std::string FProtocolV5::MakeItemUnequip(std::string_view equip_slot, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"ItemUnequip\",\"equip_slot\":\"" << EscapeJsonString(equip_slot) << "\"}";
+	oss << "{\"type\":\"ItemUnequip\",\"zone_epoch\":" << zone_epoch
+		<< ",\"equip_slot\":\"" << EscapeJsonString(equip_slot) << "\"}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeItemUse(uint32_t bag_slot) {
+std::string FProtocolV5::MakeItemUse(uint32_t bag_slot, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"ItemUse\",\"bag_slot\":" << bag_slot << "}";
+	oss << "{\"type\":\"ItemUse\",\"zone_epoch\":" << zone_epoch
+		<< ",\"bag_slot\":" << bag_slot << "}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeItemDrop(uint32_t bag_slot) {
+std::string FProtocolV5::MakeItemDrop(uint32_t bag_slot, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"ItemDrop\",\"bag_slot\":" << bag_slot << "}";
+	oss << "{\"type\":\"ItemDrop\",\"zone_epoch\":" << zone_epoch
+		<< ",\"bag_slot\":" << bag_slot << "}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeQuestAccept(uint64_t npc_entity_id, std::string_view quest_id) {
+std::string FProtocolV5::MakeQuestAccept(uint64_t npc_entity_id, std::string_view quest_id, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"QuestAccept\",\"npc_entity_id\":" << npc_entity_id
+	oss << "{\"type\":\"QuestAccept\",\"zone_epoch\":" << zone_epoch
+		<< ",\"npc_entity_id\":" << npc_entity_id
 		<< ",\"quest_id\":\"" << EscapeJsonString(quest_id) << "\"}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeQuestAbandon(std::string_view quest_id) {
+std::string FProtocolV5::MakeQuestAbandon(std::string_view quest_id, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"QuestAbandon\",\"quest_id\":\"" << EscapeJsonString(quest_id) << "\"}";
-	return oss.str();
-}
-
-std::string FProtocolV5::MakeQuestTurnIn(uint64_t npc_entity_id, std::string_view quest_id) {
-	std::ostringstream oss;
-	oss << "{\"type\":\"QuestTurnIn\",\"npc_entity_id\":" << npc_entity_id
+	oss << "{\"type\":\"QuestAbandon\",\"zone_epoch\":" << zone_epoch
 		<< ",\"quest_id\":\"" << EscapeJsonString(quest_id) << "\"}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeVendorCatalogRequest(uint64_t npc_entity_id) {
+std::string FProtocolV5::MakeQuestTurnIn(uint64_t npc_entity_id, std::string_view quest_id, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"VendorCatalogRequest\",\"npc_entity_id\":" << npc_entity_id << "}";
+	oss << "{\"type\":\"QuestTurnIn\",\"zone_epoch\":" << zone_epoch
+		<< ",\"npc_entity_id\":" << npc_entity_id
+		<< ",\"quest_id\":\"" << EscapeJsonString(quest_id) << "\"}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeVendorBuy(uint64_t npc_entity_id, std::string_view item_id, uint32_t quantity) {
+std::string FProtocolV5::MakeVendorCatalogRequest(uint64_t npc_entity_id, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"VendorBuy\",\"npc_entity_id\":" << npc_entity_id
+	oss << "{\"type\":\"VendorCatalogRequest\",\"zone_epoch\":" << zone_epoch
+		<< ",\"npc_entity_id\":" << npc_entity_id << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeVendorBuy(
+	uint64_t npc_entity_id,
+	std::string_view item_id,
+	uint32_t quantity,
+	std::string_view request_id,
+	uint64_t zone_epoch
+) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"VendorBuy\",\"zone_epoch\":" << zone_epoch
+		<< ",\"npc_entity_id\":" << npc_entity_id
 		<< ",\"item_id\":\"" << EscapeJsonString(item_id)
-		<< "\",\"quantity\":" << quantity << "}";
+		<< "\",\"quantity\":" << quantity
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeVendorSell(uint64_t npc_entity_id, uint32_t bag_slot, uint32_t quantity) {
+std::string FProtocolV5::MakeVendorSell(
+	uint64_t npc_entity_id,
+	uint32_t bag_slot,
+	uint32_t quantity,
+	std::string_view request_id,
+	uint64_t zone_epoch
+) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"VendorSell\",\"npc_entity_id\":" << npc_entity_id
+	oss << "{\"type\":\"VendorSell\",\"zone_epoch\":" << zone_epoch
+		<< ",\"npc_entity_id\":" << npc_entity_id
 		<< ",\"bag_slot\":" << bag_slot
-		<< ",\"quantity\":" << quantity << "}";
+		<< ",\"quantity\":" << quantity
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakePortalUse(std::string_view portal_id) {
+std::string FProtocolV5::MakePortalUse(std::string_view portal_id, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"PortalUse\",\"portal_id\":\"" << EscapeJsonString(portal_id) << "\"}";
+	oss << "{\"type\":\"PortalUse\",\"zone_epoch\":" << zone_epoch
+		<< ",\"portal_id\":\"" << EscapeJsonString(portal_id) << "\"}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeWorldObjectInteract(uint64_t object_id) {
+std::string FProtocolV5::MakeZoneTransferReady(uint64_t transfer_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"WorldObjectInteract\",\"object_id\":" << object_id << "}";
+	oss << "{\"type\":\"ZoneTransferReady\",\"transfer_epoch\":" << transfer_epoch << "}";
 	return oss.str();
 }
 
-std::string FProtocolV5::MakeEmoteSit() {
-	return "{\"type\":\"EmoteSit\"}";
+std::string FProtocolV5::MakeWorldObjectInteract(uint64_t object_id, uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"WorldObjectInteract\",\"zone_epoch\":" << zone_epoch
+		<< ",\"object_id\":" << object_id << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeEmoteSit(uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"EmoteSit\",\"zone_epoch\":" << zone_epoch << "}";
+	return oss.str();
 }
 
 std::string FProtocolV5::MakePartyInvite(std::string_view target_name) {
@@ -400,9 +743,10 @@ std::string FProtocolV5::MakeGuildDisband() {
 	return "{\"type\":\"GuildDisband\"}";
 }
 
-std::string FProtocolV5::MakeCraftRequest(uint64_t station_object_id, std::string_view recipe_id) {
+std::string FProtocolV5::MakeCraftRequest(uint64_t station_object_id, std::string_view recipe_id, uint64_t zone_epoch) {
 	std::ostringstream oss;
-	oss << "{\"type\":\"CraftRequest\",\"station_object_id\":" << station_object_id
+	oss << "{\"type\":\"CraftRequest\",\"zone_epoch\":" << zone_epoch
+		<< ",\"station_object_id\":" << station_object_id
 		<< ",\"recipe_id\":\"" << EscapeJsonString(recipe_id) << "\"}";
 	return oss.str();
 }

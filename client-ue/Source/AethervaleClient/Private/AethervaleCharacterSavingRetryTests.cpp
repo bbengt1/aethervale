@@ -603,13 +603,15 @@ bool FAethervaleCharacterSavingRetryOverlapTest::RunTest(const FString& Paramete
 	}
 
 	Loop.Errors.Reset();
-	// A gateway error for an earlier request must also be matched to that request.
+	// After #217, legacy Error text ("failed to load character list" / "failed to load character")
+	// does not trigger load-failure handling or consume the enter-world FIFO.
 	Net->SendCharacterEnterWorld(7);
-	Net->SendCharacterEnterWorld(9);
-	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"code\":\"bad_message\",\"message\":\"failed to load character\"}"));
-	TestEqual(TEXT("Earlier load error is ignored"), Loop.Errors.Num(), 0);
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"code\":\"bad_message\",\"message\":\"failed to load character list\"}"));
+	TestEqual(TEXT("Character list error text is reported as normal server error"), Loop.Errors.Num(), 1);
+	TestTrue(TEXT("Character list error text preserves enter-world state"), Net->HasEnterWorldCharacter());
 	Net->ProcessServerPayload(Saving);
-	TestTrue(TEXT("Request after an earlier load error can retry"), Net->HasPendingCharacterEnterRetry());
+	TestTrue(TEXT("Enter-world request can still retry after unrelated Error text"), Net->HasPendingCharacterEnterRetry());
+	Net->CancelCharacterEnterRetry();
 
 	// Entering the world clears outstanding overlap before returning to character select.
 	Net->SendCharacterEnterWorld(7);
@@ -747,28 +749,25 @@ bool FAethervaleCharacterSavingRetryLoadFailedTest::RunTest(const FString& Param
 	const FString LoadMessage = TEXT("Couldn't load your character. Please try again.");
 	const TCHAR* const LoadFailed =
 		TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"character_load_failed\"}");
-	// Failure modes: coded load failure, unexpected delay on that code, legacy text error, zone join failure.
+	// Failure modes: coded load failure, unexpected delay on that code, zone join failure.
 	const TCHAR* const Failures[] = {
 		LoadFailed,
 		TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"character_load_failed\",\"retry_after_ms\":1000}"),
-		TEXT("{\"type\":\"Error\",\"code\":\"bad_message\",\"message\":\"failed to load character\"}"),
 		TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"zone_join_failed\"}")
 	};
 	const FString ExpectedErrors[] = {
 		LoadMessage,
 		LoadMessage,
-		TEXT("failed to load character"),
 		TEXT("Couldn't enter the world. Please try again.")
 	};
 	const FString ExpectedStatuses[] = {
 		LoadMessage,
 		LoadMessage,
-		TEXT("Server error: failed to load character"),
 		TEXT("Couldn't enter the world. Please try again.")
 	};
 
 	bool bOk = true;
-	for (int32 Kind = 0; Kind < 4 && bOk; ++Kind)
+	for (int32 Kind = 0; Kind < 3 && bOk; ++Kind)
 	{
 		// Initial request, a retry already sent to the server, and a pending retry.
 		for (int32 Case = 0; Case < 3; ++Case)
@@ -857,6 +856,17 @@ bool FAethervaleCharacterSavingRetryLoadFailedTest::RunTest(const FString& Param
 			Net->ProcessServerPayload(TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"zone_join_failed\",\"message\":\"failed to load character\"}"));
 			TestTrue(TEXT("Zone join failure keeps its own message"),
 				Loop.Errors.Num() == 1 && Loop.Errors[0] == TEXT("Couldn't enter the world. Please try again."));
+
+			// Negative test (#217): "failed to load character list" must never trigger load-failure handling.
+			Loop.Errors.Reset();
+			Widget->SetStatusText(FString());
+			Net->SendCharacterEnterWorld(11);
+			Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"code\":\"bad_message\",\"message\":\"failed to load character list\"}"));
+			TestTrue(TEXT("Character list error does not cancel enter-world character"), Net->HasEnterWorldCharacter());
+			TestTrue(TEXT("Character list error does not use LoadMessage"),
+				Loop.Errors.Num() == 1 && Loop.Errors[0] == TEXT("failed to load character list"));
+			TestEqual(TEXT("Character select shows generic server error, not load failure"),
+				Widget->GetStatusText(), FString(TEXT("Server error: failed to load character list")));
 		}
 		else
 		{

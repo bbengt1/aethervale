@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "AethervaleCoords.h"
@@ -220,25 +221,25 @@ void TestHeightmapGoldenSamples(const std::string& r16_path) {
 void TestProtocolV5() {
 	using namespace aethervale;
 
-	Expect(FProtocolV5::PROTOCOL_VERSION == 11, "PROTOCOL_VERSION == 11");
+	Expect(FProtocolV5::PROTOCOL_VERSION == 12, "PROTOCOL_VERSION == 12");
 	const std::string hello = FProtocolV5::MakeHello();
 	Expect(hello.find("\"type\":\"Hello\"") != std::string::npos, "Hello type");
-	Expect(hello.find("\"protocol_version\":11") != std::string::npos, "Hello protocol_version 11");
+	Expect(hello.find("\"protocol_version\":12") != std::string::npos, "Hello protocol_version 12");
 	Expect(FProtocolV5::ExtractMessageType(hello) == "Hello", "ExtractMessageType(Hello)");
 
 	const std::string login = FProtocolV5::MakeAuthLogin("hero@example.com", "p@ss\"word\\123");
 	Expect(login.find("p@ss\\\"word\\\\123") != std::string::npos, "JSON escaping in AuthLogin");
 
 	const std::string loot = FProtocolV5::MakeLootPickup(2000001);
-	Expect(loot == "{\"type\":\"LootPickup\",\"loot_id\":2000001}", "LootPickup JSON");
-	Expect(FProtocolV5::MakeItemEquip(3) == "{\"type\":\"ItemEquip\",\"bag_slot\":3}", "ItemEquip JSON");
-	Expect(FProtocolV5::MakeItemUnequip("weapon") == "{\"type\":\"ItemUnequip\",\"equip_slot\":\"weapon\"}", "ItemUnequip JSON");
-	Expect(FProtocolV5::MakeItemUse(0) == "{\"type\":\"ItemUse\",\"bag_slot\":0}", "ItemUse JSON");
-	Expect(FProtocolV5::MakeItemDrop(15) == "{\"type\":\"ItemDrop\",\"bag_slot\":15}", "ItemDrop JSON");
-	Expect(FProtocolV5::MakeTargetSelect(std::nullopt) == "{\"type\":\"TargetSelect\",\"target_id\":null}", "TargetSelect clear emits null");
-	Expect(FProtocolV5::MakeTargetSelect(42) == "{\"type\":\"TargetSelect\",\"target_id\":42}", "TargetSelect entity emits id");
-	Expect(FProtocolV5::MakeAbilityUse("mend") == "{\"type\":\"AbilityUse\",\"ability_id\":\"mend\",\"target_id\":null}", "AbilityUse self-cast emits null target_id");
-	Expect(FProtocolV5::MakeAbilityUse("firebolt", 99) == "{\"type\":\"AbilityUse\",\"ability_id\":\"firebolt\",\"target_id\":99}", "AbilityUse targeted emits id");
+	Expect(loot == "{\"type\":\"LootPickup\",\"zone_epoch\":0,\"loot_id\":2000001}", "LootPickup JSON");
+	Expect(FProtocolV5::MakeItemEquip(3) == "{\"type\":\"ItemEquip\",\"zone_epoch\":0,\"bag_slot\":3}", "ItemEquip JSON");
+	Expect(FProtocolV5::MakeItemUnequip("weapon") == "{\"type\":\"ItemUnequip\",\"zone_epoch\":0,\"equip_slot\":\"weapon\"}", "ItemUnequip JSON");
+	Expect(FProtocolV5::MakeItemUse(0) == "{\"type\":\"ItemUse\",\"zone_epoch\":0,\"bag_slot\":0}", "ItemUse JSON");
+	Expect(FProtocolV5::MakeItemDrop(15) == "{\"type\":\"ItemDrop\",\"zone_epoch\":0,\"bag_slot\":15}", "ItemDrop JSON");
+	Expect(FProtocolV5::MakeTargetSelect(std::nullopt) == "{\"type\":\"TargetSelect\",\"zone_epoch\":0,\"target_id\":null}", "TargetSelect clear emits null");
+	Expect(FProtocolV5::MakeTargetSelect(42) == "{\"type\":\"TargetSelect\",\"zone_epoch\":0,\"target_id\":42}", "TargetSelect entity emits id");
+	Expect(FProtocolV5::MakeAbilityUse("mend") == "{\"type\":\"AbilityUse\",\"zone_epoch\":0,\"ability_id\":\"mend\",\"target_id\":null}", "AbilityUse self-cast emits null target_id");
+	Expect(FProtocolV5::MakeAbilityUse("firebolt", 99) == "{\"type\":\"AbilityUse\",\"zone_epoch\":0,\"ability_id\":\"firebolt\",\"target_id\":99}", "AbilityUse targeted emits id");
 
 	// Framing roundtrip + mid-frame split across TCP chunks
 	const auto f1 = FProtocolV5::EncodeFrame(hello);
@@ -1086,7 +1087,7 @@ void TestCharacterLoadFailed() {
 	using aethervale::FCharacterEnterRetry;
 
 	// New reason code and legacy generic error, across initial, retried and pending attempts.
-	for (const bool legacy : {false, true}) {
+	{
 		for (int state = 0; state < 3; ++state) {
 			FCharacterEnterRetry r;
 			r.Begin(7);
@@ -1096,14 +1097,10 @@ void TestCharacterLoadFailed() {
 					r.Advance(1000.0, true);
 				}
 			}
-			if (legacy) {
-				Expect(!r.OnEnterError(), "character load: legacy error for current request is reported");
-			} else {
-				const std::optional<double> delay =
-					state == 2 ? std::optional<double>(1000.0) : std::nullopt;
-				Expect(r.OnReject("enter_world", "character_load_failed", delay, true) == ECharacterRejectDecision::LoadFailed,
-					"character load: reason code is a terminal load failure");
-			}
+			const std::optional<double> delay =
+				state == 2 ? std::optional<double>(1000.0) : std::nullopt;
+			Expect(r.OnReject("enter_world", "character_load_failed", delay, true) == ECharacterRejectDecision::LoadFailed,
+				"character load: reason code is a terminal load failure");
 			Expect(!r.Character().has_value(), "character load: clears the pending character");
 			Expect(!r.IsPending() && r.RetryCount() == 0 && !r.Advance(10000.0, true).has_value(),
 				"character load: never retries");
@@ -1126,12 +1123,8 @@ void TestCharacterLoadFailed() {
 		FCharacterEnterRetry r;
 		r.Begin(7);
 		r.Begin(8);
-		if (legacy) {
-			Expect(r.OnEnterError(), "character load: stale legacy error is ignored");
-		} else {
-			Expect(r.OnReject("enter_world", "character_load_failed", std::nullopt, true) == ECharacterRejectDecision::Ignored,
-				"character load: stale load failure is ignored");
-		}
+		Expect(r.OnReject("enter_world", "character_load_failed", std::nullopt, true) == ECharacterRejectDecision::Ignored,
+			"character load: stale load failure is ignored");
 		Expect(r.Character() == 8 && r.OutstandingCount() == 1,
 			"character load: stale failure preserves the latest request");
 
@@ -1160,6 +1153,243 @@ void TestCharacterLoadFailed() {
 	}
 }
 
+
+static void TestProtocolV12Core() {
+	using namespace aethervale;
+
+	// 1. Every gameplay command serializes top-level zone_epoch (including MoveInput and zone-scoped ChatSend).
+	const uint64_t ep = 7;
+	const std::vector<std::pair<const char*, std::string>> gameplay_cmds = {
+		{"MoveInput", FProtocolV5::MakeMoveInput(42, 1, 0, 0, 0.5, true, ep)},
+		{"TargetSelect", FProtocolV5::MakeTargetSelect(101, ep)},
+		{"AbilityUse", FProtocolV5::MakeAbilityUse("firebolt", 101, ep)},
+		{"LootPickup", FProtocolV5::MakeLootPickup(2001, ep)},
+		{"EmoteSit", FProtocolV5::MakeEmoteSit(ep)},
+		{"ItemEquip", FProtocolV5::MakeItemEquip(2, ep)},
+		{"ItemUnequip", FProtocolV5::MakeItemUnequip("weapon", ep)},
+		{"ItemUse", FProtocolV5::MakeItemUse(0, ep)},
+		{"ItemDrop", FProtocolV5::MakeItemDrop(1, ep)},
+		{"QuestAccept", FProtocolV5::MakeQuestAccept(1000006, "q1", ep)},
+		{"QuestAbandon", FProtocolV5::MakeQuestAbandon("q1", ep)},
+		{"QuestTurnIn", FProtocolV5::MakeQuestTurnIn(1000006, "q1", ep)},
+		{"VendorCatalogRequest", FProtocolV5::MakeVendorCatalogRequest(1000007, ep)},
+		{"VendorBuy", FProtocolV5::MakeVendorBuy(1000007, "minor_healing_potion", 1, "req-a", ep)},
+		{"VendorSell", FProtocolV5::MakeVendorSell(1000007, 0, 1, "req-b", ep)},
+		{"PortalUse", FProtocolV5::MakePortalUse("portal_z1_to_z2", ep)},
+		{"WorldObjectInteract", FProtocolV5::MakeWorldObjectInteract(3000001, ep)},
+		{"CraftRequest", FProtocolV5::MakeCraftRequest(3000008, "craft_minor_healing_potion", ep)},
+		{"ChatSend(zone)", FProtocolV5::MakeChatSend("hi", "zone", ep)},
+		{"ChatSend(say)", FProtocolV5::MakeChatSend("hi", "say", ep)},
+		{"ChatSend(yell)", FProtocolV5::MakeChatSend("hi", "yell", ep)},
+	};
+	for (const auto& [label, json] : gameplay_cmds) {
+		Expect(json.find("\"zone_epoch\":7") != std::string::npos,
+			std::string("gameplay command serializes zone_epoch: ") + label);
+	}
+
+	// Account-level commands omit zone_epoch; ZoneTransferReady carries transfer_epoch.
+	Expect(FProtocolV5::MakeChatSend("hi", "party", ep).find("zone_epoch") == std::string::npos,
+		"party ChatSend omits zone_epoch");
+	Expect(FProtocolV5::MakeChatSend("hi", "guild", ep).find("zone_epoch") == std::string::npos,
+		"guild ChatSend omits zone_epoch");
+	Expect(FProtocolV5::MakeZoneTransferReady(3) ==
+		"{\"type\":\"ZoneTransferReady\",\"transfer_epoch\":3}", "MakeZoneTransferReady");
+
+	// 2. ADR-0023 §8.4 classification & filtering tables.
+	const char* zone_scoped[] = {
+		"Spawn", "Despawn", "WorldSnapshot", "CombatEvent", "LootSpawn", "LootDespawn",
+		"WorldObjectSync", "WorldObjectUpdate", "VendorCatalog", "NpcVoice"
+	};
+	for (const char* t : zone_scoped) {
+		Expect(FProtocolV5::ClassifyServerMessageEpoch(t) == EServerMessageEpochClass::ZoneScoped,
+			std::string("ZoneScoped class: ") + t);
+		Expect(FProtocolV5::EvaluateServerMessageEpoch(t, 4, 4) == EEpochFilterAction::Accept,
+			std::string("ZoneScoped current epoch accepted: ") + t);
+		Expect(FProtocolV5::EvaluateServerMessageEpoch(t, 3, 4) == EEpochFilterAction::DropStale,
+			std::string("ZoneScoped stale epoch dropped: ") + t);
+		Expect(FProtocolV5::EvaluateServerMessageEpoch(t, std::nullopt, 4) == EEpochFilterAction::RejectMissingEpoch,
+			std::string("ZoneScoped missing epoch rejected: ") + t);
+	}
+
+	// Mixed: EquipmentUpdate
+	{
+		FServerEpochContext own_ctx{};
+		own_ctx.entity_id = 101;
+		own_ctx.local_entity_id = 101;
+		FServerEpochContext other_ctx{};
+		other_ctx.entity_id = 202;
+		other_ctx.local_entity_id = 101;
+
+		Expect(FProtocolV5::EvaluateServerMessageEpoch("EquipmentUpdate", std::nullopt, 2, own_ctx) == EEpochFilterAction::Accept,
+			"Own EquipmentUpdate without epoch accepted");
+		Expect(FProtocolV5::EvaluateServerMessageEpoch("EquipmentUpdate", std::nullopt, 2, other_ctx) == EEpochFilterAction::RejectMissingEpoch,
+			"Other EquipmentUpdate without epoch rejected");
+		Expect(FProtocolV5::EvaluateServerMessageEpoch("EquipmentUpdate", 2, 2, other_ctx) == EEpochFilterAction::Accept,
+			"Other EquipmentUpdate with current epoch accepted");
+		Expect(FProtocolV5::EvaluateServerMessageEpoch("EquipmentUpdate", 1, 2, other_ctx) == EEpochFilterAction::DropStale,
+			"Other EquipmentUpdate with stale epoch dropped");
+	}
+
+	// Mixed: ChatBroadcast
+	for (const char* ch : {"say", "yell", "zone", "npc"}) {
+		FServerEpochContext ctx{};
+		ctx.chat_channel = ch;
+		Expect(FProtocolV5::EvaluateServerMessageEpoch("ChatBroadcast", std::nullopt, 2, ctx) == EEpochFilterAction::RejectMissingEpoch,
+			std::string("Zone ChatBroadcast without epoch rejected: ") + ch);
+		Expect(FProtocolV5::EvaluateServerMessageEpoch("ChatBroadcast", 2, 2, ctx) == EEpochFilterAction::Accept,
+			std::string("Zone ChatBroadcast with current epoch accepted: ") + ch);
+		Expect(FProtocolV5::EvaluateServerMessageEpoch("ChatBroadcast", 1, 2, ctx) == EEpochFilterAction::DropStale,
+			std::string("Zone ChatBroadcast with stale epoch dropped: ") + ch);
+	}
+	for (const char* ch : {"party", "guild", "system"}) {
+		FServerEpochContext ctx{};
+		ctx.chat_channel = ch;
+		Expect(FProtocolV5::EvaluateServerMessageEpoch("ChatBroadcast", std::nullopt, 2, ctx) == EEpochFilterAction::Accept,
+			std::string("Account ChatBroadcast without epoch accepted: ") + ch);
+	}
+
+	// Mixed: CraftRecipesSync and Error
+	for (const char* t : {"CraftRecipesSync", "Error"}) {
+		Expect(FProtocolV5::EvaluateServerMessageEpoch(t, std::nullopt, 2) == EEpochFilterAction::Accept,
+			std::string("Mixed without epoch accepted: ") + t);
+		Expect(FProtocolV5::EvaluateServerMessageEpoch(t, 2, 2) == EEpochFilterAction::Accept,
+			std::string("Mixed with current epoch accepted: ") + t);
+		Expect(FProtocolV5::EvaluateServerMessageEpoch(t, 1, 2) == EEpochFilterAction::DropStale,
+			std::string("Mixed with stale epoch dropped: ") + t);
+	}
+
+	// Account-level: always accepted
+	const char* account_msgs[] = {
+		"HelloAck", "HelloReject", "AuthOk", "AuthReject", "AuthLoggedOut",
+		"CharacterListOk", "CharacterCreated", "CharacterDeleted", "CharacterActionReject",
+		"ReturnedToCharacterSelect", "Pong", "WorldTimeSync", "AbilityCooldown",
+		"ProgressionUpdate", "InventorySync", "QuestSync", "CraftResult",
+		"WhisperReceived", "PartyInviteReceived", "PartySync", "FriendListSync",
+		"GuildInviteReceived", "GuildSync", "EconomyResult"
+	};
+	for (const char* t : account_msgs) {
+		Expect(FProtocolV5::ClassifyServerMessageEpoch(t) == EServerMessageEpochClass::AccountLevel,
+			std::string("AccountLevel class: ") + t);
+		Expect(FProtocolV5::EvaluateServerMessageEpoch(t, std::nullopt, 5) == EEpochFilterAction::Accept,
+			std::string("AccountLevel always accepted: ") + t);
+	}
+
+	// 3. Economy request_id uniqueness (survives relog) & retry reuse rules.
+	{
+		std::unordered_set<std::string> seen;
+		for (int i = 0; i < 128; ++i) {
+			const std::string id = FProtocolV5::GenerateEconomyRequestId();
+			Expect(FProtocolV5::IsValidRequestId(id), "Generated request_id is valid");
+			Expect(id.size() == 36, "Generated request_id is UUID length");
+			Expect(seen.insert(id).second, "Generated request_id is unique");
+		}
+
+		FVendorRequestTracker tracker;
+		const FVendorRequestKey buy1{EVendorActionKind::Buy, 1000200, "minor_healing_potion", 0, 2};
+		const FVendorRequestKey buy2{EVendorActionKind::Buy, 1000200, "minor_healing_potion", 0, 3};
+		const std::string id1 = tracker.AcquireRequestId(buy1);
+		tracker.MarkRetryableFailure();
+		const std::string id1_retry = tracker.AcquireRequestId(buy1);
+		Expect(id1_retry == id1, "Identical retry reuses request_id");
+
+		tracker.MarkRetryableFailure();
+		const std::string id2 = tracker.AcquireRequestId(buy2);
+		Expect(id2 != id1, "Changed payload gets a fresh request_id");
+
+		tracker.Complete(id2);
+		const std::string id2_again = tracker.AcquireRequestId(buy2);
+		Expect(id2_again != id2, "Completed request gets a fresh request_id on next purchase");
+
+		// Simulated relog: Clear() does not reset UUID generator.
+		tracker.Clear();
+		const std::string after_relog = tracker.AcquireRequestId(buy1);
+		Expect(after_relog != id1 && after_relog != id2 && after_relog != id2_again,
+			"Relog produces a non-colliding request_id");
+	}
+
+	// 4. Unresolved vendor requests survive disconnect and relog for the same character.
+	{
+		const FVendorRequestKey buy1{EVendorActionKind::Buy, 1000200, "minor_healing_potion", 0, 2};
+		const FVendorRequestKey buy2{EVendorActionKind::Buy, 1000200, "minor_healing_potion", 0, 3};
+
+		FVendorRequestTracker tracker;
+		tracker.OnEnterWorld(7);
+		const std::string id1 = tracker.AcquireRequestId(buy1);
+		const std::string payload1 = FProtocolV5::MakeVendorBuy(1000200, "minor_healing_potion", 2, id1, 0);
+		tracker.SetPayload(id1, payload1);
+		Expect(tracker.AcquireRequestId(buy1) == id1, "identical re-issue while unresolved reuses request_id");
+
+		tracker.MarkRetryableFailure(); // disconnect
+		tracker.OnEnterWorld(7);        // reconnect as the same character
+		Expect(tracker.RetryableRequestId() == id1, "disconnect keeps in-flight request retryable");
+		Expect(tracker.Payload(id1) == payload1, "disconnect keeps the exact request payload");
+		Expect(tracker.MostRecentRequest().has_value() && *tracker.MostRecentRequest() == buy1,
+			"same character relog keeps the request");
+
+		const std::string different = tracker.AcquireRequestId(buy2);
+		Expect(different != id1, "different request after relog gets a new request_id");
+		const std::string retry = tracker.AcquireRequestId(buy1);
+		Expect(retry == id1, "identical buy after same-character relog reuses request_id");
+
+		tracker.Complete("unrelated");
+		tracker.Complete("");
+		Expect(tracker.Size() == 2, "unmatched EconomyResult does not clear requests");
+		tracker.Complete(id1);
+		const std::string after_result = tracker.AcquireRequestId(buy1);
+		Expect(after_result != id1, "identical buy after EconomyResult gets a new request_id");
+
+		tracker.OnError("", "insufficient_gold");
+		tracker.OnError("", "not_in_party");
+		tracker.OnError("different-request", "sold_out");
+		Expect(tracker.Size() == 2, "errors without a matching request_id leave all requests");
+		tracker.OnError(after_result, "sold_out");
+		Expect(tracker.Size() == 1 && tracker.InFlightRequestId() == different, "final error leaves other unresolved requests");
+
+		const std::string before_switch = tracker.AcquireRequestId(buy1);
+		tracker.MarkRetryableFailure();
+		tracker.OnEnterWorld(8);
+		Expect(tracker.Size() == 0, "different character clears unresolved requests");
+		Expect(tracker.AcquireRequestId(buy1) != before_switch, "different character gets a new request_id");
+
+		FVendorRequestTracker conflict;
+		conflict.OnEnterWorld(7);
+		const std::string conflict_buy = conflict.AcquireRequestId(buy1);
+		conflict.SetPayload(conflict_buy, "buy payload");
+		conflict.OnError("unknown-request", "economy_conflict");
+		conflict.OnError("", "economy_conflict");
+		Expect(conflict.Size() == 1 && conflict.InFlightRequestId() == conflict_buy
+			&& conflict.RetryableRequestId().empty() && conflict.Payload(conflict_buy) == "buy payload",
+			"non-matching economy_conflict changes nothing");
+		const FVendorRequestKey conflict_sell{EVendorActionKind::Sell, 1000200, std::string(), 0, 1};
+		const std::string conflict_sell_id = conflict.AcquireRequestId(conflict_sell);
+		conflict.OnError(conflict_buy, "economy_conflict");
+		Expect(conflict.Size() == 2 && conflict.RetryableRequestId() == conflict_buy
+			&& conflict.InFlightRequestId() == conflict_sell_id && conflict.Payload(conflict_buy) == "buy payload",
+			"matching economy_conflict keeps only that request retryable");
+		Expect(conflict.AcquireRequestId(buy1) == conflict_buy, "retry after economy_conflict reuses request_id");
+		Expect(conflict.InFlightRequestId() == conflict_buy && conflict.RetryableRequestId().empty(),
+			"retry after economy_conflict is in flight again");
+
+		FVendorRequestTracker selling;
+		selling.OnEnterWorld(7);
+		const FVendorRequestKey sell{EVendorActionKind::Sell, 1000200, std::string(), 0, 1};
+		const std::string sell1 = selling.AcquireRequestId(sell);
+		selling.MarkRetryableFailure();
+		selling.OnError("", "not_in_party");
+		selling.OnError("", "empty_slot");
+		Expect(selling.Size() == 1, "error before resending does not clear a request retained across disconnect");
+		selling.OnEnterWorld(7);
+		Expect(selling.AcquireRequestId(sell) == sell1, "identical sell after relog reuses request_id");
+		selling.OnError(sell1, "persistence_failed");
+		Expect(selling.Size() == 1 && selling.RetryableRequestId() == sell1,
+			"matching persistence_failed keeps the request retryable");
+		Expect(selling.AcquireRequestId(sell) == sell1, "retry after persistence_failed reuses request_id");
+		selling.OnError(sell1, "empty_slot");
+		Expect(selling.Size() == 0, "final error for in-flight request clears it");
+		Expect(selling.AcquireRequestId(sell) != sell1, "identical sell after final error gets a new request_id");
+	}
+}
+
 int main(int argc, char** argv) {
 	const std::string r16_path = (argc > 1) ? argv[1] : "protocol/terrain/zone_1_heightmap.r16";
 	TestCharacterEnterRetry();
@@ -1176,9 +1406,9 @@ int main(int argc, char** argv) {
 
 	// Phase 14B: Protocol v0.7 PortalUse + Zone 2 Tier-2 ItemCatalog + Zone 2 heightmap parity
 	Expect(aethervale::FProtocolV5::MakePortalUse("portal_z1_to_z2") ==
-		"{\"type\":\"PortalUse\",\"portal_id\":\"portal_z1_to_z2\"}", "MakePortalUse z1->z2");
+		"{\"type\":\"PortalUse\",\"zone_epoch\":0,\"portal_id\":\"portal_z1_to_z2\"}", "MakePortalUse z1->z2");
 	Expect(aethervale::FProtocolV5::MakePortalUse("portal_z2_to_z1") ==
-		"{\"type\":\"PortalUse\",\"portal_id\":\"portal_z2_to_z1\"}", "MakePortalUse z2->z1");
+		"{\"type\":\"PortalUse\",\"zone_epoch\":0,\"portal_id\":\"portal_z2_to_z1\"}", "MakePortalUse z2->z1");
 	{
 		const char* z2_items[] = {
 			"greater_healing_potion", "greater_mana_draught", "ashen_fang", "mossy_core", "basalt_shard",
@@ -1582,9 +1812,9 @@ int main(int argc, char** argv) {
 
 	// Phase 17B: Protocol v0.8 Living World & Social builders + harvestable items
 	Expect(aethervale::FProtocolV5::MakeWorldObjectInteract(3000001) ==
-		"{\"type\":\"WorldObjectInteract\",\"object_id\":3000001}", "MakeWorldObjectInteract");
+		"{\"type\":\"WorldObjectInteract\",\"zone_epoch\":0,\"object_id\":3000001}", "MakeWorldObjectInteract");
 	Expect(aethervale::FProtocolV5::MakeEmoteSit() ==
-		"{\"type\":\"EmoteSit\"}", "MakeEmoteSit");
+		"{\"type\":\"EmoteSit\",\"zone_epoch\":0}", "MakeEmoteSit");
 	Expect(aethervale::FProtocolV5::MakePartyInvite("BuddyB") ==
 		"{\"type\":\"PartyInvite\",\"target_name\":\"BuddyB\"}", "MakePartyInvite");
 	Expect(aethervale::FProtocolV5::MakePartyInviteResponse(42, true) ==
@@ -1635,7 +1865,7 @@ int main(int argc, char** argv) {
 	Expect(aethervale::FProtocolV5::MakeGuildDisband() ==
 		"{\"type\":\"GuildDisband\"}", "MakeGuildDisband");
 	Expect(aethervale::FProtocolV5::MakeCraftRequest(3000008, "craft_minor_healing_potion") ==
-		"{\"type\":\"CraftRequest\",\"station_object_id\":3000008,\"recipe_id\":\"craft_minor_healing_potion\"}", "MakeCraftRequest");
+		"{\"type\":\"CraftRequest\",\"zone_epoch\":0,\"station_object_id\":3000008,\"recipe_id\":\"craft_minor_healing_potion\"}", "MakeCraftRequest");
 	Expect(aethervale::FProtocolV5::MakeChatSend("For the guild!", "guild") ==
 		"{\"type\":\"ChatSend\",\"channel\":\"guild\",\"text\":\"For the guild!\"}", "MakeChatSend guild");
 	{
@@ -1668,19 +1898,24 @@ int main(int argc, char** argv) {
 	}
 		// Protocol v0.6 Quest & Vendor C->S builders (ensures linkage & exact JSON wire shape)
 	Expect(aethervale::FProtocolV5::MakeQuestAccept(1000006, "training_grounds") ==
-		"{\"type\":\"QuestAccept\",\"npc_entity_id\":1000006,\"quest_id\":\"training_grounds\"}", "MakeQuestAccept");
+		"{\"type\":\"QuestAccept\",\"zone_epoch\":0,\"npc_entity_id\":1000006,\"quest_id\":\"training_grounds\"}", "MakeQuestAccept");
 	Expect(aethervale::FProtocolV5::MakeQuestAbandon("training_grounds") ==
-		"{\"type\":\"QuestAbandon\",\"quest_id\":\"training_grounds\"}", "MakeQuestAbandon");
+		"{\"type\":\"QuestAbandon\",\"zone_epoch\":0,\"quest_id\":\"training_grounds\"}", "MakeQuestAbandon");
 	Expect(aethervale::FProtocolV5::MakeQuestTurnIn(1000006, "training_grounds") ==
-		"{\"type\":\"QuestTurnIn\",\"npc_entity_id\":1000006,\"quest_id\":\"training_grounds\"}", "MakeQuestTurnIn");
+		"{\"type\":\"QuestTurnIn\",\"zone_epoch\":0,\"npc_entity_id\":1000006,\"quest_id\":\"training_grounds\"}", "MakeQuestTurnIn");
 	Expect(aethervale::FProtocolV5::MakeVendorCatalogRequest(1000007) ==
-		"{\"type\":\"VendorCatalogRequest\",\"npc_entity_id\":1000007}", "MakeVendorCatalogRequest");
-	Expect(aethervale::FProtocolV5::MakeVendorBuy(1000007, "minor_healing_potion", 2) ==
-		"{\"type\":\"VendorBuy\",\"npc_entity_id\":1000007,\"item_id\":\"minor_healing_potion\",\"quantity\":2}", "MakeVendorBuy");
-	Expect(aethervale::FProtocolV5::MakeVendorSell(1000007, 0, 1) ==
-		"{\"type\":\"VendorSell\",\"npc_entity_id\":1000007,\"bag_slot\":0,\"quantity\":1}", "MakeVendorSell");
+		"{\"type\":\"VendorCatalogRequest\",\"zone_epoch\":0,\"npc_entity_id\":1000007}", "MakeVendorCatalogRequest");
+	Expect(aethervale::FProtocolV5::MakeVendorBuy(1000007, "minor_healing_potion", 2, "req-1") ==
+		"{\"type\":\"VendorBuy\",\"zone_epoch\":0,\"npc_entity_id\":1000007,\"item_id\":\"minor_healing_potion\",\"quantity\":2,\"request_id\":\"req-1\"}", "MakeVendorBuy");
+	Expect(aethervale::FProtocolV5::MakeVendorSell(1000007, 0, 1, "req-2") ==
+		"{\"type\":\"VendorSell\",\"zone_epoch\":0,\"npc_entity_id\":1000007,\"bag_slot\":0,\"quantity\":1,\"request_id\":\"req-2\"}", "MakeVendorSell");
 
+	TestProtocolV12Core();
 	TestLyraNpcCore();
+	if (g_failures > 0) {
+		std::cerr << "FAILED: " << g_failures << " assertion(s) failed.\n";
+		return 1;
+	}
 	TestNpcInteractionM191();
 	TestNpcTalkGestureM191();
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
