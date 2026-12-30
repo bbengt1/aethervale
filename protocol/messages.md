@@ -914,8 +914,8 @@ Canonical v0.6 error codes and connection behavior:
 
 - `PORTAL_INTERACT_RANGE = 4.5` m (horizontal XZ distance from portal center).
 - `PORTAL_COOLDOWN_MS = 2000` (`40` ticks at 20 Hz).
-- `portal_z1_to_z2`: Zone 1 `(56.9, y, -52.0)` → Zone 2 arrival `(-9.0, y, 9.0)`, yaw `0.0` (`4.92 m` clearance from `portal_z2_to_z1`).
-- `portal_z2_to_z1`: Zone 2 `(-12.9, y, 12.0)` → Zone 1 arrival `(54.0, y, -48.0)`, yaw `0.0` (`4.94 m` clearance from `portal_z1_to_z2`).
+- `portal_z1_to_z2`: Zone 1 `(58.0, y, -52.0)` → Zone 2 arrival `(-9.0, y, 9.0)`, yaw `0.0` (`5.83 m` clearance from `portal_z2_to_z1`).
+- `portal_z2_to_z1`: Zone 2 `(-14.0, y, 12.0)` → Zone 1 arrival `(54.0, y, -48.0)`, yaw `0.0`.
 
 ### `PortalUse` (C → S)
 
@@ -1406,3 +1406,4 @@ Kingsmarket at `(0, 60)`, inside the south gate.
 
 Every portal and arrival point in all zones is at least `1.4 m` from the surface of every collider:
 the `0.4 m` player capsule radius plus `1.0 m` of clearance. Gates are treated as closed.
+The only exception is a portal position and that portal's own pillars. Arrival points have no exceptions.
