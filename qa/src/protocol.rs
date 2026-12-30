@@ -303,6 +303,26 @@ pub struct CraftRecipeDef {
     pub output_quantity: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EconomyItemEntry {
+    pub item_id: String,
+    pub quantity: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailSummary {
+    pub mail_id: i64,
+    pub kind: String,
+    pub sender_name: String,
+    pub subject: String,
+    pub gold: u32,
+    pub attachment_count: u32,
+    pub is_read: bool,
+    pub can_return: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
@@ -387,6 +407,68 @@ pub enum ClientMessage {
         bag_slot: u8,
         quantity: u32,
         request_id: String,
+    },
+    TradeRequest {
+        target_entity_id: u64,
+    },
+    TradeRespond {
+        trade_id: u64,
+        accept: bool,
+    },
+    TradeSetOffer {
+        trade_id: u64,
+        #[serde(default)]
+        items: Vec<EconomyItemEntry>,
+        #[serde(default)]
+        gold: u32,
+    },
+    TradeConfirm {
+        trade_id: u64,
+        revision: u64,
+        request_id: String,
+    },
+    TradeCancel {
+        trade_id: u64,
+    },
+    MailList {
+        #[serde(default)]
+        page: u32,
+    },
+    MailRead {
+        mail_id: i64,
+    },
+    MailSend {
+        recipient_name: String,
+        subject: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        items: Vec<EconomyItemEntry>,
+        #[serde(default)]
+        gold: u32,
+        request_id: String,
+    },
+    MailClaim {
+        mail_id: i64,
+        request_id: String,
+    },
+    MailReturn {
+        mail_id: i64,
+        request_id: String,
+    },
+    MailDelete {
+        mail_id: i64,
+        request_id: String,
+    },
+    MailBlock {
+        character_name: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    MailUnblock {
+        character_name: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     ChatSend {
         channel: String,
@@ -745,6 +827,59 @@ pub enum ServerMessage {
         request_id: String,
         status: String,
     },
+    TradeInvited {
+        zone_epoch: u64,
+        trade_id: u64,
+        from_entity_id: u64,
+        from_name: String,
+        expires_in_ms: u64,
+    },
+    TradeState {
+        zone_epoch: u64,
+        trade_id: u64,
+        revision: u64,
+        partner_entity_id: u64,
+        partner_name: String,
+        self_items: Vec<EconomyItemEntry>,
+        self_gold: u32,
+        self_confirmed: bool,
+        partner_items: Vec<EconomyItemEntry>,
+        partner_gold: u32,
+        partner_confirmed: bool,
+    },
+    TradeClosed {
+        zone_epoch: u64,
+        trade_id: u64,
+        result: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    MailPage {
+        page: u32,
+        total_count: u32,
+        has_more: bool,
+        mails: Vec<MailSummary>,
+    },
+    MailDetail {
+        mail_id: i64,
+        kind: String,
+        sender_name: String,
+        subject: String,
+        body: String,
+        gold: u32,
+        items: Vec<EconomyItemEntry>,
+        is_read: bool,
+        can_return: bool,
+        created_at: i64,
+        expires_at: i64,
+    },
+    MailNotice {
+        unread_count: u32,
+        open_count: u32,
+    },
+    MailBlockList {
+        blocked_characters: Vec<String>,
+    },
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zone_epoch: Option<u64>,
@@ -800,7 +935,18 @@ pub fn client_message_requires_zone_epoch(msg: &ClientMessage) -> bool {
         | ClientMessage::PortalUse { .. }
         | ClientMessage::WorldObjectInteract { .. }
         | ClientMessage::EmoteSit
-        | ClientMessage::CraftRequest { .. } => true,
+        | ClientMessage::CraftRequest { .. }
+        | ClientMessage::TradeRequest { .. }
+        | ClientMessage::TradeRespond { .. }
+        | ClientMessage::TradeSetOffer { .. }
+        | ClientMessage::TradeConfirm { .. }
+        | ClientMessage::TradeCancel { .. }
+        | ClientMessage::MailList { .. }
+        | ClientMessage::MailRead { .. }
+        | ClientMessage::MailSend { .. }
+        | ClientMessage::MailClaim { .. }
+        | ClientMessage::MailReturn { .. }
+        | ClientMessage::MailDelete { .. } => true,
         ClientMessage::ChatSend { channel, .. } => {
             matches!(channel.as_str(), "say" | "yell" | "zone")
         }
@@ -1558,5 +1704,71 @@ mod tests {
             }
         ));
         assert_eq!(serde_json::to_string(&m).unwrap(), npc);
+    }
+    #[test]
+    fn trade_and_mail_messages_encode_with_expected_zone_epoch_rules() {
+        let trade_confirm = ClientMessage::TradeConfirm {
+            trade_id: 7,
+            revision: 3,
+            request_id: "tc-1".to_string(),
+        };
+        assert!(client_message_requires_zone_epoch(&trade_confirm));
+        let framed = encode_client_message_with_epoch(&trade_confirm, 4).unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&framed[4..]).unwrap();
+        assert_eq!(val["type"], "TradeConfirm");
+        assert_eq!(val["zone_epoch"], 4);
+        assert_eq!(val["request_id"], "tc-1");
+
+        let mail_send = ClientMessage::MailSend {
+            recipient_name: "Bob".to_string(),
+            subject: "Hi".to_string(),
+            body: "Loot".to_string(),
+            items: vec![EconomyItemEntry {
+                item_id: "minor_healing_potion".to_string(),
+                quantity: 2,
+            }],
+            gold: 25,
+            request_id: "ms-1".to_string(),
+        };
+        assert!(client_message_requires_zone_epoch(&mail_send));
+        let framed = encode_client_message_with_epoch(&mail_send, 2).unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&framed[4..]).unwrap();
+        assert_eq!(val["type"], "MailSend");
+        assert_eq!(val["zone_epoch"], 2);
+        assert_eq!(val["items"][0]["quantity"], 2);
+
+        let mail_block = ClientMessage::MailBlock {
+            character_name: "Spammer".to_string(),
+            request_id: Some("mb-1".to_string()),
+        };
+        assert!(!client_message_requires_zone_epoch(&mail_block));
+        let framed = encode_client_message_with_epoch(&mail_block, 2).unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&framed[4..]).unwrap();
+        assert!(val.get("zone_epoch").is_none());
+    }
+
+    #[test]
+    fn mail_block_list_roundtrips_without_zone_epoch() {
+        for blocked_characters in [
+            vec![],
+            vec!["AmySender".to_string(), "ZedSender".to_string()],
+        ] {
+            let msg = ServerMessage::MailBlockList {
+                blocked_characters: blocked_characters.clone(),
+            };
+            let encoded = serde_json::to_vec(&msg).unwrap();
+            let framed = encode_frame(&encoded).unwrap();
+            let decoded: ServerMessage = serde_json::from_slice(&framed[4..]).unwrap();
+            assert_eq!(decoded, msg);
+            let val: serde_json::Value = serde_json::from_slice(&framed[4..]).unwrap();
+            assert_eq!(
+                val,
+                serde_json::json!({
+                    "type": "MailBlockList",
+                    "blocked_characters": blocked_characters
+                })
+            );
+            assert_eq!(server_transfer_epoch(&decoded), None);
+        }
     }
 }

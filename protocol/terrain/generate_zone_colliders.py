@@ -64,6 +64,7 @@ FOOTPRINTS = {
     "sanctuary_gate": GATE,
     "outpost_gate": GATE,
     "station_alchemy": [obb("", 0.0, 0.0, 0.82, 1.55, 0.865)],  # TableTop
+    "mailbox": [circle("", 0.0, 0.0, 0.35, 1.45)],  # Mailbox post
     "station_forge": [
         obb("hearth", -0.14, -0.24, 1.14, 1.25, 2.71),  # ForgeHearthBase + ForgeBackWall
         obb("anvil", 0.18, 0.85, 0.46, 0.90, 0.85),  # AnvilStump + AnvilBody + AnvilHorn (0.40..1.30)
@@ -79,6 +80,7 @@ PLACEMENTS = {
         (3000004, "sanctuary_gate", 0.0, -14.0, 0.0),
         (3000008, "station_alchemy", -7.5, -7.0, 0.4),
         (3000009, "station_forge", 7.5, -7.0, -0.4),
+        (3000010, "mailbox", 0.0, 5.0, 0.0),
     ],
     2: [
         (3000101, "outpost_bench", -3.5, -7.5, 0.0),
@@ -86,6 +88,7 @@ PLACEMENTS = {
         (3000103, "outpost_gate", 0.0, -13.5, 0.0),
         (3000108, "station_alchemy", -8.0, -7.0, 0.3),
         (3000109, "station_forge", 8.0, -7.0, -0.3),
+        (3000110, "mailbox", -3.0, 3.0, 0.0),
     ],
 }
 
