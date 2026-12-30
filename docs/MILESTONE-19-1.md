@@ -15,7 +15,7 @@ Fix the issues Brent raised in his Dec 29, 2026 playtest: interaction should hap
 - ADR-0022 and this plan reviewed and accepted.
 - `colliders` array (circles and oriented boxes on XZ with a Y height band) added to `protocol/terrain/zone_1.json` and `zone_2.json`, with `colliders_version: 1`.
 - New authoring script `protocol/terrain/generate_zone_colliders.py`.
-- New shared golden cases `protocol/collision/cases.json`.
+- New shared golden cases `protocol/terrain/collision_golden.json`, with the binding constants (capsule radius 0.4 m, height 1.8 m, strict height overlap, shapes grown by 0.4 m, sub-steps of at most 0.25 m) in its header.
 - New CI data lint `protocol/terrain/validate_zone_colliders.py` (new): schema check, spawn/respawn/NPC/quest giver/portal placement check, interactable reachability check, patrol segment check, and world-object drift check against the server's `WorldObjectSync`.
 
 ### Phase 19.1B — Server Collision & NPC Pathing (Server Dev)
@@ -53,14 +53,14 @@ Each criterion is checked in **both zones**.
    - An automated test compares locomotion play rate with ground speed for walk, run, strafe and backpedal, and each is within tolerance of the clip's authored speed (within the 0.5–1.5 clamp).
    - Brent confirms in game that feet no longer slide.
 3. **Prop collision (item 3).**
-   - Headless clients walk into **every** blocker in both zones, including at run speed and with large dt; none passes through (swept tests / substeps prevent tunneling).
+   - Headless clients walk into **every** blocker in both zones, including at run speed and with large dt; none passes through (swept sub-steps of at most 0.25 m prevent tunneling).
    - A scripted wall-hugging path produces **zero server corrections** on the client.
    - Sliding along edges works: walking into a bench at an angle slides along it.
    - Gates block while closed and let players through while open.
    - Standing up from a seat never leaves the player stuck.
    - A CI data lint fails if any spawn, respawn, NPC, quest giver or portal is inside a shape.
    - No tick-time regression beyond the budget in ADR-0022 §4.7 (at most 0.2 ms per tick with 50 players).
-   - The Rust and C++ core tests both pass every case in `protocol/collision/cases.json` with matching results.
+   - The Rust and C++ core tests both pass every case in `protocol/terrain/collision_golden.json` with matching results, and the header constants match ADR-0022 §4.1a.
 4. **NPC pathing (item 4).**
    - A CI lint fails if any patrol segment crosses a shape, and the server refuses to start in that case.
    - A 10-minute live run shows no NPC overlapping a shape.

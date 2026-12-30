@@ -48,7 +48,7 @@ After signing off Milestone 19 and the AI-voiced NPC side quest ([ADR-0021](ADR-
 | D2 | Foot sliding | Locomotion clip play rate scales with measured ground speed relative to the clip's authored speed, clamped to 0.5–1.5. Depends on #187. |
 | D3 | Collision | Server-authoritative 2D circles and oriented boxes on XZ with a Y height band, stored in each zone's data file. Resolution **slides along edges** (not a hard stop). Client predicts against the same shapes. |
 | D4 | Collision data | Machine-checkable JSON in the zone file, loaded by the server, the client and the lint scripts. **No protocol version bump.** |
-| D5 | Shared math | One golden test-case file, `protocol/collision/cases.json` (new), run by both the Rust server tests and the UE/C++ core tests. |
+| D5 | Shared math | One golden test-case file, `protocol/terrain/collision_golden.json` (new), whose header holds the binding constants below, run by both the Rust server tests and the UE/C++ core tests. |
 | D6 | NPC pathing | Patrols route around the same shapes through detour waypoints. **Server startup fails** if any patrol segment crosses a collider. CI lint does the same check. No navmesh. |
 | D7 | NPC talking | Quest givers and vendors idle normally; the talking loop plays only while engaged with a player, and the NPC faces that player. Facing is **client-only cosmetic** in M19.1. |
 | D8 | Zone banner | Large zone name near top-center, fades out at about 3 s, on login (including reconnect), respawn into the world and every zone change. |
@@ -87,7 +87,20 @@ Each collider is a 2D shape on the **XZ plane** (wire coordinates are Y-up, mete
 - `box`: `center: [x, z]`, `half_extents: [hx, hz]`, `yaw` (radians, same convention as world-object `yaw`).
 - Both: `y_min`, `y_max` (world Y). A mover is blocked only if its body overlaps the band. Ground-level props use the terrain height at the prop as the base.
 - Optional `world_object_id`: links the shape to a server world object so its state can switch the shape (§4.6).
-- The mover is treated as a circle of radius `PLAYER_RADIUS` (new constant; proposed **0.35 m**, to be confirmed against the player capsule). Shapes are inflated by that radius during resolution, so the data stores the prop's own footprint.
+- The data stores the prop's own footprint. Shapes are grown by the player radius before the test (§4.1a).
+
+#### 4.1a Binding constants (agreed with Server Dev)
+
+These are the binding spec for server validation, client prediction and the lint scripts:
+
+| Constant | Value |
+| --- | --- |
+| Player shape | Capsule, **radius 0.4 m**, **height 1.8 m**, feet at `position.y` |
+| Height overlap | A collider blocks only when the heights overlap **strictly**: `pos.y < y_max && pos.y + 1.8 > y_min`. Standing on top of a shape, or passing under it, does not block. |
+| Shape growth | Shapes are grown by 0.4 m before the test: a circle uses `r + 0.4`; a box adds 0.4 to each half size, with **rounded corners**. |
+| Sweep | Movement is swept in **sub-steps of at most 0.25 m**, and slides along edges. |
+
+NPCs use the same capsule and constants for M19.1, so players and NPCs share one resolution function.
 
 #### 4.2 Data schema (new `colliders` array in each zone file)
 
@@ -134,10 +147,10 @@ The numbers above are illustrative, taken from the mesh sizes in `AethervaleWorl
 #### 4.5 Resolution: slide along edges
 
 - Movement stays a sequence of fixed 50 ms steps. Each step's move is resolved against nearby shapes: if the straight move ends inside an inflated shape, the remaining motion is projected onto the shape's edge (tangent for a circle, the box edge for a box) and applied, then resolved again against other shapes (up to 3 iterations). Head-on motion stops at the surface; angled motion slides.
-- **No tunneling:** a run step is 7.0 × 0.05 = 0.35 m, and several queued inputs can be simulated in one tick (`MAX_MOVE_INPUTS_PER_TICK = 3`), so resolution uses a **swept** test (or substeps no longer than half the smallest shape thickness) for each step.
+- **No tunneling:** a run step is 7.0 × 0.05 = 0.35 m, and several queued inputs can be simulated in one tick (`MAX_MOVE_INPUTS_PER_TICK = 3`). Each move is swept in **sub-steps of at most 0.25 m** (§4.1a), and each sub-step slides along edges.
 - The server never "corrects" a client that predicted correctly: because both sides run the same math on the same data, a client hugging a wall gets zero corrections.
 - **Starting inside a shape:** a seated player stands up at the seat's position (`stand_up_player`), and a saved position from before M19.1 could be inside a new shape. A mover that starts inside a shape is pushed out along the shortest direction instead of being stuck.
-- **Shared golden cases:** `protocol/collision/cases.json` (new) lists cases of `{ zone or inline shapes, start, inputs or delta, expected resolved position }`, covering head-on stops, slides along box edges and circles, corners, gate openings, starting inside a shape, height-band misses, and swept fast moves. The Rust server tests and the UE/C++ core tests both run every case and must match within 1 mm.
+- **Shared golden cases:** `protocol/terrain/collision_golden.json` (new) has a header holding the binding constants from §4.1a and lists cases of `{ zone or inline shapes, start, inputs or delta, expected resolved position }`, covering head-on stops, slides along box edges and circles, corners, gate openings, starting inside a shape, height-band misses, and swept fast moves. The Rust server tests and the UE/C++ core tests both run every case and must match within 1 mm.
 
 #### 4.6 Doors and seats
 
@@ -156,7 +169,7 @@ Client Dev adds a console toggle (new, e.g. `aethervale.Collision.Debug 1`) that
 
 ### 5. NPC pathing (item 4) — Server Dev
 
-- Patrol movement (`step_towards` toward the next `patrol_waypoints` entry) resolves against the same shapes with the same slide function, using an NPC radius (proposed 0.35 m).
+- Patrol movement (`step_towards` toward the next `patrol_waypoints` entry) resolves against the same shapes with the same slide function, using the same 0.4 m radius (§4.1a).
 - **Simple avoidance:** where a straight segment between waypoints crosses a shape, the patrol gets **detour waypoints** around it, forming a small waypoint graph. No navmesh in M19.1.
 - **Startup check (Server Dev proposal, accepted):** when the server builds each zone, it checks every patrol segment (including the closing segment back to the first waypoint, and detours) against that zone's colliders, inflated by the NPC radius. If any segment crosses a collider, **the server logs the NPC, segment and collider id and refuses to start.**
 - Applies to Scout Kael, Guard Rowan, and the wolf, boar and stalker idle loops, in both zones. Chasing and leashing mobs also resolve against shapes so they cannot walk through props; if a chase gets stuck, the existing leash rules still apply.
@@ -201,7 +214,7 @@ Client Dev adds a console toggle (new, e.g. `aethervale.Collision.Debug 1`) that
 
 ## Consequences
 
-- `protocol_version` stays 10 and SQLite stays `user_version = 5`. Zone files gain `colliders` (and later `world_origin`), and a new shared file `protocol/collision/cases.json` is added.
+- `protocol_version` stays 10 and SQLite stays `user_version = 5`. Zone files gain `colliders` (and later `world_origin`), and a new shared file `protocol/terrain/collision_golden.json` is added.
 - Players and NPCs can no longer walk through solid props. Props placed over spawn points, portals or patrol routes would now trap or block, so the CI data lint and the startup check guard against that.
 - Server startup becomes stricter: bad patrol data stops the boot instead of letting an NPC clip through a prop.
 - Interaction takes one extra step (target or click), which is the WoW behavior Brent asked for.
