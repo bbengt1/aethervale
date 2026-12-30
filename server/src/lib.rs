@@ -8,6 +8,7 @@
 
 pub mod ai_npc;
 pub mod auth;
+pub mod collision;
 pub mod config;
 pub mod crafting;
 pub mod gateway;

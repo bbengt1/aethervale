@@ -9,6 +9,7 @@
 #include "UI/AethervaleCraftingWidget.h"
 #include "UI/AethervaleMinimap.h"
 #include "UI/AethervaleWorldMap.h"
+#include "UI/AethervaleZoneBanner.h"
 #include "UI/AethervaleQuestTracker.h"
 #include "UI/AethervaleCharacterSheet.h"
 #include "UI/AethervaleBagGrid.h"
@@ -781,6 +782,14 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 					SAssignNew(QuestTrackerWidget, SAethervaleQuestTracker)
 				]
 			]
+		]
+		// M19.1 item 9: zone entry banner, upper-middle, below the top-center target frame and invite modals.
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Top)
+		.Padding(FMargin(0.0f, SAethervaleZoneBanner::TopOffsetHudUnits, 0.0f, 0.0f))
+		[
+			SAssignNew(ZoneBannerWidget, SAethervaleZoneBanner)
 		]
 		// Center Full-Zone World Map Overlay [M] (ADR-0014 Phase 13B)
 		+ SOverlay::Slot()
@@ -2168,5 +2177,13 @@ void SAethervaleZoneChatWidget::ShowCraftResult(const FAethervaleCraftResult& Re
 	if (CraftingWidget.IsValid())
 	{
 		CraftingWidget->ShowCraftResult(Result);
+	}
+}
+
+void SAethervaleZoneChatWidget::ShowZoneBanner(int32 ZoneId, const FString& ZoneName)
+{
+	if (ZoneBannerWidget.IsValid())
+	{
+		ZoneBannerWidget->ShowZone(ZoneId, ZoneName);
 	}
 }
