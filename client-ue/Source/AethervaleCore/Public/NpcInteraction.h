@@ -29,6 +29,62 @@ enum class EInteractDecision : std::uint8_t {
 	TooFarAway,
 };
 
+/** With nothing targeted, E focuses the nearest usable thing within this distance (meters). */
+inline constexpr double kFocusRangeMeters = 5.0;
+
+/** What pressing E does. */
+enum class EKeyPressAction : std::uint8_t {
+	Nothing,
+	/** Interact with the current target (NPC or world object). */
+	Interact,
+	/** Current target is usable but out of range: show "too far away". */
+	TooFarAway,
+	/** Nothing targeted: make the nearest usable thing within 5 m the current target, without interacting. */
+	FocusNearest,
+	/** Nothing targeted and nothing usable within 5 m: existing loot pickup. */
+	Loot,
+	/** Nothing targeted, nothing usable within 5 m, no loot: existing portal use. */
+	Portal,
+};
+
+struct FKeyPressInput {
+	bool bHasTarget = false;
+	/** The current target is a living friendly NPC or a usable world object. */
+	bool bTargetUsable = false;
+	double TargetDistanceMeters = 0.0;
+	double TargetRangeMeters = kNpcInteractRangeMeters;
+	bool bUsableWithinFocusRange = false;
+	bool bLootNearby = false;
+	bool bNearPortal = false;
+};
+
+/**
+ * E pressed (or the prompt's [E] button).
+ * With a target set, E only ever acts on that target: interact, too far away, or nothing if the
+ * target is not usable (mob, other player, occupied seat). It never falls back to proximity.
+ * With nothing targeted, E never interacts: it focuses the nearest usable thing within 5 m, and a
+ * second E (now with that target set) interacts. Loot and portal keep their untargeted behavior
+ * only when there is nothing usable to focus.
+ */
+inline EKeyPressAction DecideKeyPress(const FKeyPressInput& In) {
+	if (In.bHasTarget) {
+		if (!In.bTargetUsable) {
+			return EKeyPressAction::Nothing;
+		}
+		return In.TargetDistanceMeters <= In.TargetRangeMeters ? EKeyPressAction::Interact : EKeyPressAction::TooFarAway;
+	}
+	if (In.bUsableWithinFocusRange) {
+		return EKeyPressAction::FocusNearest;
+	}
+	if (In.bLootNearby) {
+		return EKeyPressAction::Loot;
+	}
+	if (In.bNearPortal) {
+		return EKeyPressAction::Portal;
+	}
+	return EKeyPressAction::Nothing;
+}
+
 /** True when the planar distance is within the NPC interact range (inclusive, like the server). */
 inline bool IsWithinNpcInteractRange(double DistanceMeters) {
 	return DistanceMeters <= kNpcInteractRangeMeters;

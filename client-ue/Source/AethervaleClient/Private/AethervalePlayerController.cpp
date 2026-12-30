@@ -706,7 +706,7 @@ void AAethervalePlayerController::RefreshInWorldHud()
 	{
 		if (TargetedWorldObjectId != 0 && GetTargetedWorldObject() == nullptr)
 		{
-			TargetedWorldObjectId = 0;
+			ClearWorldObjectTarget();
 		}
 		ZoneChatWidget->SetTargetEntityVitals(false, FString(), 0, FString(), FString(), 0, 0, FString(), {});
 	}
@@ -1057,7 +1057,7 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 		}
 	}
 	CurrentTargetId = 0;
-	TargetedWorldObjectId = 0;
+	ClearWorldObjectTarget();
 	CooldownTracker.Clear();
 	ClearRemoteEntities();
 	ClearLootActors();
@@ -1611,71 +1611,111 @@ void AAethervalePlayerController::HandleUseAbilitySlot(int32 SlotIndex)
 
 void AAethervalePlayerController::HandleLootNearby()
 {
-	// ADR-0022 section 2 and the Architect's M19.1 ruling: E interacts with the current target when it
-	// is a friendly NPC or a world object (seat, gate, harvest node, crafting station). It no longer
-	// picks the nearest friendly NPC or world object by proximity. With neither targeted, E keeps the
-	// loot / portal behavior below. F stays as the nearest-world-object alias.
-	if (AAethervaleWorldObjectActor* TargetedObj = GetTargetedWorldObject())
-	{
-		const aethervale::interaction::EInteractDecision ObjDecision = aethervale::interaction::DecideObjectInteract(
-			true, TargetedObj->IsInteractable(LocalEntityId), DistanceToWorldObjectMeters(TargetedObj), TargetedObj->GetInteractRangeMeters());
-		if (ObjDecision != aethervale::interaction::EInteractDecision::None)
-		{
-			ApplyWorldObjectInteractDecision(TargetedObj, ObjDecision);
-			return;
-		}
-	}
+	// Architect's M19.1 rulings: E interacts with the current target (friendly NPC, seat, gate, harvest
+	// node or crafting station) when in range, otherwise shows "too far away". With nothing targeted,
+	// E never interacts: it focuses and highlights the nearest usable thing within 5 m, and a second E
+	// (or a right-click) then interacts. F stays as the nearest-world-object alias.
+	using aethervale::interaction::EKeyPressAction;
+	aethervale::interaction::FKeyPressInput In;
 
-	if (CurrentTargetId > 0)
+	AAethervaleWorldObjectActor* TargetedObj = GetTargetedWorldObject();
+	AAethervaleRemoteCharacter* TargetNpc = nullptr;
+	if (TargetedObj)
 	{
-		AAethervaleRemoteCharacter* TargetNpc = nullptr;
+		In.bHasTarget = true;
+		In.bTargetUsable = TargetedObj->IsInteractable(LocalEntityId);
+		In.TargetDistanceMeters = DistanceToWorldObjectMeters(TargetedObj);
+		In.TargetRangeMeters = TargetedObj->GetInteractRangeMeters();
+	}
+	else if (CurrentTargetId > 0)
+	{
+		In.bHasTarget = true;
 		if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(CurrentTargetId))
 		{
 			TargetNpc = Found->Get();
 		}
-		const bool bTargetFriendly = TargetNpc && TargetNpc->IsAlive() && (TargetNpc->IsQuestGiver() || TargetNpc->IsVendor());
-		const aethervale::interaction::EInteractDecision Decision = aethervale::interaction::DecideKeyInteract(
-			TargetNpc != nullptr, bTargetFriendly, bTargetFriendly ? DistanceToNpcMeters(TargetNpc) : 0.0);
-		if (Decision != aethervale::interaction::EInteractDecision::None)
-		{
-			ApplyNpcInteractDecision(TargetNpc, Decision);
-			return;
-		}
+		In.bTargetUsable = TargetNpc && TargetNpc->IsAlive() && (TargetNpc->IsQuestGiver() || TargetNpc->IsVendor());
+		In.TargetDistanceMeters = In.bTargetUsable ? DistanceToNpcMeters(TargetNpc) : 0.0;
+		In.TargetRangeMeters = aethervale::interaction::kNpcInteractRangeMeters;
 	}
 
+	int64 FocusNpcId = 0;
+	int64 FocusObjectId = 0;
 	const int64 LootId = FindNearestLootDropId(6.0);
-	if (LootId > 0)
+	FString PortalId;
+	FString DestName;
+	const bool bNearPortal = IsNearActivePortal(&PortalId, &DestName);
+	if (!In.bHasTarget)
 	{
-		if (UGameInstance* GI = GetGameInstance())
+		In.bUsableWithinFocusRange = FindNearestUsableWithin(aethervale::interaction::kFocusRangeMeters, FocusNpcId, FocusObjectId);
+		In.bLootNearby = LootId > 0;
+		In.bNearPortal = bNearPortal;
+	}
+
+	const EKeyPressAction Action = aethervale::interaction::DecideKeyPress(In);
+	switch (Action)
+	{
+	case EKeyPressAction::Interact:
+	case EKeyPressAction::TooFarAway:
+	{
+		const aethervale::interaction::EInteractDecision Decision = Action == EKeyPressAction::Interact
+			? aethervale::interaction::EInteractDecision::Interact
+			: aethervale::interaction::EInteractDecision::TooFarAway;
+		if (TargetedObj)
 		{
-			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-			{
-				Net->SendLootPickup(LootId);
-				PendingLootPickupId = LootId;
-			}
+			ApplyWorldObjectInteractDecision(TargetedObj, Decision);
+		}
+		else
+		{
+			ApplyNpcInteractDecision(TargetNpc, Decision);
 		}
 		return;
 	}
-
-	FString PortalId;
-	FString DestName;
-	if (IsNearActivePortal(&PortalId, &DestName))
-	{
-		if (UGameInstance* GI = GetGameInstance())
+	case EKeyPressAction::FocusNearest:
+		if (FocusObjectId > 0)
 		{
-			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+			SelectWorldObjectTarget(FocusObjectId);
+		}
+		else if (FocusNpcId > 0)
+		{
+			SelectTargetById(FocusNpcId);
+		}
+		return;
+	case EKeyPressAction::Loot:
+		if (LootId > 0)
+		{
+			if (UGameInstance* GI = GetGameInstance())
 			{
-				Net->SendPortalUse(PortalId);
-				if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+				if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 				{
-					Audio->PlaySfx(aethervale::audio::EAudioSfx::PortalActivate);
-				}
-				if (ZoneChatWidget.IsValid())
-				{
-					ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] Channeling Runestone Portal to %s..."), *DestName));
+					Net->SendLootPickup(LootId);
+					PendingLootPickupId = LootId;
 				}
 			}
 		}
+		return;
+	case EKeyPressAction::Portal:
+		if (bNearPortal)
+		{
+			if (UGameInstance* GI = GetGameInstance())
+			{
+				if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+				{
+					Net->SendPortalUse(PortalId);
+					if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
+					{
+						Audio->PlaySfx(aethervale::audio::EAudioSfx::PortalActivate);
+					}
+					if (ZoneChatWidget.IsValid())
+					{
+						ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[System] Channeling Runestone Portal to %s..."), *DestName));
+					}
+				}
+			}
+		}
+		return;
+	case EKeyPressAction::Nothing:
+	default:
 		return;
 	}
 }
@@ -1840,7 +1880,7 @@ void AAethervalePlayerController::OnNetDisconnected(const FString& Reason)
 		LyraClient->ResetPlayback();
 	}
 	CurrentTargetId = 0;
-	TargetedWorldObjectId = 0;
+	ClearWorldObjectTarget();
 	CooldownTracker.Clear();
 	ClearRemoteEntities();
 	ClearLootActors();
@@ -1882,7 +1922,7 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	LocalEntityId = EntityId;
 	LocalSelfState = SelfState;
 	CurrentTargetId = 0;
-	TargetedWorldObjectId = 0;
+	ClearWorldObjectTarget();
 	CooldownTracker.Clear();
 
 	const FTCHARToUTF8 ClassUtf8(*SelfState.ClassId);
@@ -2594,12 +2634,74 @@ void AAethervalePlayerController::SelectWorldObjectTarget(int64 ObjectId)
 	{
 		SelectTargetById(0);
 	}
+	if (TargetedWorldObjectId != ObjectId)
+	{
+		if (AAethervaleWorldObjectActor* Prev = GetTargetedWorldObject())
+		{
+			Prev->SetTargeted(false);
+		}
+	}
 	TargetedWorldObjectId = ObjectId;
+	if (AAethervaleWorldObjectActor* Obj = GetTargetedWorldObject())
+	{
+		Obj->SetTargeted(true);
+	}
 }
 
 void AAethervalePlayerController::ClearWorldObjectTarget()
 {
+	if (AAethervaleWorldObjectActor* Obj = GetTargetedWorldObject())
+	{
+		Obj->SetTargeted(false);
+	}
 	TargetedWorldObjectId = 0;
+}
+
+bool AAethervalePlayerController::FindNearestUsableWithin(double MaxRangeMeters, int64& OutNpcId, int64& OutObjectId) const
+{
+	OutNpcId = 0;
+	OutObjectId = 0;
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (!LocalChar)
+	{
+		return false;
+	}
+	const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
+	double Best = MaxRangeMeters;
+
+	for (const auto& Pair : RemoteEntities)
+	{
+		const AAethervaleRemoteCharacter* Actor = Pair.Value.Get();
+		if (!Actor || !Actor->IsAlive() || (!Actor->IsQuestGiver() && !Actor->IsVendor()))
+		{
+			continue;
+		}
+		const FVector NpcPos = Actor->GetLatestWirePosition();
+		const double Dist = aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, NpcPos.X, NpcPos.Z);
+		if (Dist <= Best)
+		{
+			Best = Dist;
+			OutNpcId = Actor->GetEntityId();
+			OutObjectId = 0;
+		}
+	}
+	for (const auto& Pair : WorldObjectActors)
+	{
+		const AAethervaleWorldObjectActor* Obj = Pair.Value.Get();
+		if (!Obj || !Obj->IsInteractable(LocalEntityId))
+		{
+			continue;
+		}
+		const FVector ObjPos = Obj->GetWirePosition();
+		const double Dist = aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, ObjPos.X, ObjPos.Z);
+		if (Dist <= Best)
+		{
+			Best = Dist;
+			OutObjectId = Obj->GetObjectId();
+			OutNpcId = 0;
+		}
+	}
+	return OutNpcId > 0 || OutObjectId > 0;
 }
 
 AAethervaleWorldObjectActor* AAethervalePlayerController::GetTargetedWorldObject() const
@@ -2855,7 +2957,7 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	}
 	EndNpcInteraction();
 	CurrentTargetId = 0;
-	TargetedWorldObjectId = 0;
+	ClearWorldObjectTarget();
 	PendingLootPickupId = 0;
 	ClearRemoteEntities();
 	ClearLootActors();

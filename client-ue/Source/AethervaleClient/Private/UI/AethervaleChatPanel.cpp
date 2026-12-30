@@ -167,7 +167,7 @@ void SAethervaleChatPanel::Construct(const FArguments& InArgs)
 						+ SVerticalBox::Slot().AutoHeight()
 						[
 							SAssignNew(ChatInputBox, SEditableTextBox)
-							.HintText(FText::FromString(TEXT("Chat (/w /r /g /p) | O: Social | C: Char | B: Bag | M: Map | E: Use target | Right-click: Interact | F: Interact")))
+							.HintText(FText::FromString(TEXT("Chat (/w /r /g /p) | O: Social | C: Char | B: Bag | M: Map | E: Focus / use target | Right-click: Interact | F: Interact")))
 							.OnTextCommitted(this, &SAethervaleChatPanel::HandleTextCommitted)
 						.OnTextChanged(this, &SAethervaleChatPanel::HandleTextChanged)
 						]

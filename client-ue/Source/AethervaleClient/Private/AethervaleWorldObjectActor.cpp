@@ -430,12 +430,24 @@ void AAethervaleWorldObjectActor::SetWorldObjectLabelColor(const FColor& Color)
 	ApplyWorldObjectLabel();
 }
 
+void AAethervaleWorldObjectActor::SetTargeted(bool bInTargeted)
+{
+	if (bTargeted == bInTargeted)
+	{
+		return;
+	}
+	bTargeted = bInTargeted;
+	ApplyWorldObjectLabel();
+}
+
 void AAethervaleWorldObjectActor::ApplyWorldObjectLabel()
 {
 	if (LabelText)
 	{
 		const float UiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
-		LabelText->SetLabel(LabelString, LabelColor, FMath::Max(11, FMath::RoundToInt(13.0f * UiScale)));
+		const FString Shown = bTargeted ? FString::Printf(TEXT("> %s <"), *LabelString) : LabelString;
+		const FColor ShownColor = bTargeted ? FColor(255, 236, 120) : LabelColor;
+		LabelText->SetLabel(Shown, ShownColor, FMath::Max(11, FMath::RoundToInt(13.0f * UiScale)));
 	}
 }
 

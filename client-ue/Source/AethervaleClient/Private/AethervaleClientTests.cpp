@@ -4244,6 +4244,21 @@ bool FAethervaleTargetedNpcInteractionTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("No targeted object means no object interaction from E"),
 		DecideObjectInteract(false, true, 1.0, 2.5) == EInteractDecision::None);
 	TestEqual(TEXT("Planar distance uses wire X/Z"), PlanarDistanceXZ(0.0, 0.0, 3.0, 4.0), 5.0);
+
+	{
+		FKeyPressInput Untargeted;
+		Untargeted.bUsableWithinFocusRange = true;
+		TestTrue(TEXT("Untargeted E near a usable thing focuses it"), DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest);
+		TestFalse(TEXT("Untargeted E never interacts"), DecideKeyPress(Untargeted) == EKeyPressAction::Interact);
+
+		FKeyPressInput Second;
+		Second.bHasTarget = true;
+		Second.bTargetUsable = true;
+		Second.TargetDistanceMeters = 3.0;
+		TestTrue(TEXT("Second E interacts with the focused target in range"), DecideKeyPress(Second) == EKeyPressAction::Interact);
+		Second.TargetDistanceMeters = 7.0;
+		TestTrue(TEXT("E with a target out of range shows too far away"), DecideKeyPress(Second) == EKeyPressAction::TooFarAway);
+	}
 	return true;
 }
 

@@ -85,6 +85,8 @@ private:
 	/** Left-click landed on a world object: make it the current target (clears any entity target). */
 	void SelectWorldObjectTarget(int64 ObjectId);
 	void ClearWorldObjectTarget();
+	/** Nearest usable friendly NPC or world object within MaxRangeMeters (planar X/Z). */
+	bool FindNearestUsableWithin(double MaxRangeMeters, int64& OutNpcId, int64& OutObjectId) const;
 	AAethervaleWorldObjectActor* GetTargetedWorldObject() const;
 	/** Planar wire distance (meters, X/Z ground plane) from the local player to a world object. */
 	double DistanceToWorldObjectMeters(const AAethervaleWorldObjectActor* Obj) const;

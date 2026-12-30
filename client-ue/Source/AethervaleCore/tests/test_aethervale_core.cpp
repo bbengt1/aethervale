@@ -572,6 +572,44 @@ static void TestNpcInteractionM191() {
 	Expect(DecideObjectInteract(false, true, 1.0, 2.5) == EInteractDecision::None, "m19.1 interact: no targeted object -> no object interaction");
 	// Wire coordinates are Y-up: planar distance uses X and Z.
 	Expect(std::fabs(PlanarDistanceXZ(0.0, 0.0, 3.0, 4.0) - 5.0) < 1e-9, "m19.1 interact: planar X/Z distance");
+
+	// Architect's ruling: E with nothing targeted never interacts; it only focuses.
+	{
+		FKeyPressInput Untargeted;
+		Untargeted.bUsableWithinFocusRange = true;
+		Untargeted.bLootNearby = true;
+		Untargeted.bNearPortal = true;
+		Expect(DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest, "m19.1 interact: untargeted E near a usable thing focuses it, never interacts");
+		Expect(DecideKeyPress(Untargeted) != EKeyPressAction::Interact, "m19.1 interact: untargeted E never interacts");
+		FKeyPressInput UntargetedNothing;
+		Expect(DecideKeyPress(UntargetedNothing) == EKeyPressAction::Nothing, "m19.1 interact: untargeted E with nothing nearby does nothing");
+		UntargetedNothing.bLootNearby = true;
+		Expect(DecideKeyPress(UntargetedNothing) == EKeyPressAction::Loot, "m19.1 interact: untargeted E still loots when nothing usable is near");
+		UntargetedNothing.bLootNearby = false;
+		UntargetedNothing.bNearPortal = true;
+		Expect(DecideKeyPress(UntargetedNothing) == EKeyPressAction::Portal, "m19.1 interact: untargeted E still uses a portal when nothing usable is near");
+
+		// Second E: the focus made it the current target, so E now interacts if in range.
+		FKeyPressInput Second;
+		Second.bHasTarget = true;
+		Second.bTargetUsable = true;
+		Second.TargetDistanceMeters = 3.0;
+		Second.TargetRangeMeters = kNpcInteractRangeMeters;
+		Expect(DecideKeyPress(Second) == EKeyPressAction::Interact, "m19.1 interact: second E interacts with the focused target in range");
+		Second.TargetDistanceMeters = 7.0;
+		Expect(DecideKeyPress(Second) == EKeyPressAction::TooFarAway, "m19.1 interact: E with a target out of range shows too far away");
+		Second.bTargetUsable = false;
+		Second.TargetDistanceMeters = 1.0;
+		Second.bUsableWithinFocusRange = true;
+		Expect(DecideKeyPress(Second) == EKeyPressAction::Nothing, "m19.1 interact: E with a non-usable target does nothing and does not refocus");
+		// Focus can pick an object up to 5 m away whose own range is smaller; the second E then reports too far.
+		FKeyPressInput Seat;
+		Seat.bHasTarget = true;
+		Seat.bTargetUsable = true;
+		Seat.TargetDistanceMeters = 4.0;
+		Seat.TargetRangeMeters = 2.5;
+		Expect(DecideKeyPress(Seat) == EKeyPressAction::TooFarAway, "m19.1 interact: second E on a focused seat beyond 2.5 m shows too far away");
+	}
 }
 
 static void TestLyraNpcCore() {
