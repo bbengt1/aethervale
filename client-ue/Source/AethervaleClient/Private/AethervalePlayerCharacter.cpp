@@ -28,6 +28,7 @@ AAethervalePlayerCharacter::AAethervalePlayerCharacter()
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
 		MoveComp->GravityScale = 0.0f;
+		MoveComp->SetWalkableFloorAngle(45.0f);
 		MoveComp->SetMovementMode(MOVE_None);
 	}
 
