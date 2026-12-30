@@ -316,6 +316,7 @@ FAethervaleWorldMapLayout FAethervaleWorldMapData::BuildLayout(
 	for (const FAethervaleWorldZone& Zone : Zones)
 	{
 		FAethervaleWorldZoneRect Rect;
+		Rect.CornersPx.Reserve(5);
 		Rect.ZoneId = Zone.ZoneId;
 		Rect.Label = Zone.Name;
 		Rect.bIsCurrentZone = (Zone.ZoneId == CurrentZoneId);
@@ -337,7 +338,9 @@ FAethervaleWorldMapLayout FAethervaleWorldMapData::BuildLayout(
 			Rect.MaxPx.X = FMath::Max(Rect.MaxPx.X, Px.X);
 			Rect.MaxPx.Y = FMath::Max(Rect.MaxPx.Y, Px.Y);
 		}
-		Rect.CornersPx.Add(Rect.CornersPx[0]);
+		// Copy first: adding an element of the same array is invalid if Add reallocates (TArray asserts on it).
+		const FVector2D FirstCorner = Rect.CornersPx[0];
+		Rect.CornersPx.Add(FirstCorner);
 		Rect.CenterPx = Layout.WorldToCanvas(Zone.LocalToWorld(Zone.LocalCenter()));
 		Layout.Zones.Add(Rect);
 	}
