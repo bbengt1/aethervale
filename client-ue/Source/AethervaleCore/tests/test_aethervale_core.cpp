@@ -570,6 +570,26 @@ static void TestNpcTalkGestureM191() {
 	Expect(!T.bBeginFacing, "m19.1 talk: dialog interaction already owns facing");
 	T = ComputeFacingTransition(true, false, true);
 	Expect(!T.bEndFacing, "m19.1 talk: dialog still open keeps facing when /talk ends");
+
+	// Aldric, Mara and Bram engage through quest/vendor dialogs.
+	{
+		FNpcTalkInputs Dialog;
+		Expect(DecideNpcFacing(IsEngagedWithLocalPlayer(Dialog), false, false) == EFacingAction::None,
+			"m19.1 talk: idle non-Lyra NPC keeps home facing");
+		Dialog.bDialogInteraction = true;
+		Expect(DecideNpcFacing(IsEngagedWithLocalPlayer(Dialog), false, false) == EFacingAction::Begin,
+			"m19.1 talk: non-Lyra NPC starts facing the player when its dialog opens");
+		Expect(DecideNpcFacing(IsEngagedWithLocalPlayer(Dialog), true, true) == EFacingAction::Update,
+			"m19.1 talk: non-Lyra NPC keeps facing the player during the dialog");
+		Dialog.bDialogInteraction = false;
+		Expect(DecideNpcFacing(IsEngagedWithLocalPlayer(Dialog), true, true) == EFacingAction::End,
+			"m19.1 talk: non-Lyra NPC turns back after the dialog closes");
+	}
+
+	Expect(!IsWithinTalkRange(10.0, 26.0, 10.0, 20.0), "m19.1 talk: dx=0, dz=6 is out of Lyra's talk range");
+	Expect(!IsWithinTalkRange(10.0, 14.0, 10.0, 20.0), "m19.1 talk: dx=0, dz=-6 is out of Lyra's talk range");
+	Expect(IsWithinTalkRange(10.0, 25.0, 10.0, 20.0), "m19.1 talk: dx=0, dz=5 is within Lyra's talk range");
+	Expect(IsWithinTalkRange(13.0, 24.0, 10.0, 20.0), "m19.1 talk: dx=3, dz=4 is within Lyra's talk range");
 }
 
 static void TestLyraNpcCore() {

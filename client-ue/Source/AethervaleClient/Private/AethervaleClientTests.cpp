@@ -67,6 +67,9 @@
 #include "CombatState.h"
 #include "RemoteInterpolator.h"
 #include "NpcTalkGesture.h"
+#include "AethervaleLyraClient.h"
+#include "LyraNpc.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -4207,6 +4210,197 @@ bool FAethervalePhase18CraftingWindowStaysOpenTest::RunTest(const FString& Param
 	return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleNpcTalkFacingM191Test,
+	"Aethervale.Npc.TalkFacingM191",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleNpcTalkFacingM191Test::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::npctalk;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World))
+	{
+		return false;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervalePlayerController* PC = World->SpawnActor<AAethervalePlayerController>(
+		AAethervalePlayerController::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	AAethervalePlayerCharacter* Player = World->SpawnActor<AAethervalePlayerCharacter>(
+		AAethervalePlayerCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (!TestNotNull(TEXT("Controller"), PC) || !TestNotNull(TEXT("Player"), Player))
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+	PC->SetPawn(Player);
+
+	struct FNpcCase
+	{
+		const TCHAR* Name;
+		const TCHAR* Archetype;
+		int64 Id;
+	};
+	const FNpcCase Cases[] = {
+		{ TEXT("Captain Aldric"), TEXT("quest_giver"), 1000201 },
+		{ TEXT("Merchant Mara"), TEXT("vendor"), 1000202 },
+		{ TEXT("Quartermaster Bram"), TEXT("vendor"), 1000203 },
+		{ TEXT("Ranger Lyra"), TEXT("quest_giver"), aethervale::lyra::kLyraEntityId },
+	};
+
+	auto SpawnNpc = [&](const FAethervaleEntityState& State) -> AAethervaleRemoteCharacter*
+	{
+		AAethervaleRemoteCharacter* Npc = World->SpawnActor<AAethervaleRemoteCharacter>(
+			AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+		if (Npc)
+		{
+			if (UAethervaleCharacterRigComponent* Rig = Npc->GetCharacterRig())
+			{
+				Rig->SetForceProceduralRig(true);
+			}
+			Npc->InitEntity(State);
+			Npc->SetActorRotation(FRotator::ZeroRotator);
+			PC->RemoteEntities.Add(State.EntityId, Npc);
+		}
+		return Npc;
+	};
+
+	const FVector PlayerWire = Player->GetPredictedWirePosition();
+	TArray<AAethervaleRemoteCharacter*> Npcs;
+	for (const FNpcCase& C : Cases)
+	{
+		FAethervaleEntityState State;
+		State.EntityId = C.Id;
+		State.Name = C.Name;
+		State.EntityKind = TEXT("npc");
+		State.Archetype = C.Archetype;
+		State.WirePosition = PlayerWire;
+		State.Hp = 100;
+		State.MaxHp = 100;
+		AAethervaleRemoteCharacter* Npc = SpawnNpc(State);
+		if (!TestNotNull(C.Name, Npc) || !TestNotNull(TEXT("NPC rig"), Npc->GetCharacterRig()))
+		{
+			PC->SetPawn(nullptr);
+			World->DestroyWorld(false);
+			return false;
+		}
+		Npcs.Add(Npc);
+	}
+
+	auto Advance = [&]()
+	{
+		for (int32 Step = 0; Step < 40; ++Step)
+		{
+			for (AAethervaleRemoteCharacter* Npc : Npcs)
+			{
+				Npc->GetCharacterRig()->UpdateAnimation(0.1f, 0.0f);
+			}
+		}
+	};
+
+	// Standing beside the NPCs without talking to them leaves everyone at home facing.
+	for (AAethervaleRemoteCharacter* Npc : Npcs)
+	{
+		PC->UpdateNpcTalkGestures();
+		TestFalse(TEXT("Idle NPC does not turn toward a nearby player"), Npc->GetCharacterRig()->IsFacingTarget());
+	}
+
+	for (int32 Index = 0; Index < Npcs.Num(); ++Index)
+	{
+		AAethervaleRemoteCharacter* Npc = Npcs[Index];
+		UAethervaleCharacterRigComponent* Rig = Npc->GetCharacterRig();
+		const FString Name = Cases[Index].Name;
+		Player->SetActorLocation(Npc->GetActorLocation() + FVector(0.0, 200.0, 0.0));
+
+		PC->BeginNpcInteraction(Npc);
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestTrue(Name + TEXT(" faces the local player while its dialog is open"), Rig->IsFacingTarget());
+		TestNearlyEqual(Name + TEXT(" turns 90 degrees toward the player"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), 90.0, 1.0);
+		for (int32 Other = 0; Other < Npcs.Num(); ++Other)
+		{
+			if (Other != Index)
+			{
+				TestFalse(Name + TEXT(": other NPCs stay idle"), Npcs[Other]->GetCharacterRig()->IsFacingTarget());
+			}
+		}
+
+		// The player moves to the other side; the NPC follows.
+		Player->SetActorLocation(Npc->GetActorLocation() + FVector(0.0, -200.0, 0.0));
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestNearlyEqual(Name + TEXT(" follows the moving player"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), -90.0, 1.0);
+
+		PC->EndNpcInteraction();
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestFalse(Name + TEXT(" releases facing when the dialog closes"), Rig->IsFacingTarget());
+		TestNearlyEqual(Name + TEXT(" turns back to its home facing"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), 0.0, 0.1);
+	}
+
+	// Captain Aldric: engagement driven only by the per-frame update also starts and stops facing.
+	{
+		AAethervaleRemoteCharacter* Aldric = Npcs[0];
+		UAethervaleCharacterRigComponent* Rig = Aldric->GetCharacterRig();
+		Player->SetActorLocation(Aldric->GetActorLocation() + FVector(0.0, 200.0, 0.0));
+		PC->InteractingNpcId = Aldric->GetEntityId();
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestTrue(TEXT("Captain Aldric starts facing without a prior BeginNpcInteraction"), Rig->IsFacingTarget());
+		TestNearlyEqual(TEXT("Captain Aldric faces the player"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), 90.0, 1.0);
+		PC->InteractingNpcId = 0;
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestFalse(TEXT("Captain Aldric stops facing when the conversation ends"), Rig->IsFacingTarget());
+		TestNearlyEqual(TEXT("Captain Aldric returns home"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), 0.0, 0.1);
+	}
+
+	// Lyra /talk range is measured on the wire X/Z ground plane.
+	{
+		FAethervaleLyraFeature::SetOverrideForTests(1);
+		AAethervaleRemoteCharacter* Lyra = Npcs[3];
+		UAethervaleLyraClient* LyraClient = PC->GetLyraClient();
+		TArray<FString> Lines;
+		LyraClient->OnChatSubmitted(TEXT("/talk hello"), true, 2.0, Lines);
+
+		FAethervaleEntityState State;
+		State.EntityId = aethervale::lyra::kLyraEntityId;
+		State.Name = TEXT("Ranger Lyra");
+		State.EntityKind = TEXT("npc");
+		State.Archetype = TEXT("quest_giver");
+		State.Hp = 100;
+		State.MaxHp = 100;
+
+		// Same X and height, 6 m away along Z only.
+		State.WirePosition = PlayerWire + FVector(0.0, 0.0, 6.0);
+		Lyra->InitEntity(State);
+		Lyra->SetActorRotation(FRotator::ZeroRotator);
+		if (UAethervaleCharacterRigComponent* Rig = Lyra->GetCharacterRig())
+		{
+			PC->UpdateNpcTalkGestures();
+			TestFalse(TEXT("Lyra stays idle while waiting for /talk when the player is 6 m away along Z"), Rig->IsTalkingEngaged());
+			TestFalse(TEXT("Lyra does not turn for an out-of-range /talk"), Rig->IsFacingTarget());
+
+			// Same X and Z, 6 m of height difference: still in range on the ground plane.
+			State.WirePosition = PlayerWire + FVector(0.0, 6.0, 0.0);
+			Lyra->InitEntity(State);
+			Lyra->SetActorRotation(FRotator::ZeroRotator);
+			Player->SetActorLocation(Lyra->GetActorLocation() + FVector(0.0, 200.0, 0.0));
+			PC->UpdateNpcTalkGestures();
+			TestTrue(TEXT("Lyra talks when the player is in range on X/Z, regardless of height"), Rig->IsTalkingEngaged());
+			TestTrue(TEXT("Lyra turns toward the player for /talk"), Rig->IsFacingTarget());
+		}
+		TestFalse(TEXT("dx=0, dz=6 is out of talk range"), IsWithinTalkRange(0.0, 6.0, 0.0, 0.0));
+		FAethervaleLyraFeature::SetOverrideForTests(-1);
+	}
+
+	PC->SetPawn(nullptr);
+	World->DestroyWorld(false);
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FAethervaleNpcTalkGestureTest,

@@ -6,6 +6,8 @@
 // Plain C++20 with no Unreal dependency, so the same state machine is covered by the
 // standalone "UE Core C++ & Python" job and by the UE automation tests.
 
+#include "LyraNpc.h"
+
 namespace aethervale::npctalk {
 
 /** What this client knows about one friendly NPC this frame. All of it is local to this player. */
@@ -59,6 +61,32 @@ inline FTalkFacingTransition ComputeFacingTransition(bool bWasTalkingForLyra, bo
 		Out.bEndFacing = true;
 	}
 	return Out;
+}
+
+/**
+ * Facing for every friendly NPC engaged with the local player (Aldric, Mara, Bram and Lyra):
+ * quest or vendor dialog open, or Lyra's /talk. Ends when the NPC is no longer engaged.
+ */
+enum class EFacingAction {
+	None,
+	Begin,
+	Update,
+	End,
+};
+
+inline EFacingAction DecideNpcFacing(bool bEngaged, bool bWasEngaged, bool bIsFacingTarget) {
+	if (bEngaged) {
+		return bIsFacingTarget ? EFacingAction::Update : EFacingAction::Begin;
+	}
+	if (bWasEngaged || bIsFacingTarget) {
+		return EFacingAction::End;
+	}
+	return EFacingAction::None;
+}
+
+/** Server INTERACT_RANGE, on the wire X/Z ground plane (wire coordinates are Y-up). */
+inline bool IsWithinTalkRange(double PlayerX, double PlayerZ, double NpcX, double NpcZ) {
+	return aethervale::lyra::PlanarDistanceXZ(PlayerX, PlayerZ, NpcX, NpcZ) <= 5.0;
 }
 
 }  // namespace aethervale::npctalk
