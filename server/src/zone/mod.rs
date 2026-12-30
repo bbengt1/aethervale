@@ -7,11 +7,16 @@
 //! and never touches sockets directly.
 
 mod ai_talk;
+#[cfg(test)]
+mod asset_trade_tests;
+mod assets;
 pub mod collision_check;
 #[cfg(test)]
 mod collision_tests;
+mod mail;
 pub mod party;
 mod save_barrier;
+mod trade;
 
 use self::party::{PartyManager, PartyRemovalOutcome};
 use crate::collision::{Body, CollisionWorld};
@@ -24,8 +29,8 @@ use crate::persistence::{
 use crate::protocol::{
     normalize_yaw, validate_chat_text, validate_guild_motd, validate_guild_name, xp_to_next,
     zone_name, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterStats, CombatEventKind,
-    DespawnReason, EntityKind, EntityPosture, EntitySnapshot, EntityState, EquipSlot,
-    EquipmentLoadout, ErrorCode, FriendEntry, GuildInfo, GuildMemberInfo, GuildRank,
+    DespawnReason, EconomyItemEntry, EntityKind, EntityPosture, EntitySnapshot, EntityState,
+    EquipSlot, EquipmentLoadout, ErrorCode, FriendEntry, GuildInfo, GuildMemberInfo, GuildRank,
     LootDespawnReason, LootItem, MoveInputData, PartyMemberSnapshot, QuestStatus, ResourceType,
     ServerMessage, StatusEffectSnapshot, Vec3, WorldObjectEntry, WorldObjectKind,
     ABILITY_ARCANE_BARRAGE, ABILITY_ARCANE_BARRIER, ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL,
@@ -38,17 +43,18 @@ use crate::protocol::{
     EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING, EFFECT_FROZEN, EFFECT_SHIELD_WALL,
     GCD_MS, GCD_TICKS, GUILD_CREATE_COST_GOLD, GUILD_INVITE_TIMEOUT_SECS,
     GUILD_INVITE_TIMEOUT_TICKS, HARVEST_INTERACT_RANGE, HARVEST_RESPAWN_TICKS, INTERACT_RANGE,
-    LOOT_DESPAWN_TICKS, LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_FRIENDS,
-    MAX_GOLD, MAX_GUILD_MEMBERS, MAX_RESOURCE, MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS,
-    NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED, NPC_MELEE_RANGE, NPC_PATROL_SPEED,
-    OUT_OF_COMBAT_DELAY_TICKS, PARTY_SHARE_RANGE, PARTY_SYNC_INTERVAL_TICKS,
-    PARTY_XP_BONUS_PER_MEMBER_PCT, PLAYER_RESPAWN_TICKS, PORTAL_COOLDOWN_TICKS,
-    PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z1_TO_Z3, PORTAL_Z2_TO_Z1, PORTAL_Z2_TO_Z3,
-    PORTAL_Z3_TO_Z1, PORTAL_Z3_TO_Z2, REGEN_INTERVAL_TICKS, RUN_SPEED, SEAT_INTERACT_RANGE,
-    SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, STATION_ALCHEMY, STATION_BLACKSMITHING, TICK_DT,
-    TICK_INTERVAL_MS, TICK_RATE_HZ, TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED,
-    WORLD_OBJECT_ID_BASE, WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID, ZONE_3_ID, ZONE_MAX_X,
-    ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    LOOT_DESPAWN_TICKS, LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE,
+    MAILBOX_INTERACT_RANGE, MAX_FRIENDS, MAX_GOLD, MAX_GUILD_MEMBERS, MAX_RESOURCE,
+    MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED,
+    NPC_MELEE_RANGE, NPC_PATROL_SPEED, OUT_OF_COMBAT_DELAY_TICKS, PARTY_SHARE_RANGE,
+    PARTY_SYNC_INTERVAL_TICKS, PARTY_XP_BONUS_PER_MEMBER_PCT, PLAYER_RESPAWN_TICKS,
+    PORTAL_COOLDOWN_TICKS, PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z1_TO_Z3,
+    PORTAL_Z2_TO_Z1, PORTAL_Z2_TO_Z3, PORTAL_Z3_TO_Z1, PORTAL_Z3_TO_Z2, REGEN_INTERVAL_TICKS,
+    RUN_SPEED, SEAT_INTERACT_RANGE, SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, STATION_ALCHEMY,
+    STATION_BLACKSMITHING, TICK_DT, TICK_INTERVAL_MS, TICK_RATE_HZ,
+    TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, WORLD_OBJECT_ID_BASE,
+    WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID, ZONE_3_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X,
+    ZONE_MIN_Z,
 };
 use crate::quests::{
     build_quest_sync_entries, lookup_quest, PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
@@ -143,6 +149,69 @@ pub enum ZoneCommand {
         bag_slot: u8,
         quantity: u32,
         request_id: String,
+    },
+    TradeRequest {
+        entity_id: u64,
+        target_entity_id: u64,
+    },
+    TradeRespond {
+        entity_id: u64,
+        trade_id: u64,
+        accept: bool,
+    },
+    TradeSetOffer {
+        entity_id: u64,
+        trade_id: u64,
+        items: Vec<EconomyItemEntry>,
+        gold: u32,
+    },
+    TradeConfirm {
+        entity_id: u64,
+        trade_id: u64,
+        revision: u64,
+        request_id: String,
+    },
+    TradeCancel {
+        entity_id: u64,
+        trade_id: u64,
+    },
+    MailList {
+        entity_id: u64,
+        page: u32,
+    },
+    MailRead {
+        entity_id: u64,
+        mail_id: i64,
+    },
+    MailSend {
+        entity_id: u64,
+        recipient_name: String,
+        subject: String,
+        body: String,
+        items: Vec<EconomyItemEntry>,
+        gold: u32,
+        request_id: String,
+    },
+    MailClaim {
+        entity_id: u64,
+        mail_id: i64,
+        request_id: String,
+    },
+    MailReturn {
+        entity_id: u64,
+        mail_id: i64,
+        request_id: String,
+    },
+    MailDelete {
+        entity_id: u64,
+        mail_id: i64,
+        request_id: String,
+    },
+    MailBlock {
+        entity_id: u64,
+        character_name: String,
+        blocked: bool,
+        request_id: Option<String>,
     },
     PortalUse {
         entity_id: u64,
@@ -299,6 +368,7 @@ impl From<mpsc::Sender<ZoneCommand>> for ZoneSender {
 }
 
 impl ZoneSender {
+    #[allow(clippy::result_large_err)]
     async fn send(&self, cmd: ZoneCommand) -> Result<(), mpsc::error::SendError<ZoneCommand>> {
         let pass_through = matches!(
             cmd,
@@ -644,6 +714,28 @@ impl ZoneHandle {
             .is_err()
         {
             warn!(entity_id, "failed to forward VendorSell: zone closed");
+        }
+    }
+
+    pub async fn send_mail_block(
+        &self,
+        entity_id: u64,
+        character_name: String,
+        blocked: bool,
+        request_id: Option<String>,
+    ) {
+        if self
+            .tx
+            .send(ZoneCommand::MailBlock {
+                entity_id,
+                character_name,
+                blocked,
+                request_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward MailBlock: zone closed");
         }
     }
 
@@ -1200,9 +1292,7 @@ struct ZonePlayer {
     cooldowns: HashMap<&'static str, u64>,
     gcd_ready_at_tick: u64,
     effects: Vec<ActiveEffect>,
-    gold: u32,
-    bag: [Option<BagSlot>; BAG_CAPACITY],
-    equipment: EquipmentLoadout,
+    assets: assets::PlayerAssets,
     quests: BTreeMap<String, PersistedQuestState>,
     bonus_hp: u32,
     bonus_power: u32,
@@ -1268,6 +1358,38 @@ impl TradeState {
         quantity
     }
 
+    fn count_item(&self, item_id: &str) -> u32 {
+        self.bag
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|s| s.item_id == item_id)
+            .fold(0u32, |acc, s| acc.saturating_add(s.quantity))
+    }
+
+    /// Removes `quantity` units of `item_id` from bag slots in ascending slot order
+    /// (ADR-0023 §3.4). Returns `false` without mutating if fewer units exist.
+    fn try_remove_item(&mut self, item_id: &str, mut quantity: u32) -> bool {
+        if self.count_item(item_id) < quantity {
+            return false;
+        }
+        for slot in &mut self.bag {
+            if quantity == 0 {
+                break;
+            }
+            if let Some(existing) = slot.as_mut() {
+                if existing.item_id == item_id {
+                    let take = quantity.min(existing.quantity);
+                    existing.quantity -= take;
+                    quantity -= take;
+                    if existing.quantity == 0 {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     fn to_record_like(&self, player: &ZonePlayer, zone_id: u32) -> CharacterRecord {
         let mut rec = player.to_character_record(zone_id);
         rec.gold = self.gold;
@@ -1288,15 +1410,29 @@ impl TradeState {
 }
 
 impl ZonePlayer {
+    fn is_in_combat(&self, tick: u64) -> bool {
+        self.last_combat_tick != 0 && tick < self.last_combat_tick + OUT_OF_COMBAT_DELAY_TICKS
+    }
+
+    fn count_item(&self, item_id: &str) -> u32 {
+        self.assets
+            .bag()
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|s| s.item_id == item_id)
+            .fold(0u32, |acc, s| acc.saturating_add(s.quantity))
+    }
+
     fn clone_trade_state(&self) -> TradeState {
         TradeState {
-            gold: self.gold,
-            bag: self.bag.clone(),
+            gold: self.assets.gold(),
+            bag: self.assets.bag().clone(),
         }
     }
 
     fn bag_entries(&self) -> Vec<BagSlotEntry> {
-        self.bag
+        self.assets
+            .bag()
             .iter()
             .enumerate()
             .filter_map(|(idx, slot)| {
@@ -1319,7 +1455,7 @@ impl ZonePlayer {
     }
 
     fn recompute_stats(&mut self) {
-        let stats = compute_character_stats(self.class_id, self.level, &self.equipment);
+        let stats = compute_character_stats(self.class_id, self.level, self.assets.equipment());
         self.bonus_hp = stats.bonus_hp;
         self.bonus_power = stats.bonus_power;
         self.bonus_armor = stats.bonus_armor;
@@ -1331,10 +1467,10 @@ impl ZonePlayer {
 
     fn send_inventory_sync(&self) {
         let _ = self.outbound.try_send(ServerMessage::InventorySync {
-            gold: self.gold,
+            gold: self.assets.gold(),
             bag_capacity: BAG_CAPACITY as u8,
             bag: self.bag_entries(),
-            equipment: self.equipment.clone(),
+            equipment: self.assets.equipment().clone(),
             stats: self.stats(),
         });
     }
@@ -1346,9 +1482,9 @@ impl ZonePlayer {
     }
 
     /// Atomic dry-run check verifying whether all `(item_id, quantity)` pairs fit
-    /// into the player's bag without mutating `self.bag`.
+    /// into the player's bag without mutating `self.assets.bag()`.
     fn can_fit_items(&self, items: &[(&str, u32)]) -> bool {
-        let mut simulated = self.bag.clone();
+        let mut simulated = self.assets.bag().clone();
         for &(item_id, mut quantity) in items {
             if quantity == 0 {
                 continue;
@@ -1393,7 +1529,7 @@ impl ZonePlayer {
     }
 
     /// Atomically verifies reagents and post-consumption bag capacity on a cloned
-    /// bag without mutating `self.bag`, returning the post-craft bag (`ADR-0023 §3.2`).
+    /// bag without mutating `self.assets.bag()`, returning the post-craft bag (`ADR-0023 §3.2`).
     fn simulate_craft_items(
         &self,
         inputs: &[(&str, u32)],
@@ -1403,7 +1539,7 @@ impl ZonePlayer {
         let Some(out_def) = lookup_item(output_item_id) else {
             return Err(ErrorCode::RecipeNotFound);
         };
-        let mut simulated = self.bag.clone();
+        let mut simulated = self.assets.bag().clone();
 
         for &(item_id, mut needed) in inputs {
             let have: u32 = simulated
@@ -1488,9 +1624,9 @@ impl ZonePlayer {
             level: self.level,
             xp: self.xp,
             appearance: self.appearance,
-            gold: self.gold,
+            gold: self.assets.gold(),
             bag: self.bag_entries(),
-            equipment: self.equipment.clone(),
+            equipment: self.assets.equipment().clone(),
             quests: self.quests.clone(),
         }
     }
@@ -2726,6 +2862,19 @@ fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             station_kind: Some(STATION_BLACKSMITHING),
             reset_at_tick: 0,
         },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 10,
+            kind: WorldObjectKind::Mailbox,
+            template_id: "mailbox",
+            name: "Mailbox",
+            position: at(0.0, 5.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: None,
+            reset_at_tick: 0,
+        },
     ];
     specs.into_iter().map(|o| (o.object_id, o)).collect()
 }
@@ -2849,6 +2998,19 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             occupied_by: None,
             harvest_item_id: None,
             station_kind: Some(STATION_BLACKSMITHING),
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 110,
+            kind: WorldObjectKind::Mailbox,
+            template_id: "mailbox",
+            name: "Mailbox",
+            position: at(-3.0, 3.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: None,
             reset_at_tick: 0,
         },
     ];
@@ -3105,8 +3267,25 @@ fn build_zone_3_npcs(terrain: &dyn TerrainSampler) -> BTreeMap<u64, ZoneNpc> {
 /// Kingsmarket (Zone 3) world objects. Buildings, counters and props are client
 /// scenery with colliders in zone_3.json; the server places no interactive
 /// objects in Kingsmarket yet.
-fn build_zone_3_world_objects(_terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {
-    BTreeMap::new()
+fn build_zone_3_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        WORLD_OBJECT_ID_BASE + 201,
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 201,
+            kind: WorldObjectKind::Mailbox,
+            template_id: "mailbox",
+            name: "Mailbox",
+            position: Vec3::new(8.0, terrain.height_at(8.0, -32.0), -32.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: None,
+            reset_at_tick: 0,
+        },
+    );
+    map
 }
 
 fn build_zone_world_objects(
@@ -3134,9 +3313,14 @@ fn build_zone_npcs(
 
 fn vendor_command_request_id(cmd: &ZoneCommand) -> Option<String> {
     match cmd {
-        ZoneCommand::VendorBuy { request_id, .. } | ZoneCommand::VendorSell { request_id, .. } => {
-            Some(request_id.clone())
-        }
+        ZoneCommand::VendorBuy { request_id, .. }
+        | ZoneCommand::VendorSell { request_id, .. }
+        | ZoneCommand::TradeConfirm { request_id, .. }
+        | ZoneCommand::MailSend { request_id, .. }
+        | ZoneCommand::MailClaim { request_id, .. }
+        | ZoneCommand::MailReturn { request_id, .. }
+        | ZoneCommand::MailDelete { request_id, .. } => Some(request_id.clone()),
+        ZoneCommand::MailBlock { request_id, .. } => request_id.clone(),
         _ => None,
     }
 }
@@ -3152,6 +3336,8 @@ struct WorldState {
     world_objects: BTreeMap<u64, WorldObject>,
     loot_drops: BTreeMap<u64, WorldLoot>,
     next_loot_id: u64,
+    active_trades: BTreeMap<u64, trade::ActiveTrade>,
+    next_trade_id: u64,
     pending_npc_kills: Vec<NpcKillRecord>,
     store: Arc<dyn CharacterStore>,
     terrain: Arc<dyn TerrainSampler>,
@@ -3183,6 +3369,8 @@ impl WorldState {
             world_objects,
             loot_drops: BTreeMap::new(),
             next_loot_id: LOOT_ID_BASE + 1,
+            active_trades: BTreeMap::new(),
+            next_trade_id: 1,
             pending_npc_kills: Vec::new(),
             store,
             terrain,
@@ -3220,21 +3408,22 @@ impl WorldState {
             if current.gold != restored.gold
                 && restore.discarded.iter().any(|d| d.gold == current.gold)
             {
-                player.gold = restored.gold;
+                player.assets.set_gold(restored.gold);
                 changed = true;
             }
             if current.bag != restored.bag && restore.discarded.iter().any(|d| d.bag == current.bag)
             {
-                player.bag = std::array::from_fn(|_| None);
+                let mut bag = std::array::from_fn(|_| None);
                 for entry in &restored.bag {
                     let idx = entry.slot as usize;
                     if idx < BAG_CAPACITY && entry.quantity > 0 {
-                        player.bag[idx] = Some(BagSlot {
+                        bag[idx] = Some(BagSlot {
                             item_id: entry.item_id.clone(),
                             quantity: entry.quantity,
                         });
                     }
                 }
+                player.assets.set_bag(bag);
                 changed = true;
             }
             if current.equipment != restored.equipment
@@ -3243,7 +3432,7 @@ impl WorldState {
                     .iter()
                     .any(|d| d.equipment == current.equipment)
             {
-                player.equipment = restored.equipment.clone();
+                player.assets.set_equipment(restored.equipment.clone());
                 changed = true;
             }
             if changed {
@@ -3415,7 +3604,7 @@ impl WorldState {
                 max_resource: Some(existing.max_resource),
                 level: existing.level,
                 state: existing.state,
-                equipment: Some(existing.equipment.clone()),
+                equipment: Some(existing.assets.equipment().clone()),
             });
         }
 
@@ -3483,9 +3672,7 @@ impl WorldState {
                 cooldowns: HashMap::new(),
                 gcd_ready_at_tick: 0,
                 effects: Vec::new(),
-                gold,
-                bag,
-                equipment,
+                assets: assets::PlayerAssets::new(gold, bag, equipment),
                 quests: record.quests,
                 bonus_hp: stats.bonus_hp,
                 bonus_power: stats.bonus_power,
@@ -3814,6 +4001,7 @@ impl WorldState {
             WorldObjectKind::Door => DOOR_INTERACT_RANGE,
             WorldObjectKind::HarvestNode => HARVEST_INTERACT_RANGE,
             WorldObjectKind::CraftingStation => CRAFT_INTERACT_RANGE,
+            WorldObjectKind::Mailbox => MAILBOX_INTERACT_RANGE,
         };
         let dist = player_pos.planar_distance(obj_pos);
         if dist > max_range {
@@ -3821,6 +4009,16 @@ impl WorldState {
                 let _ = p.outbound.try_send(ServerMessage::error(
                     ErrorCode::OutOfRange,
                     format!("too far from world object {object_id} ({dist:.2}m > {max_range:.1}m)"),
+                ));
+            }
+            return;
+        }
+
+        if !self.has_interaction_line_of_sight(player_pos, obj_pos, Some(object_id)) {
+            if let Some(p) = self.players.get(&entity_id) {
+                let _ = p.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    format!("world object {object_id} is out of range (line of sight blocked)"),
                 ));
             }
             return;
@@ -3905,10 +4103,11 @@ impl WorldState {
                     return;
                 }
                 if let Some(player) = self.players.get_mut(&entity_id) {
-                    player.bag = next.bag;
+                    player.assets.set_bag(next.bag);
                     player.dirty = false;
                     player.send_inventory_sync();
                 }
+                self.on_player_assets_changed(entity_id);
                 let respawn_ticks = scale_ticks(HARVEST_RESPAWN_TICKS, self.respawn_scale);
                 if let Some(obj) = self.world_objects.get_mut(&object_id) {
                     obj.state = "depleted";
@@ -3927,6 +4126,9 @@ impl WorldState {
                         recipes: all_recipe_defs(),
                     });
                 }
+            }
+            WorldObjectKind::Mailbox => {
+                self.send_mail_notice_for_entity(entity_id);
             }
         }
     }
@@ -4001,6 +4203,19 @@ impl WorldState {
             );
             return;
         }
+        if !self.has_interaction_line_of_sight(
+            player_pos,
+            station.position,
+            Some(station_object_id),
+        ) {
+            send_fail(
+                ErrorCode::OutOfRange,
+                format!(
+                    "crafting station {station_object_id} is out of range (line of sight blocked)"
+                ),
+            );
+            return;
+        }
 
         let inputs: Vec<(&str, u32)> = recipe
             .ingredients
@@ -4019,7 +4234,7 @@ impl WorldState {
             ) {
                 Ok(bag) => {
                     let next = TradeState {
-                        gold: player.gold,
+                        gold: player.assets.gold(),
                         bag,
                     };
                     let record = next.to_record_like(player, self.zone_id);
@@ -4050,7 +4265,7 @@ impl WorldState {
         }
 
         if let Some(player) = self.players.get_mut(&entity_id) {
-            player.bag = next_bag;
+            player.assets.set_bag(next_bag);
             player.dirty = false;
             let _ = player.outbound.try_send(ServerMessage::CraftResult {
                 success: true,
@@ -4169,7 +4384,9 @@ impl WorldState {
                         });
                     }
                 }
-                WorldObjectKind::Seat | WorldObjectKind::CraftingStation => {}
+                WorldObjectKind::Seat
+                | WorldObjectKind::CraftingStation
+                | WorldObjectKind::Mailbox => {}
             }
         }
         for u in updates {
@@ -4255,19 +4472,20 @@ impl WorldState {
                     let mut char_writes: Vec<crate::persistence::EconomyCharacterWrite> =
                         Vec::new();
                     let mut ledger: Vec<crate::persistence::EconomyLedgerEntry> = Vec::new();
+                    let mut system_mails: Vec<crate::persistence::SystemMailInsert> = Vec::new();
                     let mut updates: Vec<(u64, u32)> = Vec::new();
-                    let mut pending_excess: u32 = 0;
+                    let mut mailed_members: Vec<u64> = Vec::new();
                     for &(eid, _) in &eligible {
                         if let Some(member) = self.players.get(&eid) {
-                            let headroom = MAX_GOLD.saturating_sub(member.gold);
+                            let headroom = MAX_GOLD.saturating_sub(member.assets.gold());
                             let take = gold_share.min(headroom);
                             let excess = gold_share.checked_sub(take).expect("take <= gold_share");
-                            pending_excess = pending_excess
-                                .checked_add(excess)
-                                .expect("party gold excess fits in u32");
                             if take > 0 {
-                                let new_gold =
-                                    member.gold.checked_add(take).expect("bounded by MAX_GOLD");
+                                let new_gold = member
+                                    .assets
+                                    .gold()
+                                    .checked_add(take)
+                                    .expect("bounded by MAX_GOLD");
                                 let mut rec = member.to_character_record(self.zone_id);
                                 rec.gold = new_gold;
                                 let seq = self.store.next_save_seq(rec.id);
@@ -4287,9 +4505,24 @@ impl WorldState {
                                 });
                                 updates.push((eid, new_gold));
                             }
+                            if excess > 0 {
+                                system_mails.push(crate::persistence::SystemMailInsert {
+                                    recipient_id: member.character_id,
+                                    subject: "Excess Party Gold".to_string(),
+                                    body: "Your share of party loot exceeded the gold cap and was sent to your mailbox.".to_string(),
+                                    gold: excess,
+                                    items: Vec::new(),
+                                    source_key: format!(
+                                        "party_loot:{}:{}:{}:{}",
+                                        self.zone_id, self.tick, kill.npc_entity_id, member.character_id
+                                    ),
+                                    ledger_from: "source:loot".to_string(),
+                                });
+                                mailed_members.push(eid);
+                            }
                         }
                     }
-                    let committed = if char_writes.is_empty() {
+                    let committed = if char_writes.is_empty() && system_mails.is_empty() {
                         true
                     } else {
                         let commit = crate::persistence::EconomyCommit {
@@ -4302,7 +4535,10 @@ impl WorldState {
                             characters: char_writes,
                             ledger,
                         };
-                        match self.store.commit_economy(&commit) {
+                        match self
+                            .store
+                            .commit_economy_extended(&commit, &[], &system_mails)
+                        {
                             Ok(crate::persistence::EconomyCommitOutcome::Committed { .. }) => true,
                             Ok(other) => {
                                 tracing::error!(
@@ -4327,14 +4563,16 @@ impl WorldState {
                     if committed {
                         for (eid, new_gold) in updates {
                             if let Some(member) = self.players.get_mut(&eid) {
-                                member.gold = new_gold;
+                                member.assets.set_gold(new_gold);
                                 member.dirty = false;
                                 member.send_inventory_sync();
                             }
+                            self.on_player_assets_changed(eid);
                         }
-                        // Until M20.2 (#218) adds system mail delivery, preserve excess
-                        // party gold above MAX_GOLD in the loot drop rather than losing it.
-                        drop_gold = pending_excess;
+                        for eid in mailed_members {
+                            self.send_mail_notice_for_entity(eid);
+                        }
+                        drop_gold = 0;
                     } else {
                         // The transaction rolled back: no member received any gold.
                         // Restore the original drop, including any division remainder.
@@ -5075,8 +5313,8 @@ impl WorldState {
         }
 
         if let Some(player) = self.players.get_mut(&entity_id) {
-            player.gold = next.gold;
-            player.bag = next.bag;
+            player.assets.set_gold(next.gold);
+            player.assets.set_bag(next.bag);
             player.dirty = false;
             player.send_inventory_sync();
         }
@@ -5131,7 +5369,7 @@ impl WorldState {
             return;
         }
 
-        let Some(slot_entry) = player.bag[idx].as_ref() else {
+        let Some(slot_entry) = player.assets.bag()[idx].as_ref() else {
             let _ = player.outbound.try_send(ServerMessage::error(
                 ErrorCode::EmptySlot,
                 format!("bag slot {bag_slot} is empty"),
@@ -5165,7 +5403,7 @@ impl WorldState {
 
         // Compute proposed equipment/bag swap on copies before committing.
         let new_item_id = def.id.to_string();
-        let mut next_equipment = player.equipment.clone();
+        let mut next_equipment = player.assets.equipment().clone();
         let previous = next_equipment.set(equip_slot, Some(new_item_id.clone()));
         let equipment_changed = previous.as_deref() != Some(new_item_id.as_str());
         let mut next = player.clone_trade_state();
@@ -5189,8 +5427,8 @@ impl WorldState {
         }
 
         if let Some(player) = self.players.get_mut(&entity_id) {
-            player.equipment = next_equipment.clone();
-            player.bag = next.bag;
+            player.assets.set_equipment(next_equipment.clone());
+            player.assets.set_bag(next.bag);
             player.recompute_stats();
             player.dirty = false;
             player.send_inventory_sync();
@@ -5199,6 +5437,7 @@ impl WorldState {
         if equipment_changed {
             self.broadcast_equipment_update(entity_id, next_equipment);
         }
+        self.on_player_assets_changed(entity_id);
     }
 
     fn broadcast_equipment_update(&self, entity_id: u64, equipment: EquipmentLoadout) {
@@ -5237,7 +5476,7 @@ impl WorldState {
             return;
         };
 
-        if player.equipment.get(equip_slot).is_none() {
+        if player.assets.equipment().get(equip_slot).is_none() {
             let _ = player.outbound.try_send(ServerMessage::error(
                 ErrorCode::EmptySlot,
                 format!("equipment slot '{}' is empty", equip_slot.as_str()),
@@ -5245,7 +5484,7 @@ impl WorldState {
             return;
         }
 
-        let Some(empty_idx) = player.bag.iter().position(Option::is_none) else {
+        let Some(empty_idx) = player.assets.bag().iter().position(Option::is_none) else {
             let _ = player.outbound.try_send(ServerMessage::error(
                 ErrorCode::InventoryFull,
                 "bag is full; cannot unequip item",
@@ -5253,7 +5492,7 @@ impl WorldState {
             return;
         };
 
-        let mut next_equipment = player.equipment.clone();
+        let mut next_equipment = player.assets.equipment().clone();
         let removed_id = next_equipment.set(equip_slot, None).unwrap();
         let mut next = player.clone_trade_state();
         next.bag[empty_idx] = Some(BagSlot {
@@ -5276,8 +5515,8 @@ impl WorldState {
         }
 
         if let Some(player) = self.players.get_mut(&entity_id) {
-            player.equipment = next_equipment.clone();
-            player.bag = next.bag;
+            player.assets.set_equipment(next_equipment.clone());
+            player.assets.set_bag(next.bag);
             player.recompute_stats();
             player.dirty = false;
             player.send_inventory_sync();
@@ -5311,7 +5550,7 @@ impl WorldState {
                 return;
             }
 
-            let Some(slot_entry) = player.bag[idx].as_ref() else {
+            let Some(slot_entry) = player.assets.bag()[idx].as_ref() else {
                 let _ = player.outbound.try_send(ServerMessage::error(
                     ErrorCode::EmptySlot,
                     format!("bag slot {bag_slot} is empty"),
@@ -5392,7 +5631,7 @@ impl WorldState {
 
         let mut heal_event: Option<ServerMessage> = None;
         if let Some(player) = self.players.get_mut(&entity_id) {
-            player.bag = next.bag;
+            player.assets.set_bag(next.bag);
             player.consumable_ready_at_tick = self.tick + CONSUMABLE_COOLDOWN_TICKS;
 
             if let Some(total) = food_hot {
@@ -5428,6 +5667,7 @@ impl WorldState {
         if let Some(ev) = heal_event {
             self.broadcast(&ev);
         }
+        self.on_player_assets_changed(entity_id);
     }
 
     /// Handles `ItemDrop` (`protocol/messages.md` v0.5):
@@ -5454,7 +5694,7 @@ impl WorldState {
             return;
         }
 
-        let Some(dropped) = player.bag[idx].as_ref() else {
+        let Some(dropped) = player.assets.bag()[idx].as_ref() else {
             self.send_error_to(
                 entity_id,
                 ErrorCode::EmptySlot,
@@ -5485,10 +5725,11 @@ impl WorldState {
         }
 
         if let Some(player) = self.players.get_mut(&entity_id) {
-            player.bag = next.bag;
+            player.assets.set_bag(next.bag);
             player.dirty = false;
             player.send_inventory_sync();
         }
+        self.on_player_assets_changed(entity_id);
     }
 
     /// Advances any active (`in_progress`) quests matching `(kind, target_archetype)` for `entity_id`.
@@ -5571,7 +5812,32 @@ impl WorldState {
             );
             return Err(());
         }
+        if !self.has_interaction_line_of_sight(player.position, npc.position, None) {
+            let _ = player.outbound.try_send(
+                ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    "NPC is out of range (line of sight blocked)",
+                )
+                .with_request_id(self.vendor_error_request_id.clone()),
+            );
+            return Err(());
+        }
         Ok(npc.name)
+    }
+
+    fn has_interaction_line_of_sight(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        ignore_object: Option<u64>,
+    ) -> bool {
+        self.collision
+            .interaction_blocker(
+                [f64::from(from.x), f64::from(from.y), f64::from(from.z)],
+                [f64::from(to.x), f64::from(to.y), f64::from(to.z)],
+                ignore_object,
+            )
+            .is_none()
     }
 
     /// Handles `QuestAccept` (`protocol/messages.md` v0.6):
@@ -5721,7 +5987,7 @@ impl WorldState {
                 ));
                 return;
             }
-            let new_gold = match player.gold.checked_add(def.reward_gold) {
+            let new_gold = match player.assets.gold().checked_add(def.reward_gold) {
                 Some(g) if g <= MAX_GOLD => g,
                 _ => {
                     let _ = player.outbound.try_send(ServerMessage::error(
@@ -5763,7 +6029,8 @@ impl WorldState {
             record.level = next_level;
             record.xp = next_xp;
             if leveled_up {
-                let stats = compute_character_stats(player.class_id, next_level, &player.equipment);
+                let stats =
+                    compute_character_stats(player.class_id, next_level, player.assets.equipment());
                 record.max_hp = stats.max_hp;
                 record.hp = stats.max_hp;
             }
@@ -5781,8 +6048,8 @@ impl WorldState {
 
         if let Some(player) = self.players.get_mut(&entity_id) {
             player.quests = next_quests;
-            player.bag = next.bag;
-            player.gold = next.gold;
+            player.assets.set_bag(next.bag);
+            player.assets.set_gold(next.gold);
             player.level = next_level;
             player.xp = next_xp;
             if leveled_up {
@@ -5824,6 +6091,25 @@ impl WorldState {
         entity_id: u64,
         npc_entity_id: u64,
     ) -> Result<&'static str, ()> {
+        if npc_entity_id == crate::vendors::KM_ALDOUS {
+            if let (Some(player), Some(npc)) =
+                (self.players.get(&entity_id), self.npcs.get(&npc_entity_id))
+            {
+                if player.state == EntityState::Alive
+                    && player.position.planar_distance(npc.position) <= INTERACT_RANGE
+                    && !self.has_interaction_line_of_sight(player.position, npc.position, None)
+                {
+                    let _ = player.outbound.try_send(
+                        ServerMessage::error(
+                            ErrorCode::OutOfRange,
+                            "NPC is out of range (line of sight blocked)",
+                        )
+                        .with_request_id(self.vendor_error_request_id.clone()),
+                    );
+                    return Err(());
+                }
+            }
+        }
         let result = self.validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_VENDOR);
         if result.is_err() && npc_entity_id == crate::vendors::KM_ALDOUS {
             if let (Some(player), Some(npc)) =
@@ -6164,11 +6450,11 @@ impl WorldState {
         let Some(player) = self.players.get(&entity_id) else {
             return;
         };
-        if (player.gold as u64) < total_cost {
+        if (player.assets.gold() as u64) < total_cost {
             self.send_error_to(
                 entity_id,
                 ErrorCode::InsufficientGold,
-                format!("need {total_cost} gold, have {}", player.gold),
+                format!("need {total_cost} gold, have {}", player.assets.gold()),
             );
             return;
         }
@@ -6186,15 +6472,15 @@ impl WorldState {
             self.send_error_to(
                 entity_id,
                 ErrorCode::InsufficientGold,
-                format!("need {total_cost} gold, have {}", player.gold),
+                format!("need {total_cost} gold, have {}", player.assets.gold()),
             );
             return;
         };
-        let Some(after_gold) = player.gold.checked_sub(cost_u32) else {
+        let Some(after_gold) = player.assets.gold().checked_sub(cost_u32) else {
             self.send_error_to(
                 entity_id,
                 ErrorCode::InsufficientGold,
-                format!("need {total_cost} gold, have {}", player.gold),
+                format!("need {total_cost} gold, have {}", player.assets.gold()),
             );
             return;
         };
@@ -6237,8 +6523,8 @@ impl WorldState {
         match self.store.commit_economy(&commit) {
             Ok(crate::persistence::EconomyCommitOutcome::Committed { .. }) => {
                 if let Some(player) = self.players.get_mut(&entity_id) {
-                    player.gold = next.gold;
-                    player.bag = next.bag;
+                    player.assets.set_gold(next.gold);
+                    player.assets.set_bag(next.bag);
                     let _ = player.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,
                         status: "ok".to_string(),
@@ -6246,6 +6532,7 @@ impl WorldState {
                     player.send_inventory_sync();
                     player.dirty = false;
                 }
+                self.on_player_assets_changed(entity_id);
             }
             Ok(crate::persistence::EconomyCommitOutcome::Replayed { .. }) => {
                 if let Some(player) = self.players.get(&entity_id) {
@@ -6394,7 +6681,7 @@ impl WorldState {
         let Some(player) = self.players.get(&entity_id) else {
             return;
         };
-        let Some(slot) = player.bag[idx].as_ref() else {
+        let Some(slot) = player.assets.bag()[idx].as_ref() else {
             self.send_error_to(
                 entity_id,
                 ErrorCode::EmptySlot,
@@ -6417,7 +6704,7 @@ impl WorldState {
         let sold_item_id = slot.item_id.clone();
         // Checked math: an overflowing credit is necessarily above the cap.
         let new_gold = crate::vendors::checked_total(sell_value, quantity)
-            .and_then(|credit| player.gold.checked_add(credit))
+            .and_then(|credit| player.assets.gold().checked_add(credit))
             .map(u64::from);
         let Some(new_gold) = new_gold.filter(|g| *g <= MAX_GOLD as u64) else {
             self.send_error_to(
@@ -6445,7 +6732,7 @@ impl WorldState {
         };
         next.gold = next_gold;
         let character_id = player.character_id;
-        let gold_credit = next_gold.saturating_sub(player.gold);
+        let gold_credit = next_gold.saturating_sub(player.assets.gold());
         let record = next.to_record_like(player, self.zone_id);
         let seq = self.store.next_save_seq(record.id);
         let mut ledger = vec![crate::persistence::EconomyLedgerEntry {
@@ -6480,8 +6767,8 @@ impl WorldState {
         match self.store.commit_economy(&commit) {
             Ok(crate::persistence::EconomyCommitOutcome::Committed { .. }) => {
                 if let Some(player) = self.players.get_mut(&entity_id) {
-                    player.gold = next.gold;
-                    player.bag = next.bag;
+                    player.assets.set_gold(next.gold);
+                    player.assets.set_bag(next.bag);
                     let _ = player.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,
                         status: "ok".to_string(),
@@ -6489,6 +6776,7 @@ impl WorldState {
                     player.send_inventory_sync();
                     player.dirty = false;
                 }
+                self.on_player_assets_changed(entity_id);
             }
             Ok(crate::persistence::EconomyCommitOutcome::Replayed { .. }) => {
                 if let Some(player) = self.players.get(&entity_id) {
@@ -6570,6 +6858,7 @@ impl WorldState {
         spawn_async_save: bool,
     ) -> Option<CharacterRecord> {
         self.restore_discarded_economy_memory();
+        self.cancel_trades_for_player(entity_id, "disconnect");
         self.stand_up_player(entity_id);
         self.forget_ai_talk(entity_id);
         if let Some(player) = self.players.remove(&entity_id) {
@@ -6853,9 +7142,15 @@ impl WorldState {
     }
 
     fn step_tick_with_party(&mut self, parties: Option<&mut PartyManager>) {
+        self.step_tick_inner(parties);
+        self.flush_asset_notifications();
+    }
+
+    fn step_tick_inner(&mut self, parties: Option<&mut PartyManager>) {
         self.restore_discarded_economy_memory();
         self.tick += 1;
         self.step_ai_talk();
+        self.tick_trades();
         let tick = self.tick;
         let mut respawn_events: Vec<ServerMessage> = Vec::new();
         let mut stood_up_from_move: Vec<u64> = Vec::new();
@@ -7075,6 +7370,7 @@ impl WorldState {
     /// and broadcasting `Despawn { reason: ZoneTransfer }` to remaining players.
     fn take_player_for_transfer(&mut self, entity_id: u64) -> Option<ZonePlayer> {
         self.restore_discarded_economy_memory();
+        self.cancel_trades_for_player(entity_id, "zone_transfer");
         self.stand_up_player(entity_id);
         self.forget_ai_talk(entity_id);
         let player = self.players.remove(&entity_id)?;
@@ -7172,7 +7468,7 @@ impl WorldState {
                 max_resource: Some(existing.max_resource),
                 level: existing.level,
                 state: existing.state,
-                equipment: Some(existing.equipment.clone()),
+                equipment: Some(existing.assets.equipment().clone()),
             });
         }
 
@@ -7211,7 +7507,7 @@ impl WorldState {
             max_resource: Some(player.max_resource),
             level: player.level,
             state: player.state,
-            equipment: Some(player.equipment.clone()),
+            equipment: Some(player.assets.equipment().clone()),
         };
         self.broadcast(&newcomer_spawn);
 
@@ -7404,6 +7700,101 @@ pub fn spawn_zone(
                                 request_id,
                             );
                         }
+                        ZoneCommand::TradeRequest {
+                            entity_id,
+                            target_entity_id,
+                        } => {
+                            world.handle_trade_request(entity_id, target_entity_id);
+                        }
+                        ZoneCommand::TradeRespond {
+                            entity_id,
+                            trade_id,
+                            accept,
+                        } => {
+                            world.handle_trade_respond(entity_id, trade_id, accept);
+                        }
+                        ZoneCommand::TradeSetOffer {
+                            entity_id,
+                            trade_id,
+                            items,
+                            gold,
+                        } => {
+                            world.handle_trade_set_offer(entity_id, trade_id, items, gold);
+                        }
+                        ZoneCommand::TradeConfirm {
+                            entity_id,
+                            trade_id,
+                            revision,
+                            request_id,
+                        } => {
+                            world.handle_trade_confirm(entity_id, trade_id, revision, request_id);
+                        }
+                        ZoneCommand::TradeCancel {
+                            entity_id,
+                            trade_id,
+                        } => {
+                            world.handle_trade_cancel(entity_id, trade_id);
+                        }
+                        ZoneCommand::MailList { entity_id, page } => {
+                            world.handle_mail_list(entity_id, page);
+                        }
+                        ZoneCommand::MailRead { entity_id, mail_id } => {
+                            world.handle_mail_read(entity_id, mail_id);
+                        }
+                        ZoneCommand::MailSend {
+                            entity_id,
+                            recipient_name,
+                            subject,
+                            body,
+                            items,
+                            gold,
+                            request_id,
+                        } => {
+                            if let Some(recipient_cid) = world.handle_mail_send(
+                                entity_id,
+                                recipient_name,
+                                subject,
+                                body,
+                                items,
+                                gold,
+                                request_id,
+                            ) {
+                                world.send_mail_notice_for_character(recipient_cid);
+                            }
+                        }
+                        ZoneCommand::MailClaim {
+                            entity_id,
+                            mail_id,
+                            request_id,
+                        } => {
+                            world.handle_mail_claim(entity_id, mail_id, request_id);
+                        }
+                        ZoneCommand::MailReturn {
+                            entity_id,
+                            mail_id,
+                            request_id,
+                        } => {
+                            if let Some(orig_sender_cid) =
+                                world.handle_mail_return(entity_id, mail_id, request_id)
+                            {
+                                world.send_mail_notice_for_character(orig_sender_cid);
+                            }
+                        }
+                        ZoneCommand::MailDelete {
+                            entity_id,
+                            mail_id,
+                            request_id,
+                        } => {
+                            world.handle_mail_delete(entity_id, mail_id, request_id);
+                        }
+                        ZoneCommand::MailBlock {
+                            entity_id,
+                            character_name,
+                            blocked,
+                            request_id,
+                        } => {
+                            world.handle_mail_block(entity_id, character_name, blocked, request_id);
+                        }
                         ZoneCommand::PortalUse { entity_id, .. } => {
                             if let Some(player) = world.players.get(&entity_id) {
                                 let _ = player.outbound.try_send(ServerMessage::error(
@@ -7525,6 +7916,7 @@ pub fn spawn_zone(
                     tick_counter.store(world.tick, Ordering::Relaxed);
                 }
             }
+            world.flush_asset_notifications();
         }
     });
 
@@ -7750,6 +8142,22 @@ impl ZoneManager {
         }
         self.send_friend_list_sync(character_id).await;
         self.notify_reverse_friends(character_id).await;
+        if let Ok(counts) = self.store.mail_counts(character_id) {
+            if counts.unread_count > 0 {
+                let _ = outbound.try_send(ServerMessage::MailNotice {
+                    unread_count: counts.unread_count,
+                    open_count: counts.open_count,
+                });
+            }
+        }
+        match self.store.list_mail_blocks(character_id) {
+            Ok(blocked_characters) => {
+                let _ = outbound.try_send(ServerMessage::MailBlockList { blocked_characters });
+            }
+            Err(err) => {
+                tracing::error!(character_id, error = %err, "failed to load mail block list on login");
+            }
+        }
     }
 
     async fn handle_portal_use(&mut self, entity_id: u64, portal_id: String) {
@@ -8380,7 +8788,7 @@ impl ZoneManager {
                 (
                     z,
                     p.character_id,
-                    p.gold,
+                    p.assets.gold(),
                     p.guild_id,
                     p.outbound.clone(),
                     p.to_character_record(z),
@@ -8452,7 +8860,7 @@ impl ZoneManager {
 
         if let Some(zone) = self.zones.get_mut(&zid) {
             if let Some(player) = zone.players.get_mut(&entity_id) {
-                player.gold = new_gold;
+                player.assets.set_gold(new_gold);
                 player.guild_id = Some(guild_row.id);
                 player.guild_name = Some(guild_row.name.clone());
                 player.dirty = false;
@@ -8937,6 +9345,13 @@ impl ZoneManager {
     }
 
     async fn handle_command(&mut self, cmd: ZoneCommand) {
+        self.handle_command_inner(cmd).await;
+        for zone in self.zones.values_mut() {
+            zone.flush_asset_notifications();
+        }
+    }
+
+    async fn handle_command_inner(&mut self, cmd: ZoneCommand) {
         let (cmd, background) = cmd.into_leave_mode();
         match cmd {
             ZoneCommand::Join {
@@ -9266,6 +9681,157 @@ impl ZoneManager {
                     }
                 }
             }
+            ZoneCommand::TradeRequest {
+                entity_id,
+                target_entity_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_request(entity_id, target_entity_id);
+                    }
+                }
+            }
+            ZoneCommand::TradeRespond {
+                entity_id,
+                trade_id,
+                accept,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_respond(entity_id, trade_id, accept);
+                    }
+                }
+            }
+            ZoneCommand::TradeSetOffer {
+                entity_id,
+                trade_id,
+                items,
+                gold,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_set_offer(entity_id, trade_id, items, gold);
+                    }
+                }
+            }
+            ZoneCommand::TradeConfirm {
+                entity_id,
+                trade_id,
+                revision,
+                request_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_confirm(entity_id, trade_id, revision, request_id);
+                    }
+                }
+            }
+            ZoneCommand::TradeCancel {
+                entity_id,
+                trade_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_cancel(entity_id, trade_id);
+                    }
+                }
+            }
+            ZoneCommand::MailList { entity_id, page } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_list(entity_id, page);
+                    }
+                }
+            }
+            ZoneCommand::MailRead { entity_id, mail_id } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_read(entity_id, mail_id);
+                    }
+                }
+            }
+            ZoneCommand::MailSend {
+                entity_id,
+                recipient_name,
+                subject,
+                body,
+                items,
+                gold,
+                request_id,
+            } => {
+                let recipient_cid = if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    self.zones.get_mut(&zid).and_then(|z| {
+                        z.handle_mail_send(
+                            entity_id,
+                            recipient_name,
+                            subject,
+                            body,
+                            items,
+                            gold,
+                            request_id,
+                        )
+                    })
+                } else {
+                    None
+                };
+                if let Some(cid) = recipient_cid {
+                    for z in self.zones.values() {
+                        z.send_mail_notice_for_character(cid);
+                    }
+                }
+            }
+            ZoneCommand::MailClaim {
+                entity_id,
+                mail_id,
+                request_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_claim(entity_id, mail_id, request_id);
+                    }
+                }
+            }
+            ZoneCommand::MailReturn {
+                entity_id,
+                mail_id,
+                request_id,
+            } => {
+                let orig_sender_cid = if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    self.zones
+                        .get_mut(&zid)
+                        .and_then(|z| z.handle_mail_return(entity_id, mail_id, request_id))
+                } else {
+                    None
+                };
+                if let Some(cid) = orig_sender_cid {
+                    for z in self.zones.values() {
+                        z.send_mail_notice_for_character(cid);
+                    }
+                }
+            }
+            ZoneCommand::MailDelete {
+                entity_id,
+                mail_id,
+                request_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_delete(entity_id, mail_id, request_id);
+                    }
+                }
+            }
+            ZoneCommand::MailBlock {
+                entity_id,
+                character_name,
+                blocked,
+                request_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_block(entity_id, character_name, blocked, request_id);
+                    }
+                }
+            }
             ZoneCommand::ZoneTransferReady {
                 entity_id,
                 transfer_epoch,
@@ -9426,6 +9992,24 @@ impl ZoneManager {
         }
 
         #[allow(clippy::manual_is_multiple_of)]
+        if self.tick % 1_200 == 0 {
+            let now_unix = chrono::Utc::now().timestamp();
+            if let Ok(res) = self.store.process_expired_mail(now_unix, 20) {
+                for cid in res.returned_to {
+                    for z in self.zones.values() {
+                        z.send_mail_notice_for_character(cid);
+                    }
+                }
+            }
+        }
+        #[allow(clippy::manual_is_multiple_of)]
+        if self.tick % 12_000 == 0 {
+            let _ = self
+                .store
+                .purge_expired_economy_records(chrono::Utc::now().timestamp());
+        }
+
+        #[allow(clippy::manual_is_multiple_of)]
         if self.tick % WORLD_TIME_SYNC_INTERVAL_TICKS == 0 {
             let sync = ServerMessage::WorldTimeSync {
                 time_of_day_hours: self.current_world_time_hours(),
@@ -9511,7 +10095,6 @@ pub fn spawn_zone_manager_with_ai(
         }
         let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
         let mut timing = TickTiming::default();
 
         info!(
@@ -10126,7 +10709,7 @@ mod tests {
         world.players.get_mut(&1).unwrap().position.z = -19.0;
         world.handle_loot_pickup(1, loot_id);
         assert!(world.loot_drops.is_empty());
-        assert!(world.players[&1].gold > 0);
+        assert!(world.players[&1].assets.gold() > 0);
         assert!(!world.players[&1].bag_entries().is_empty());
 
         let mut saw_sync = false;
@@ -10152,16 +10735,21 @@ mod tests {
             1_000_002,
         );
         let full_loot_id = *world.loot_drops.keys().next().unwrap();
-        let gold_before = world.players[&1].gold;
-        for slot in &mut world.players.get_mut(&1).unwrap().bag {
-            *slot = Some(BagSlot {
-                item_id: "iron_broadsword".to_string(),
-                quantity: 1,
-            });
-        }
+        let gold_before = world.players[&1].assets.gold();
+        world
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .assets
+            .set_bag(std::array::from_fn(|_| {
+                Some(BagSlot {
+                    item_id: "iron_broadsword".to_string(),
+                    quantity: 1,
+                })
+            }));
         while rx1.try_recv().is_ok() {}
         world.handle_loot_pickup(1, full_loot_id);
-        assert!(world.players[&1].gold > gold_before);
+        assert!(world.players[&1].assets.gold() > gold_before);
         assert!(world.loot_drops.contains_key(&full_loot_id));
         let mut saw_full = false;
         while let Ok(msg) = rx1.try_recv() {
@@ -10482,12 +11070,12 @@ mod tests {
         {
             let p = world.players.get_mut(&1).unwrap();
             p.position = Vec3::new(-4.5, 0.0, -3.5);
-            for slot in &mut p.bag {
-                *slot = Some(BagSlot {
+            p.assets.set_bag(std::array::from_fn(|_| {
+                Some(BagSlot {
                     item_id: "iron_broadsword".to_string(),
                     quantity: 1,
-                });
-            }
+                })
+            }));
         }
         world.handle_quest_turn_in(1, 1_000_006, "training_grounds".to_string());
         assert!(matches!(
@@ -10503,11 +11091,16 @@ mod tests {
             world.players[&1].quests["training_grounds"].status,
             QuestStatus::Ready
         );
-        assert_eq!(world.players[&1].gold, 0);
+        assert_eq!(world.players[&1].assets.gold(), 0);
         assert_eq!(world.players[&1].xp, 0);
 
         // Free one bag slot and turn in -> ProgressionUpdate, InventorySync, QuestSync(completed).
-        world.players.get_mut(&1).unwrap().bag[0] = None;
+        world
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .assets
+            .set_bag_slot(0, None);
         world.handle_quest_turn_in(1, 1_000_006, "training_grounds".to_string());
         let m1 = rx.try_recv().unwrap();
         let m2 = rx.try_recv().unwrap();
@@ -10528,10 +11121,13 @@ mod tests {
             other => panic!("expected QuestSync, got {other:?}"),
         }
         assert_eq!(
-            world.players[&1].bag[0].as_ref().unwrap().item_id,
+            world.players[&1].assets.bag()[0].as_ref().unwrap().item_id,
             "minor_healing_potion"
         );
-        assert_eq!(world.players[&1].bag[0].as_ref().unwrap().quantity, 2);
+        assert_eq!(
+            world.players[&1].assets.bag()[0].as_ref().unwrap().quantity,
+            2
+        );
 
         // Duplicate turn-in -> quest_not_ready; re-accept -> quest_not_available.
         world.handle_quest_turn_in(1, 1_000_006, "training_grounds".to_string());
@@ -11483,12 +12079,17 @@ mod tests {
         let herb_pos = world.world_objects[&herb_id].position;
         world.players.get_mut(&1).unwrap().position =
             Vec3::new(herb_pos.x + 1.0, herb_pos.y, herb_pos.z);
-        for slot in &mut world.players.get_mut(&1).unwrap().bag {
-            *slot = Some(BagSlot {
-                item_id: "wolf_pelt".into(),
-                quantity: 20,
-            });
-        }
+        world
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .assets
+            .set_bag(std::array::from_fn(|_| {
+                Some(BagSlot {
+                    item_id: "wolf_pelt".into(),
+                    quantity: 20,
+                })
+            }));
         while rx1.try_recv().is_ok() {}
         world.handle_world_object_interact(1, herb_id);
         let full_err = rx1.try_recv().expect("expected InventoryFull");
@@ -11503,11 +12104,16 @@ mod tests {
         assert_eq!(world.world_objects[&herb_id].state, "ready");
 
         // Free one bag slot and harvest -> depleted + InventorySync with silverleaf_herb.
-        world.players.get_mut(&1).unwrap().bag[0] = None;
+        world
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .assets
+            .set_bag_slot(0, None);
         world.handle_world_object_interact(1, herb_id);
         assert_eq!(world.world_objects[&herb_id].state, "depleted");
         assert_eq!(
-            world.players[&1].bag[0].as_ref().unwrap().item_id,
+            world.players[&1].assets.bag()[0].as_ref().unwrap().item_id,
             "silverleaf_herb"
         );
         // Step scaled respawn ticks -> node returns to "ready".
@@ -11857,8 +12463,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row_before.remaining, 2);
-        let gold_before = world.players[&1].gold;
-        let bag_before = world.players[&1].bag.clone();
+        let gold_before = world.players[&1].assets.gold();
+        let bag_before = world.players[&1].assets.bag().clone();
         let db_before = reload(&store, &rec).await;
 
         // Walk to Hobb Barrelwick and try 200 loaves.
@@ -11878,8 +12484,8 @@ mod tests {
         assert!(!msgs
             .iter()
             .any(|m| matches!(m, ServerMessage::InventorySync { .. })));
-        assert_eq!(world.players[&1].gold, gold_before);
-        assert_eq!(world.players[&1].bag, bag_before);
+        assert_eq!(world.players[&1].assets.gold(), gold_before);
+        assert_eq!(*world.players[&1].assets.bag(), bag_before);
         let db = reload(&store, &rec).await;
         assert_eq!(db.gold, db_before.gold);
         assert_eq!(db.bag, db_before.bag);
@@ -11901,7 +12507,7 @@ mod tests {
         );
         let msgs = drain(&mut rx);
         assert!(error_code(&msgs).is_none(), "{msgs:?}");
-        assert_eq!(world.players[&1].gold, gold_before - 600);
+        assert_eq!(world.players[&1].assets.gold(), gold_before - 600);
         let db = reload(&store, &rec).await;
         assert_eq!(db.gold, gold_before - 600);
         assert_eq!(db.bag.len(), 16);
@@ -11955,10 +12561,10 @@ mod tests {
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::GoldCap)
         );
-        assert_eq!(world.players[&1].gold, MAX_GOLD - 1);
+        assert_eq!(world.players[&1].assets.gold(), MAX_GOLD - 1);
         assert_eq!(reload(&store, &rec).await.bag[0].quantity, 5);
         // Buying 200 greater potions costs 4000g; spend down then fail on gold.
-        world.players.get_mut(&1).unwrap().gold = 10;
+        world.players.get_mut(&1).unwrap().assets.set_gold(10);
         world.handle_vendor_buy(
             1,
             1_000_203,
@@ -11970,6 +12576,646 @@ mod tests {
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::InsufficientGold)
         );
+    }
+
+    #[tokio::test]
+    async fn km_player_walks_through_doors_to_garrick_and_hobb_and_trades() {
+        struct Trip {
+            npc: u64,
+            item: &'static str,
+            door: (f32, f32),
+            // A point on the solid east/west wall, reached from outside.
+            wall_start: (f32, f32),
+            route: &'static [(f32, f32)],
+        }
+        let trips = [
+            Trip {
+                npc: 1_000_200, // Garrick Ironhand, Blacksmith, east door
+                item: "copper_dagger",
+                door: (-26.0, -14.0),
+                wall_start: (-24.0, -19.0),
+                route: &[
+                    (0.0, 10.0),
+                    (-10.0, 10.0),
+                    (-10.0, -14.0),
+                    (-24.0, -14.0),
+                    (-28.0, -14.0),
+                    (-38.0, -14.0), // customer point in front of the counter
+                    (-38.0, -8.5),
+                    (-42.0, -8.5),
+                    (-42.0, -12.5),
+                ],
+            },
+            Trip {
+                npc: 1_000_205, // Hobb Barrelwick, Provisioner, west door
+                item: "loaf_of_bread",
+                door: (12.0, 39.0),
+                wall_start: (10.0, 45.0),
+                route: &[
+                    (2.0, 39.0),
+                    (10.0, 39.0),
+                    (14.0, 39.0),
+                    (24.0, 39.0),
+                    (24.0, 34.0),
+                    (28.0, 34.0),
+                    (28.0, 37.5),
+                ],
+            },
+        ];
+
+        fn walk(
+            world: &mut WorldState,
+            rx: &mut mpsc::Receiver<ServerMessage>,
+            seq: &mut u32,
+            target: (f32, f32),
+            max_ticks: u32,
+        ) {
+            for _ in 0..max_ticks {
+                let pos = world.players[&1].position;
+                let (dx, dz) = (target.0 - pos.x, target.1 - pos.z);
+                let dist = dx.hypot(dz);
+                if dist < 0.2 {
+                    return;
+                }
+                *seq += 1;
+                world.handle_move_input(
+                    1,
+                    MoveInputData {
+                        seq: *seq,
+                        forward: 1,
+                        strafe: 0,
+                        turn: 0,
+                        yaw: (-dx).atan2(-dz),
+                        run: dist > 1.0,
+                    },
+                );
+                world.step_tick();
+                drain(rx);
+            }
+        }
+
+        for trip in trips {
+            // Trying to cross the solid wall beside the door must fail.
+            let (mut blocked, mut blocked_rx, _, _) = km_world(
+                "blocked@test.invalid",
+                "BlockedWalker",
+                trip.wall_start.0,
+                trip.wall_start.1,
+                1_000,
+                vec![],
+            )
+            .await;
+            let mut seq = 0;
+            let inward = if trip.door.0 < 0.0 { -4.0 } else { 4.0 };
+            walk(
+                &mut blocked,
+                &mut blocked_rx,
+                &mut seq,
+                (trip.wall_start.0 + inward, trip.wall_start.1),
+                80,
+            );
+            let p = blocked.players[&1].position;
+            assert!(
+                (p.x - trip.door.0) * inward < 0.0,
+                "player crossed a solid wall near NPC {}: {p:?}",
+                trip.npc
+            );
+
+            let (mut world, mut rx, _, _) = km_world(
+                "door@test.invalid",
+                "DoorWalker",
+                ZONE_3_PLAYER_SPAWN.0,
+                ZONE_3_PLAYER_SPAWN.1,
+                1_000,
+                vec![],
+            )
+            .await;
+            world.handle_vendor_buy(1, trip.npc, trip.item.to_string(), 1, next_test_req_id());
+            assert_eq!(
+                error_code(&drain(&mut rx)).map(|e| e.0),
+                Some(ErrorCode::OutOfRange)
+            );
+
+            let mut seq = 0;
+            for &target in trip.route {
+                walk(&mut world, &mut rx, &mut seq, target, 400);
+                let p = world.players[&1].position;
+                assert!(
+                    (p.x - target.0).hypot(p.z - target.1) < 0.2,
+                    "walk to NPC {} stopped at {p:?}, wanted {target:?}",
+                    trip.npc
+                );
+            }
+
+            let p = world.players[&1].position;
+            let npc = world.npcs[&trip.npc].position;
+            assert!((p.x - npc.x).hypot(p.z - npc.z) <= INTERACT_RANGE);
+            world.handle_vendor_catalog_request(1, trip.npc);
+            let msgs = drain(&mut rx);
+            assert!(error_code(&msgs).is_none(), "{msgs:?}");
+            world.handle_vendor_buy(1, trip.npc, trip.item.to_string(), 1, next_test_req_id());
+            let msgs = drain(&mut rx);
+            assert!(error_code(&msgs).is_none(), "{msgs:?}");
+            assert!(
+                world.players[&1].assets.gold() < 1_000,
+                "purchase from {} failed",
+                trip.npc
+            );
+        }
+    }
+
+    fn los_set_player(world: &mut WorldState, x: f32, z: f32) {
+        world.players.get_mut(&1).unwrap().position = Vec3::new(x, 0.0, z);
+    }
+
+    fn los_walk(
+        world: &mut WorldState,
+        rx: &mut mpsc::Receiver<ServerMessage>,
+        route: &[(f32, f32)],
+    ) {
+        let mut seq = 0;
+        for &(x, z) in route {
+            for _ in 0..400 {
+                let p = world.players[&1].position;
+                let (dx, dz) = (x - p.x, z - p.z);
+                let dist = dx.hypot(dz);
+                if dist < 0.2 {
+                    break;
+                }
+                seq += 1;
+                world.handle_move_input(
+                    1,
+                    MoveInputData {
+                        seq,
+                        forward: 1,
+                        strafe: 0,
+                        turn: 0,
+                        yaw: (-dx).atan2(-dz),
+                        run: dist > 1.0,
+                    },
+                );
+                world.step_tick();
+                drain(rx);
+            }
+            let p = world.players[&1].position;
+            assert!(
+                (p.x - x).hypot(p.z - z) < 0.2,
+                "walk stopped at {p:?}, wanted ({x}, {z})"
+            );
+        }
+    }
+
+    fn los_assert_rejected(
+        world: &mut WorldState,
+        rx: &mut mpsc::Receiver<ServerMessage>,
+        npc: u64,
+        item: &str,
+        reason: &str,
+    ) {
+        world.handle_vendor_catalog_request(1, npc);
+        let catalog = drain(rx);
+        world.handle_vendor_buy(1, npc, item.to_string(), 1, next_test_req_id());
+        let buy = drain(rx);
+        world.handle_vendor_sell(1, npc, 0, 1, next_test_req_id());
+        let sell = drain(rx);
+        for msgs in [catalog, buy, sell] {
+            assert!(
+                msgs.iter().any(|m| matches!(m, ServerMessage::Error {
+                    code: ErrorCode::OutOfRange, message, ..
+                } if message.contains(reason))),
+                "{msgs:?}"
+            );
+            assert!(!msgs
+                .iter()
+                .any(|m| matches!(m, ServerMessage::VendorCatalog { .. })));
+        }
+        assert_eq!(world.players[&1].assets.gold(), 1_000);
+    }
+
+    fn los_assert_purchase(
+        world: &mut WorldState,
+        rx: &mut mpsc::Receiver<ServerMessage>,
+        npc: u64,
+        item: &str,
+    ) {
+        let p = world.players[&1].position;
+        let n = world.npcs[&npc].position;
+        assert!(p.planar_distance(n) <= INTERACT_RANGE);
+        world.handle_vendor_catalog_request(1, npc);
+        let msgs = drain(rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert!(msgs
+            .iter()
+            .any(|m| matches!(m, ServerMessage::VendorCatalog { .. })));
+        let gold = world.players[&1].assets.gold();
+        world.handle_vendor_buy(1, npc, item.to_string(), 1, next_test_req_id());
+        let msgs = drain(rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert!(
+            world.players[&1].assets.gold() < gold,
+            "purchase from {npc} failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn km_wren_through_north_wall_is_rejected() {
+        let (mut world, mut rx, _, _) = km_world(
+            "wren-wall@test.invalid",
+            "WrenWall",
+            -38.0,
+            -50.4,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -38.0, -50.4);
+        let p = world.players[&1].position;
+        let n = world.npcs[&crate::vendors::KM_WREN].position;
+        assert!((p.planar_distance(n) - 4.4).abs() < 0.01);
+        los_assert_rejected(
+            &mut world,
+            &mut rx,
+            crate::vendors::KM_WREN,
+            "bowstring",
+            "line of sight blocked",
+        );
+    }
+
+    #[tokio::test]
+    async fn km_wren_through_south_door_is_accepted() {
+        let (mut world, mut rx, _, _) = km_world(
+            "wren-door@test.invalid",
+            "WrenDoor",
+            -38.0,
+            -29.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -38.0, -29.0);
+        los_walk(
+            &mut world,
+            &mut rx,
+            &[(-38.0, -32.3), (-38.0, -35.0), (-38.0, -42.0)],
+        );
+        los_assert_purchase(&mut world, &mut rx, crate::vendors::KM_WREN, "bowstring");
+    }
+
+    #[tokio::test]
+    async fn km_garrick_through_east_door_is_accepted() {
+        let (mut world, mut rx, _, _) = km_world(
+            "gar-door@test.invalid",
+            "GarDoor",
+            -23.0,
+            -14.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -23.0, -14.0);
+        los_walk(
+            &mut world,
+            &mut rx,
+            &[(-26.3, -14.0), (-29.0, -14.0), (-38.0, -14.0)],
+        );
+        los_assert_purchase(
+            &mut world,
+            &mut rx,
+            crate::vendors::KM_GARRICK,
+            "copper_dagger",
+        );
+    }
+
+    #[tokio::test]
+    async fn km_garrick_from_back_wall_is_rejected() {
+        let (mut world, mut rx, _, _) = km_world(
+            "gar-wall@test.invalid",
+            "GarWall",
+            -48.5,
+            -14.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -48.5, -14.0);
+        let npc = crate::vendors::KM_GARRICK;
+        // At Garrick's actual spawn the outside of the back wall is beyond 5 m.
+        los_assert_rejected(&mut world, &mut rx, npc, "copper_dagger", "m > ");
+        // Move him closer to the same back wall in this test only, so the
+        // rejection is caused by the wall rather than by distance.
+        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-46.0, 0.0, -14.0);
+        assert!(
+            world.players[&1]
+                .position
+                .planar_distance(world.npcs[&npc].position)
+                <= INTERACT_RANGE
+        );
+        los_assert_rejected(
+            &mut world,
+            &mut rx,
+            npc,
+            "copper_dagger",
+            "line of sight blocked",
+        );
+    }
+
+    #[tokio::test]
+    async fn km_garrick_trades_across_his_counter() {
+        let (mut world, mut rx, _, _) = km_world(
+            "gar-counter@test.invalid",
+            "GarCounter",
+            -38.5,
+            -14.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -38.5, -14.0);
+        let npc = crate::vendors::KM_GARRICK;
+        let crossing =
+            world
+                .collision
+                .segment_hit([-38.5, 0.0, -14.0], [-42.0, 0.0, -14.0], Body::PLAYER);
+        assert_eq!(
+            crossing.map(|c| c.id.as_str()),
+            Some("z3_blacksmith_counter")
+        );
+        los_assert_purchase(&mut world, &mut rx, npc, "copper_dagger");
+
+        let slot = world.players[&1]
+            .assets
+            .bag()
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|s| s.item_id == "copper_dagger"))
+            .unwrap() as u8;
+        let gold = world.players[&1].assets.gold();
+        world.handle_vendor_sell(1, npc, slot, 1, next_test_req_id());
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert!(
+            world.players[&1].assets.gold() > gold,
+            "sale across the counter failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn km_every_vendor_trades_across_counter() {
+        let (mut world, mut rx, _, _) = km_world(
+            "all-counters@test.invalid",
+            "AllCounters",
+            0.0,
+            60.0,
+            10_000,
+            vec![],
+        )
+        .await;
+        let customers = [
+            (crate::vendors::KM_GARRICK, -38.5, -14.0),
+            (crate::vendors::KM_BRUNHILD, 38.5, -14.0),
+            (crate::vendors::KM_MIRELLE, -38.5, 10.0),
+            (crate::vendors::KM_ODETTE, 38.5, 10.0),
+            (crate::vendors::KM_TOBIN, -24.5, 39.0),
+            (crate::vendors::KM_HOBB, 24.5, 39.0),
+            (crate::vendors::KM_WREN, -38.0, -42.5),
+        ];
+        for (npc, x, z) in customers {
+            los_set_player(&mut world, x, z);
+            let item = crate::vendors::KINGSMARKET_VENDORS
+                .iter()
+                .find(|v| v.npc_entity_id == npc)
+                .unwrap()
+                .stock[0]
+                .item_id;
+            los_assert_purchase(&mut world, &mut rx, npc, item);
+        }
+    }
+
+    #[tokio::test]
+    async fn km_auctioneer_requires_line_of_sight() {
+        let (mut world, mut rx, _, _) = km_world(
+            "auction-los@test.invalid",
+            "AuctionLos",
+            -4.0,
+            -52.5,
+            1_000,
+            vec![],
+        )
+        .await;
+        let npc = crate::vendors::KM_ALDOUS;
+        // Test position near the north wall of the auction house.
+        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-4.0, 0.0, -50.0);
+        los_set_player(&mut world, -4.0, -52.5);
+        world.handle_vendor_catalog_request(1, npc);
+        let msgs = drain(&mut rx);
+        assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::OutOfRange));
+        assert!(!msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::ChatBroadcast {
+                from_entity_id: 1_000_207,
+                ..
+            }
+        )));
+
+        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-4.0, 0.0, -46.0);
+        los_set_player(&mut world, -4.0, -42.0);
+        world.handle_vendor_catalog_request(1, npc);
+        let msgs = drain(&mut rx);
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::ChatBroadcast {
+                from_entity_id: 1_000_207,
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn world_object_requires_line_of_sight() {
+        let (mut world, mut rx, _, _) = km_world(
+            "object-los@test.invalid",
+            "ObjectLos",
+            -38.0,
+            -50.4,
+            1_000,
+            vec![],
+        )
+        .await;
+        world.collision = CollisionWorld::from_zone_json(
+            r#"{"colliders_version":1,"colliders":[
+              {"id":"wall","type":"obb","x":0,"z":0,"half_w":3,"half_d":0.3,"yaw_deg":0,
+               "y_min":0,"y_max":4,"blocks_los":true}]}"#,
+        )
+        .unwrap();
+        let object_id = 3_000_999;
+        world.world_objects.insert(
+            object_id,
+            WorldObject {
+                object_id,
+                kind: WorldObjectKind::Seat,
+                template_id: "sanctuary_bench",
+                name: "Test Bench",
+                position: Vec3::new(0.0, 0.0, 1.0),
+                yaw: 0.0,
+                state: "ready",
+                occupied_by: None,
+                harvest_item_id: None,
+                station_kind: None,
+                reset_at_tick: 0,
+            },
+        );
+        los_set_player(&mut world, 0.0, -1.0);
+        world.handle_world_object_interact(1, object_id);
+        let msgs = drain(&mut rx);
+        assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::OutOfRange));
+        assert_eq!(world.world_objects[&object_id].occupied_by, None);
+
+        los_set_player(&mut world, 0.0, 2.0);
+        world.handle_world_object_interact(1, object_id);
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+    }
+
+    #[tokio::test]
+    async fn mailboxes_reject_use_through_walls_and_accept_open_ground() {
+        let cases = [
+            (
+                STARTER_ZONE_ID,
+                3_000_010,
+                include_str!("../../../protocol/terrain/zone_1.json"),
+            ),
+            (
+                ZONE_2_ID,
+                3_000_110,
+                include_str!("../../../protocol/terrain/zone_2.json"),
+            ),
+            (
+                ZONE_3_ID,
+                3_000_201,
+                include_str!("../../../protocol/terrain/zone_3.json"),
+            ),
+        ];
+        for (zone, mailbox, json) in cases {
+            let (_, _, sqlite, mut rec) = km_world(
+                "mailbox-los@test.invalid",
+                "MailboxLos",
+                0.0,
+                60.0,
+                0,
+                vec![],
+            )
+            .await;
+            let mut data: serde_json::Value = serde_json::from_str(json).unwrap();
+            let linked = data["colliders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["world_object_id"].as_u64() == Some(mailbox))
+                .unwrap()
+                .clone();
+            assert_eq!(linked["blocks_los"], false, "zone {zone} mailbox collider");
+
+            rec.zone_id = zone;
+            rec.pos_x = linked["x"].as_f64().unwrap() as f32;
+            rec.pos_z = linked["z"].as_f64().unwrap() as f32 + 2.0;
+            let store: Arc<dyn crate::persistence::CharacterStore> = sqlite;
+            let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+            let mut world = WorldState::new(zone, 1.0, store, terrain);
+            let (tx, mut rx) = mpsc::channel(128);
+            world.handle_join(1, "MailboxLos".to_string(), rec, false, tx);
+            drain(&mut rx);
+
+            let obj = &world.world_objects[&mailbox];
+            assert_eq!(obj.kind, WorldObjectKind::Mailbox);
+            let m = obj.position;
+            let player = Vec3::new(m.x, m.y, m.z + 2.0);
+            world.players.get_mut(&1).unwrap().position = player;
+
+            // Open ground: both interacting with the mailbox and listing mail work.
+            world.handle_world_object_interact(1, mailbox);
+            let msgs = drain(&mut rx);
+            assert!(error_code(&msgs).is_none(), "zone {zone}: {msgs:?}");
+            assert!(
+                msgs.iter()
+                    .any(|x| matches!(x, ServerMessage::MailNotice { .. })),
+                "zone {zone}: {msgs:?}"
+            );
+            world.handle_mail_list(1, 0);
+            let msgs = drain(&mut rx);
+            assert!(
+                msgs.iter()
+                    .any(|x| matches!(x, ServerMessage::MailPage { .. })),
+                "zone {zone}: {msgs:?}"
+            );
+
+            // Keep the zone's real colliders and add a wall between player and mailbox.
+            data["colliders"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id": "test_mailbox_wall",
+                    "type": "obb",
+                    "x": m.x,
+                    "z": m.z + 1.0,
+                    "half_w": 2.0,
+                    "half_d": 0.2,
+                    "yaw_deg": 0.0,
+                    "y_min": m.y - 1.0,
+                    "y_max": m.y + 4.0,
+                    "blocks_los": true
+                }));
+            world.collision = CollisionWorld::from_zone_json(&data.to_string()).unwrap();
+            assert!(player.planar_distance(m) <= crate::protocol::MAILBOX_INTERACT_RANGE);
+
+            let assert_blocked = |action: &str, msgs: Vec<ServerMessage>| {
+                assert!(
+                    msgs.iter().any(|x| matches!(x, ServerMessage::Error {
+                        code: ErrorCode::OutOfRange, message, ..
+                    } if message.contains("line of sight blocked"))),
+                    "zone {zone}, {action}: {msgs:?}"
+                );
+                assert!(
+                    !msgs.iter().any(|x| matches!(
+                        x,
+                        ServerMessage::MailPage { .. }
+                            | ServerMessage::MailNotice { .. }
+                            | ServerMessage::MailDetail { .. }
+                    )),
+                    "zone {zone}, {action}: {msgs:?}"
+                );
+            };
+            world.handle_world_object_interact(1, mailbox);
+            assert_blocked("interact", drain(&mut rx));
+            world.handle_mail_list(1, 0);
+            assert_blocked("list", drain(&mut rx));
+            world.handle_mail_read(1, 1);
+            assert_blocked("read", drain(&mut rx));
+            world.handle_mail_claim(1, 1, next_test_req_id());
+            assert_blocked("claim", drain(&mut rx));
+            world.handle_mail_return(1, 1, next_test_req_id());
+            assert_blocked("return", drain(&mut rx));
+            world.handle_mail_delete(1, 1, next_test_req_id());
+            assert_blocked("delete", drain(&mut rx));
+            world.handle_mail_send(
+                1,
+                "MailboxLos".to_string(),
+                "subject".to_string(),
+                "body".to_string(),
+                vec![],
+                0,
+                next_test_req_id(),
+            );
+            assert_blocked("send", drain(&mut rx));
+
+            // Moving back to the open side restores access.
+            world.players.get_mut(&1).unwrap().position = Vec3::new(m.x - 2.0, m.y, m.z);
+            world.handle_mail_list(1, 0);
+            let msgs = drain(&mut rx);
+            assert!(
+                msgs.iter()
+                    .any(|x| matches!(x, ServerMessage::MailPage { .. })),
+                "zone {zone}: {msgs:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -11987,7 +13233,7 @@ mod tests {
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::OutOfRange)
         );
-        assert_eq!(world.players[&1].gold, 1_000);
+        assert_eq!(world.players[&1].assets.gold(), 1_000);
 
         // Same X as the vendor, only Z differs: just beyond 5 m is out of range.
         let npc = world.npcs[&1_000_200].position;
@@ -12008,7 +13254,7 @@ mod tests {
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::OutOfRange)
         );
-        assert_eq!(world.players[&1].gold, 1_000);
+        assert_eq!(world.players[&1].assets.gold(), 1_000);
 
         // Within 5 m along Z only, the same vendor trades.
         world.players.get_mut(&1).unwrap().position = Vec3::new(npc.x, npc.y, npc.z + 4.9);
@@ -12020,7 +13266,7 @@ mod tests {
             next_test_req_id(),
         );
         assert!(error_code(&drain(&mut rx)).is_none());
-        assert_eq!(world.players[&1].gold, 1_000 - 24);
+        assert_eq!(world.players[&1].assets.gold(), 1_000 - 24);
     }
 
     #[tokio::test]
@@ -12071,8 +13317,8 @@ mod tests {
             error_code(&msgs).map(|e| e.0),
             Some(ErrorCode::InvalidTarget)
         );
-        assert_eq!(world.players[&1].gold, 1_000);
-        assert!(world.players[&1].bag[0].is_some());
+        assert_eq!(world.players[&1].assets.gold(), 1_000);
+        assert!(world.players[&1].assets.bag()[0].is_some());
     }
 
     #[tokio::test]
@@ -12237,7 +13483,8 @@ mod tests {
 
     fn km_count(world: &WorldState, item: &str) -> u32 {
         world.players[&1]
-            .bag
+            .assets
+            .bag()
             .iter()
             .flatten()
             .filter(|s| s.item_id == item)
@@ -12247,7 +13494,8 @@ mod tests {
 
     fn km_bag_slot(world: &WorldState, item: &str) -> u8 {
         world.players[&1]
-            .bag
+            .assets
+            .bag()
             .iter()
             .position(|s| s.as_ref().is_some_and(|s| s.item_id == item))
             .expect("item in bag") as u8
@@ -12278,11 +13526,11 @@ mod tests {
                 next_test_req_id(),
             );
             km_ok(&mut rx);
-            assert_eq!(world.players[&1].gold, previous - 30);
+            assert_eq!(world.players[&1].assets.gold(), previous - 30);
             let slot = km_bag_slot(&world, "iron_broadsword");
             world.handle_vendor_sell(1, 1_000_200, slot, 1, next_test_req_id());
             km_ok(&mut rx);
-            let gold = world.players[&1].gold;
+            let gold = world.players[&1].assets.gold();
             assert_eq!(gold, previous - 18);
             assert!(gold <= previous);
             previous = gold;
@@ -12320,7 +13568,7 @@ mod tests {
         km_move(&mut world, 1_000_205);
         world.handle_vendor_sell(1, 1_000_205, 0, 1, next_test_req_id());
         km_ok(&mut rx);
-        assert!(world.players[&1].gold < 100_000);
+        assert!(world.players[&1].assets.gold() < 100_000);
 
         // Every item from every Kingsmarket vendor, resold to a different vendor.
         let mut trips = 0;
@@ -12330,7 +13578,7 @@ mod tests {
                     if seller.npc_entity_id == buyer.npc_entity_id {
                         continue;
                     }
-                    let before = world.players[&1].gold;
+                    let before = world.players[&1].assets.gold();
                     km_move(&mut world, buyer.npc_entity_id);
                     // Clear limited-stock limits between iterations via the test clock.
                     let clock = world.vendor_clock_unix.unwrap_or(1_900_000_000) + 901;
@@ -12343,13 +13591,13 @@ mod tests {
                         next_test_req_id(),
                     );
                     km_ok(&mut rx);
-                    assert_eq!(world.players[&1].gold, before - entry.price);
+                    assert_eq!(world.players[&1].assets.gold(), before - entry.price);
                     km_move(&mut world, seller.npc_entity_id);
                     let slot = km_bag_slot(&world, entry.item_id);
                     world.handle_vendor_sell(1, seller.npc_entity_id, slot, 1, next_test_req_id());
                     km_ok(&mut rx);
                     assert!(
-                        world.players[&1].gold < before,
+                        world.players[&1].assets.gold() < before,
                         "{} resold for a profit",
                         entry.item_id
                     );
@@ -12358,7 +13606,10 @@ mod tests {
             }
         }
         assert!(trips > 0);
-        assert_eq!(reload(&store, &rec).await.gold, world.players[&1].gold);
+        assert_eq!(
+            reload(&store, &rec).await.gold,
+            world.players[&1].assets.gold()
+        );
     }
 
     #[tokio::test]
@@ -12376,7 +13627,7 @@ mod tests {
             km_move(&mut world, npc);
             world.handle_vendor_sell(1, npc, 0, 1, next_test_req_id());
             km_ok(&mut rx);
-            assert_eq!(world.players[&1].gold, 100 + 4 * (i as u32 + 1));
+            assert_eq!(world.players[&1].assets.gold(), 100 + 4 * (i as u32 + 1));
         }
 
         for (zone, npc) in [
@@ -12404,7 +13655,7 @@ mod tests {
             drain(&mut rx);
             w.handle_vendor_sell(1, npc, 0, 1, next_test_req_id());
             km_ok(&mut rx);
-            assert_eq!(w.players[&1].gold, 14, "zone {zone}");
+            assert_eq!(w.players[&1].assets.gold(), 14, "zone {zone}");
             assert_eq!(reload(&sqlite, &rec).await.gold, 14);
         }
     }
@@ -12444,7 +13695,7 @@ mod tests {
                 .any(|m| matches!(m, ServerMessage::Error { .. })),
             "{messages:?}"
         );
-        assert_eq!(world.players[&1].gold, 1_000 - 416);
+        assert_eq!(world.players[&1].assets.gold(), 1_000 - 416);
         store.save_seq(auto, auto_seq).await.unwrap();
         assert_eq!(reload(&store, &rec).await.gold, 1_000 - 416);
 
@@ -12535,7 +13786,7 @@ mod tests {
         );
         let (tx, _rx) = mpsc::channel(128);
         world.handle_join(1, rec.name.clone(), db, false, tx);
-        assert_eq!(world.players[&1].gold, 1_000 - 208);
+        assert_eq!(world.players[&1].assets.gold(), 1_000 - 208);
     }
 
     fn losing_economy_commit(
@@ -12596,11 +13847,14 @@ mod tests {
         assert_eq!(store.current_save_seq(rec.id).unwrap(), v + 2);
         {
             let player = world.players.get_mut(&1).unwrap();
-            player.gold = 900;
-            player.bag[0] = Some(BagSlot {
-                item_id: "ashen_iron_greatsword".into(),
-                quantity: 1,
-            });
+            player.assets.set_gold(900);
+            player.assets.set_bag_slot(
+                0,
+                Some(BagSlot {
+                    item_id: "ashen_iron_greatsword".into(),
+                    quantity: 1,
+                }),
+            );
         }
 
         assert!(store.commit_economy(&commit).is_err());
@@ -12610,7 +13864,7 @@ mod tests {
         assert_eq!(store.current_save_seq(rec.id).unwrap(), v + 1);
         assert_eq!(store.allocated_save_base(rec.id, v + 1), Some(v));
         world.restore_discarded_economy_memory();
-        assert_eq!(world.players[&1].gold, 1_000);
+        assert_eq!(world.players[&1].assets.gold(), 1_000);
         assert!(world.players[&1].bag_entries().is_empty());
 
         // Reuse the dropped autosave's sequence for a fresh autosave.
@@ -12644,7 +13898,7 @@ mod tests {
         let db = reload(&store, &rec).await;
         let (tx, _rx) = mpsc::channel(128);
         world.handle_join(1, rec.name.clone(), db, false, tx);
-        assert_eq!(world.players[&1].gold, 1_000);
+        assert_eq!(world.players[&1].assets.gold(), 1_000);
         assert!(world.players[&1].bag_entries().is_empty());
         assert_eq!(world.players[&1].xp, next.xp);
         assert_eq!(store.current_save_seq(rec.id).unwrap(), v + 3);
@@ -12674,7 +13928,7 @@ mod tests {
         losing.gold = 800;
         let commit = losing_economy_commit(&store, losing.clone());
 
-        world.players.get_mut(&1).unwrap().gold = 800;
+        world.players.get_mut(&1).unwrap().assets.set_gold(800);
         let leaving = world
             .handle_leave(1, DespawnReason::Disconnected, false)
             .unwrap();
@@ -12702,7 +13956,7 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(128);
         world.handle_join(1, rec.name.clone(), db, false, tx);
-        assert_eq!(world.players[&1].gold, 1_000);
+        assert_eq!(world.players[&1].assets.gold(), 1_000);
     }
 
     #[tokio::test]
@@ -12717,11 +13971,11 @@ mod tests {
             vec![],
         )
         .await;
-        world.players.get_mut(&1).unwrap().gold = 222;
+        world.players.get_mut(&1).unwrap().assets.set_gold(222);
         let auto = world.players[&1].to_character_record(ZONE_3_ID);
         let auto_seq = store.queue_background_save(auto.clone());
 
-        world.players.get_mut(&1).unwrap().gold = 333;
+        world.players.get_mut(&1).unwrap().assets.set_gold(333);
         let leaving = world
             .handle_leave(1, DespawnReason::Disconnected, false)
             .unwrap();
@@ -12783,7 +14037,7 @@ mod tests {
             world.handle_join(1, "E5Test".into(), disconnected, false, tx);
             drain(&mut rx2);
             assert_eq!(
-                world.players[&1].gold,
+                world.players[&1].assets.gold(),
                 if purchased { 1_000 - 208 } else { 1_000 }
             );
             assert_eq!(
@@ -12834,8 +14088,8 @@ mod tests {
         );
         km_ok(&mut rx);
 
-        let gold = world.players[&1].gold;
-        let bag = world.players[&1].bag.clone();
+        let gold = world.players[&1].assets.gold();
+        let bag = world.players[&1].assets.bag().clone();
         let db = reload(&store, &rec).await;
         let stock = store
             .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
@@ -12911,8 +14165,8 @@ mod tests {
         assert!(!msgs
             .iter()
             .any(|m| matches!(m, ServerMessage::InventorySync { .. })));
-        assert_eq!(world.players[&1].gold, gold);
-        assert_eq!(world.players[&1].bag, bag);
+        assert_eq!(world.players[&1].assets.gold(), gold);
+        assert_eq!(*world.players[&1].assets.bag(), bag);
         let after = reload(&store, &rec).await;
         assert_eq!(after.gold, db.gold);
         assert_eq!(after.bag, db.bag);
@@ -12959,7 +14213,7 @@ mod tests {
         store.test_sql("DROP TRIGGER km_fail_commit;");
         world.handle_vendor_sell(1, 1_000_200, 0, 1, next_test_req_id());
         km_ok(&mut rx);
-        assert_eq!(world.players[&1].gold, gold + 4);
+        assert_eq!(world.players[&1].assets.gold(), gold + 4);
     }
 
     #[tokio::test]
@@ -12989,7 +14243,7 @@ mod tests {
             let db = reload(&store, &rec).await;
             assert_eq!(db.gold, sync_gold, "trade {i}");
             assert_eq!(db.bag, sync_bag, "trade {i}");
-            assert_eq!(world.players[&1].gold, sync_gold);
+            assert_eq!(world.players[&1].assets.gold(), sync_gold);
         }
     }
 
@@ -13030,7 +14284,7 @@ mod tests {
         assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::BadMessage));
         assert_eq!(error_request_id(&msgs), Some(Some("bad-qty".into())));
 
-        world.players.get_mut(&1).unwrap().gold = 0;
+        world.players.get_mut(&1).unwrap().assets.set_gold(0);
         world.handle_vendor_buy(1, 1_000_200, "copper_dagger".into(), 1, "poor-echo".into());
         let msgs = drain(&mut rx);
         assert_eq!(
@@ -13053,7 +14307,7 @@ mod tests {
             "CREATE TRIGGER km_echo_fail BEFORE UPDATE ON characters
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         );
-        world.players.get_mut(&1).unwrap().gold = 5_000;
+        world.players.get_mut(&1).unwrap().assets.set_gold(5_000);
         world.handle_vendor_buy(
             1,
             1_000_200,
@@ -13189,7 +14443,7 @@ mod tests {
             vec![km_slot(0, "loaf_of_bread", 3)],
         )
         .await;
-        let bag = world.players[&1].bag.clone();
+        let bag = world.players[&1].assets.bag().clone();
         let db = reload(&store, &rec).await;
         for q in [0u32, 201] {
             world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), q, next_test_req_id());
@@ -13207,8 +14461,8 @@ mod tests {
                 "sell {q}"
             );
         }
-        assert_eq!(world.players[&1].gold, 5_000);
-        assert_eq!(world.players[&1].bag, bag);
+        assert_eq!(world.players[&1].assets.gold(), 5_000);
+        assert_eq!(*world.players[&1].assets.bag(), bag);
         let after = reload(&store, &rec).await;
         assert_eq!(after.gold, db.gold);
         assert_eq!(after.bag, db.bag);
@@ -13225,13 +14479,13 @@ mod tests {
         assert_eq!(km_count(&world, "loaf_of_bread"), 203);
 
         // 200 in one slot can be sold; normal stacks are smaller, so set one up.
-        world.players.get_mut(&1).unwrap().bag[0]
-            .as_mut()
-            .unwrap()
-            .quantity = 200;
+        let player = world.players.get_mut(&1).unwrap();
+        let mut slot = player.assets.bag()[0].clone().unwrap();
+        slot.quantity = 200;
+        player.assets.set_bag_slot(0, Some(slot));
         world.handle_vendor_sell(1, 1_000_205, 0, 200, next_test_req_id());
         km_ok(&mut rx);
-        assert!(world.players[&1].bag[0].is_none());
+        assert!(world.players[&1].assets.bag()[0].is_none());
     }
 
     fn km_bread_bag_with_room(room: u32) -> Vec<BagSlotEntry> {
@@ -13253,15 +14507,15 @@ mod tests {
             km_bread_bag_with_room(30),
         )
         .await;
-        let bag = world.players[&1].bag.clone();
+        let bag = world.players[&1].assets.bag().clone();
         let db = reload(&store, &rec).await;
         world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 31, next_test_req_id());
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::InventoryFull)
         );
-        assert_eq!(world.players[&1].gold, 5_000);
-        assert_eq!(world.players[&1].bag, bag);
+        assert_eq!(world.players[&1].assets.gold(), 5_000);
+        assert_eq!(*world.players[&1].assets.bag(), bag);
         let after = reload(&store, &rec).await;
         assert_eq!(after.gold, db.gold);
         assert_eq!(after.bag, db.bag);
@@ -13269,9 +14523,9 @@ mod tests {
         world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 25, next_test_req_id());
         km_ok(&mut rx);
         let p = &world.players[&1];
-        assert_eq!(p.bag[14].as_ref().unwrap().quantity, 20);
-        assert_eq!(p.bag[15].as_ref().unwrap().quantity, 15);
-        assert_eq!(p.gold, 5_000 - 100);
+        assert_eq!(p.assets.bag()[14].as_ref().unwrap().quantity, 20);
+        assert_eq!(p.assets.bag()[15].as_ref().unwrap().quantity, 15);
+        assert_eq!(p.assets.gold(), 5_000 - 100);
         assert_eq!(reload(&store, &rec).await.bag.len(), 16);
     }
 
@@ -13289,14 +14543,14 @@ mod tests {
             ],
         )
         .await;
-        let bag = world.players[&1].bag.clone();
+        let bag = world.players[&1].assets.bag().clone();
         world.handle_vendor_sell(1, 1_000_205, 0, 3, next_test_req_id());
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
             Some(ErrorCode::BadMessage)
         );
-        assert_eq!(world.players[&1].gold, 100);
-        assert_eq!(world.players[&1].bag, bag);
+        assert_eq!(world.players[&1].assets.gold(), 100);
+        assert_eq!(*world.players[&1].assets.bag(), bag);
         assert_eq!(reload(&store, &rec).await.gold, 100);
     }
 
@@ -13315,7 +14569,7 @@ mod tests {
             other => panic!("expected VendorBuy, got {other:?}"),
         }
         km_ok(&mut rx);
-        assert_eq!(world.players[&1].gold, 70);
+        assert_eq!(world.players[&1].assets.gold(), 70);
         assert_eq!(reload(&store, &rec).await.gold, 70);
     }
 
@@ -13332,7 +14586,7 @@ mod tests {
         .await;
         assert!(crate::vendors::buyback_value("wolf_pelt") >= 2);
         assert_eq!(crate::vendors::buyback_value("empty_vial"), 1);
-        let bag = world.players[&1].bag.clone();
+        let bag = world.players[&1].assets.bag().clone();
 
         world.handle_vendor_sell(1, 1_000_205, 0, 1, next_test_req_id());
         let msgs = drain(&mut rx);
@@ -13340,13 +14594,13 @@ mod tests {
         assert!(!msgs
             .iter()
             .any(|m| matches!(m, ServerMessage::InventorySync { .. })));
-        assert_eq!(world.players[&1].gold, MAX_GOLD - 1);
-        assert_eq!(world.players[&1].bag, bag);
+        assert_eq!(world.players[&1].assets.gold(), MAX_GOLD - 1);
+        assert_eq!(*world.players[&1].assets.bag(), bag);
         assert_eq!(reload(&store, &rec).await.gold, MAX_GOLD - 1);
 
         world.handle_vendor_sell(1, 1_000_205, 1, 1, next_test_req_id());
         km_ok(&mut rx);
-        assert_eq!(world.players[&1].gold, MAX_GOLD);
+        assert_eq!(world.players[&1].assets.gold(), MAX_GOLD);
         let db = reload(&store, &rec).await;
         assert_eq!(db.gold, MAX_GOLD);
         assert_eq!(db.bag, vec![km_slot(0, "wolf_pelt", 1)]);
@@ -13365,14 +14619,14 @@ mod tests {
                 vec![km_slot(0, "wolf_pelt", 1)],
             )
             .await;
-            world.players.get_mut(&1).unwrap().gold = gold;
+            world.players.get_mut(&1).unwrap().assets.set_gold(gold);
             world.handle_vendor_sell(1, 1_000_205, 0, 1, next_test_req_id());
             assert_eq!(
                 error_code(&drain(&mut rx)).map(|e| e.0),
                 Some(ErrorCode::GoldCap),
                 "gold {gold}"
             );
-            assert_eq!(world.players[&1].gold, gold);
+            assert_eq!(world.players[&1].assets.gold(), gold);
             assert_eq!(km_count(&world, "wolf_pelt"), 1);
             assert_eq!(reload(&store, &rec).await.gold, db_gold);
         }
@@ -13502,8 +14756,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(before_row.remaining, 200);
-        let gold = world.players[&1].gold;
-        let bag = world.players[&1].bag.clone();
+        let gold = world.players[&1].assets.gold();
+        let bag = world.players[&1].assets.bag().clone();
         let db = reload(&store, &rec).await;
 
         world.handle_vendor_buy(
@@ -13519,8 +14773,8 @@ mod tests {
             error_code(&msgs).map(|e| e.0),
             Some(ErrorCode::InventoryFull)
         );
-        assert_eq!(world.players[&1].gold, gold);
-        assert_eq!(world.players[&1].bag, bag);
+        assert_eq!(world.players[&1].assets.gold(), gold);
+        assert_eq!(*world.players[&1].assets.bag(), bag);
         let after = reload(&store, &rec).await;
         assert_eq!(after.gold, db.gold);
         assert_eq!(after.bag, db.bag);
@@ -13912,13 +15166,14 @@ mod tests {
             .players
             .get_mut(&1)
             .unwrap()
-            .gold = 15;
+            .assets
+            .set_gold(15);
         mgr.handle_command(ZoneCommand::GuildCreate {
             entity_id: 1,
             name: "Dawn Guard".into(),
         })
         .await;
-        assert_eq!(mgr.zones[&STARTER_ZONE_ID].players[&1].gold, 5);
+        assert_eq!(mgr.zones[&STARTER_ZONE_ID].players[&1].assets.gold(), 5);
         let mut guild_id = 0i64;
         while let Ok(msg) = rx1.try_recv() {
             if let ServerMessage::GuildSync { guild: Some(info) } = msg {
@@ -14335,17 +15590,20 @@ mod tests {
                 .get_mut(&1)
                 .unwrap();
             p.position = Vec3::new(forge_pos.x + 1.0, forge_pos.y, forge_pos.z);
-            for slot in &mut p.bag {
-                *slot = Some(BagSlot {
+            p.assets.set_bag(std::array::from_fn(|_| {
+                Some(BagSlot {
                     item_id: "worn_shortsword".into(),
                     quantity: 1,
-                });
-            }
+                })
+            }));
             // Slot 0 holds 4 iron_ore -> crafting blade consumes 3, leaving 1 in slot 0 so 0 free slots remain!
-            p.bag[0] = Some(BagSlot {
-                item_id: "iron_ore".into(),
-                quantity: 4,
-            });
+            p.assets.set_bag_slot(
+                0,
+                Some(BagSlot {
+                    item_id: "iron_ore".into(),
+                    quantity: 4,
+                }),
+            );
         }
         mgr.handle_command(ZoneCommand::CraftRequest {
             entity_id: 1,
@@ -14367,7 +15625,7 @@ mod tests {
         ));
         // Verify atomic rollback: still has 4 iron_ore!
         assert_eq!(
-            mgr.zones[&STARTER_ZONE_ID].players[&1].bag[0]
+            mgr.zones[&STARTER_ZONE_ID].players[&1].assets.bag()[0]
                 .as_ref()
                 .unwrap()
                 .quantity,
@@ -14535,6 +15793,13 @@ mod tests {
                 | ServerMessage::GuildSync { .. }
                 | ServerMessage::CraftResult { .. }
                 | ServerMessage::EconomyResult { .. }
+                | ServerMessage::TradeInvited { .. }
+                | ServerMessage::TradeState { .. }
+                | ServerMessage::TradeClosed { .. }
+                | ServerMessage::MailPage { .. }
+                | ServerMessage::MailDetail { .. }
+                | ServerMessage::MailNotice { .. }
+                | ServerMessage::MailBlockList { .. }
                 | ServerMessage::Pong { .. } => return None,
             }
             Some(refs)
@@ -14791,8 +16056,10 @@ mod tests {
 
                     let loot = self.loot_id();
                     let world = self.mgr.zones.get_mut(&zone_id).unwrap();
-                    world.players.get_mut(&w).unwrap().equipment.weapon =
-                        Some("apprentice_ash_staff".into());
+                    let player = world.players.get_mut(&w).unwrap();
+                    let mut equipment = player.assets.equipment().clone();
+                    equipment.weapon = Some("apprentice_ash_staff".into());
+                    player.assets.set_equipment(equipment);
                     world.handle_item_unequip(w, "weapon".into());
                     add_loot(world, loot, w, 2);
                     let msg = world.loot_drops[&loot].to_spawn_message(0);
@@ -15316,6 +16583,10 @@ mod tests {
                 self.inner.finish_recovered_save(ticket)
             }
 
+            fn economy_in_flight(&self, character_id: i64) -> bool {
+                self.inner.economy_in_flight(character_id)
+            }
+
             fn peek_restored_memory(
                 &self,
                 character_id: i64,
@@ -15429,6 +16700,24 @@ mod tests {
                     ));
                 }
                 self.inner.commit_economy(commit)
+            }
+
+            fn commit_economy_extended(
+                &self,
+                commit: &crate::persistence::EconomyCommit,
+                extra_operations: &[crate::persistence::EconomyExtraOperation],
+                system_mails: &[crate::persistence::SystemMailInsert],
+            ) -> Result<crate::persistence::EconomyCommitOutcome, PersistenceError> {
+                if self.fail_commits.load(Ordering::SeqCst) {
+                    for cw in &commit.characters {
+                        self.inner.abort_save(cw.record.id, cw.seq);
+                    }
+                    return Err(PersistenceError::Join(
+                        "injected commit_economy_extended failure".into(),
+                    ));
+                }
+                self.inner
+                    .commit_economy_extended(commit, extra_operations, system_mails)
             }
 
             fn load_vendor_stock(
@@ -15633,7 +16922,7 @@ mod tests {
                     ..
                 }
             ));
-            assert_eq!(world.players[&1].gold, MAX_GOLD - 5);
+            assert_eq!(world.players[&1].assets.gold(), MAX_GOLD - 5);
             assert!(world.players[&1].bag_entries().is_empty());
             assert_eq!(world.loot_drops[&loot_id].gold, 20);
             assert_eq!(world.loot_drops[&loot_id].items.len(), 1);
@@ -15648,7 +16937,7 @@ mod tests {
             // 2. Commit succeeds: takes 5 gold to reach MAX_GOLD + item, leaves 15 gold in drop.
             fail_flag.store(false, Ordering::SeqCst);
             world.handle_loot_pickup(1, loot_id);
-            assert_eq!(world.players[&1].gold, MAX_GOLD);
+            assert_eq!(world.players[&1].assets.gold(), MAX_GOLD);
             assert_eq!(world.players[&1].bag_entries().len(), 1);
             assert_eq!(world.loot_drops[&loot_id].gold, 15);
             assert!(world.loot_drops[&loot_id].items.is_empty());
@@ -15680,7 +16969,7 @@ mod tests {
 
             // 3. Looting again while at MAX_GOLD leaves 15 gold in drop and returns GoldCap.
             world.handle_loot_pickup(1, loot_id);
-            assert_eq!(world.players[&1].gold, MAX_GOLD);
+            assert_eq!(world.players[&1].assets.gold(), MAX_GOLD);
             assert_eq!(world.loot_drops[&loot_id].gold, 15);
             assert!(matches!(
                 rx.try_recv().unwrap(),
@@ -15742,8 +17031,8 @@ mod tests {
                 Some(1_000_001),
                 Some(&mut parties),
             );
-            assert_eq!(world.players[&1].gold, MAX_GOLD - 1);
-            assert_eq!(world.players[&2].gold, 10);
+            assert_eq!(world.players[&1].assets.gold(), MAX_GOLD - 1);
+            assert_eq!(world.players[&2].assets.gold(), 10);
             assert_eq!(
                 sqlite
                     .load_owned_character(r1.account_id, r1.id)
@@ -15778,8 +17067,8 @@ mod tests {
                 Some(npc2),
                 Some(&mut parties),
             );
-            assert_eq!(world.players[&1].gold, MAX_GOLD);
-            assert!(world.players[&2].gold > 10);
+            assert_eq!(world.players[&1].assets.gold(), MAX_GOLD);
+            assert!(world.players[&2].assets.gold() > 10);
             let db1 = sqlite
                 .load_owned_character(r1.account_id, r1.id)
                 .await
@@ -15791,12 +17080,23 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(db1.gold, MAX_GOLD);
-            assert_eq!(db2.gold, world.players[&2].gold);
-            // PartyRich had headroom 1 while wolf gold_share >= 2, so excess > 0 is preserved in loot drop.
-            let drop_gold: u32 = world.loot_drops.values().map(|d| d.gold).sum();
+            assert_eq!(db2.gold, world.players[&2].assets.gold());
+            // PartyRich had headroom 1 while wolf gold_share >= 2, so excess > 0 is delivered as
+            // system mail in the same transaction (#218).
+            let page = sqlite.list_mail(r1.id, 0).unwrap();
+            assert_eq!(
+                page.total_count, 1,
+                "excess party gold above MAX_GOLD must go to system mail"
+            );
+            assert_eq!(page.mails[0].kind, "system");
             assert!(
-                drop_gold > 0,
-                "excess party gold above MAX_GOLD must be preserved"
+                page.mails[0].gold > 0,
+                "system mail must carry the overflow gold"
+            );
+            let drop_gold: u32 = world.loot_drops.values().map(|d| d.gold).sum();
+            assert_eq!(
+                drop_gold, 0,
+                "overflow gold goes to system mail, not world loot"
             );
         }
 
@@ -15843,11 +17143,11 @@ mod tests {
                 world.players[&1].quests["training_grounds"].status,
                 QuestStatus::Ready
             );
-            assert_eq!(world.players[&1].gold, MAX_GOLD);
+            assert_eq!(world.players[&1].assets.gold(), MAX_GOLD);
             assert!(world.players[&1].bag_entries().is_empty());
 
             // 2. Lower gold below cap, inject commit failure -> BadMessage and nothing changed.
-            world.players.get_mut(&1).unwrap().gold = 100;
+            world.players.get_mut(&1).unwrap().assets.set_gold(100);
             let mut seeded = world.players[&1].to_character_record(1);
             seeded.gold = 100;
             persist_seed(&sqlite, &seeded).await;
@@ -15866,7 +17166,7 @@ mod tests {
                 world.players[&1].quests["training_grounds"].status,
                 QuestStatus::Ready
             );
-            assert_eq!(world.players[&1].gold, 100);
+            assert_eq!(world.players[&1].assets.gold(), 100);
             assert!(world.players[&1].bag_entries().is_empty());
             let db = sqlite
                 .load_owned_character(rec.account_id, rec.id)
@@ -15883,13 +17183,13 @@ mod tests {
                 world.players[&1].quests["training_grounds"].status,
                 QuestStatus::Completed
             );
-            assert!(world.players[&1].gold > 100);
+            assert!(world.players[&1].assets.gold() > 100);
             let db = sqlite
                 .load_owned_character(rec.account_id, rec.id)
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(db.gold, world.players[&1].gold);
+            assert_eq!(db.gold, world.players[&1].assets.gold());
             assert_eq!(db.quests["training_grounds"].status, QuestStatus::Completed);
         }
 
@@ -15952,7 +17252,10 @@ mod tests {
                 }
             ));
             assert_eq!(world.world_objects[&harvest_id].state, "ready");
-            assert_eq!(world.players[&1].bag[0].as_ref().unwrap().quantity, 2);
+            assert_eq!(
+                world.players[&1].assets.bag()[0].as_ref().unwrap().quantity,
+                2
+            );
 
             // 2. Craft commit failure leaves reagents and bag unchanged.
             world.players.get_mut(&1).unwrap().position = station_pos;
@@ -15965,10 +17268,13 @@ mod tests {
             }
             assert!(saw_craft_fail);
             assert_eq!(
-                world.players[&1].bag[0].as_ref().unwrap().item_id,
+                world.players[&1].assets.bag()[0].as_ref().unwrap().item_id,
                 "silverleaf_herb"
             );
-            assert_eq!(world.players[&1].bag[0].as_ref().unwrap().quantity, 2);
+            assert_eq!(
+                world.players[&1].assets.bag()[0].as_ref().unwrap().quantity,
+                2
+            );
             let db = sqlite
                 .load_owned_character(rec.account_id, rec.id)
                 .await
@@ -16025,23 +17331,26 @@ mod tests {
 
             // ItemUse failure
             world.handle_item_use(1, 0);
-            assert_eq!(world.players[&1].bag[0].as_ref().unwrap().quantity, 2);
+            assert_eq!(
+                world.players[&1].assets.bag()[0].as_ref().unwrap().quantity,
+                2
+            );
             assert_eq!(world.players[&1].hp, 50);
             assert_eq!(world.players[&1].consumable_ready_at_tick, 0);
 
             // ItemDrop failure
             world.handle_item_drop(1, 0);
-            assert!(world.players[&1].bag[0].is_some());
+            assert!(world.players[&1].assets.bag()[0].is_some());
 
             // ItemEquip failure
             world.handle_item_equip(1, 1);
-            assert!(world.players[&1].equipment.head.is_none());
-            assert!(world.players[&1].bag[1].is_some());
+            assert!(world.players[&1].assets.equipment().head.is_none());
+            assert!(world.players[&1].assets.bag()[1].is_some());
 
             // ItemUnequip failure
             world.handle_item_unequip(1, "weapon".into());
             assert_eq!(
-                world.players[&1].equipment.weapon.as_deref(),
+                world.players[&1].assets.equipment().weapon.as_deref(),
                 Some("iron_broadsword")
             );
 
@@ -16098,7 +17407,7 @@ mod tests {
                 }
             ));
             let p = &mgr.zones[&STARTER_ZONE_ID].players[&1];
-            assert_eq!(p.gold, 250);
+            assert_eq!(p.assets.gold(), 250);
             assert!(p.guild_id.is_none());
             assert!(sqlite
                 .load_guild_for_character(rec.id)
@@ -16110,7 +17419,7 @@ mod tests {
             fail_flag.store(false, Ordering::SeqCst);
             mgr.handle_guild_create(1, "Iron Banner".into()).await;
             let p = &mgr.zones[&STARTER_ZONE_ID].players[&1];
-            assert_eq!(p.gold, 250 - GUILD_CREATE_COST_GOLD);
+            assert_eq!(p.assets.gold(), 250 - GUILD_CREATE_COST_GOLD);
             assert!(p.guild_id.is_some());
             assert_eq!(
                 sqlite
@@ -16391,8 +17700,8 @@ mod tests {
                 });
                 world.drain_pending_kills(Some(&mut parties));
 
-                assert_eq!(world.players[&1].gold, 20);
-                assert_eq!(world.players[&2].gold, 10);
+                assert_eq!(world.players[&1].assets.gold(), 20);
+                assert_eq!(world.players[&2].assets.gold(), 10);
                 assert_eq!(world.loot_drops.len(), 1);
                 let drop = world.loot_drops.values().next().unwrap().clone();
                 assert_eq!(drop.gold, gold);
@@ -16442,8 +17751,8 @@ mod tests {
                     assert_eq!(world.loot_drops.len(), 1);
                     assert_eq!(world.loot_drops[&drop.loot_id].gold, gold);
                     assert_eq!(world.loot_drops[&drop.loot_id].items, items);
-                    assert_eq!(world.players[&1].gold, 20);
-                    assert_eq!(world.players[&2].gold, 10);
+                    assert_eq!(world.players[&1].assets.gold(), 20);
+                    assert_eq!(world.players[&2].assets.gold(), 10);
                 }
 
                 fail_flag.store(false, Ordering::SeqCst);
@@ -16452,7 +17761,7 @@ mod tests {
                 }
                 world.handle_loot_pickup(1, drop.loot_id);
                 assert!(world.loot_drops.is_empty());
-                assert_eq!(world.players[&1].gold, 20 + gold);
+                assert_eq!(world.players[&1].assets.gold(), 20 + gold);
 
                 // Neither member can collect the same drop a second time.
                 world.tick = drop.exclusive_until_tick;
@@ -16468,8 +17777,8 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap();
-                assert_eq!(world.players[&1].gold, 20 + gold);
-                assert_eq!(world.players[&2].gold, 10);
+                assert_eq!(world.players[&1].assets.gold(), 20 + gold);
+                assert_eq!(world.players[&2].assets.gold(), 10);
                 assert_eq!(db1.gold + db2.gold, 30 + gold);
                 assert_eq!(db2.gold, 10);
                 assert!(!db1.bag.is_empty());
@@ -16561,7 +17870,8 @@ mod tests {
                 .values_mut()
                 .find_map(|z| z.players.get_mut(&1))
                 .unwrap()
-                .gold = 100;
+                .assets
+                .set_gold(100);
 
             sqlite.test_sql("UPDATE characters SET save_seq = 0;");
             let (leave_tx, leave_rx) = oneshot::channel();
@@ -16675,7 +17985,7 @@ mod tests {
 
             sqlite.test_sql("UPDATE characters SET save_seq = 1000, gold = 90;");
             world.handle_loot_pickup(1, loot_id);
-            assert_eq!(world.players[&1].gold, 40);
+            assert_eq!(world.players[&1].assets.gold(), 40);
             assert_eq!(world.loot_drops[&loot_id].gold, 15);
             assert!(matches!(
                 rx.try_recv().unwrap(),
@@ -16711,7 +18021,7 @@ mod tests {
             sqlite.test_sql("UPDATE characters SET save_seq = 0, gold = 40;");
             sqlite.reset_save_chain(rec.id).unwrap();
             world.handle_loot_pickup(1, loot_id);
-            assert_eq!(world.players[&1].gold, 55);
+            assert_eq!(world.players[&1].assets.gold(), 55);
             assert!(world.loot_drops.is_empty());
         }
     }
@@ -16984,7 +18294,7 @@ mod m20_217_transfer_and_competition_tests {
                     .await
                     .unwrap()
                     .unwrap();
-                assert_eq!(p.gold, saved.gold);
+                assert_eq!(p.assets.gold(), saved.gold);
                 assert_eq!(p.bag_entries(), saved.bag);
                 let syncs = messages[i]
                     .iter()

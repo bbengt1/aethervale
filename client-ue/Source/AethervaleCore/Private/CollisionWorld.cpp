@@ -231,6 +231,9 @@ bool ParseCollider(const JValue& o, FCollider& out, std::string* err) {
 		out.has_world_object = true;
 		out.world_object_id = static_cast<uint64_t>(w->n);
 	}
+	if (const JValue* b = o.Find("blocks_los")) {
+		if (b->type != JType::Bool) return Fail(err, who + "invalid blocks_los");
+	}
 	if (const JValue* s = o.Opt("source")) {
 		if (s->type != JType::String) return Fail(err, who + "invalid source");
 		out.source = s->s;

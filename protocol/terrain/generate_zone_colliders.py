@@ -36,13 +36,13 @@ EMBED = 0.06
 BELOW_GROUND = 0.5
 
 
-def obb(part, ue_x, ue_y, size_x, size_y, top, linked=True):
-    return {"part": part, "type": "obb", "lx": ue_y, "lz": -ue_x,
+def obb(part, ue_x, ue_y, size_x, size_y, top, linked=True, blocks_los=False):
+    return {"blocks_los": blocks_los,"part": part, "type": "obb", "lx": ue_y, "lz": -ue_x,
             "half_w": size_y / 2.0, "half_d": size_x / 2.0, "top": top, "linked": linked}
 
 
-def circle(part, ue_x, ue_y, diameter, top, linked=True):
-    return {"part": part, "type": "circle", "lx": ue_y, "lz": -ue_x,
+def circle(part, ue_x, ue_y, diameter, top, linked=True, blocks_los=False):
+    return {"blocks_los": blocks_los,"part": part, "type": "circle", "lx": ue_y, "lz": -ue_x,
             "r": diameter / 2.0, "top": top, "linked": linked}
 
 
@@ -64,6 +64,7 @@ FOOTPRINTS = {
     "sanctuary_gate": GATE,
     "outpost_gate": GATE,
     "station_alchemy": [obb("", 0.0, 0.0, 0.82, 1.55, 0.865)],  # TableTop
+    "mailbox": [circle("", 0.0, 0.0, 0.35, 1.45)],  # Mailbox post
     "station_forge": [
         obb("hearth", -0.14, -0.24, 1.14, 1.25, 2.71),  # ForgeHearthBase + ForgeBackWall
         obb("anvil", 0.18, 0.85, 0.46, 0.90, 0.85),  # AnvilStump + AnvilBody + AnvilHorn (0.40..1.30)
@@ -79,6 +80,7 @@ PLACEMENTS = {
         (3000004, "sanctuary_gate", 0.0, -14.0, 0.0),
         (3000008, "station_alchemy", -7.5, -7.0, 0.4),
         (3000009, "station_forge", 7.5, -7.0, -0.4),
+        (3000010, "mailbox", 0.0, 5.0, 0.0),
     ],
     2: [
         (3000101, "outpost_bench", -3.5, -7.5, 0.0),
@@ -86,6 +88,7 @@ PLACEMENTS = {
         (3000103, "outpost_gate", 0.0, -13.5, 0.0),
         (3000108, "station_alchemy", -8.0, -7.0, 0.3),
         (3000109, "station_forge", 8.0, -7.0, -0.3),
+        (3000110, "mailbox", -3.0, 3.0, 0.0),
     ],
 }
 
@@ -159,6 +162,7 @@ def build_scenery(zone_id, height):
         e["y_min"] = rnd(base - 1.5)
         e["y_max"] = rnd(base + it["top"])
         e["source"] = f"scenery:{it['kind']}"
+        e["blocks_los"] = False  # scenery props
         out.append(e)
     return out
 
@@ -214,6 +218,7 @@ def build(zone_id):
             if f["linked"]:
                 entry["world_object_id"] = oid
             entry["source"] = template
+            entry["blocks_los"] = f["blocks_los"]
             out.append(entry)
     return out + build_scenery(zone_id, height)
 

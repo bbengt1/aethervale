@@ -167,6 +167,9 @@ jobs:
           python3 scripts/check_fab_leakage.py
           python3 scripts/bind_fab_assets.py --dry-run
           python3 -m unittest scripts/test_fab_pipeline.py -v
+
+      - name: Lint zone colliders, NPC spawns and interaction reachability
+        run: |
           python3 scripts/qa/lint_zone_colliders.py
 
       - name: Compare server (Rust) and client (C++) collision on random cases
