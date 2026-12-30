@@ -143,7 +143,6 @@ struct FAethervaleLosParityTestAccess
 		const int64 B = 3000005;
 		Move(O + FVector2D(-2.5, 0.0));
 		AAethervaleWorldObjectActor* GateA = AddObject(A, TEXT("door"), O);
-		AddObject(B, TEXT("door"), O + FVector2D(-1.0, 0.0));
 
 		const aethervale::FCollider Own = Box(O, 0.1, 1.0, A);
 		const aethervale::FCollider Other = Box(O + FVector2D(-1.0, 0.0), 0.1, 1.0, B);
@@ -160,6 +159,8 @@ struct FAethervaleLosParityTestAccess
 		T.TestEqual(TEXT("E uses a gate through its own leaf"), BlockedMessages(), Before);
 
 		Walls({Own, Other});
+		T.TestTrue(TEXT("Nearest picker finds nothing through the other gate"), Picks(EAethervaleFocusKind::None, 0));
+		AddObject(B, TEXT("door"), O + FVector2D(-1.0, 0.0));
 		T.TestFalse(TEXT("Another gate's closed leaf blocks"), PC->HasWorldObjectLineOfSight(GateA));
 		PC->SelectWorldObjectTarget(A);
 		T.TestTrue(TEXT("No prompt through another gate's closed leaf"), PC->BuildCurrentInteractionPrompt().IsEmpty());
@@ -207,10 +208,11 @@ struct FAethervaleLosParityTestAccess
 		Move(P);
 		AddLoot(77, L);
 
+		int64 LootId = 77;
 		auto Check = [&](const FString& What, bool bLootClear, bool bPortalClear,
 						 EAethervaleFocusKind Kind, int64 Id)
 		{
-			PC->SelectLootTarget(77);
+			PC->SelectLootTarget(LootId);
 			T.TestEqual(What + TEXT(": loot prompt"), !PC->BuildCurrentInteractionPrompt().IsEmpty(), bLootClear);
 			int32 Before = BlockedMessages();
 			PC->InteractTargetedLoot();
@@ -223,7 +225,7 @@ struct FAethervaleLosParityTestAccess
 			T.TestEqual(What + TEXT(": portal interaction"), BlockedMessages() - Before, bPortalClear ? 0 : 1);
 
 			T.TestTrue(What + TEXT(": nearest usable picker"), Picks(Kind, Id));
-			T.TestEqual(What + TEXT(": nearest loot"), PC->FindNearestLootDropId(5.0), bLootClear ? static_cast<int64>(77) : static_cast<int64>(0));
+			T.TestEqual(What + TEXT(": nearest loot"), PC->FindNearestLootDropId(5.0), bLootClear ? LootId : static_cast<int64>(0));
 		};
 
 		const aethervale::FCollider LootWall = Box(P + FVector2D(0.0, 0.5), 0.25, 0.1);
@@ -259,7 +261,8 @@ struct FAethervaleLosParityTestAccess
 		PC->LootActors.Empty();
 		const FVector2D DiagPlayer = Portal + FVector2D(-2.0, -2.0);
 		Move(DiagPlayer);
-		AddLoot(78, Portal + FVector2D(-0.5, -0.5));
+		LootId = 78;
+		AddLoot(LootId, Portal + FVector2D(-0.5, -0.5));
 		// x in [-1.5, -1], z in [-1, -0.5] relative to the portal: only corner (-1, -1) is on z = x.
 		Walls({Box(Portal + FVector2D(-1.25, -0.75), 0.25, 0.25)});
 		Check(TEXT("Touching a corner"), true, true, EAethervaleFocusKind::Loot, 78);
