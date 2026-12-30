@@ -191,6 +191,13 @@ void AAethervaleZonePropsActor::BuildKingsmarketZone(const aethervale::FHeightma
 
 	const FVector2D Portal = GetActivePortalWireLocation();
 	BuildRunestonePortal(Sampler, Portal.X, Portal.Y, FLinearColor(0.22f, 0.90f, 0.76f, 1.0f));
+	// The other return portals are drawn with the town geometry; record where they stand for targeting.
+	const TArray<FAethervaleTownPortal>& ZonePortals = FAethervaleKingsmarket::GetZonePortals(FAethervaleZones::Kingsmarket);
+	for (int32 i = 1; i < ZonePortals.Num(); ++i)
+	{
+		const FVector2D Other = ZonePortals[i].WireXZ;
+		PortalBases.Add(AethervaleTownPropsDetail::ToUnreal(Other.X, Sampler.HeightAtWireMeters(Other.X, Other.Y), Other.Y));
+	}
 }
 
 bool AAethervaleZonePropsActor::GetKingsmarketBodyTransform(const FString& ColliderId, FTransform& OutTransform) const

@@ -631,3 +631,30 @@ const FAethervaleTownPortal* FAethervaleKingsmarket::FindEntranceNear(int32 From
 	}
 	return nullptr;
 }
+
+const TArray<FAethervaleTownPortal>& FAethervaleKingsmarket::GetZonePortals(int32 ZoneId)
+{
+	static const TArray<FAethervaleTownPortal> Zone1 = []()
+	{
+		TArray<FAethervaleTownPortal> Out;
+		Out.Add({ TEXT("portal_z1_to_z2"), FAethervaleZones::Ashenwood, FVector2D(58.0, -52.0), FAethervaleZones::Starter });
+		for (const FAethervaleTownPortal& Entrance : GetEntrances())
+		{
+			if (Entrance.FromZoneId == FAethervaleZones::Starter) { Out.Add(Entrance); }
+		}
+		return Out;
+	}();
+	static const TArray<FAethervaleTownPortal> Zone2 = []()
+	{
+		TArray<FAethervaleTownPortal> Out;
+		Out.Add({ TEXT("portal_z2_to_z1"), FAethervaleZones::Starter, FVector2D(-14.0, 12.0), FAethervaleZones::Ashenwood });
+		for (const FAethervaleTownPortal& Entrance : GetEntrances())
+		{
+			if (Entrance.FromZoneId == FAethervaleZones::Ashenwood) { Out.Add(Entrance); }
+		}
+		return Out;
+	}();
+	const int32 Zone = FAethervaleZones::Resolve(ZoneId);
+	if (Zone == FAethervaleZones::Kingsmarket) { return GetPortals(); }
+	return Zone == FAethervaleZones::Ashenwood ? Zone2 : Zone1;
+}

@@ -149,9 +149,9 @@ public:
 	UPointLightComponent* GetPortalLight() const { return PortalLight; }
 
 	/** M19.1: a targeted portal shows a "> Runestone Portal <" label above it. */
-	void SetPortalTargeted(bool bInTargeted);
+	void SetPortalTargeted(bool bInTargeted, int32 PortalIndex = 0);
 	/** World-space bounds used to pick the portal under the cursor. */
-	FBox GetPortalPickBounds() const;
+	FBox GetPortalPickBounds(int32 PortalIndex = 0) const;
 
 	/// Pure grounding helper: Z offset (UE cm) that puts a mesh's lowest point EmbedCm below the
 	/// sampled terrain height. Works for center-pivoted primitives (MeshMinZ = -50) and
@@ -222,7 +222,8 @@ private:
 		const aethervale::FHeightmapSampler& Sampler,
 		double WireX,
 		double WireZ,
-		const FLinearColor& GlowColor);
+		const FLinearColor& GlowColor,
+		bool bSecondary = false);
 
 	void BuildZone2Landmarks(
 		const aethervale::FHeightmapSampler& Sampler,
@@ -305,6 +306,19 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<class UAethervaleScreenLabelComponent> PortalTargetLabel;
+
+	/** Glow of the additional portals in Zones 1 and 2 (the default portal keeps the shared meshes). */
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> SecondaryPortalCoreMesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> SecondaryPortalRingMesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPointLightComponent> SecondaryPortalLight;
+
+	/** Ground position of each portal in the current zone, in GetZonePortals order. */
+	TArray<FVector> PortalBases;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> BaseShapeMat;

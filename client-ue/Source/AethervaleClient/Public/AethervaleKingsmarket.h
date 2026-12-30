@@ -141,6 +141,8 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarket
 	static FTransform PartTransform(const FAethervaleTownPart& Part);
 	static FLinearColor PaintColor(EAethervaleTownPaint Paint);
 
+	/** Every usable portal standing in ZoneId; entry 0 is the zone's default portal. */
+	static const TArray<FAethervaleTownPortal>& GetZonePortals(int32 ZoneId);
 	/** Return portals inside the south gate (Kingsmarket spec 3.3). */
 	static const TArray<FAethervaleTownPortal>& GetPortals();
 	static const FAethervaleTownPortal* FindPortalNear(const FVector2D& WireXZ, double RangeMeters);
