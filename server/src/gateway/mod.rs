@@ -1682,6 +1682,10 @@ mod tests {
             self.inner.next_save_seq(character_id)
         }
 
+        fn allocated_save_base(&self, character_id: i64, seq: i64) -> Option<i64> {
+            self.inner.allocated_save_base(character_id, seq)
+        }
+
         fn save_seq<'a>(
             &'a self,
             record: crate::persistence::CharacterRecord,

@@ -370,6 +370,9 @@ pub struct EconomyLedgerEntry {
 pub struct EconomyCharacterWrite {
     pub record: CharacterRecord,
     pub seq: i64,
+    /// Stored save_seq this write was built from. The row is updated only if
+    /// its current save_seq still equals this base.
+    pub base_seq: i64,
     pub vendor_stock: Option<VendorStockWrite>,
 }
 
@@ -469,6 +472,12 @@ pub trait CharacterStore: Send + Sync {
     /// [`CharacterStore::commit_vendor_trade`], or [`CharacterStore::commit_guild_create`],
     /// so writes land strictly in snapshot order (`ADR-0023 §3.2`).
     fn next_save_seq(&self, character_id: i64) -> i64;
+
+    /// Stored save_seq captured when next_save_seq handed out seq.
+    fn allocated_save_base(&self, character_id: i64, seq: i64) -> Option<i64> {
+        let _ = (character_id, seq);
+        None
+    }
 
     /// Persists an existing character's state by `record.id` only if `seq` is
     /// strictly greater than the stored `save_seq`.
@@ -678,6 +687,8 @@ pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
     /// Highest save sequence handed out per character (see `next_save_seq`).
     save_seqs: Mutex<BTreeMap<i64, i64>>,
+    /// Stored save_seq observed when each allocated sequence was handed out.
+    save_bases: Mutex<BTreeMap<(i64, i64), i64>>,
 }
 
 /// Backwards-compatible alias for `SqliteStore`.
@@ -735,6 +746,7 @@ impl SqliteStore {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             save_seqs: Mutex::new(BTreeMap::new()),
+            save_bases: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -1133,8 +1145,18 @@ fn write_character_in_tx(
     tx: &rusqlite::Transaction<'_>,
     record: &CharacterRecord,
     seq: i64,
+    base_seq: i64,
     stock: Option<&VendorStockWrite>,
 ) -> Result<bool, PersistenceError> {
+    if seq <= base_seq {
+        tracing::warn!(
+            character_id = record.id,
+            save_seq = seq,
+            base_seq,
+            "character write skipped: sequence does not advance the snapshot base"
+        );
+        return Ok(false);
+    }
     let affected = tx.execute(
         "UPDATE characters
                      SET zone_id = ?2,
@@ -1149,7 +1171,7 @@ fn write_character_in_tx(
                          gold = ?11,
                          updated_at = unixepoch(),
                          save_seq = ?13
-                     WHERE id = ?1 AND account_id = ?12 AND save_seq < ?13 AND deleted_at IS NULL",
+                     WHERE id = ?1 AND account_id = ?12 AND save_seq = ?14 AND deleted_at IS NULL",
         params![
             record.id,
             record.zone_id,
@@ -1164,6 +1186,7 @@ fn write_character_in_tx(
             record.gold as i64,
             record.account_id,
             seq,
+            base_seq,
         ],
     )?;
 
@@ -1305,6 +1328,7 @@ fn write_character_tx(
     conn: &mut Connection,
     record: &CharacterRecord,
     seq: i64,
+    base_seq: i64,
     stock: Option<&VendorStockWrite>,
 ) -> Result<bool, PersistenceError> {
     let operation = if stock.is_some() {
@@ -1313,7 +1337,7 @@ fn write_character_tx(
         "save_character"
     };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if !write_character_in_tx(&tx, record, seq, stock)? {
+    if !write_character_in_tx(&tx, record, seq, base_seq, stock)? {
         tx.rollback()?;
         return Ok(false);
     }
@@ -1808,7 +1832,35 @@ impl CharacterStore for SqliteStore {
             }
         });
         *entry += 1;
-        *entry
+        let allocated = *entry;
+        let base = {
+            let guard = self.conn.lock().expect("sqlite mutex poisoned");
+            match guard.query_row(
+                "SELECT save_seq FROM characters WHERE id = ?1",
+                params![character_id],
+                |row| row.get::<_, i64>(0),
+            ) {
+                Ok(seq) => seq,
+                Err(rusqlite::Error::QueryReturnedNoRows) => 0,
+                Err(err) => {
+                    tracing::error!(character_id, error = %err, "failed to read save sequence base");
+                    0
+                }
+            }
+        };
+        self.save_bases
+            .lock()
+            .expect("save base mutex poisoned")
+            .insert((character_id, allocated), base);
+        allocated
+    }
+
+    fn allocated_save_base(&self, character_id: i64, seq: i64) -> Option<i64> {
+        self.save_bases
+            .lock()
+            .expect("save base mutex poisoned")
+            .get(&(character_id, seq))
+            .copied()
     }
 
     fn save_seq<'a>(
@@ -1817,10 +1869,17 @@ impl CharacterStore for SqliteStore {
         seq: i64,
     ) -> BoxFuture<'a, Result<(), PersistenceError>> {
         let conn = Arc::clone(&self.conn);
+        let base_seq = self.allocated_save_base(record.id, seq);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
+                let Some(base_seq) = base_seq else {
+                    return Err(PersistenceError::StaleSave {
+                        character_id: record.id,
+                        seq,
+                    });
+                };
                 let mut guard = conn.lock().expect("sqlite mutex poisoned");
-                if write_character_tx(&mut guard, &record, seq, None)? {
+                if write_character_tx(&mut guard, &record, seq, base_seq, None)? {
                     Ok(())
                 } else {
                     Err(PersistenceError::StaleSave {
@@ -1844,7 +1903,11 @@ impl CharacterStore for SqliteStore {
         let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
         let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (record, seq) in records {
-            if !write_character_in_tx(&tx, record, *seq, None)? {
+            let Some(base_seq) = self.allocated_save_base(record.id, *seq) else {
+                tx.rollback()?;
+                return Ok(false);
+            };
+            if !write_character_in_tx(&tx, record, *seq, base_seq, None)? {
                 tx.rollback()?;
                 return Ok(false);
             }
@@ -1860,7 +1923,10 @@ impl CharacterStore for SqliteStore {
         stock: Option<&VendorStockWrite>,
     ) -> Result<bool, PersistenceError> {
         let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
-        write_character_tx(&mut guard, record, seq, stock)
+        let Some(base_seq) = self.allocated_save_base(record.id, seq) else {
+            return Ok(false);
+        };
+        write_character_tx(&mut guard, record, seq, base_seq, stock)
     }
 
     fn lookup_economy_request(
@@ -1928,7 +1994,13 @@ impl CharacterStore for SqliteStore {
 
         // 2. Write every affected character atomically with strict save_seq.
         for cw in &commit.characters {
-            if !write_character_in_tx(&tx, &cw.record, cw.seq, cw.vendor_stock.as_ref())? {
+            if !write_character_in_tx(
+                &tx,
+                &cw.record,
+                cw.seq,
+                cw.base_seq,
+                cw.vendor_stock.as_ref(),
+            )? {
                 tx.rollback()?;
                 return Ok(EconomyCommitOutcome::StaleSave);
             }
@@ -2268,6 +2340,7 @@ impl CharacterStore for SqliteStore {
         seq: i64,
     ) -> BoxFuture<'a, Result<PersistedGuildRow, GuildCreateError>> {
         let conn = Arc::clone(&self.conn);
+        let base_seq = self.allocated_save_base(leader_record.id, seq);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let mut guard = conn.lock().expect("sqlite mutex poisoned");
@@ -2313,7 +2386,14 @@ impl CharacterStore for SqliteStore {
                 )
                 .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
 
-                if !write_character_in_tx(&tx, &leader_record, seq, None)
+                if base_seq.is_none()
+                    || !write_character_in_tx(
+                        &tx,
+                        &leader_record,
+                        seq,
+                        base_seq.unwrap_or(seq),
+                        None,
+                    )
                     .map_err(GuildCreateError::Persistence)?
                 {
                     let _ = tx.rollback();

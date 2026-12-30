@@ -1496,6 +1496,8 @@ The error's `zone_epoch` is the server's **current** epoch. On `stale_state`, th
 
 #### Persistence failures
 
+`economy_conflict` (Rust `ErrorCode::EconomyConflict`) is returned when a compare-and-swap economy commit loses because a character row no longer has the `save_seq` the commit read. The losing commit changes nothing: server memory is restored, and the `request_id` is not recorded. The code is retryable. A retry may reuse the same `request_id` safely, because a losing commit is never recorded, so the retry runs fresh and does not replay a stale result. `economy_conflict` is separate from `persistence_failed`, which is reserved for storage failures.
+
 `persistence_failed` (Rust `ErrorCode::PersistenceFailed`) means the server could not save or check the requested change. For a failed vendor transaction, inventory or equipment change, loot pickup, harvest, craft, quest turn-in, or portal transfer, nothing was applied. After a failed portal transfer, the player remains in the original zone. The client clears the pending action, shows the error, and keeps the last authoritative state. A later explicit retry of a vendor action should follow the `request_id` rules above.
 
 ### Vendor `Error.request_id` (v12)
@@ -1506,7 +1508,7 @@ An `Error` that answers `VendorBuy` or `VendorSell` includes the command's `requ
 { "type": "Error", "zone_epoch": 0, "code": "insufficient_gold", "message": "need 8 gold, have 0", "request_id": "req-1" }
 ```
 
-This applies to vendor errors including `sold_out`, `insufficient_gold`, `inventory_full`, `gold_cap`, `empty_slot`, `unknown_item`, `bad_message`, `persistence_failed`, and `stale_state`, and to gateway `bad_message` replies for a missing or invalid `zone_epoch` on those commands. The client uses `request_id` to clear the matching pending vendor request. Errors that do not answer `VendorBuy` or `VendorSell` omit `request_id`. If a vendor command cannot be decoded far enough to read `request_id`, the field is omitted.
+This applies to vendor errors including `sold_out`, `insufficient_gold`, `inventory_full`, `gold_cap`, `empty_slot`, `unknown_item`, `bad_message`, `persistence_failed`, `economy_conflict`, and `stale_state`, and to gateway `bad_message` replies for a missing or invalid `zone_epoch` on those commands. The client uses `request_id` to clear the matching pending vendor request. Errors that do not answer `VendorBuy` or `VendorSell` omit `request_id`. If a vendor command cannot be decoded far enough to read `request_id`, the field is omitted.
 
 ### `EconomyResult` (New Account-Level `S -> C`)
 
@@ -1532,6 +1534,7 @@ Every `ServerMessage` belongs to exactly one of four classes (enforced by an exh
 | Code | Meaning |
 | --- | --- |
 | `persistence_failed` | Database transaction failed; nothing changed |
+| `economy_conflict` | Retryable compare-and-swap loss; nothing changed and the `request_id` is not recorded, so the same `request_id` may be retried |
 | `stale_state` | Outdated trade revision, auction version, or `zone_epoch` |
 | `trade_busy` | Participant already has an open trade or invitation |
 | `trade_not_found` | Trade missing or caller is not a participant |

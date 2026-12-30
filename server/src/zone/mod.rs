@@ -4198,9 +4198,12 @@ impl WorldState {
                                     asset: "gold".to_string(),
                                     quantity: take,
                                 });
+                                let base_seq =
+                                    self.store.allocated_save_base(rec.id, seq).unwrap_or(-1);
                                 char_writes.push(crate::persistence::EconomyCharacterWrite {
                                     record: rec,
                                     seq,
+                                    base_seq,
                                     vendor_stock: None,
                                 });
                                 updates.push((eid, new_gold));
@@ -5836,6 +5839,7 @@ impl WorldState {
             characters: vec![crate::persistence::EconomyCharacterWrite {
                 record: record.clone(),
                 seq,
+                base_seq: self.store.allocated_save_base(record.id, seq).unwrap_or(-1),
                 vendor_stock: None,
             }],
             ledger,
@@ -6132,6 +6136,7 @@ impl WorldState {
             result_json: "{\"status\":\"ok\"}".to_string(),
             now_unix: now,
             characters: vec![crate::persistence::EconomyCharacterWrite {
+                base_seq: self.store.allocated_save_base(record.id, seq).unwrap_or(-1),
                 record,
                 seq,
                 vendor_stock: stock_write,
@@ -6179,8 +6184,8 @@ impl WorldState {
                 );
                 self.send_error_to(
                     entity_id,
-                    ErrorCode::PersistenceFailed,
-                    "trade could not be saved",
+                    ErrorCode::EconomyConflict,
+                    "economy conflict; retry the same request_id",
                 );
             }
             Err(err) => {
@@ -6372,6 +6377,7 @@ impl WorldState {
             result_json: "{\"status\":\"ok\"}".to_string(),
             now_unix: self.vendor_now_unix(),
             characters: vec![crate::persistence::EconomyCharacterWrite {
+                base_seq: self.store.allocated_save_base(record.id, seq).unwrap_or(-1),
                 record,
                 seq,
                 vendor_stock: None,
@@ -6423,8 +6429,8 @@ impl WorldState {
                 );
                 self.send_error_to(
                     entity_id,
-                    ErrorCode::PersistenceFailed,
-                    "trade could not be saved",
+                    ErrorCode::EconomyConflict,
+                    "economy conflict; retry the same request_id",
                 );
             }
             Err(err) => {
@@ -14895,6 +14901,10 @@ mod tests {
                 self.inner.next_save_seq(character_id)
             }
 
+            fn allocated_save_base(&self, character_id: i64, seq: i64) -> Option<i64> {
+                self.inner.allocated_save_base(character_id, seq)
+            }
+
             fn save_seq<'a>(
                 &'a self,
                 record: CharacterRecord,
@@ -16106,10 +16116,16 @@ mod tests {
                 250
             );
 
-            // Once the conflict is resolved, an actual committed write clears it.
+            // Lowering the stored save_seq is not a compare-and-swap match.
+            // These barrier sequences were allocated after storage was moved
+            // ahead of them, so they do not advance their snapshot base and
+            // must not overwrite the newer gold even if save_seq is rewound.
             sqlite.test_sql("UPDATE characters SET save_seq = 0;");
-            barriers.ensure_cleared(&store, original.id).await.unwrap();
-            assert!(!barriers.contains_key(&original.id));
+            assert!(barriers.ensure_cleared(&store, original.id).await.is_err());
+            assert!(barriers.contains_key(&original.id));
+            sqlite.test_sql("UPDATE characters SET save_seq = 0;");
+            mgr.save_barriers.flush(&store).await;
+            assert!(mgr.save_barriers.contains_key(&original.id));
             assert_eq!(
                 sqlite
                     .load_owned_character(original.account_id, original.id)
@@ -16117,11 +16133,8 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .gold,
-                100
+                250
             );
-            sqlite.test_sql("UPDATE characters SET save_seq = 0;");
-            mgr.save_barriers.flush(&store).await;
-            assert!(!mgr.save_barriers.contains_key(&original.id));
         }
 
         #[tokio::test]
@@ -16519,7 +16532,6 @@ mod m20_217_transfer_and_competition_tests {
         from: &CharacterRecord,
         to: &CharacterRecord,
         request: &str,
-        source_seq: i64,
     ) -> EconomyCommit {
         let mut sender = from.clone();
         let mut receiver = to.clone();
@@ -16527,6 +16539,8 @@ mod m20_217_transfer_and_competition_tests {
         sender.bag.clear();
         receiver.gold += from.gold;
         receiver.bag = from.bag.clone();
+        let source_seq = store.next_save_seq(sender.id);
+        let receiver_seq = store.next_save_seq(receiver.id);
         EconomyCommit {
             actor_character_id: Some(from.id),
             request_id: Some(request.to_string()),
@@ -16537,11 +16551,17 @@ mod m20_217_transfer_and_competition_tests {
             characters: vec![
                 EconomyCharacterWrite {
                     seq: source_seq,
+                    base_seq: store
+                        .allocated_save_base(sender.id, source_seq)
+                        .expect("source base"),
                     record: sender,
                     vendor_stock: None,
                 },
                 EconomyCharacterWrite {
-                    seq: store.next_save_seq(receiver.id),
+                    seq: receiver_seq,
+                    base_seq: store
+                        .allocated_save_base(receiver.id, receiver_seq)
+                        .expect("receiver base"),
                     record: receiver,
                     vendor_stock: None,
                 },
@@ -16564,60 +16584,47 @@ mod m20_217_transfer_and_competition_tests {
     }
 
     #[tokio::test]
-    async fn d1_concurrent_economy_commits_transfer_same_assets_only_once() {
-        let db = TempDb::new("commit-race");
+    async fn d1_ordered_economy_commits_transfer_same_assets_only_once() {
+        let db = TempDb::new("commit-order");
         let store = Arc::new(SqliteCharacterStore::open(db.path().to_str().unwrap()).unwrap());
         let source = create(&store, "Source", 50, 1).await;
         let a = create(&store, "ReceiverA", 0, 0).await;
         let b = create(&store, "ReceiverB", 0, 0).await;
 
-        // Both commits are snapshots of the same pre-transfer source state, so
-        // they carry the same source save_seq. A later allocated seq would be a
-        // newer snapshot and is allowed to overwrite an earlier write.
-        let source_seq = store.next_save_seq(source.id);
-        let first = transfer_commit(&store, &source, &a, "transfer-a", source_seq);
-        let second = transfer_commit(&store, &source, &b, "transfer-b", source_seq);
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let handles: Vec<_> = [first, second]
-            .into_iter()
-            .map(|commit| {
-                let store = Arc::clone(&store);
-                let barrier = Arc::clone(&barrier);
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    store.commit_economy(&commit).unwrap()
-                })
-            })
-            .collect();
-        let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let first = transfer_commit(&store, &source, &a, "transfer-a");
+        let second = transfer_commit(&store, &source, &b, "transfer-b");
+        assert!(first.characters[0].seq < second.characters[0].seq);
+        assert_eq!(first.characters[0].base_seq, second.characters[0].base_seq);
 
-        let winners: Vec<usize> = outcomes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, o)| matches!(o, EconomyCommitOutcome::Committed { .. }).then_some(i))
-            .collect();
-        assert_eq!(winners.len(), 1, "{outcomes:?}");
-        let winner = winners[0];
-        assert_eq!(outcomes[1 - winner], EconomyCommitOutcome::StaleSave);
+        let first_outcome = store.commit_economy(&first).unwrap();
+        let second_outcome = store.commit_economy(&second).unwrap();
+        assert!(
+            matches!(first_outcome, EconomyCommitOutcome::Committed { .. }),
+            "{first_outcome:?}"
+        );
+        assert_eq!(second_outcome, EconomyCommitOutcome::StaleSave);
 
-        drop(store);
-        let reopened = SqliteCharacterStore::open(db.path().to_str().unwrap()).unwrap();
-        let load = |rec: &CharacterRecord| {
-            let (account, id) = (rec.account_id, rec.id);
-            reopened.load_owned_character(account, id)
-        };
-        let saved_source = load(&source).await.unwrap().unwrap();
+        let saved_source = store
+            .load_owned_character(source.account_id, source.id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(saved_source.gold, 0);
         assert!(saved_source.bag.is_empty());
-        for (i, rec) in [&a, &b].iter().enumerate() {
-            let saved = load(rec).await.unwrap().unwrap();
-            if i == winner {
-                assert_eq!(saved.gold, 50);
-                assert_eq!(saved.bag, source.bag);
-            } else {
-                assert_eq!(&saved, *rec);
-            }
-        }
+        let saved_a = store
+            .load_owned_character(a.account_id, a.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let saved_b = store
+            .load_owned_character(b.account_id, b.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved_a.gold, 50);
+        assert_eq!(saved_a.bag, source.bag);
+        assert_eq!(saved_b, b);
+
         let conn = db.conn();
         let ops: i64 = conn
             .query_row(
@@ -16626,9 +16633,85 @@ mod m20_217_transfer_and_competition_tests {
                 |r| r.get(0),
             )
             .unwrap();
-        let ledger: i64 = conn
-            .query_row("SELECT COUNT(*) FROM economy_ledger", [], |r| r.get(0))
+        let loser: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM economy_operations WHERE request_id = 'transfer-b'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!((ops, ledger), (1, 2));
+        assert_eq!(ops, 1);
+        assert_eq!(loser, 0);
+    }
+
+    #[tokio::test]
+    async fn d1_concurrent_economy_commits_transfer_same_assets_only_once() {
+        for _ in 0..100 {
+            let db = TempDb::new("commit-race");
+            let store = Arc::new(SqliteCharacterStore::open(db.path().to_str().unwrap()).unwrap());
+            let source = create(&store, "Source", 50, 1).await;
+            let a = create(&store, "ReceiverA", 0, 0).await;
+            let b = create(&store, "ReceiverB", 0, 0).await;
+
+            // Both commits are built from the same pre-transfer snapshot, so the
+            // second receives a higher sequence (N+2) than the first (N+1).
+            let first = transfer_commit(&store, &source, &a, "transfer-a");
+            let second = transfer_commit(&store, &source, &b, "transfer-b");
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let handles: Vec<_> = [first, second]
+                .into_iter()
+                .map(|commit| {
+                    let store = Arc::clone(&store);
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        store.commit_economy(&commit).unwrap()
+                    })
+                })
+                .collect();
+            let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+
+            let winners: Vec<usize> = outcomes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, o)| {
+                    matches!(o, EconomyCommitOutcome::Committed { .. }).then_some(i)
+                })
+                .collect();
+            assert_eq!(winners.len(), 1, "{outcomes:?}");
+            let winner = winners[0];
+            assert_eq!(outcomes[1 - winner], EconomyCommitOutcome::StaleSave);
+
+            drop(store);
+            let reopened = SqliteCharacterStore::open(db.path().to_str().unwrap()).unwrap();
+            let load = |rec: &CharacterRecord| {
+                let (account, id) = (rec.account_id, rec.id);
+                reopened.load_owned_character(account, id)
+            };
+            let saved_source = load(&source).await.unwrap().unwrap();
+            assert_eq!(saved_source.gold, 0);
+            assert!(saved_source.bag.is_empty());
+            for (i, rec) in [&a, &b].iter().enumerate() {
+                let saved = load(rec).await.unwrap().unwrap();
+                if i == winner {
+                    assert_eq!(saved.gold, 50);
+                    assert_eq!(saved.bag, source.bag);
+                } else {
+                    assert_eq!(&saved, *rec);
+                }
+            }
+            let conn = db.conn();
+            let ops: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM economy_operations WHERE kind = 'test_transfer'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let ledger: i64 = conn
+                .query_row("SELECT COUNT(*) FROM economy_ledger", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!((ops, ledger), (1, 2));
+        }
     }
 }

@@ -551,6 +551,7 @@ async fn f3_max_gold_enforced_by_commit_economy_and_sqlite_triggers() {
             characters: vec![EconomyCharacterWrite {
                 record: rec.clone(),
                 seq,
+                base_seq: store.allocated_save_base(rec.id, seq).unwrap_or(-1),
                 vendor_stock: None,
             }],
             ledger: vec![],
@@ -572,6 +573,7 @@ async fn f3_max_gold_enforced_by_commit_economy_and_sqlite_triggers() {
         characters: vec![EconomyCharacterWrite {
             record: over,
             seq: seq2,
+            base_seq: store.allocated_save_base(rec.id, seq2).unwrap_or(-1),
             vendor_stock: None,
         }],
         ledger: vec![],
@@ -644,6 +646,7 @@ async fn f5_stale_save_seq_rejected_after_commit_economy() {
             characters: vec![EconomyCharacterWrite {
                 record: newer.clone(),
                 seq: newer_seq,
+                base_seq: store.allocated_save_base(rec.id, newer_seq).unwrap_or(-1),
                 vendor_stock: None,
             }],
             ledger: vec![],
@@ -800,6 +803,7 @@ async fn n10_character_delete_tombstone_ledger_and_active_economy_block() {
             characters: vec![EconomyCharacterWrite {
                 record: c1.clone(),
                 seq,
+                base_seq: store.allocated_save_base(c1.id, seq).unwrap_or(-1),
                 vendor_stock: None,
             }],
             ledger: vec![],

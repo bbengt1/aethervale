@@ -601,6 +601,9 @@ pub enum ErrorCode {
     PersistenceFailed,
     /// Outdated trade revision, auction version, or zone epoch (v12).
     StaleState,
+    /// A compare-and-swap economy commit lost because the character changed (v12).
+    /// Retryable: the losing commit is not recorded, so the same request_id can be retried.
+    EconomyConflict,
     /// Participant already has an open trade or invitation (v12).
     TradeBusy,
     /// Trade missing or caller is not a participant (v12).
