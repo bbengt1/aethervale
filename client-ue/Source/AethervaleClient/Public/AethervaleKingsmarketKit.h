@@ -24,6 +24,31 @@ struct FAethervaleKitSlot
 	/** False for structures shipped with a separate roof mesh (smithy, tavern). */
 	bool bIncludesRoof = true;
 	FAethervaleKitMeshBounds Bounds;
+	/** Mesh asset name, for the per-slot debug log. */
+	FString MeshName;
+	/** Binding "footprint_fit"; only "fit_to_bounds" (the default) is supported. */
+	FString FitMode;
+	/** Binding target footprint, cm. Informational: the layout footprint derived from zone_3.json is authoritative. */
+	double TargetWidthCm = 0.0;
+	double TargetDepthCm = 0.0;
+	/** Door position in mesh-local cm. When unset, the center of the mesh's +X front face is used. */
+	bool bHasDoorLocalOffset = false;
+	FVector2D DoorLocalOffsetCm = FVector2D::ZeroVector;
+	/** Optional cap on the uniform scale (0 = uncapped). */
+	/** Binding kit_open_sides: sides where the kit piece has no wall (north, south, east, west). */
+	bool bHasOpenSides = false;
+	TArray<FString> OpenSides;
+	double MaxUniformScale = 0.0;
+	/** Gate: inner arch opening as a fraction of the mesh span (longer horizontal axis). */
+	bool bHasOpeningFraction = false;
+	double OpeningFraction = 0.0;
+	/** Gate: alternative inner opening width in unscaled mesh cm; OpeningFraction wins when both are set. */
+	bool bHasOpeningWidth = false;
+	double OpeningWidthCm = 0.0;
+	/** Gate: inner opening center minus mesh bounds center, along the longer horizontal mesh axis. */
+	double OpeningCenterOffsetCm = 0.0;
+	/** Gate: "measured" or "override", as written by the binder. */
+	FString OpeningSource;
 };
 
 /** Axis-aligned wire-space rectangle a kit mesh must stay inside, plus the ground it stands on. */
@@ -49,6 +74,40 @@ struct FAethervaleKitPlacement
 	double PlacedMaxX = 0.0;
 	double PlacedMinZ = 0.0;
 	double PlacedMaxZ = 0.0;
+	/** Placed vertical extent in meters above the ground. */
+	double PlacedHeightM = 0.0;
+	/** Buildings: fitted kit door in wire meters, and its distance to the collider door-gap center. */
+	bool bHasDoor = false;
+	double DoorWireX = 0.0;
+	double DoorWireZ = 0.0;
+	double DoorAlignErrorM = 0.0;
+	/** Distance from the fitted kit door to the server door-gap center before the door-alignment shift. */
+	double DoorShiftM = 0.0;
+	/** Ratio between the two horizontal per-axis scales a non-uniform fit would need (1 = same shape). */
+	double ShapeRatio = 1.0;
+	/** Gate: width of the visible inner arch opening after scaling, in meters. */
+	double GateOpeningM = 0.0;
+	/** Buildings: how far the placed kit stops short of each server footprint edge, in meters (0 if it reaches it). */
+	double GapNorthM = 0.0;
+	double GapSouthM = 0.0;
+	double GapEastM = 0.0;
+	double GapWestM = 0.0;
+};
+
+/** A bound slot that was not used, so its CC0 fallback stays visible. */
+struct FAethervaleKitRejection
+{
+	FString SlotId;
+	FString OwnerId;
+	FString Reason;
+};
+
+/** A building side where the kit stops too far short of the server wall, so the fallback wall stays visible. */
+struct FAethervaleKitSideGap
+{
+	FString BuildingId;
+	FString Side;
+	double GapM = 0.0;
 };
 
 /** Visual swap plan. Layout colliders, footprints and doors are never modified. */
@@ -57,6 +116,8 @@ struct FAethervaleKitPlan
 	TArray<FAethervaleKitPlacement> Placements;
 	/** Parallel to layout parts. True when the fallback part is hidden because a kit mesh replaced it. */
 	TArray<bool> HiddenParts;
+	TArray<FAethervaleKitRejection> Rejections;
+	TArray<FAethervaleKitSideGap> SideGaps;
 
 	int32 NumHidden() const;
 	bool IsPartHidden(int32 PartIndex) const { return HiddenParts.IsValidIndex(PartIndex) && HiddenParts[PartIndex]; }
@@ -77,6 +138,17 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 	static constexpr const TCHAR* GateSlot = TEXT("km_arch_gate");
 	static constexpr const TCHAR* TowerSlot = TEXT("km_arch_gate_tower");
 
+	/** Largest ratio between per-axis fit scales before a piece is refused and the CC0 fallback stays. */
+	static constexpr double MaxShapeRatio = 1.10;
+	/** Fractional overlap between neighbouring city-wall segments, so joins never show a slit. */
+	static constexpr double WallSegmentOverlap = 0.02;
+	/** A fitted gate may be at most this many times the city wall height. */
+	static constexpr double MaxGateHeightToWall = 2.0;
+	/** Largest expected raw door shift; larger shifts are warned about at runtime and fail the door test. */
+	static constexpr double MaxDoorShiftM = 1.0;
+	/** Largest shortfall between a kit building and a server footprint edge before the fallback wall is kept. */
+	static constexpr double MaxCoveredSideGapM = 0.30;
+
 	/**
 	 * Unreal yaw that turns the mesh's authored front (+X, plus YawOffsetDeg) toward the outside
 	 * of the door. Outward is away from the building center through the door.
@@ -93,8 +165,29 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 		const FAethervaleKitFootprint& Footprint,
 		FAethervaleKitPlacement& OutPlacement);
 
+	/** Ratio of the larger to the smaller per-axis horizontal scale needed to match Footprint exactly. */
+	static double ShapeRatioForFootprint(
+		const FAethervaleKitMeshBounds& Bounds,
+		double YawDeg,
+		const FAethervaleKitFootprint& Footprint);
+
+	/** Gate inner opening in unscaled mesh cm, or zero when the binding has no known valid opening. */
+	static double GateOpeningLocalCm(const FAethervaleKitSlot& Slot);
+
+	/** Mesh-local door point (cm) for a slot: its door_local_offset, or the center of the +X front face. */
+	static FVector2D DoorLocalCm(const FAethervaleKitSlot& Slot);
+
 	/** Builds the swap plan from the layout and the resolved slots. Unbound slots change nothing. */
 	static FAethervaleKitPlan BuildPlan(const FAethervaleTownLayout& Layout, const TArray<FAethervaleKitSlot>& Slots);
 
 	static const FAethervaleKitSlot* FindSlot(const TArray<FAethervaleKitSlot>& Slots, const FString& SlotId);
+
+	/**
+	 * Nameplate occlusion rule (pure): a nameplate is shown only when the base rules allow it and the
+	 * camera has line of sight to the NPC's head.
+	 */
+	static bool ShouldShowNameplate(bool bBaseVisible, bool bLineOfSightBlocked);
+
+	/** True when a throttle interval has elapsed since the last check (or the clock went backwards). */
+	static bool ShouldRecheckOcclusion(double NowSeconds, double LastCheckSeconds, double IntervalSeconds);
 };

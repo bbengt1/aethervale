@@ -68,6 +68,9 @@ struct AETHERVALECORE_API FCollider {
 	bool has_world_object = false;
 	uint64_t world_object_id = 0;
 	std::string source;
+	/// Server schema flag (#240): true for walls, building shells and city walls that block interaction line of sight.
+	/// Missing in older zone files, which means false.
+	bool blocks_los = false;
 	bool active = true;
 	FCollisionVec2 bounds_min;
 	FCollisionVec2 bounds_max;

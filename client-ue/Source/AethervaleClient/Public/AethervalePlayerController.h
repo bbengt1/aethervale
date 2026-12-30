@@ -107,6 +107,12 @@ private:
 	void ClearWorldObjectTarget();
 	/** Nearest usable friendly NPC or world object within MaxRangeMeters (planar X/Z). */
 	bool FindNearestUsableWithin(double MaxRangeMeters, EAethervaleFocusKind& OutKind, int64& OutId) const;
+	/**
+	 * Line of sight for vendor, auctioneer, mailbox and NPC-talk interactions (#240): clear 2D segment
+	 * from the local player to the wire position against the shared wall and building colliders.
+	 */
+	bool HasInteractionLineOfSight(double TargetWireX, double TargetWireZ) const;
+	static bool WorldObjectNeedsLineOfSight(const FString& Kind);
 	/** Focuses the nearest usable thing within 5 m (NPC, world object, loot drop or portal). Never interacts. */
 	void FocusNearestUsable();
 	AAethervaleLootActor* GetTargetedLoot() const;

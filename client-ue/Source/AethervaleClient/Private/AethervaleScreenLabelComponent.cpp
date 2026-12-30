@@ -393,7 +393,13 @@ bool UAethervaleScreenLabelComponent::IsAnchorOccluded(const UWorld* World, cons
 		}
 	}
 	FHitResult Hit;
-	return World->LineTraceSingleByChannel(Hit, CameraLocation, AnchorLocation, ECC_Visibility, Params);
+	if (World->LineTraceSingleByChannel(Hit, CameraLocation, AnchorLocation, ECC_Visibility, Params))
+	{
+		return true;
+	}
+	// Kingsmarket walls, roofs and the invisible blockers left by the HD kit swap block only the camera
+	// channel, so a label behind them is hidden too (#240).
+	return World->LineTraceSingleByChannel(Hit, CameraLocation, AnchorLocation, ECC_Camera, Params);
 }
 
 float UAethervaleScreenLabelComponent::GetInterfaceUiScale()
