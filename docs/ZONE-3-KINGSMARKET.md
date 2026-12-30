@@ -143,8 +143,8 @@ Until M20's walkable borders land, travel uses the existing **Runestone Portal**
 
 | `portal_id` | From | Portal position | To | Arrival |
 | --- | --- | --- | --- | --- |
-| `portal_z1_to_z3` | 1 | `(−58, −52)` | 3 | `(−6, 60)`, yaw 0° |
-| `portal_z3_to_z1` | 3 | `(−14, 62)` | 1 | `(−54, −48)`, yaw 0° |
+| `portal_z1_to_z3` | 1 | `(−61, −52)` | 3 | `(−6, 60)`, yaw 0° |
+| `portal_z3_to_z1` | 3 | `(−14, 62)` | 1 | `(−57, −48)`, yaw 0° |
 | `portal_z2_to_z3` | 2 | `(14, 12)` | 3 | `(6, 60)`, yaw 0° |
 | `portal_z3_to_z2` | 3 | `(14, 62)` | 2 | `(−9, 9)`, yaw 0° |
 

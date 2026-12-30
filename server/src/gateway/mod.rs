@@ -1143,7 +1143,8 @@ async fn handle_connection<S: SessionStore>(
                             )
                             .await
                         {
-                            if let Err(err) = characters.save(rec).await {
+                            let seq = characters.next_save_seq(rec.id);
+                            if let Err(err) = characters.save_seq(rec, seq).await {
                                 warn!(
                                     session_id,
                                     account_id,

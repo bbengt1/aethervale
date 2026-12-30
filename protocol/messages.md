@@ -799,9 +799,11 @@ Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
 { "type": "VendorBuy", "npc_entity_id": 1000007, "item_id": "minor_healing_potion", "quantity": 2 }
 ```
 - **Validation:** `caster_dead` → `invalid_target` (not `vendor`) → `out_of_range` (`> 5.0 m`) →
-  `bad_message` (`quantity == 0` or `> max_stack`) → `unknown_item` (not in vendor stock) →
-  `insufficient_gold` → `inventory_full`. Deducts `buy_price * quantity` gold, adds items to bag,
-  persists to SQLite, and sends `InventorySync`.
+  `bad_message` (`quantity == 0` or `> 200`, `MAX_VENDOR_QUANTITY`, v0.11) → `unknown_item` (not in
+  this vendor's stock) → `sold_out` (v0.11, limited items) → `insufficient_gold` → `inventory_full`.
+  Deducts `buy_price * quantity` gold (checked math), spreads the items across bag slots (all or
+  nothing), commits gold, bag and limited stock in one SQLite transaction, and then sends
+  `InventorySync`. See **Protocol v0.11** below.
 
 ### `VendorSell` — C -> S
 Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
@@ -809,9 +811,10 @@ Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
 { "type": "VendorSell", "npc_entity_id": 1000007, "bag_slot": 0, "quantity": 2 }
 ```
 - **Validation:** `caster_dead` → `invalid_target` (not `vendor`) → `out_of_range` (`> 5.0 m`) →
-  `bad_message` (`bag_slot >= 16` or `quantity == 0`) → `empty_slot` → `bad_message` (`quantity >
-  slot.quantity`). Credits `sell_value * quantity` gold, removes `quantity` from `bag_slot`,
-  persists to SQLite, and sends `InventorySync`.
+  `bad_message` (`bag_slot >= 16`, `quantity == 0` or `> 200`) → `empty_slot` → `bad_message`
+  (`quantity > slot.quantity`) → `gold_cap` (v0.11, result above `MAX_GOLD`). Credits
+  `sell_value * quantity` gold, removes `quantity` from `bag_slot`, commits in one SQLite
+  transaction, and then sends `InventorySync`.
 
 ---
 
@@ -1304,3 +1307,103 @@ Example layout of the decoded bytes for two packets of 3 and 2 bytes: `03 00 aa 
 4. An unknown `codec`, a `sample_rate` the client does not support, a malformed chunk, or a decoded length over
    8,192 bytes: ignore that utterance's audio (stop and discard it). The connection stays open and the text stays.
 5. Playback is positional at the NPC and follows Master, mute, and the "NPC Voice" volume slider.
+
+---
+
+## Protocol v0.11 — Kingsmarket vendors & trading (Zone 3, M19)
+
+Spec: [`docs/ZONE-3-KINGSMARKET.md`](../docs/ZONE-3-KINGSMARKET.md) §7–§8 (PR #197). No new messages:
+Kingsmarket uses the existing `VendorCatalogRequest`, `VendorCatalog`, `VendorBuy` and `VendorSell`.
+
+### Version
+
+- `protocol_version` bumped from `10` to `11` (`PROTOCOL_VERSION = 11`) for the new error codes and catalog
+  fields. Any other version (including `10`) gets
+  `HelloReject { "reason": "unsupported_protocol_version", "supported_version": 11 }` and is closed.
+- SQLite `user_version` goes from `5` to `6`: `characters.save_seq` and the `vendor_limited_stock` table.
+
+### Constants (v0.11)
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `PROTOCOL_VERSION` | `11` | Required `Hello.protocol_version`. |
+| `MAX_VENDOR_QUANTITY` | `200` | Max `quantity` per `VendorBuy` / `VendorSell` (was `20` / `max_stack`). |
+| `MAX_GOLD` | `9999999` | Gold cap; gold is a single `u32` unit. |
+| `ZONE_3_ID` | `3` | Kingsmarket. |
+| Limited restock | `900` s | Limited stock refills 15 min after that player's purchase. |
+
+### Vendors
+
+- Stock is per vendor NPC (`npc_entity_id`), not per zone. Kingsmarket vendors are `1000200`–`1000206`.
+  Merchant Mara (`1000007`) and Quartermaster Bram (`1000101`) are unchanged.
+- Aldous Goldquill (`1000207`, the Auctioneer) is a passive placeholder, not a vendor.
+  `VendorCatalogRequest`, `VendorBuy` and `VendorSell` to him return `invalid_target` and change nothing;
+  when the player is alive and within `5.0 m`, he also says "The Auction House opens soon." as a
+  `ChatBroadcast` on channel `"npc"` to that player.
+- `sell_price` (buyback) is each item's `sell_value`. CI checks that no vendor sells an item for less
+  than its buyback.
+- Prices are computed on the server only; there is no client price field.
+- `quantity` is `1..=200`. A buy spreads across bag slots (partial stacks first, then empty slots); if
+  it will not all fit, the whole trade fails with `inventory_full`.
+- Each trade is one SQLite transaction (gold, bag, and the limited-stock row when the item is limited)
+  on the zone tick thread. Memory changes and `InventorySync` happen only after the commit. If the
+  commit fails, the client gets `bad_message` and nothing changes.
+
+### `VendorCatalog` additive fields
+
+```json
+{ "item_id": "ashen_iron_greatsword", "buy_price": 208, "sell_price": 52,
+  "stock_remaining": 3, "restock_seconds": 0 }
+```
+
+`stock_remaining` and `restock_seconds` appear only on limited items and are for this player.
+`restock_seconds` is `0` unless the item is sold out for this player.
+
+### Limited stock
+
+Each vendor has at most 2 limited items, counted per player. Stored in SQLite so logout, zone change and
+restart do not refill it:
+
+```sql
+CREATE TABLE IF NOT EXISTS vendor_limited_stock (
+    character_id     INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    vendor_id        INTEGER NOT NULL,
+    item_id          TEXT    NOT NULL,
+    remaining        INTEGER NOT NULL,
+    restock_at_unix  INTEGER NOT NULL,
+    PRIMARY KEY (character_id, vendor_id, item_id)
+);
+```
+
+No row means full stock. When `restock_at_unix` has passed, the stock reads as full again. A buy sets
+`restock_at_unix` to 900 s after that purchase.
+
+### New error codes
+
+| Code | When |
+| --- | --- |
+| `sold_out` | Limited item exhausted for this player. Carries `restock_seconds`. |
+| `gold_cap` | A sale would take gold above `MAX_GOLD`. |
+
+```json
+{ "type": "Error", "code": "sold_out", "message": "sold out", "restock_seconds": 540 }
+```
+
+`restock_seconds` is omitted on every other error.
+
+### Zone 3 and portals
+
+`ZoneTransfer.zone_name` is `"Kingsmarket"` for zone `3`. Four new bidirectional Runestone Portals connect
+Zone 1 ↔ Zone 3 and Zone 2 ↔ Zone 3. Players spawn and respawn in
+Kingsmarket at `(0, 60)`, inside the south gate.
+
+| `portal_id` | From | Portal position (x, z) | To | Arrival (x, z) | Yaw |
+| --- | --- | --- | --- | --- | --- |
+| `portal_z1_to_z3` | 1 | `(-61.0, -52.0)` | 3 | `(-6.0, 60.0)` | `0.0` |
+| `portal_z3_to_z1` | 3 | `(-14.0, 62.0)` | 1 | `(-57.0, -48.0)` | `0.0` |
+| `portal_z2_to_z3` | 2 | `(14.0, 12.0)` | 3 | `(6.0, 60.0)` | `0.0` |
+| `portal_z3_to_z2` | 3 | `(14.0, 62.0)` | 2 | `(-9.0, 9.0)` | `0.0` |
+
+Every portal and arrival point in all zones is at least `1.4 m` from the surface of every collider:
+the `0.4 m` player capsule radius plus `1.0 m` of clearance. Gates are treated as closed.
+The only exception is a portal position and that portal's own pillars. Arrival points have no exceptions.
