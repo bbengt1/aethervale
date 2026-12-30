@@ -285,7 +285,7 @@ bool FProtocolV5::IsZoneScopedChatChannel(std::string_view channel) {
 }
 
 bool FProtocolV5::IsClientGameplayChatChannel(std::string_view channel) {
-	return channel != "party" && channel != "guild";
+	return channel == "say" || channel == "yell" || channel == "zone";
 }
 
 EEpochFilterAction FProtocolV5::EvaluateServerMessageEpoch(
