@@ -12428,8 +12428,13 @@ mod tests {
         ///   LootSpawn, LootDespawn, WorldObjectSync,
         ///   NpcVoice, and ChatBroadcast on the `zone` and `npc` channels
         ///   (as well as any unknown chat channel).
-        /// - Similar zone-local messages: EquipmentUpdate, WorldObjectUpdate,
-        ///   VendorCatalog.
+        /// - Also zone-scoped in the §8.4 table: WorldObjectUpdate, VendorCatalog.
+        /// - §8.4 Mixed class (zone-scoped only when it carries `zone_epoch`):
+        ///   EquipmentUpdate for another entity (the traveler's own gear is
+        ///   account-level), ChatBroadcast on say/yell/zone/npc channels,
+        ///   CraftRecipesSync answering a station interaction, and Error
+        ///   answering a zone-scoped request. Here they are checked by the
+        ///   entity or channel they refer to.
         ///
         /// Not zone-scoped: connection, account and character messages
         /// (including AbilityCooldown, which carries over, InventorySync,
