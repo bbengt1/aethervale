@@ -7,6 +7,7 @@
 //! and never touches sockets directly.
 
 mod ai_talk;
+pub mod collision_check;
 pub mod party;
 
 use self::party::{PartyManager, PartyRemovalOutcome};
@@ -1795,7 +1796,13 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
     ];
 
     // Sanctuary Guard Rowan: friendly roaming patrol loop around the Zone 1 hub (`ADR-0018`).
-    let rowan_loop = vec![at(-8.0, -8.0), at(8.0, -8.0), at(8.0, 6.0), at(-8.0, 6.0)];
+    // M19.1 (ADR-0022): runs outside the hub props and the Training Dummy.
+    let rowan_loop = vec![
+        at(-10.5, -11.0),
+        at(10.5, -11.0),
+        at(10.5, 6.0),
+        at(-10.5, 6.0),
+    ];
     let mut specs = specs;
     // Assign deterministic <= 8 m idle patrol loops to Zone 1 Timber Wolves & Wild Boars.
     for npc in &mut specs {
@@ -2186,7 +2193,13 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
     ];
 
     // Outpost Scout Kael: friendly roaming patrol loop around the Zone 2 outpost (`ADR-0018`).
-    let kael_loop = vec![at(-8.0, -8.0), at(8.0, -8.0), at(8.0, 5.0), at(-8.0, 5.0)];
+    // M19.1 (ADR-0022): runs outside the outpost props.
+    let kael_loop = vec![
+        at(-11.0, -10.5),
+        at(11.0, -10.5),
+        at(11.0, 5.0),
+        at(-11.0, 5.0),
+    ];
     let mut specs = specs;
     // Assign deterministic <= 8 m idle patrol loops to Zone 2 Ashen Stalkers.
     for npc in &mut specs {

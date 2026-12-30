@@ -167,4 +167,5 @@ jobs:
           python3 scripts/bind_fab_assets.py --dry-run
           python3 -m unittest scripts/test_fab_pipeline.py -v
           python3 protocol/terrain/validate_tile_manifest.py
+          python3 protocol/terrain/generate_zone_colliders.py --check
           python3 -m unittest protocol/terrain/test_tile_manifest.py -v
