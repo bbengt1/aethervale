@@ -929,6 +929,10 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		case aethervale::ECharacterRejectDecision::JoinFailed:
 			OnServerError.Broadcast(TEXT("Couldn't enter the world. Please try again."));
 			return true;
+		case aethervale::ECharacterRejectDecision::LoadFailed:
+			// Primary detection of a failed load is the enter_world reason "character_load_failed".
+			OnServerError.Broadcast(TEXT("Couldn't load your character. Please try again."));
+			return true;
 		case aethervale::ECharacterRejectDecision::Ignored:
 			return true;
 		case aethervale::ECharacterRejectDecision::Other:
@@ -1517,7 +1521,10 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 	{
 		FString Message;
 		Root->TryGetStringField(TEXT("message"), Message);
+		// Legacy fallback only, for servers that have not yet deployed the
+		// CharacterActionReject reason "character_load_failed" (the primary detection above).
 		// This gateway error also answers an enter-world request and must keep the FIFO aligned.
+		// TODO: Remove this legacy text match and FCharacterEnterRetry::OnEnterError() after #217.
 		if (Message.Equals(TEXT("failed to load character"), ESearchCase::CaseSensitive))
 		{
 			if (EnterRetry.OnEnterError())

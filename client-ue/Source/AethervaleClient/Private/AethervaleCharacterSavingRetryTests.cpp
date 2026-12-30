@@ -715,4 +715,159 @@ bool FAethervaleCharacterSavingRetryZoneJoinFailedTest::RunTest(const FString& P
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleCharacterSavingRetryLoadFailedTest, "Aethervale.Net.CharacterSavingRetry.CharacterLoadFailedNeverRetries",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleCharacterSavingRetryLoadFailedTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleCharacterSavingRetryTest;
+	FLoopback Loop;
+	if (!TestTrue(TEXT("Loopback connection opens"), Loop.Start()))
+	{
+		return false;
+	}
+	UAethervaleNetSubsystem* Net = Loop.Net;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world exists"), World))
+	{
+		return false;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervalePlayerController* PC = World->SpawnActor<AAethervalePlayerController>(
+		AAethervalePlayerController::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (!PC)
+	{
+		AddError(TEXT("Player controller could not be spawned"));
+		World->DestroyWorld(false);
+		return false;
+	}
+	TSharedPtr<SAethervaleCharSelectWidget> Widget = SNew(SAethervaleCharSelectWidget);
+	FAethervaleCharacterSavingRetryTestAccess::Bind(PC, Net, Widget);
+
+	const FString LoadMessage = TEXT("Couldn't load your character. Please try again.");
+	const TCHAR* const LoadFailed =
+		TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"character_load_failed\"}");
+	// Failure modes: coded load failure, unexpected delay on that code, legacy text error, zone join failure.
+	const TCHAR* const Failures[] = {
+		LoadFailed,
+		TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"character_load_failed\",\"retry_after_ms\":1000}"),
+		TEXT("{\"type\":\"Error\",\"code\":\"bad_message\",\"message\":\"failed to load character\"}"),
+		TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"zone_join_failed\"}")
+	};
+	const FString ExpectedErrors[] = {
+		LoadMessage,
+		LoadMessage,
+		TEXT("failed to load character"),
+		TEXT("Couldn't enter the world. Please try again.")
+	};
+	const FString ExpectedStatuses[] = {
+		LoadMessage,
+		LoadMessage,
+		TEXT("Server error: failed to load character"),
+		TEXT("Couldn't enter the world. Please try again.")
+	};
+
+	bool bOk = true;
+	for (int32 Kind = 0; Kind < 4 && bOk; ++Kind)
+	{
+		// Initial request, a retry already sent to the server, and a pending retry.
+		for (int32 Case = 0; Case < 3; ++Case)
+		{
+			Net->Disconnect();
+			if (!Loop.Connect())
+			{
+				AddError(TEXT("Loopback reconnect failed"));
+				bOk = false;
+				break;
+			}
+			Widget->SetStatusText(FString());
+			Loop.Errors.Reset();
+
+			if (Case == 0)
+			{
+				TestTrue(TEXT("Manual request is sent"), Net->SendCharacterEnterWorld(7));
+			}
+			else
+			{
+				TestTrue(TEXT("Saving retry starts"), Loop.BeginRetry(7));
+				if (Case == 1)
+				{
+					Net->PollNetwork(1.0f);
+					TestFalse(TEXT("Retry was sent"), Net->HasPendingCharacterEnterRetry());
+				}
+			}
+			TestTrue(TEXT("An enter-world character is held before the failure"), Net->HasEnterWorldCharacter());
+			Loop.TakeEnterRequests();
+			Loop.Statuses.Reset();
+
+			TestTrue(TEXT("Failure parses"), Net->ProcessServerPayload(Failures[Kind]));
+			TestTrue(TEXT("Character select shows the matching failure message"),
+				Widget->GetStatusText().Equals(ExpectedStatuses[Kind]));
+			TestTrue(TEXT("Failure reports one error"),
+				Loop.Errors.Num() == 1 && Loop.Errors[0] == ExpectedErrors[Kind]);
+			TestFalse(TEXT("Failure clears the pending character"), Net->HasEnterWorldCharacter());
+			TestFalse(TEXT("Failure leaves no pending retry"), Net->HasPendingCharacterEnterRetry());
+			TestEqual(TEXT("Failure clears the retry count"), Net->GetCharacterEnterRetryCount(), 0);
+			TestTrue(TEXT("Failure shows no retry progress"), Loop.Statuses.IsEmpty());
+
+			Net->ProcessServerPayload(Saving);
+			TestFalse(TEXT("Later saving rejection does not start a retry"), Net->HasPendingCharacterEnterRetry());
+			TestFalse(TEXT("Later saving rejection does not restore the character"), Net->HasEnterWorldCharacter());
+			TestEqual(TEXT("Later saving rejection is quiet"), Loop.Errors.Num(), 1);
+			Net->PollNetwork(10.0f);
+			TestTrue(TEXT("Failure never sends an automatic retry"), Loop.TakeEnterRequests().IsEmpty());
+			TestTrue(TEXT("Character select keeps the failure message"),
+				Widget->GetStatusText().Equals(ExpectedStatuses[Kind]));
+
+			// The player can manually try again with a fresh retry budget.
+			TestTrue(TEXT("Player can manually try again"), Net->SendCharacterEnterWorld(8));
+			const TArray<FString> Manual = Loop.TakeEnterRequests();
+			TestTrue(TEXT("Manual request sends the newly chosen character"),
+				Manual.Num() == 1 && Manual[0] == EnterPayload(8));
+			TestTrue(TEXT("Manual request holds the newly chosen character"), Net->HasEnterWorldCharacter());
+			Net->ProcessServerPayload(Saving);
+			TestTrue(TEXT("New manual attempt can retry"), Net->HasPendingCharacterEnterRetry());
+			Net->PollNetwork(1.0f);
+			const TArray<FString> Sent = Loop.TakeEnterRequests();
+			TestTrue(TEXT("New attempt retries only the newly chosen character"),
+				Sent.Num() == 1 && Sent[0] == EnterPayload(8));
+		}
+	}
+
+	if (bOk)
+	{
+		Net->Disconnect();
+		if (TestTrue(TEXT("Loopback reconnects for overlapping requests"), Loop.Connect()))
+		{
+			Loop.Errors.Reset();
+			Net->SendCharacterEnterWorld(7);
+			Net->SendCharacterEnterWorld(9);
+			// The reason code, not accompanying text, identifies a load failure.
+			Net->ProcessServerPayload(LoadFailed);
+			TestEqual(TEXT("Earlier load failure is ignored"), Loop.Errors.Num(), 0);
+			TestTrue(TEXT("Earlier load failure preserves the latest character"), Net->HasEnterWorldCharacter());
+			Net->ProcessServerPayload(TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"character_load_failed\",\"message\":\"unrelated text\"}"));
+			TestTrue(TEXT("Reason code alone identifies the load failure"),
+				Loop.Errors.Num() == 1 && Loop.Errors[0] == LoadMessage);
+			TestFalse(TEXT("Latest load failure clears the character"), Net->HasEnterWorldCharacter());
+
+			Loop.Errors.Reset();
+			Net->SendCharacterEnterWorld(10);
+			// Legacy text does not turn a different coded rejection into a load failure.
+			Net->ProcessServerPayload(TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"zone_join_failed\",\"message\":\"failed to load character\"}"));
+			TestTrue(TEXT("Zone join failure keeps its own message"),
+				Loop.Errors.Num() == 1 && Loop.Errors[0] == TEXT("Couldn't enter the world. Please try again."));
+		}
+		else
+		{
+			bOk = false;
+		}
+	}
+
+	FAethervaleCharacterSavingRetryTestAccess::Unbind(PC, Net);
+	Widget.Reset();
+	World->DestroyWorld(false);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

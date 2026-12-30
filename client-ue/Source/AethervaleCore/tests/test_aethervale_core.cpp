@@ -1043,9 +1043,89 @@ void TestCharacterEnterRetry() {
 	}
 }
 
+void TestCharacterLoadFailed() {
+	using aethervale::ECharacterRejectDecision;
+	using aethervale::FCharacterEnterRetry;
+
+	// New reason code and legacy generic error, across initial, retried and pending attempts.
+	for (const bool legacy : {false, true}) {
+		for (int state = 0; state < 3; ++state) {
+			FCharacterEnterRetry r;
+			r.Begin(7);
+			if (state == 1 || state == 2) {
+				r.OnReject("enter_world", "character_saving", 1000.0, true);
+				if (state == 1) {
+					r.Advance(1000.0, true);
+				}
+			}
+			if (legacy) {
+				Expect(!r.OnEnterError(), "character load: legacy error for current request is reported");
+			} else {
+				const std::optional<double> delay =
+					state == 2 ? std::optional<double>(1000.0) : std::nullopt;
+				Expect(r.OnReject("enter_world", "character_load_failed", delay, true) == ECharacterRejectDecision::LoadFailed,
+					"character load: reason code is a terminal load failure");
+			}
+			Expect(!r.Character().has_value(), "character load: clears the pending character");
+			Expect(!r.IsPending() && r.RetryCount() == 0 && !r.Advance(10000.0, true).has_value(),
+				"character load: never retries");
+
+			Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Ignored,
+				"character load: later saving rejection is ignored");
+			for (int i = 0; i < 2; ++i) {
+				Expect(r.OnReject("enter_world", "character_saving", std::nullopt, true) != ECharacterRejectDecision::Retry,
+					"character load: repeated stray saving rejections do not retry");
+			}
+			Expect(!r.Character().has_value() && !r.IsPending() && !r.Advance(10000.0, true).has_value(),
+				"character load: later saving rejections leave no retry");
+
+			r.Begin(8);
+			Expect(r.Character() == 8, "character load: manual entry starts a new attempt");
+			Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Retry,
+				"character load: manual entry can retry normally");
+		}
+
+		FCharacterEnterRetry r;
+		r.Begin(7);
+		r.Begin(8);
+		if (legacy) {
+			Expect(r.OnEnterError(), "character load: stale legacy error is ignored");
+		} else {
+			Expect(r.OnReject("enter_world", "character_load_failed", std::nullopt, true) == ECharacterRejectDecision::Ignored,
+				"character load: stale load failure is ignored");
+		}
+		Expect(r.Character() == 8 && r.OutstandingCount() == 1,
+			"character load: stale failure preserves the latest request");
+
+		Expect(r.OnReject("create", "character_load_failed", std::nullopt, true) == ECharacterRejectDecision::Other
+			&& r.Character() == 8, "character load: other actions do not become load failures");
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Retry
+			&& r.Character() == 8, "character load: latest request still retries");
+	}
+
+	{
+		FCharacterEnterRetry r;
+		r.Begin(7);
+		Expect(r.OnReject("enter_world", "zone_join_failed", 1000.0, true) == ECharacterRejectDecision::JoinFailed,
+			"character load: zone join failure keeps its own decision");
+		Expect(!r.Character().has_value() && !r.IsPending() && r.RetryCount() == 0,
+			"character load: zone join failure still clears the attempt");
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Ignored
+			&& !r.IsPending(), "character load: zone join failure still ignores a later saving rejection");
+
+		r.Begin(9);
+		r.Cancel();
+		Expect(r.OnReject("enter_world", "character_load_failed", std::nullopt, true) == ECharacterRejectDecision::LoadFailed,
+			"character load: failure after cancellation still reports the load message");
+		Expect(!r.Character().has_value() && !r.IsPending(),
+			"character load: failure after cancellation schedules nothing");
+	}
+}
+
 int main(int argc, char** argv) {
 	const std::string r16_path = (argc > 1) ? argv[1] : "protocol/terrain/zone_1_heightmap.r16";
 	TestCharacterEnterRetry();
+	TestCharacterLoadFailed();
 	TestCoords();
 	TestHeightmapGoldenSamples(r16_path);
 	TestProtocolV5();
