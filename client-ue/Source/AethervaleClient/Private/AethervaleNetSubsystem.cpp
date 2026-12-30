@@ -1111,6 +1111,15 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 				IObj->TryGetStringField(TEXT("item_id"), Item.ItemId);
 				if (IObj->TryGetNumberField(TEXT("buy_price"), Num)) { Item.BuyPrice = static_cast<int32>(Num); }
 				if (IObj->TryGetNumberField(TEXT("sell_price"), Num)) { Item.SellPrice = static_cast<int32>(Num); }
+				if (IObj->TryGetNumberField(TEXT("stock_remaining"), Num))
+				{
+					Item.bLimitedStock = true;
+					Item.StockRemaining = static_cast<int32>(FMath::Clamp(Num, 0.0, 1000000.0));
+					if (IObj->TryGetNumberField(TEXT("restock_seconds"), Num))
+					{
+						Item.RestockSeconds = static_cast<int32>(FMath::Clamp(Num, 0.0, 1000000.0));
+					}
+				}
 				Catalog.Items.Add(Item);
 			}
 		}
@@ -1411,6 +1420,11 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		{
 			Root->TryGetStringField(TEXT("code"), Message);
 		}
+		FString ErrorCode;
+		Root->TryGetStringField(TEXT("code"), ErrorCode);
+		double RestockNum = 0.0;
+		Root->TryGetNumberField(TEXT("restock_seconds"), RestockNum);
+		OnServerErrorCode.Broadcast(ErrorCode, static_cast<int32>(FMath::Clamp(RestockNum, 0.0, 1000000.0)));
 		OnServerError.Broadcast(Message);
 		return true;
 	}

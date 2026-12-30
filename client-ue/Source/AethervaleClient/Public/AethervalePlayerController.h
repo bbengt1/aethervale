@@ -134,6 +134,8 @@ private:
 	void OnNetLootDespawn(int64 LootId, const FString& Reason);
 	void OnNetQuestSync(const TArray<FAethervaleQuestEntry>& Quests);
 	void OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog);
+	void OnNetServerErrorCode(const FString& Code, int32 RestockSeconds);
+	void TickVendorWindow(float DeltaSeconds);
 	void OnNetZoneTransfer(const FAethervaleZoneTransferData& Data);
 	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
 	void OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data);
@@ -170,6 +172,8 @@ private:
 	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
 	void EndNpcInteraction();
 	void UpdateNpcInteraction();
+	/** Vendor whose stock refresh reply is still outstanding. */
+	int64 PendingVendorRefreshNpcId = 0;
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	FVector LastAudioSamplePos = FVector::ZeroVector;

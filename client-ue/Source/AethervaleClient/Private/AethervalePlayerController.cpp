@@ -15,6 +15,7 @@
 #include "AethervaleLootActor.h"
 #include "AethervaleWorldObjectActor.h"
 #include "UI/AethervaleCraftingWidget.h"
+#include "UI/AethervaleVendorWidget.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleZonePropsActor.h"
@@ -174,6 +175,7 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 			ZoneChatWidget->TickPartyInvite(DeltaTime);
 			ZoneChatWidget->TickGuildInvite(DeltaTime);
 			ZoneChatWidget->TickSettings(RealDelta);
+			TickVendorWindow(DeltaTime);
 			if (ZoneChatWidget->IsCraftingOpen())
 			{
 				const int64 StationId = ZoneChatWidget->GetActiveCraftingStationId();
@@ -339,6 +341,7 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnLootDespawn.AddUObject(this, &AAethervalePlayerController::OnNetLootDespawn);
 	Net->OnQuestSync.AddUObject(this, &AAethervalePlayerController::OnNetQuestSync);
 	Net->OnVendorCatalog.AddUObject(this, &AAethervalePlayerController::OnNetVendorCatalog);
+	Net->OnServerErrorCode.AddUObject(this, &AAethervalePlayerController::OnNetServerErrorCode);
 	Net->OnZoneTransfer.AddUObject(this, &AAethervalePlayerController::OnNetZoneTransfer);
 	Net->OnWorldTimeSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldTimeSync);
 	Net->OnWorldObjectSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectSync);
@@ -2558,31 +2561,31 @@ void AAethervalePlayerController::HandleQuestTurnIn(int64 NpcEntityId, const FSt
 
 void AAethervalePlayerController::HandleVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity)
 {
+	UGameInstance* GI = GetGameInstance();
+	UAethervaleNetSubsystem* Net = GI ? GI->GetSubsystem<UAethervaleNetSubsystem>() : nullptr;
+	if (!Net || !Net->SendVendorBuy(NpcEntityId, ItemId, Quantity))
+	{
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid()) { ZoneChatWidget->GetVendorWindow()->FailSend(); }
+		return;
+	}
 	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
 	{
 		Audio->PlaySfx(aethervale::audio::EAudioSfx::VendorBuy);
-	}
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-		{
-			Net->SendVendorBuy(NpcEntityId, ItemId, Quantity);
-		}
 	}
 }
 
 void AAethervalePlayerController::HandleVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity)
 {
+	UGameInstance* GI = GetGameInstance();
+	UAethervaleNetSubsystem* Net = GI ? GI->GetSubsystem<UAethervaleNetSubsystem>() : nullptr;
+	if (!Net || !Net->SendVendorSell(NpcEntityId, BagSlot, Quantity))
+	{
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid()) { ZoneChatWidget->GetVendorWindow()->FailSend(); }
+		return;
+	}
 	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
 	{
 		Audio->PlaySfx(aethervale::audio::EAudioSfx::VendorSell);
-	}
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-		{
-			Net->SendVendorSell(NpcEntityId, BagSlot, Quantity);
-		}
 	}
 }
 
@@ -2598,9 +2601,74 @@ void AAethervalePlayerController::OnNetQuestSync(const TArray<FAethervaleQuestEn
 
 void AAethervalePlayerController::OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog)
 {
-	if (ZoneChatWidget.IsValid())
+	const bool bWasRefresh = PendingVendorRefreshNpcId != 0 && PendingVendorRefreshNpcId == Catalog.NpcEntityId;
+	if (bWasRefresh)
 	{
-		ZoneChatWidget->OpenVendorPanel(Catalog);
+		PendingVendorRefreshNpcId = 0;
+	}
+	if (!ZoneChatWidget.IsValid())
+	{
+		return;
+	}
+	// A late stock refresh must not reopen a window the player closed.
+	if (bWasRefresh && !ZoneChatWidget->IsVendorPanelOpen() && InteractingNpcId != Catalog.NpcEntityId)
+	{
+		return;
+	}
+	// The Auctioneer only greets until the Auction House opens in M20.
+	if (Catalog.NpcEntityId == FAethervaleVendorWindowState::AuctioneerEntityId)
+	{
+		ZoneChatWidget->AppendChatMessage(FString::Printf(TEXT("[Vendor] %s: %s"), *Catalog.NpcName,
+			*FAethervaleVendorWindowState::GetGreeting(Catalog.NpcEntityId)));
+		return;
+	}
+	ZoneChatWidget->OpenVendorPanel(Catalog);
+}
+
+void AAethervalePlayerController::OnNetServerErrorCode(const FString& Code, int32 RestockSeconds)
+{
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid())
+	{
+		if (!ZoneChatWidget->GetVendorWindow()->ApplyError(Code, RestockSeconds)
+			&& (Code == TEXT("out_of_range") || Code == TEXT("invalid_target") || Code == TEXT("caster_dead")))
+		{
+			PendingVendorRefreshNpcId = 0;
+		}
+	}
+}
+
+void AAethervalePlayerController::TickVendorWindow(float DeltaSeconds)
+{
+	if (!ZoneChatWidget.IsValid() || !ZoneChatWidget->IsVendorPanelOpen())
+	{
+		return;
+	}
+	const TSharedPtr<SAethervaleVendorWidget> Window = ZoneChatWidget->GetVendorWindow();
+	if (!Window.IsValid())
+	{
+		return;
+	}
+	const int64 NpcId = Window->GetState().GetNpcEntityId();
+	const TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(NpcId);
+	const AAethervaleRemoteCharacter* Npc = Found ? Found->Get() : nullptr;
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	const bool bPresent = Npc != nullptr && LocalChar != nullptr && Npc->IsAlive();
+	if (FAethervaleVendorWindowState::ShouldAutoClose(bPresent,
+		bPresent ? LocalChar->GetPredictedWirePosition() : FVector::ZeroVector,
+		bPresent ? Npc->GetLatestWirePosition() : FVector::ZeroVector))
+	{
+		ZoneChatWidget->CloseVendorPanel();
+		return;
+	}
+	Window->AdvanceTime(DeltaSeconds);
+	if (Window->ConsumeRefreshRequest())
+	{
+		UGameInstance* GI = GetGameInstance();
+		UAethervaleNetSubsystem* Net = GI ? GI->GetSubsystem<UAethervaleNetSubsystem>() : nullptr;
+		if (Net && Net->SendVendorCatalogRequest(NpcId))
+		{
+			PendingVendorRefreshNpcId = NpcId;
+		}
 	}
 }
 
