@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -345,7 +346,20 @@ bool FCollisionWorld::LoadFromZoneJson(const std::string& json, std::string* out
 	if (!cd::JParser(json).Parse(root) || root.type != cd::JType::Object) return cd::Fail(out_error, "invalid zone JSON");
 	const cd::JValue* ver = root.Opt("colliders_version");
 	const cd::JValue* arr = root.Opt("colliders");
-	if (!ver && !arr) return true;
+	const cd::JValue* cleared_val = root.Opt("corridor_cleared_props");
+	std::vector<std::string> cleared_ids;
+	if (cleared_val) {
+		if (cleared_val->type != cd::JType::Array) return cd::Fail(out_error, "corridor_cleared_props must be an array");
+		cleared_ids.reserve(cleared_val->arr.size());
+		for (const cd::JValue& item : cleared_val->arr) {
+			if (item.type != cd::JType::String) return cd::Fail(out_error, "corridor_cleared_props entries must be strings");
+			cleared_ids.push_back(item.s);
+		}
+	}
+	if (!ver && !arr) {
+		if (!cleared_ids.empty()) return cd::Fail(out_error, "corridor_cleared_props requires colliders");
+		return true;
+	}
 	if (ver) {
 		if (!cd::IsU64(*ver)) return cd::Fail(out_error, "invalid colliders_version");
 		if (ver->n != FCollisionConstants::COLLIDERS_VERSION) return cd::Fail(out_error, "unsupported colliders_version");
@@ -353,6 +367,17 @@ bool FCollisionWorld::LoadFromZoneJson(const std::string& json, std::string* out
 	if (!ver || !arr) return cd::Fail(out_error, "colliders_version and colliders must appear together");
 	std::vector<FCollider> parsed;
 	if (!cd::ParseColliders(*arr, parsed, out_error)) return false;
+	if (!cleared_ids.empty()) {
+		std::set<std::string> cleared_set;
+		for (const std::string& id : cleared_ids) {
+			const bool found = std::any_of(parsed.begin(), parsed.end(), [&](const FCollider& c) { return c.id == id; });
+			if (!found) return cd::Fail(out_error, "corridor_cleared_props names unknown collider '" + id + "'");
+			cleared_set.insert(id);
+		}
+		parsed.erase(
+			std::remove_if(parsed.begin(), parsed.end(), [&](const FCollider& c) { return cleared_set.count(c.id) > 0; }),
+			parsed.end());
+	}
 	colliders_ = std::move(parsed);
 	return true;
 }

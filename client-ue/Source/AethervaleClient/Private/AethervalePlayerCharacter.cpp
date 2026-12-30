@@ -84,6 +84,11 @@ void AAethervalePlayerCharacter::LoadZoneCollision(int32 ZoneId)
 {
 	FAethervaleCollision::LoadZone(ZoneId, CollisionWorld);
 	Predictor.SetCollisionWorld(&CollisionWorld);
+	if (!bZoneLinksLoaded)
+	{
+		bZoneLinksLoaded = FAethervaleCollision::LoadZoneLinks(ZoneLinks);
+	}
+	Predictor.SetZoneLinks(bZoneLinksLoaded ? &ZoneLinks : nullptr, static_cast<uint32_t>(FMath::Max(0, ZoneId)));
 }
 
 void AAethervalePlayerCharacter::ApplyWorldObjectCollision(const FAethervaleWorldObjectEntry& Entry)

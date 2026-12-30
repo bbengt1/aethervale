@@ -249,7 +249,7 @@ public:
 			ESlateDrawEffect::None,
 			FLinearColor(0.05f, 0.06f, 0.08f, 0.98f));
 
-		const FAethervaleWorldMapLayout Layout = FAethervaleWorldMapData::BuildLayout(Zones, CurrentZoneId, Size);
+		const FAethervaleWorldMapLayout Layout = FAethervaleWorldMapData::BuildLayout(Zones, CurrentZoneId, Size, 28.0, &Links);
 		if (Layout.Zones.Num() == 0)
 		{
 			FSlateDrawElement::MakeText(
@@ -336,13 +336,42 @@ public:
 			}
 		}
 
-		// Player marker inside the current zone.
+		// Walkable zone border corridors from protocol/terrain/zone_links.json (ADR-0023 §8.2, #222).
+		const FLinearColor CorridorColor(0.58f, 0.48f, 0.30f, 0.95f);
+		for (const FAethervaleWorldLinkQuad& Link : Layout.Links)
+		{
+			if (Link.CornersPx.Num() >= 5)
+			{
+				FSlateDrawElement::MakeLines(
+					OutDrawElements,
+					BorderLayer,
+					AllottedGeometry.ToPaintGeometry(),
+					Link.CornersPx,
+					ESlateDrawEffect::None,
+					CorridorColor,
+					true,
+					1.5f);
+			}
+			const TArray<FVector2D> Centerline = {Link.StartPx, Link.EndPx};
+			FSlateDrawElement::MakeLines(
+				OutDrawElements,
+				BorderLayer,
+				AllottedGeometry.ToPaintGeometry(),
+				Centerline,
+				ESlateDrawEffect::None,
+				FAethervaleUITheme::GoldTrimMuted(),
+				true,
+				2.0f);
+		}
+
+		// Player marker inside the current zone (with world_rotation applied, N31).
 		LayerId += 3;
 		FVector2D MarkerPx;
 		if (FAethervaleWorldMapData::ComputePlayerMarker(Zones, Layout, CurrentZoneId, PlayerXZ, MarkerPx))
 		{
+			const float WorldYawDeg = FAethervaleWorldMapData::ComputePlayerMarkerYawDeg(Zones, CurrentZoneId, PlayerYawDeg);
 			TArray<FVector2D> Arrow;
-			FAethervaleMapProjection::BuildPlayerArrowVertices(MarkerPx, PlayerYawDeg, 1.25f, Arrow);
+			FAethervaleMapProjection::BuildPlayerArrowVertices(MarkerPx, WorldYawDeg, 1.25f, Arrow);
 			FSlateDrawElement::MakeLines(
 				OutDrawElements,
 				LayerId,
@@ -359,6 +388,7 @@ public:
 
 private:
 	TArray<FAethervaleWorldZone> Zones;
+	TArray<FAethervaleWorldLink> Links;
 	int32 CurrentZoneId = 1;
 	FVector2D PlayerXZ = FVector2D::ZeroVector;
 	float PlayerYawDeg = 0.0f;

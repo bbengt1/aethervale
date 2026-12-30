@@ -1861,7 +1861,7 @@ void AAethervalePlayerController::HandleInteractWorldObject()
 
 void AAethervalePlayerController::InteractWorldObject(AAethervaleWorldObjectActor* TargetObj)
 {
-	if (!TargetObj)
+	if (!TargetObj || !ZoneTransferGate.CanAcceptInteraction())
 	{
 		return;
 	}
@@ -3485,6 +3485,11 @@ void AAethervalePlayerController::HandleQuestTurnIn(int64 NpcEntityId, const FSt
 
 void AAethervalePlayerController::HandleVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity)
 {
+	if (!ZoneTransferGate.CanAcceptInteraction())
+	{
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid()) { ZoneChatWidget->GetVendorWindow()->FailSend(); }
+		return;
+	}
 	UGameInstance* GI = GetGameInstance();
 	UAethervaleNetSubsystem* Net = GI ? GI->GetSubsystem<UAethervaleNetSubsystem>() : nullptr;
 	if (!Net || !Net->SendVendorBuy(NpcEntityId, ItemId, Quantity))
@@ -3578,7 +3583,7 @@ void AAethervalePlayerController::OnNetServerErrorCode(const FString& Code, int3
 		PendingVendorCatalogNpcId = 0;
 		return;
 	}
-	if (Code == TEXT("stale_state") || Code == TEXT("persistence_failed"))
+	if (Code == TEXT("stale_state") || Code == TEXT("persistence_failed") || Code == TEXT("zone_loading"))
 	{
 		PendingLootPickupId = 0;
 		PendingVendorCatalogNpcId = 0;
@@ -3631,6 +3636,12 @@ void AAethervalePlayerController::TickVendorWindow(float DeltaSeconds)
 
 void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransferData& Data)
 {
+	const uint64 TransferEpoch = static_cast<uint64>(FMath::Max<int64>(0, Data.TransferEpoch));
+	ZoneTransferGate.BeginTransfer(TransferEpoch, Data.TransferReason, Data.LinkId);
+	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		LocalChar->SetInputActive(false);
+	}
 	if (LyraClient)
 	{
 		LyraClient->ResetPlayback();
@@ -3701,8 +3712,13 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
-			Net->SendZoneTransferReady(static_cast<uint64>(FMath::Max<int64>(0, Data.TransferEpoch)));
+			Net->SendZoneTransferReady(TransferEpoch);
 		}
+	}
+	ZoneTransferGate.CompleteTransfer(TransferEpoch);
+	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		LocalChar->SetInputActive(CurrentPhase == EAethervaleClientPhase::InWorld && ZoneTransferGate.CanAcceptMovementInput());
 	}
 }
 

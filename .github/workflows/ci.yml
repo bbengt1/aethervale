@@ -138,6 +138,7 @@ jobs:
             client-ue/Source/AethervaleCore/Private/BiomeScatter.cpp \
             client-ue/Source/AethervaleCore/Private/TileManifest.cpp \
             client-ue/Source/AethervaleCore/Private/LyraNpc.cpp \
+            client-ue/Source/AethervaleCore/Private/ZoneLinks.cpp \
             client-ue/Source/AethervaleCore/tests/test_aethervale_core.cpp \
             -o /tmp/test_aethervale_core
           /tmp/test_aethervale_core protocol/terrain/zone_1_heightmap.r16

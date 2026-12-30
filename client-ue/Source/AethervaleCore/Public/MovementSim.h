@@ -10,6 +10,7 @@
 namespace aethervale {
 
 class FCollisionWorld;
+class FZoneLinks;
 
 struct FMoveInputCmd {
 	uint32_t seq = 0;
@@ -60,7 +61,9 @@ public:
 		bool run,
 		double dt = TICK_DT,
 		const FHeightmapSampler* heightmap = nullptr,
-		const FCollisionWorld* collision = nullptr
+		const FCollisionWorld* collision = nullptr,
+		const FZoneLinks* zone_links = nullptr,
+		uint32_t zone_id = 0
 	) noexcept;
 };
 
@@ -73,6 +76,12 @@ public:
 
 	/// Colliders used by both local prediction and reconciliation replay (not owned; null = none).
 	void SetCollisionWorld(const FCollisionWorld* collision) noexcept { collision_ = collision; }
+
+	/// Walkable zone border corridors for the active zone (not owned; null or zone_id == 0 = core +-100 only).
+	void SetZoneLinks(const FZoneLinks* zone_links, uint32_t zone_id) noexcept {
+		zone_links_ = zone_links;
+		zone_id_ = zone_id;
+	}
 
 	FMoveStepResult ApplyLocalInput(
 		const FMoveInputCmd& cmd,
@@ -95,6 +104,8 @@ private:
 	double yaw_rad_ = 0.0;
 	std::deque<FMoveInputCmd> pending_;
 	const FCollisionWorld* collision_ = nullptr;
+	const FZoneLinks* zone_links_ = nullptr;
+	uint32_t zone_id_ = 0;
 };
 
 

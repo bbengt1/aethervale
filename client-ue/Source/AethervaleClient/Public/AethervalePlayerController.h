@@ -10,6 +10,7 @@
 #include "GraphicsPresets.h"
 #include "HeightmapSampler.h"
 #include "NpcInteraction.h"
+#include "AethervaleZoneTransferGate.h"
 #include "AethervalePlayerController.generated.h"
 
 class AAethervaleLootActor;
@@ -250,6 +251,7 @@ private:
 	FVector LastAudioSamplePos = FVector::ZeroVector;
 	bool bHasLastAudioSamplePos = false;
 	int32 ActiveZoneId = 1;
+	FAethervaleZoneTransferGate ZoneTransferGate;
 	/** Set when the connection drops while in the world; the next EnterWorldOk is then a reconnect. */
 	bool bReconnectPending = false;
 	/** True once the current connection has entered the world (used to classify disconnects). */
