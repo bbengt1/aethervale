@@ -392,7 +392,7 @@ void SAethervaleChatPanel::TrimOldestAndRebuild(int32 TrimCount)
 				const TSharedPtr<SWidget>& Widget = LineWidgets[VisibleIndex];
 				if (Widget.IsValid())
 				{
-					TrimmedHeight += static_cast<float>(Widget->GetDesiredSize().Y) + 2.0f;
+					TrimmedHeight += static_cast<float>(Widget->GetDesiredSize().Y) + 2.0f * kChatLineSlotPadding;
 				}
 				++VisibleIndex;
 			}
@@ -418,7 +418,7 @@ void SAethervaleChatPanel::AddLineWidget(const FChatEntry& Entry)
 	}
 	TSharedPtr<STextBlock> LineWidget;
 	ChatScrollBox->AddSlot()
-		.Padding(0.0f, 1.0f)
+		.Padding(0.0f, kChatLineSlotPadding)
 		[
 			SAssignNew(LineWidget, STextBlock)
 			.Text(FText::FromString(Entry.Line))

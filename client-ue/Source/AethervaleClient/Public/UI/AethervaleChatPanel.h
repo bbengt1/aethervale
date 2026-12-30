@@ -99,6 +99,8 @@ private:
 	FLinearColor GetLineColor(const FChatEntry& Entry) const;
 
 	static constexpr int32 MaxHistoryLines = 200;
+	/** Vertical padding above and below each chat line slot (AddSlot padding and trim height math). */
+	static constexpr float kChatLineSlotPadding = 1.0f;
 
 	FAethervaleChatPanelSubmit OnChatSubmitted;
 	bool bAllowDrag = false;
