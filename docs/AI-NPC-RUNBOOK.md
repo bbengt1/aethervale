@@ -75,7 +75,7 @@ source <models-dir>/kokoro-venv/bin/activate
 python scripts/tts_sidecar.py --host <tts-host> --port <port>
 ```
 
-- `scripts/tts_sidecar_requirements.txt` pins the sidecar's numpy (`numpy==2.5.5`). CI installs numpy from the same file.
+- `scripts/tts_sidecar_requirements.txt` constrains the sidecar's numpy to `numpy>=2.3,<3`, which allows the numpy 2.6.0 already in the Kokoro venv. CI installs `numpy==2.5.5`, which is inside that range.
 - Use Python 3.12 and keep `torch==2.8.0`. Newer PyTorch (2.16) breaks spaCy's `curated_transformers`, which Kokoro's English pronunciation needs.
 - Activate the venv so misaki can install the spaCy model on first use. Kokoro downloads its weights into the Hugging Face cache on first start. Keep weights out of the repo.
 - The sidecar warms up and pre-renders the scripted lines before it listens. `GET /health` returns `ok`.

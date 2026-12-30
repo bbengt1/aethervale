@@ -149,7 +149,7 @@ jobs:
           # numpy < 2.3 has broken temporary elision on 3.14 and silently
           # overwrites live arrays (numpy/numpy#28681). --only-binary makes an
           # unsupported Python fail here instead of building numpy from source.
-          python3 -m pip install --quiet --user --break-system-packages --only-binary=:all: -r scripts/tts_sidecar_requirements.txt
+          python3 -m pip install --quiet --user --break-system-packages --only-binary=:all: numpy==2.5.5
           AETHERVALE_REQUIRE_NUMPY=1 python3 scripts/test_tts_sidecar.py
           python3 client-ue/Scripts/validate_heightmap_for_ue.py
           python3 client-ue/Scripts/setup_zone1_landscape.py --dry-run
