@@ -16,6 +16,9 @@
 
 #include "AethervaleCoords.h"
 #include "HeightmapSampler.h"
+#include "LyraNpc.h"
+#include "CollisionWorld.h"
+#include "AethervaleCollision.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -256,6 +259,53 @@ bool FAethervaleZone3DataTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Seven shops and the Auction House"), L.Buildings.Num(), 8);
 	TestTrue(TEXT("Main gate is 8 m wide"), FMath::Abs(L.Gate.Width - 8.0) < AethervaleTownTest::Tolerance);
 	TestTrue(TEXT("Forge placed"), L.bHasForge);
+
+	// #196: the client now predicts movement against these same colliders, so every doorway and the
+	// main gate must be walkable through the real collision world, and the arrival points must be clear.
+	aethervale::FCollisionWorld Collision;
+	if (TestTrue(TEXT("FCollisionWorld loads zone_3.json"), FAethervaleCollision::LoadZone(3, Collision)))
+	{
+		TestEqual(TEXT("Collision world has every collider"), static_cast<int32>(Collision.Colliders().size()), Colliders.Num());
+		const auto WalkThrough = [&Collision](double FromX, double FromZ, double ToX, double ToZ) -> double
+		{
+			const aethervale::FCollisionVec2 End = Collision.Resolve({FromX, FromZ}, 0.0, {ToX - FromX, ToZ - FromZ});
+			return aethervale::lyra::PlanarDistanceXZ(End.x, End.z, ToX, ToZ);
+		};
+		int32 Doors = 0;
+		for (const FAethervaleTownBuilding& B : L.Buildings)
+		{
+			if (!B.bHasDoor)
+			{
+				continue;
+			}
+			++Doors;
+			const double CenterX = 0.5 * (B.MinX + B.MaxX);
+			const double CenterZ = 0.5 * (B.MinZ + B.MaxZ);
+			// Walk 2.5 m from outside the door to 2.5 m inside, perpendicular to its wall.
+			const double DirX = B.Door.bAlongX ? 0.0 : FMath::Sign(CenterX - B.Door.X);
+			const double DirZ = B.Door.bAlongX ? FMath::Sign(CenterZ - B.Door.Z) : 0.0;
+			const double Miss = WalkThrough(B.Door.X - 2.5 * DirX, B.Door.Z - 2.5 * DirZ, B.Door.X + 2.5 * DirX, B.Door.Z + 2.5 * DirZ);
+			TestTrue(FString::Printf(TEXT("%s doorway is open to the collision world (missed by %.3f m)"), *B.Id, Miss), Miss < 0.05);
+			TestFalse(FString::Printf(TEXT("%s doorway center is not blocked"), *B.Id),
+				Collision.IsOverlapping({B.Door.X, B.Door.Z}, 0.0));
+		}
+		TestEqual(TEXT("Every shop and the Auction House has an open door"), Doors, 8);
+		const double GateMiss = WalkThrough(0.0, 76.0, 0.0, 60.0);
+		TestTrue(FString::Printf(TEXT("Main gate is walkable (missed by %.3f m)"), GateMiss), GateMiss < 0.05);
+		TestFalse(TEXT("Arrival (0, 60) is clear"), Collision.IsOverlapping({0.0, 60.0}, 0.0));
+		TestFalse(TEXT("Arrival (-6, 60) is clear"), Collision.IsOverlapping({-6.0, 60.0}, 0.0));
+		TestFalse(TEXT("Arrival (6, 60) is clear"), Collision.IsOverlapping({6.0, 60.0}, 0.0));
+		// And every wall mesh stands on a blocking collider: a body's center is inside the collision world.
+		for (const FAethervaleTownCollider& C : Colliders)
+		{
+			FTransform Body;
+			if (Props->GetKingsmarketBodyTransform(C.Id, Body))
+			{
+				const aethervale::WireVec3 W = aethervale::FAethervaleCoords::UnrealToWirePos({Body.GetLocation().X, Body.GetLocation().Y, Body.GetLocation().Z});
+				TestTrue(FString::Printf(TEXT("%s mesh sits on its collider"), *C.Id), Collision.IsOverlapping({W.x, W.z}, C.YMin));
+			}
+		}
+	}
 	TestWorld->DestroyWorld(false);
 	return true;
 }
