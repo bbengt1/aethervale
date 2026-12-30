@@ -1,6 +1,6 @@
 # Ashenwood Hollow
 
-Ashenwood Hollow is a twilight woodland reached through the Runestone Portal from the Aethervale Starter Valley. The portal back stands southwest of the sanctuary.
+Ashenwood Hollow is a twilight woodland reached through the Runestone Portal from Aethervale Meadow. The portal back stands southwest of the sanctuary.
 
 Ashenwood Sanctuary is the safe outpost at the heart of the Hollow. It has a gate, benches, a forge, and an alchemy table. Outpost Scout Kael patrols nearby.
 

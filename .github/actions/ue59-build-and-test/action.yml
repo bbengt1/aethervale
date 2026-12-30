@@ -1,0 +1,73 @@
+name: UE 5.9 build, warnings gate & automation tests
+description: >-
+  Shared steps for the UE 5.9 self-hosted jobs: verify UE_ROOT, optionally wipe the
+  project's build outputs and caches for a clean build, compile AethervaleEditor with
+  the log captured to ue-build.log, fail on compiler/UHT warnings from client-ue/Source
+  (scripts/check_ue_warnings.py, #185), and run the Aethervale automation tests even if
+  the compile or the gate failed. Requires actions/checkout to have run first.
+
+inputs:
+  clean:
+    description: >-
+      If "true", delete client-ue/Binaries, client-ue/Intermediate, the project's
+      DerivedDataCache and Saved folders, and any stale ue-build.log before building,
+      so every source file is recompiled and every warning is emitted. The engine
+      (UE_ROOT) is never touched.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Verify UE_ROOT is configured
+      shell: bash
+      run: |
+        set -euo pipefail
+        : "${UE_ROOT:=/opt/unreal/UE_5.9}"
+        test -x "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh"
+        test -x "$UE_ROOT/Engine/Binaries/Linux/UnrealEditor-Cmd"
+        echo "UE_ROOT=$UE_ROOT" >> "$GITHUB_ENV"
+
+    - name: Clean project build outputs and caches
+      if: inputs.clean == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE"
+        for d in client-ue/Binaries client-ue/Intermediate client-ue/DerivedDataCache client-ue/Saved; do
+          if [ -e "$d" ]; then echo "Removing $d"; else echo "Already absent: $d"; fi
+        done
+        rm -rf client-ue/Binaries client-ue/Intermediate client-ue/DerivedDataCache client-ue/Saved
+        rm -rf ue-build.log ue-test-report
+        for d in client-ue/Binaries client-ue/Intermediate client-ue/DerivedDataCache client-ue/Saved ue-build.log; do
+          if [ -e "$d" ]; then echo "::error::Failed to remove $d"; exit 1; fi
+        done
+        echo "Project build outputs removed; the next compile is a clean build."
+
+    - name: Compile AethervaleEditor (Linux Development)
+      shell: bash
+      run: |
+        set -o pipefail
+        "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh" \
+          AethervaleEditor Linux Development \
+          -Project="$GITHUB_WORKSPACE/client-ue/Aethervale.uproject" \
+          -WaitMutex -FromMsBuild 2>&1 | tee "$GITHUB_WORKSPACE/ue-build.log"
+
+    # Fails on any compiler warning attributable to client-ue/Source, including
+    # warnings reported at an engine header whose "note: ... requested here"
+    # points into our sources. Warnings purely from engine headers pass.
+    - name: Fail on compiler warnings in client-ue/Source
+      shell: bash
+      run: python3 scripts/check_ue_warnings.py "$GITHUB_WORKSPACE/ue-build.log"
+
+    - name: Run headless UE 5.9 Automation Tests
+      # Still run and report the tests when the warnings gate (or the compile) fails;
+      # a failed earlier step still fails the job.
+      if: always()
+      shell: bash
+      run: |
+        "$UE_ROOT/Engine/Binaries/Linux/UnrealEditor-Cmd" \
+          "$GITHUB_WORKSPACE/client-ue/Aethervale.uproject" \
+          -nullrhi -unattended -nop4 -nosplash -stdout \
+          -ExecCmds="Automation RunTests Aethervale;Quit" \
+          -ReportExportPath="$GITHUB_WORKSPACE/ue-test-report"
