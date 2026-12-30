@@ -1,0 +1,1309 @@
+{
+  "schema_version": 2,
+  "zone_id": 3,
+  "name": "Kingsmarket",
+  "heightmap_file": "zone_3_heightmap.r16",
+  "heightmap_sha256": "f15f18613cac7b643a8f88613de5537b8d5acc5d5704ba615cc547207a74d4c6",
+  "format": "u16_le",
+  "width": 256,
+  "height": 256,
+  "origin_x": -128.0,
+  "origin_z": -128.0,
+  "vertex_spacing": 1.0,
+  "min_height": -10.0,
+  "height_scale": 0.001,
+  "bounds": {
+    "min_x": -100.0,
+    "max_x": 100.0,
+    "min_z": -100.0,
+    "max_z": 100.0
+  },
+  "water_level": -0.6,
+  "paths": [
+    {
+      "name": "gate_road_to_market_square",
+      "width": 8.0,
+      "points": [
+        [
+          0.0,
+          80.0
+        ],
+        [
+          0.0,
+          60.0
+        ],
+        [
+          0.0,
+          40.0
+        ],
+        [
+          0.0,
+          20.0
+        ],
+        [
+          0.0,
+          4.0
+        ]
+      ]
+    },
+    {
+      "name": "square_to_auction_house",
+      "width": 4.0,
+      "points": [
+        [
+          0.0,
+          -4.0
+        ],
+        [
+          0.0,
+          -14.0
+        ],
+        [
+          0.0,
+          -22.0
+        ]
+      ]
+    },
+    {
+      "name": "square_west_shops",
+      "width": 3.2,
+      "points": [
+        [
+          -4.0,
+          -14.0
+        ],
+        [
+          -14.0,
+          -14.0
+        ],
+        [
+          -24.0,
+          -14.0
+        ]
+      ]
+    },
+    {
+      "name": "square_east_shops",
+      "width": 3.2,
+      "points": [
+        [
+          4.0,
+          -14.0
+        ],
+        [
+          14.0,
+          -14.0
+        ],
+        [
+          24.0,
+          -14.0
+        ]
+      ]
+    },
+    {
+      "name": "square_to_bowyer",
+      "width": 3.0,
+      "points": [
+        [
+          -14.0,
+          -20.0
+        ],
+        [
+          -26.0,
+          -26.0
+        ],
+        [
+          -38.0,
+          -30.0
+        ]
+      ]
+    },
+    {
+      "name": "main_street_west_shops",
+      "width": 3.2,
+      "points": [
+        [
+          0.0,
+          10.0
+        ],
+        [
+          -14.0,
+          10.0
+        ],
+        [
+          -24.0,
+          10.0
+        ]
+      ]
+    },
+    {
+      "name": "main_street_east_shops",
+      "width": 3.2,
+      "points": [
+        [
+          0.0,
+          10.0
+        ],
+        [
+          14.0,
+          10.0
+        ],
+        [
+          24.0,
+          10.0
+        ]
+      ]
+    },
+    {
+      "name": "main_street_to_general_goods",
+      "width": 3.2,
+      "points": [
+        [
+          0.0,
+          39.0
+        ],
+        [
+          -10.0,
+          39.0
+        ]
+      ]
+    },
+    {
+      "name": "main_street_to_provisioner",
+      "width": 3.2,
+      "points": [
+        [
+          0.0,
+          39.0
+        ],
+        [
+          10.0,
+          39.0
+        ]
+      ]
+    }
+  ],
+  "golden_samples": [
+    {
+      "label": "kingsmarket_gate_outside",
+      "x": 0.0,
+      "z": 75.0,
+      "y": 0.0
+    },
+    {
+      "label": "player_spawn",
+      "x": 0.0,
+      "z": 60.0,
+      "y": 0.0
+    },
+    {
+      "label": "arrival_from_zone_1",
+      "x": -6.0,
+      "z": 60.0,
+      "y": 0.0
+    },
+    {
+      "label": "arrival_from_zone_2",
+      "x": 6.0,
+      "z": 60.0,
+      "y": 0.0
+    },
+    {
+      "label": "portal_z3_to_z1",
+      "x": -14.0,
+      "z": 62.0,
+      "y": 0.0
+    },
+    {
+      "label": "portal_z3_to_z2",
+      "x": 14.0,
+      "z": 62.0,
+      "y": 0.0
+    },
+    {
+      "label": "main_street",
+      "x": 0.0,
+      "z": 40.0,
+      "y": 0.0
+    },
+    {
+      "label": "market_square_fountain",
+      "x": 0.0,
+      "z": 0.0,
+      "y": 0.0
+    },
+    {
+      "label": "auction_house_door",
+      "x": 0.0,
+      "z": -22.0,
+      "y": 0.0
+    },
+    {
+      "label": "blacksmith_door",
+      "x": -24.0,
+      "z": -14.0,
+      "y": 0.0
+    },
+    {
+      "label": "armorer_door",
+      "x": 24.0,
+      "z": -14.0,
+      "y": 0.0
+    },
+    {
+      "label": "tailor_door",
+      "x": -24.0,
+      "z": 10.0,
+      "y": 0.0
+    },
+    {
+      "label": "alchemist_door",
+      "x": 24.0,
+      "z": 10.0,
+      "y": 0.0
+    },
+    {
+      "label": "bowyer_door",
+      "x": -38.0,
+      "z": -30.0,
+      "y": 0.0
+    },
+    {
+      "label": "general_goods_door",
+      "x": -10.0,
+      "z": 39.0,
+      "y": 0.0
+    },
+    {
+      "label": "provisioner_door",
+      "x": 10.0,
+      "z": 39.0,
+      "y": 0.0
+    },
+    {
+      "label": "north_wall_inside",
+      "x": 0.0,
+      "z": -60.0,
+      "y": 0.0
+    },
+    {
+      "label": "corner_ne",
+      "x": 95.0,
+      "z": -95.0,
+      "y": 0.0
+    }
+  ],
+  "colliders_version": 1,
+  "colliders": [
+    {
+      "id": "z3_city_wall_north",
+      "type": "obb",
+      "x": 0,
+      "z": -69.25,
+      "half_w": 70.0,
+      "half_d": 0.75,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 8.0,
+      "source": "city_wall"
+    },
+    {
+      "id": "z3_city_wall_west",
+      "type": "obb",
+      "x": -69.25,
+      "z": 0,
+      "half_w": 0.75,
+      "half_d": 70.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 8.0,
+      "source": "city_wall"
+    },
+    {
+      "id": "z3_city_wall_east",
+      "type": "obb",
+      "x": 69.25,
+      "z": 0,
+      "half_w": 0.75,
+      "half_d": 70.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 8.0,
+      "source": "city_wall"
+    },
+    {
+      "id": "z3_city_wall_south_west",
+      "type": "obb",
+      "x": -37.0,
+      "z": 69.25,
+      "half_w": 33.0,
+      "half_d": 0.75,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 8.0,
+      "source": "city_wall"
+    },
+    {
+      "id": "z3_city_wall_south_east",
+      "type": "obb",
+      "x": 37.0,
+      "z": 69.25,
+      "half_w": 33.0,
+      "half_d": 0.75,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 8.0,
+      "source": "city_wall"
+    },
+    {
+      "id": "z3_gate_tower_west",
+      "type": "obb",
+      "x": -6.0,
+      "z": 68.0,
+      "half_w": 2.0,
+      "half_d": 2.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 12.0,
+      "source": "gate_tower"
+    },
+    {
+      "id": "z3_gate_tower_east",
+      "type": "obb",
+      "x": 6.0,
+      "z": 68.0,
+      "half_w": 2.0,
+      "half_d": 2.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 12.0,
+      "source": "gate_tower"
+    },
+    {
+      "id": "z3_auction_house_wall_north",
+      "type": "obb",
+      "x": 0.0,
+      "z": -51.7,
+      "half_w": 16.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 10.0,
+      "source": "Kingsmarket Auction House"
+    },
+    {
+      "id": "z3_auction_house_wall_south_a",
+      "type": "obb",
+      "x": -8.6,
+      "z": -24.3,
+      "half_w": 7.4,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 10.0,
+      "source": "Kingsmarket Auction House"
+    },
+    {
+      "id": "z3_auction_house_wall_south_b",
+      "type": "obb",
+      "x": 8.6,
+      "z": -24.3,
+      "half_w": 7.4,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 10.0,
+      "source": "Kingsmarket Auction House"
+    },
+    {
+      "id": "z3_auction_house_wall_west",
+      "type": "obb",
+      "x": -15.7,
+      "z": -38.0,
+      "half_w": 0.3,
+      "half_d": 14.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 10.0,
+      "source": "Kingsmarket Auction House"
+    },
+    {
+      "id": "z3_auction_house_wall_east",
+      "type": "obb",
+      "x": 15.7,
+      "z": -38.0,
+      "half_w": 0.3,
+      "half_d": 14.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 10.0,
+      "source": "Kingsmarket Auction House"
+    },
+    {
+      "id": "z3_blacksmith_wall_north",
+      "type": "obb",
+      "x": -37.0,
+      "z": -21.7,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Blacksmith"
+    },
+    {
+      "id": "z3_blacksmith_wall_south",
+      "type": "obb",
+      "x": -37.0,
+      "z": -6.3,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Blacksmith"
+    },
+    {
+      "id": "z3_blacksmith_wall_west",
+      "type": "obb",
+      "x": -47.7,
+      "z": -14.0,
+      "half_w": 0.3,
+      "half_d": 8.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Blacksmith"
+    },
+    {
+      "id": "z3_blacksmith_wall_east_a",
+      "type": "obb",
+      "x": -26.3,
+      "z": -18.6,
+      "half_w": 0.3,
+      "half_d": 3.4,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Blacksmith"
+    },
+    {
+      "id": "z3_blacksmith_wall_east_b",
+      "type": "obb",
+      "x": -26.3,
+      "z": -9.4,
+      "half_w": 0.3,
+      "half_d": 3.4,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Blacksmith"
+    },
+    {
+      "id": "z3_armorer_wall_north",
+      "type": "obb",
+      "x": 37.0,
+      "z": -21.7,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Armorer"
+    },
+    {
+      "id": "z3_armorer_wall_south",
+      "type": "obb",
+      "x": 37.0,
+      "z": -6.3,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Armorer"
+    },
+    {
+      "id": "z3_armorer_wall_west_a",
+      "type": "obb",
+      "x": 26.3,
+      "z": -18.6,
+      "half_w": 0.3,
+      "half_d": 3.4,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Armorer"
+    },
+    {
+      "id": "z3_armorer_wall_west_b",
+      "type": "obb",
+      "x": 26.3,
+      "z": -9.4,
+      "half_w": 0.3,
+      "half_d": 3.4,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Armorer"
+    },
+    {
+      "id": "z3_armorer_wall_east",
+      "type": "obb",
+      "x": 47.7,
+      "z": -14.0,
+      "half_w": 0.3,
+      "half_d": 8.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Armorer"
+    },
+    {
+      "id": "z3_tailor_wall_north",
+      "type": "obb",
+      "x": -37.0,
+      "z": 2.3,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Tailor and Leatherworker"
+    },
+    {
+      "id": "z3_tailor_wall_south",
+      "type": "obb",
+      "x": -37.0,
+      "z": 17.7,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Tailor and Leatherworker"
+    },
+    {
+      "id": "z3_tailor_wall_west",
+      "type": "obb",
+      "x": -47.7,
+      "z": 10.0,
+      "half_w": 0.3,
+      "half_d": 8.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Tailor and Leatherworker"
+    },
+    {
+      "id": "z3_tailor_wall_east_a",
+      "type": "obb",
+      "x": -26.3,
+      "z": 5.4,
+      "half_w": 0.3,
+      "half_d": 3.4,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Tailor and Leatherworker"
+    },
+    {
+      "id": "z3_tailor_wall_east_b",
+      "type": "obb",
+      "x": -26.3,
+      "z": 14.6,
+      "half_w": 0.3,
+      "half_d": 3.4,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Tailor and Leatherworker"
+    },
+    {
+      "id": "z3_alchemist_wall_north",
+      "type": "obb",
+      "x": 37.0,
+      "z": 2.3,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Alchemist"
+    },
+    {
+      "id": "z3_alchemist_wall_south",
+      "type": "obb",
+      "x": 37.0,
+      "z": 17.7,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Alchemist"
+    },
+    {
+      "id": "z3_alchemist_wall_west_a",
+      "type": "obb",
+      "x": 26.3,
+      "z": 5.4,
+      "half_w": 0.3,
+      "half_d": 3.4,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Alchemist"
+    },
+    {
+      "id": "z3_alchemist_wall_west_b",
+      "type": "obb",
+      "x": 26.3,
+      "z": 14.6,
+      "half_w": 0.3,
+      "half_d": 3.4,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Alchemist"
+    },
+    {
+      "id": "z3_alchemist_wall_east",
+      "type": "obb",
+      "x": 47.7,
+      "z": 10.0,
+      "half_w": 0.3,
+      "half_d": 8.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Alchemist"
+    },
+    {
+      "id": "z3_bowyer_wall_north",
+      "type": "obb",
+      "x": -38.0,
+      "z": -49.7,
+      "half_w": 10.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Bowyer and Fletcher"
+    },
+    {
+      "id": "z3_bowyer_wall_south_a",
+      "type": "obb",
+      "x": -43.6,
+      "z": -32.3,
+      "half_w": 4.4,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Bowyer and Fletcher"
+    },
+    {
+      "id": "z3_bowyer_wall_south_b",
+      "type": "obb",
+      "x": -32.4,
+      "z": -32.3,
+      "half_w": 4.4,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Bowyer and Fletcher"
+    },
+    {
+      "id": "z3_bowyer_wall_west",
+      "type": "obb",
+      "x": -47.7,
+      "z": -41.0,
+      "half_w": 0.3,
+      "half_d": 9.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Bowyer and Fletcher"
+    },
+    {
+      "id": "z3_bowyer_wall_east",
+      "type": "obb",
+      "x": -28.3,
+      "z": -41.0,
+      "half_w": 0.3,
+      "half_d": 9.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "Bowyer and Fletcher"
+    },
+    {
+      "id": "z3_general_goods_wall_north",
+      "type": "obb",
+      "x": -23.0,
+      "z": 30.3,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "General Goods"
+    },
+    {
+      "id": "z3_general_goods_wall_south",
+      "type": "obb",
+      "x": -23.0,
+      "z": 47.7,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "General Goods"
+    },
+    {
+      "id": "z3_general_goods_wall_west",
+      "type": "obb",
+      "x": -33.7,
+      "z": 39.0,
+      "half_w": 0.3,
+      "half_d": 9.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "General Goods"
+    },
+    {
+      "id": "z3_general_goods_wall_east_a",
+      "type": "obb",
+      "x": -12.3,
+      "z": 33.9,
+      "half_w": 0.3,
+      "half_d": 3.9,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "General Goods"
+    },
+    {
+      "id": "z3_general_goods_wall_east_b",
+      "type": "obb",
+      "x": -12.3,
+      "z": 44.1,
+      "half_w": 0.3,
+      "half_d": 3.9,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 6.0,
+      "source": "General Goods"
+    },
+    {
+      "id": "z3_provisioner_wall_north",
+      "type": "obb",
+      "x": 23.0,
+      "z": 30.3,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 7.0,
+      "source": "Provisioner (Inn and Tavern)"
+    },
+    {
+      "id": "z3_provisioner_wall_south",
+      "type": "obb",
+      "x": 23.0,
+      "z": 47.7,
+      "half_w": 11.0,
+      "half_d": 0.3,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 7.0,
+      "source": "Provisioner (Inn and Tavern)"
+    },
+    {
+      "id": "z3_provisioner_wall_west_a",
+      "type": "obb",
+      "x": 12.3,
+      "z": 33.9,
+      "half_w": 0.3,
+      "half_d": 3.9,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 7.0,
+      "source": "Provisioner (Inn and Tavern)"
+    },
+    {
+      "id": "z3_provisioner_wall_west_b",
+      "type": "obb",
+      "x": 12.3,
+      "z": 44.1,
+      "half_w": 0.3,
+      "half_d": 3.9,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 7.0,
+      "source": "Provisioner (Inn and Tavern)"
+    },
+    {
+      "id": "z3_provisioner_wall_east",
+      "type": "obb",
+      "x": 33.7,
+      "z": 39.0,
+      "half_w": 0.3,
+      "half_d": 9.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 7.0,
+      "source": "Provisioner (Inn and Tavern)"
+    },
+    {
+      "id": "z3_fountain",
+      "type": "circle",
+      "x": 0.0,
+      "z": 0.0,
+      "r": 3.0,
+      "y_min": 0.0,
+      "y_max": 1.2,
+      "source": "fountain"
+    },
+    {
+      "id": "z3_auction_house_counter",
+      "type": "obb",
+      "x": -4.0,
+      "z": -44.0,
+      "half_w": 6.0,
+      "half_d": 0.5,
+      "yaw_deg": 0.0,
+      "y_min": 0.0,
+      "y_max": 1.1,
+      "source": "counter"
+    },
+    {
+      "id": "z3_blacksmith_counter",
+      "type": "obb",
+      "x": -40.0,
+      "z": -14.0,
+      "half_w": 0.5,
+      "half_d": 4.0,
+      "yaw_deg": 0.0,
+      "y_min": 0.0,
+      "y_max": 1.1,
+      "source": "counter"
+    },
+    {
+      "id": "z3_armorer_counter",
+      "type": "obb",
+      "x": 40.0,
+      "z": -14.0,
+      "half_w": 0.5,
+      "half_d": 4.0,
+      "yaw_deg": 0.0,
+      "y_min": 0.0,
+      "y_max": 1.1,
+      "source": "counter"
+    },
+    {
+      "id": "z3_tailor_counter",
+      "type": "obb",
+      "x": -40.0,
+      "z": 10.0,
+      "half_w": 0.5,
+      "half_d": 4.0,
+      "yaw_deg": 0.0,
+      "y_min": 0.0,
+      "y_max": 1.1,
+      "source": "counter"
+    },
+    {
+      "id": "z3_alchemist_counter",
+      "type": "obb",
+      "x": 40.0,
+      "z": 10.0,
+      "half_w": 0.5,
+      "half_d": 4.0,
+      "yaw_deg": 0.0,
+      "y_min": 0.0,
+      "y_max": 1.1,
+      "source": "counter"
+    },
+    {
+      "id": "z3_bowyer_counter",
+      "type": "obb",
+      "x": -38.0,
+      "z": -44.0,
+      "half_w": 5.0,
+      "half_d": 0.5,
+      "yaw_deg": 0.0,
+      "y_min": 0.0,
+      "y_max": 1.1,
+      "source": "counter"
+    },
+    {
+      "id": "z3_general_goods_counter",
+      "type": "obb",
+      "x": -26.0,
+      "z": 39.0,
+      "half_w": 0.5,
+      "half_d": 4.0,
+      "yaw_deg": 0.0,
+      "y_min": 0.0,
+      "y_max": 1.1,
+      "source": "counter"
+    },
+    {
+      "id": "z3_provisioner_counter",
+      "type": "obb",
+      "x": 26.0,
+      "z": 39.0,
+      "half_w": 0.5,
+      "half_d": 4.0,
+      "yaw_deg": 0.0,
+      "y_min": 0.0,
+      "y_max": 1.1,
+      "source": "counter"
+    },
+    {
+      "id": "z3_provisioner_table_1",
+      "type": "obb",
+      "x": 18.0,
+      "z": 33.5,
+      "half_w": 1.0,
+      "half_d": 0.6,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 0.8,
+      "source": "tavern_table"
+    },
+    {
+      "id": "z3_provisioner_table_2",
+      "type": "obb",
+      "x": 18.0,
+      "z": 44.5,
+      "half_w": 1.0,
+      "half_d": 0.6,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 0.8,
+      "source": "tavern_table"
+    },
+    {
+      "id": "z3_provisioner_stool_1",
+      "type": "circle",
+      "x": 16.6,
+      "z": 33.5,
+      "r": 0.28,
+      "y_min": 0,
+      "y_max": 0.46,
+      "source": "tavern_stool"
+    },
+    {
+      "id": "z3_provisioner_stool_2",
+      "type": "circle",
+      "x": 19.4,
+      "z": 33.5,
+      "r": 0.28,
+      "y_min": 0,
+      "y_max": 0.46,
+      "source": "tavern_stool"
+    },
+    {
+      "id": "z3_provisioner_stool_3",
+      "type": "circle",
+      "x": 16.6,
+      "z": 44.5,
+      "r": 0.28,
+      "y_min": 0,
+      "y_max": 0.46,
+      "source": "tavern_stool"
+    },
+    {
+      "id": "z3_provisioner_stool_4",
+      "type": "circle",
+      "x": 19.4,
+      "z": 44.5,
+      "r": 0.28,
+      "y_min": 0,
+      "y_max": 0.46,
+      "source": "tavern_stool"
+    },
+    {
+      "id": "z3_blacksmith_forge",
+      "type": "obb",
+      "x": -46.2,
+      "z": -20.4,
+      "half_w": 1.2,
+      "half_d": 1.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 2.5,
+      "source": "forge"
+    },
+    {
+      "id": "z3_blacksmith_anvil",
+      "type": "circle",
+      "x": -46.9,
+      "z": -7.1,
+      "r": 0.5,
+      "y_min": 0,
+      "y_max": 0.9,
+      "source": "anvil"
+    },
+    {
+      "id": "z3_alchemist_table",
+      "type": "obb",
+      "x": 46.2,
+      "z": 16.6,
+      "half_w": 1.2,
+      "half_d": 0.8,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 0.9,
+      "source": "alchemy_table"
+    },
+    {
+      "id": "z3_bowyer_rack_west",
+      "type": "obb",
+      "x": -46.9,
+      "z": -41.0,
+      "half_w": 0.5,
+      "half_d": 2.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 2.0,
+      "source": "bow_rack"
+    },
+    {
+      "id": "z3_bowyer_rack_east",
+      "type": "obb",
+      "x": -29.1,
+      "z": -41.0,
+      "half_w": 0.5,
+      "half_d": 2.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 2.0,
+      "source": "bow_rack"
+    },
+    {
+      "id": "z3_auction_house_bench_west",
+      "type": "obb",
+      "x": -12.0,
+      "z": -30.0,
+      "half_w": 0.4,
+      "half_d": 2.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 0.5,
+      "source": "bench"
+    },
+    {
+      "id": "z3_auction_house_bench_east",
+      "type": "obb",
+      "x": 12.0,
+      "z": -30.0,
+      "half_w": 0.4,
+      "half_d": 2.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 0.5,
+      "source": "bench"
+    },
+    {
+      "id": "z3_market_stall_west_north",
+      "type": "obb",
+      "x": -21.0,
+      "z": -12.0,
+      "half_w": 1.5,
+      "half_d": 1.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 2.6,
+      "source": "market_stall"
+    },
+    {
+      "id": "z3_market_stall_west_south",
+      "type": "obb",
+      "x": -21.0,
+      "z": 12.0,
+      "half_w": 1.5,
+      "half_d": 1.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 2.6,
+      "source": "market_stall"
+    },
+    {
+      "id": "z3_market_stall_east_north",
+      "type": "obb",
+      "x": 21.0,
+      "z": -12.0,
+      "half_w": 1.5,
+      "half_d": 1.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 2.6,
+      "source": "market_stall"
+    },
+    {
+      "id": "z3_market_stall_east_south",
+      "type": "obb",
+      "x": 21.0,
+      "z": 12.0,
+      "half_w": 1.5,
+      "half_d": 1.0,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 2.6,
+      "source": "market_stall"
+    },
+    {
+      "id": "z3_well",
+      "type": "circle",
+      "x": -7.0,
+      "z": 40.0,
+      "r": 0.9,
+      "y_min": 0,
+      "y_max": 1.0,
+      "source": "well"
+    },
+    {
+      "id": "z3_notice_board",
+      "type": "obb",
+      "x": 7.0,
+      "z": 40.0,
+      "half_w": 1.0,
+      "half_d": 0.15,
+      "yaw_deg": 0.0,
+      "y_min": 0,
+      "y_max": 2.2,
+      "source": "notice_board"
+    },
+    {
+      "id": "z3_lamp_post_1",
+      "type": "circle",
+      "x": -8.0,
+      "z": 24.0,
+      "r": 0.2,
+      "y_min": 0,
+      "y_max": 3.5,
+      "source": "lamp_post"
+    },
+    {
+      "id": "z3_lamp_post_2",
+      "type": "circle",
+      "x": 8.0,
+      "z": 24.0,
+      "r": 0.2,
+      "y_min": 0,
+      "y_max": 3.5,
+      "source": "lamp_post"
+    },
+    {
+      "id": "z3_lamp_post_3",
+      "type": "circle",
+      "x": -8.0,
+      "z": 56.0,
+      "r": 0.2,
+      "y_min": 0,
+      "y_max": 3.5,
+      "source": "lamp_post"
+    },
+    {
+      "id": "z3_lamp_post_4",
+      "type": "circle",
+      "x": 8.0,
+      "z": 56.0,
+      "r": 0.2,
+      "y_min": 0,
+      "y_max": 3.5,
+      "source": "lamp_post"
+    },
+    {
+      "id": "z3_wall_brazier_1",
+      "type": "circle",
+      "x": -10.0,
+      "z": 62.0,
+      "r": 0.45,
+      "y_min": 0,
+      "y_max": 1.2,
+      "source": "brazier"
+    },
+    {
+      "id": "z3_wall_brazier_2",
+      "type": "circle",
+      "x": 10.0,
+      "z": 62.0,
+      "r": 0.45,
+      "y_min": 0,
+      "y_max": 1.2,
+      "source": "brazier"
+    },
+    {
+      "id": "z3_wall_brazier_3",
+      "type": "circle",
+      "x": -10.0,
+      "z": -62.0,
+      "r": 0.45,
+      "y_min": 0,
+      "y_max": 1.2,
+      "source": "brazier"
+    },
+    {
+      "id": "z3_wall_brazier_4",
+      "type": "circle",
+      "x": 10.0,
+      "z": -62.0,
+      "r": 0.45,
+      "y_min": 0,
+      "y_max": 1.2,
+      "source": "brazier"
+    },
+    {
+      "id": "z3_wall_brazier_5",
+      "type": "circle",
+      "x": -62.0,
+      "z": -10.0,
+      "r": 0.45,
+      "y_min": 0,
+      "y_max": 1.2,
+      "source": "brazier"
+    },
+    {
+      "id": "z3_wall_brazier_6",
+      "type": "circle",
+      "x": -62.0,
+      "z": 10.0,
+      "r": 0.45,
+      "y_min": 0,
+      "y_max": 1.2,
+      "source": "brazier"
+    },
+    {
+      "id": "z3_wall_brazier_7",
+      "type": "circle",
+      "x": 62.0,
+      "z": -10.0,
+      "r": 0.45,
+      "y_min": 0,
+      "y_max": 1.2,
+      "source": "brazier"
+    },
+    {
+      "id": "z3_wall_brazier_8",
+      "type": "circle",
+      "x": 62.0,
+      "z": 10.0,
+      "r": 0.45,
+      "y_min": 0,
+      "y_max": 1.2,
+      "source": "brazier"
+    }
+  ],
+  "world_origin": [
+    120.0,
+    -240.0
+  ]
+}

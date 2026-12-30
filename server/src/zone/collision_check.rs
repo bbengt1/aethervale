@@ -54,7 +54,13 @@ pub(super) fn validate_zone(
     };
     // The whole spawn disc, which also covers the respawn point at the origin.
     let disc = Body {
-        radius: Body::PLAYER.radius + SPAWN_OFFSET_MAX_RADIUS as f64,
+        // New characters only ever spawn in Zone 1.
+        radius: Body::PLAYER.radius
+            + if zone_id == STARTER_ZONE_ID {
+                SPAWN_OFFSET_MAX_RADIUS as f64
+            } else {
+                0.0
+            },
         ..Body::PLAYER
     };
     point("spawn/respawn area".into(), at(0.0, 0.0), disc);
@@ -103,9 +109,17 @@ pub(super) fn validate_zone(
 
     // Drift between the generated colliders and the server's world objects.
     for c in world.colliders() {
-        let Some(oid) = c.world_object_id else {
+        let source = c.source.as_deref().unwrap_or("");
+        if c.world_object_id.is_none() && source.starts_with("scenery:") {
             continue;
-        };
+        }
+        // Unlinked parts (gate posts and fences) belong to the one object of that template.
+        let oid = c.world_object_id.unwrap_or_else(|| {
+            objects
+                .values()
+                .find(|o| o.template_id == source)
+                .map_or(0, |o| o.object_id)
+        });
         let Some(o) = objects.get(&oid) else {
             errors.push(format!(
                 "zone {zone_id}: collider '{}' links unknown world object {oid}",
@@ -115,8 +129,19 @@ pub(super) fn validate_zone(
         };
         let [x, y, z] = p3(o.position);
         let yaw_ok = matches!(c.shape, Shape::Circle { .. }) || (c.yaw - o.yaw as f64).abs() < 1e-4;
+        let (lx, lz) = match c.id.as_str() {
+            id if id.ends_with("_post_left") => (-1.1, 0.0),
+            id if id.ends_with("_post_right") => (1.1, 0.0),
+            id if id.ends_with("_fence_left") => (-1.945, 0.0),
+            id if id.ends_with("_fence_right") => (1.945, 0.0),
+            id if id.ends_with("_hearth") => (-0.24, 0.14),
+            id if id.ends_with("_anvil") => (0.85, -0.18),
+            _ => (0.0, 0.0),
+        };
+        let (s, k) = (o.yaw as f64).sin_cos();
+        let (ex, ez) = (x + lx * k + lz * s, z - lx * s + lz * k);
         if c.source.as_deref() != Some(o.template_id)
-            || (c.x - x).hypot(c.z - z) > 1.5
+            || (c.x - ex).hypot(c.z - ez) > 0.01
             || !yaw_ok
             || !(c.y_min < y && y < c.y_max)
         {
@@ -169,6 +194,30 @@ mod tests {
             "closing segment: {errors}"
         );
         assert!(errors.contains("Ranger Lyra"), "{errors}");
+    }
+
+    #[test]
+    fn drift_from_world_objects_is_reported() {
+        let t = HeightmapTerrain::zone_1();
+        let world = CollisionWorld::for_zone(STARTER_ZONE_ID).unwrap();
+        let npcs = build_zone_npcs(STARTER_ZONE_ID, 1.0, t);
+        let mut objects = build_zone_world_objects(STARTER_ZONE_ID, t);
+        objects
+            .get_mut(&(WORLD_OBJECT_ID_BASE + 4))
+            .unwrap()
+            .position
+            .x += 0.1;
+        objects.get_mut(&(WORLD_OBJECT_ID_BASE + 8)).unwrap().yaw += 0.1;
+        objects.remove(&(WORLD_OBJECT_ID_BASE + 2));
+        let errors = validate_zone(STARTER_ZONE_ID, &world, &npcs, &objects, t).join("\n");
+        for id in [
+            "sanctuary_gate_leaf",
+            "sanctuary_gate_fence_left",
+            "station_alchemy",
+            "campfire_stool",
+        ] {
+            assert!(errors.contains(&format!("'z1_{id}'")), "{errors}");
+        }
     }
 
     #[test]

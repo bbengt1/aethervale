@@ -459,6 +459,16 @@ impl CollisionWorld {
         }
     }
 
+    /// Whether a mover at `p` overlaps any collider linked to `object_id`,
+    /// active or not.
+    pub fn object_occupied(&self, object_id: u64, p: V2, y: f64, body: Body) -> bool {
+        self.colliders.iter().any(|c| {
+            c.world_object_id == Some(object_id)
+                && c.overlaps_band(y, body.height)
+                && c.gap(p, body.radius).0 < -PUSH_OUT_EPS
+        })
+    }
+
     /// Active colliders overlapping the band whose bounds touch the box.
     fn query(&self, lo: V2, hi: V2, y: f64, body: Body) -> Candidates {
         let mut out = Candidates {

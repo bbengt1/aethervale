@@ -67,6 +67,22 @@ fn golden_cases_match() {
             let defs: Vec<ColliderDef> = serde_json::from_value(case["colliders"].clone()).unwrap();
             CollisionWorld::from_defs(&defs).unwrap()
         };
+        if let Some(req) = case.get("close_request") {
+            let door = req["door"].as_u64().unwrap();
+            world.set_object_active(door, false);
+            let occupied = req["occupants"].as_array().unwrap().iter().any(|o| {
+                let o = nums(o);
+                world.object_occupied(door, (o[0], o[2]), o[1], Body::PLAYER)
+            });
+            assert_eq!(
+                !occupied,
+                req["expected_closed"].as_bool().unwrap(),
+                "{name}"
+            );
+            // `open_doors` mirrors the outcome for runners that only resolve moves.
+            assert_eq!(case["open_doors"].is_array(), occupied, "{name}");
+            world.set_object_active(door, !occupied);
+        }
         if let Some(open) = case["open_doors"].as_array() {
             for id in open {
                 world.set_object_active(id.as_u64().unwrap(), false);
@@ -86,6 +102,16 @@ fn golden_cases_match() {
             "{name}: move length"
         );
         let out = world.resolve((s[0], s[2]), s[1], (m[0], m[1]), Body::PLAYER);
+        if let Some(pred) = case.get("client_predicted") {
+            // The client still thought the gate was open; `expected` is the
+            // server's result, which wins on reconciliation.
+            for id in pred["open_doors"].as_array().unwrap() {
+                world.set_object_active(id.as_u64().unwrap(), false);
+            }
+            let q = world.resolve((s[0], s[2]), s[1], (m[0], m[1]), Body::PLAYER);
+            let want = nums(&pred["position"]);
+            assert!((q.0 - want[0]).hypot(q.1 - want[2]) <= tol, "{name}");
+        }
         if (out.0 - e[0]).hypot(out.1 - e[2]) > tol || e[1] != s[1] {
             failures.push(format!(
                 "{name}: got ({:.6}, {:.6}), want ({}, {})",
