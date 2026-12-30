@@ -3,7 +3,7 @@
   "zone_id": 2,
   "name": "Ashenwood Hollow",
   "heightmap_file": "zone_2_heightmap.r16",
-  "heightmap_sha256": "236c8ce99f24176acb5f4e69f2b768a59492c6c7db6b8bf9cafc549492c27644",
+  "heightmap_sha256": "aa9d5dd9047d349a6bccb55825ac7587652b68b6882b5d4ea602848d584bc606",
   "format": "u16_le",
   "width": 256,
   "height": 256,
@@ -182,7 +182,7 @@
       "label": "basalt_rim_north",
       "x": 0.0,
       "z": -88.0,
-      "y": 9.822
+      "y": 9.712
     },
     {
       "label": "subtexel_mid",
