@@ -1471,9 +1471,13 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
         }
     }
 
-    // Case 3: two different characters buy the same limited item in the same tick.
-    // Limited stock is per player, so both may legitimately succeed; check only
-    // conservation per character.
+    // Case 3: two different characters, each with exactly 1 unit left of the same
+    // limited item, buy it in the same tick. Limited stock is stored per character
+    // (`vendor_limited_stock` PRIMARY KEY (character_id, vendor_id, item_id);
+    // protocol/messages.md v0.11 "counted per player"), so the two players do not
+    // share a last unit: both buys are expected to succeed, each charged once,
+    // and each player's own stock goes to 0. The contended last-unit case is
+    // Case 1 (one character, two buys).
     {
         let (mut x, _) = enter(addr, &whos[1]).await?;
         let (mut y, _) = enter(addr, &whos[2]).await?;
@@ -1481,6 +1485,15 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
         let _ = drain(&mut y, Duration::from_millis(400)).await?;
         let bx = read_assets(db, whos[1].character_id)?;
         let by = read_assets(db, whos[2].character_id)?;
+        for who in [&whos[1], &whos[2]] {
+            let st = stock_remaining(db, who.character_id)?;
+            if st != Some(1) {
+                failures.push(format!(
+                    "two-player case: {} should start with 1 limited unit, got {st:?}",
+                    who.character_id
+                ));
+            }
+        }
         x.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-x").await?;
         y.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-y").await?;
         let fx = drain(&mut x, Duration::from_millis(1000)).await?;
@@ -1497,6 +1510,13 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
                 "    two-player same-tick buy: {label} bought {bought}, spent {spent}, EconomyResult count {ok}, errors {:?}",
                 errors(frames)
             );
+            let st = stock_remaining(db, who.character_id)?;
+            if ok != 1 || bought != 1 || spent != SALVE_PRICE as i64 || st != Some(0) {
+                failures.push(format!(
+                    "two-player same-tick buy: {label} had its own last unit, so expected 1 EconomyResult, +1 salve, -{SALVE_PRICE} gold and stock 0; got {ok} EconomyResult, salves +{bought}, gold -{spent}, stock {st:?}, errors {:?}",
+                    errors(frames)
+                ));
+            }
             if bought < 0 || spent != bought * SALVE_PRICE as i64 {
                 failures.push(format!(
                     "two-player race: {label} gold/items inconsistent: bought {bought}, spent {spent}"
