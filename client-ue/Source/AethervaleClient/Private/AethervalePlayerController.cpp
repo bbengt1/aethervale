@@ -1,6 +1,7 @@
 #include "AethervalePlayerController.h"
 #include "AethervaleLyraClient.h"
 #include "LyraNpc.h"
+#include "NpcTalkGesture.h"
 #include "NpcInteraction.h"
 
 #include "Engine/Engine.h"
@@ -135,11 +136,8 @@ void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReas
 
 bool AAethervalePlayerController::ShouldAutoCloseCrafting(const FVector& StationWirePos, const FVector& PlayerWirePos)
 {
-	// Wire coordinates are Y-up meters. The ground plane is X/Z, as in FindNearestWorldObject.
-	// FVector::Dist2D measures X/Y and would ignore the forward Z axis.
-	const FVector Delta = StationWirePos - PlayerWirePos;
-	const double Dist2D = FMath::Sqrt(Delta.X * Delta.X + Delta.Z * Delta.Z);
-	return Dist2D > 4.5;
+	// Wire coordinates are Y-up meters. The ground plane is X/Z.
+	return aethervale::lyra::PlanarDistanceXZ(StationWirePos.X, StationWirePos.Z, PlayerWirePos.X, PlayerWirePos.Z) > 4.5;
 }
 
 void AAethervalePlayerController::PlayerTick(float DeltaTime)
@@ -205,6 +203,7 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 		}
 		RefreshInWorldHud();
 		UpdateNpcInteraction();
+		UpdateNpcTalkGestures();
 	}
 
 	// Phase 14C: advance music/ambience crossfades and footstep cadence (null-safe).
@@ -730,7 +729,9 @@ void AAethervalePlayerController::RefreshInWorldHud()
 	{
 		if (const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 		{
-			TargetDistanceMeters = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), ActiveTarget->GetLatestWirePosition());
+			const FVector PlayerWire = LocalChar->GetPredictedWirePosition();
+			const FVector TargetWire = ActiveTarget->GetLatestWirePosition();
+			TargetDistanceMeters = aethervale::lyra::PlanarDistanceXZ(PlayerWire.X, PlayerWire.Z, TargetWire.X, TargetWire.Z);
 		}
 	}
 
@@ -2230,13 +2231,27 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 		bInteractionDialogSeen = true;
 	}
 
-	// Wire positions are meters; release when the player moves beyond 5.0 m.
-	const double DistMeters = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), Npc->GetLatestWirePosition());
+	// Wire positions are Y-up meters; release when the player moves beyond 5.0 m on the X/Z ground plane.
+	const FVector PlayerWire = LocalChar->GetPredictedWirePosition();
+	const FVector NpcWire = Npc->GetLatestWirePosition();
+	const double DistMeters = aethervale::lyra::PlanarDistanceXZ(PlayerWire.X, PlayerWire.Z, NpcWire.X, NpcWire.Z);
 	const bool bDialogClosed = bInteractionDialogSeen && !bDialogOpen;
 	// Vendor catalog arrives asynchronously; if no dialog ever opens, release after a short grace period.
 	const bool bNeverOpened = !bInteractionDialogSeen && InteractionElapsedSec > 8.0f;
 	if (DistMeters > 5.0 || bDialogClosed || bNeverOpened || !Npc->IsAlive())
 	{
+		// Walking away closes the quest dialog and the vendor window as well as ending the interaction.
+		if (DistMeters > 5.0 && ZoneChatWidget.IsValid())
+		{
+			if (ZoneChatWidget->IsQuestDialogOpen())
+			{
+				ZoneChatWidget->CloseQuestDialog();
+			}
+			if (ZoneChatWidget->IsVendorPanelOpen())
+			{
+				ZoneChatWidget->CloseVendorPanel();
+			}
+		}
 		EndNpcInteraction();
 		return;
 	}
@@ -2244,6 +2259,86 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 	if (UAethervaleCharacterRigComponent* NpcRig = Npc->GetCharacterRig())
 	{
 		NpcRig->UpdateFaceTarget(LocalChar->GetActorLocation());
+	}
+}
+
+void AAethervalePlayerController::UpdateNpcTalkGestures()
+{
+	// M19.1 item 5 (ADR-0022 section 6): friendly NPCs stand idle unless engaged with the local player.
+	// Everything here is local: dialogs open on this client only, and Lyra's /talk replies (text and
+	// voice) are sent by the server only to the asking player, so a bystander keeps seeing them idle.
+	const AAethervaleRemoteCharacter* Lyra = FindLyra();
+	const int64 LyraId = Lyra ? Lyra->GetEntityId() : 0;
+
+	aethervale::npctalk::FNpcTalkInputs LyraTalk;
+	if (Lyra && LyraClient && FAethervaleLyraFeature::IsEnabled())
+	{
+		const aethervale::lyra::FLyraConversation& Conv = LyraClient->GetConversation();
+		// An out-of-range /talk is rejected by the server, so only count waiting while in range.
+		bool bLyraInRange = false;
+		if (const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+		{
+			const FVector PlayerWire = LocalChar->GetPredictedWirePosition();
+			const FVector LyraWire = Lyra->GetLatestWirePosition();
+			bLyraInRange = aethervale::npctalk::IsWithinTalkRange(PlayerWire.X, PlayerWire.Z, LyraWire.X, LyraWire.Z);
+		}
+		LyraTalk.bLyraAwaitingReply = Conv.IsWaiting() && bLyraInRange;
+		LyraTalk.bLyraBubbleVisible = LyraClient->IsBubbleVisible();
+		LyraTalk.bLyraVoicePlaying = LyraClient->IsAudioPlaying();
+	}
+	const AAethervalePlayerCharacter* FacingPlayer = Cast<AAethervalePlayerCharacter>(GetPawn());
+
+	for (const auto& Pair : RemoteEntities)
+	{
+		AAethervaleRemoteCharacter* Npc = Pair.Value.Get();
+		if (!Npc || (!Npc->IsQuestGiver() && !Npc->IsVendor()))
+		{
+			continue;
+		}
+		UAethervaleCharacterRigComponent* Rig = Npc->GetCharacterRig();
+		if (!Rig)
+		{
+			continue;
+		}
+		aethervale::npctalk::FNpcTalkInputs In;
+		In.bDialogInteraction = InteractingNpcId != 0 && InteractingNpcId == Npc->GetEntityId();
+		if (LyraId != 0 && Npc->GetEntityId() == LyraId)
+		{
+			In.bLyraAwaitingReply = LyraTalk.bLyraAwaitingReply;
+			In.bLyraBubbleVisible = LyraTalk.bLyraBubbleVisible;
+			In.bLyraVoicePlaying = LyraTalk.bLyraVoicePlaying;
+		}
+		const bool bTalking = Npc->IsAlive()
+			&& aethervale::npctalk::ShouldPlayTalkingLoop(aethervale::npctalk::EvaluateTalkState(In));
+		const bool bWasTalking = Rig->IsTalkingEngaged();
+		if (bWasTalking != bTalking)
+		{
+			Rig->SetTalkingEngaged(bTalking);
+		}
+
+		// Every friendly NPC (Aldric, Mara, Bram, Lyra) faces the local player while engaged and
+		// turns back to its home facing afterwards.
+		switch (aethervale::npctalk::DecideNpcFacing(bTalking, bWasTalking, Rig->IsFacingTarget()))
+		{
+		case aethervale::npctalk::EFacingAction::Begin:
+			if (FacingPlayer)
+			{
+				Rig->BeginFaceTarget(FacingPlayer->GetActorLocation());
+			}
+			break;
+		case aethervale::npctalk::EFacingAction::Update:
+			if (FacingPlayer)
+			{
+				Rig->UpdateFaceTarget(FacingPlayer->GetActorLocation());
+			}
+			break;
+		case aethervale::npctalk::EFacingAction::End:
+			Rig->EndFaceTarget();
+			break;
+		case aethervale::npctalk::EFacingAction::None:
+		default:
+			break;
+		}
 	}
 }
 

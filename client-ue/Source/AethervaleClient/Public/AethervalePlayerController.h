@@ -220,9 +220,17 @@ private:
 
 	// Phase 12C (ADR-0013 §3.2, §3.4)
 	void PlayEmoteOnEntity(int64 EntityId, EAethervaleEmote Emote);
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAethervaleNpcTalkFacingM191Test;
+#endif
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervaleTalkPlanarDistanceTestAccess;
+#endif
 	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
 	void EndNpcInteraction();
 	void UpdateNpcInteraction();
+	/** M19.1 item 5: talking loop and /talk facing for friendly NPCs engaged with the local player. */
+	void UpdateNpcTalkGestures();
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	FVector LastAudioSamplePos = FVector::ZeroVector;

@@ -240,6 +240,13 @@ public:
 	void UpdateFaceTarget(const FVector& WorldLocation);
 	void EndFaceTarget();
 
+	/**
+	 * M19.1 item 5 (ADR-0022 section 6): quest givers and vendors idle normally unless engaged
+	 * with the local player, in which case they play the talking loop.
+	 */
+	void SetTalkingEngaged(bool bEngaged) { bTalkingEngaged = bEngaged; }
+	bool IsTalkingEngaged() const { return bTalkingEngaged; }
+
 	EAethervaleEmote GetActiveEmote() const { return ActiveEmote; }
 	EAethervaleIdleVariation GetActiveIdleVariation() const { return ActiveIdleVariation; }
 	EAethervaleGesture GetActiveGesture() const { return ActiveGesture; }
@@ -289,7 +296,8 @@ public:
 		bool bInHitReact,
 		EAethervaleGesture InGesture,
 		bool& bOutLoop,
-		EAethervaleEmote InEmote = EAethervaleEmote::None);
+		EAethervaleEmote InEmote = EAethervaleEmote::None,
+		bool bInTalkingEngaged = false);
 	int32 GetBuiltPartCount() const { return BuiltParts.Num(); }
 	bool IsDead() const { return bIsDead; }
 
@@ -504,6 +512,7 @@ private:
 	float GestureTimerSec = 0.0f;
 	float GestureDurationSec = 0.8f;
 	bool bFacingTarget = false;
+	bool bTalkingEngaged = false;
 	FVector FaceTargetWorld = FVector::ZeroVector;
 	float FacingYawOffsetDeg = 0.0f;
 	float FarAnimIntervalSec = 0.0f;
