@@ -53,6 +53,14 @@ struct AETHERVALECORE_API FLocalFabBinding {
 	bool has_door_local_offset = false;
 	double door_local_offset_x_cm = 0.0;
 	double door_local_offset_y_cm = 0.0;
+	/// Gate inner opening: fraction of the longer horizontal mesh span, or width in unscaled mesh cm.
+	/// opening_fraction wins when both are present; when neither is present the runtime uses its default.
+	bool has_opening_fraction = false;
+	double opening_fraction = 0.0;
+	bool has_opening_width_cm = false;
+	double opening_width_cm = 0.0;
+	/// Offset of the inner opening center from the mesh bounds center, along the longer horizontal axis.
+	double opening_center_offset_cm = 0.0;
 	/// Optional uniform-scale cap for this slot (0 = uncapped).
 	double max_uniform_scale = 0.0;
 	/// Full mesh bounds measured by the binder inside UE (absent in offline bindings).

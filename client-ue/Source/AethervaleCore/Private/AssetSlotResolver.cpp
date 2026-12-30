@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <sstream>
 #include <string>
@@ -403,6 +404,24 @@ bool ParseLocalFabBindingsJson(
 			}
 			if (ExtractJsonNumberField(objView, "max_uniform_scale", tmpNum)) {
 				entry.max_uniform_scale = tmpNum;
+			}
+			// A present but non-numeric gate value is kept as invalid, so the runtime rejects the gate.
+			if (objView.find("\"opening_fraction\"") != std::string_view::npos) {
+				entry.has_opening_fraction = true;
+				if (!ExtractJsonNumberField(objView, "opening_fraction", entry.opening_fraction)) {
+					entry.opening_fraction = -1.0;
+				}
+			}
+			if (objView.find("\"opening_width_cm\"") != std::string_view::npos) {
+				entry.has_opening_width_cm = true;
+				if (!ExtractJsonNumberField(objView, "opening_width_cm", entry.opening_width_cm)) {
+					entry.opening_width_cm = -1.0;
+				}
+			}
+			if (objView.find("\"opening_center_offset_cm\"") != std::string_view::npos) {
+				if (!ExtractJsonNumberField(objView, "opening_center_offset_cm", entry.opening_center_offset_cm)) {
+					entry.opening_center_offset_cm = std::numeric_limits<double>::quiet_NaN();
+				}
 			}
 			entry.has_door_local_offset = ExtractJsonNumberPairField(
 				objView, "door_local_offset", entry.door_local_offset_x_cm, entry.door_local_offset_y_cm);

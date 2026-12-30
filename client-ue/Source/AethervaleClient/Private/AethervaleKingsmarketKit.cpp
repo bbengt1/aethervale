@@ -267,6 +267,30 @@ double FAethervaleKingsmarketKit::ShapeRatioForFootprint(
 	return FMath::Max(ScaleAlongZ, ScaleAlongX) / FMath::Min(ScaleAlongZ, ScaleAlongX);
 }
 
+double FAethervaleKingsmarketKit::GateOpeningLocalCm(const FAethervaleKitSlot& Slot)
+{
+	const FVector Size = Slot.Bounds.Size();
+	const double SpanCm = FMath::Max(Size.X, Size.Y);
+	double Inner = SpanCm * DefaultGateOpeningFraction;
+	if (Slot.bHasOpeningFraction)
+	{
+		if (!FMath::IsFinite(Slot.OpeningFraction) || Slot.OpeningFraction <= 0.0 || Slot.OpeningFraction > 1.0)
+		{
+			return 0.0;
+		}
+		Inner = SpanCm * Slot.OpeningFraction;
+	}
+	else if (Slot.bHasOpeningWidth)
+	{
+		Inner = Slot.OpeningWidthCm;
+	}
+	if (!FMath::IsFinite(Inner) || Inner <= 0.0 || Inner > SpanCm + 0.5)
+	{
+		return 0.0;
+	}
+	return Inner;
+}
+
 FVector2D FAethervaleKingsmarketKit::DoorLocalCm(const FAethervaleKitSlot& Slot)
 {
 	if (Slot.bHasDoorLocalOffset)
@@ -368,9 +392,10 @@ namespace AethervaleKitDetail
 		const FAethervaleTownBuilding& B,
 		const FString& Side,
 		const TMap<FString, const FAethervaleKitSlot*>& SlotsByBuilding,
-		const TSet<FString>& AlignedDoors)
+		const TSet<FString>& AlignedDoors,
+		const TSet<FString>& ShortSides)
 	{
-		if (Side.IsEmpty())
+		if (Side.IsEmpty() || ShortSides.Contains(B.Id + TEXT(":") + Side))
 		{
 			return false;
 		}
@@ -398,6 +423,7 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 	TSet<FString> BuildingsKeepingFallbackRoof;
 	TMap<FString, const FAethervaleKitSlot*> SwappedBuildingSlots;
 	TSet<FString> BuildingsWithAlignedDoor;
+	TSet<FString> ShortBuildingSides;
 
 	for (const FAethervaleTownBuilding& B : Layout.Buildings)
 	{
@@ -446,6 +472,27 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		}
 		Place.SlotId = Slot->SlotId;
 		Place.OwnerId = B.Id;
+		// Fit is uniform and the mesh may slide to meet the door, so a kit side can stop short of the server wall.
+		Place.GapWestM = FMath::Max(0.0, Place.PlacedMinX - B.MinX);
+		Place.GapEastM = FMath::Max(0.0, B.MaxX - Place.PlacedMaxX);
+		Place.GapNorthM = FMath::Max(0.0, Place.PlacedMinZ - B.MinZ);
+		Place.GapSouthM = FMath::Max(0.0, B.MaxZ - Place.PlacedMaxZ);
+		{
+			const TCHAR* SideNames[4] = { TEXT("north"), TEXT("south"), TEXT("east"), TEXT("west") };
+			const double SideGaps[4] = { Place.GapNorthM, Place.GapSouthM, Place.GapEastM, Place.GapWestM };
+			for (int32 SideIndex = 0; SideIndex < 4; ++SideIndex)
+			{
+				if (SideGaps[SideIndex] > MaxCoveredSideGapM + FitEpsilon)
+				{
+					FAethervaleKitSideGap Gap;
+					Gap.BuildingId = B.Id;
+					Gap.Side = SideNames[SideIndex];
+					Gap.GapM = SideGaps[SideIndex];
+					Plan.SideGaps.Add(Gap);
+					ShortBuildingSides.Add(B.Id + TEXT(":") + Gap.Side);
+				}
+			}
+		}
 		Plan.Placements.Add(Place);
 		SwappedBuildings.Add(B.Id);
 		SwappedBuildingSlots.Add(B.Id, Slot);
@@ -614,27 +661,72 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 				}
 				Yaw += Gate->YawOffsetDeg;
 				const double SpanCm = bMeshLongX ? Size.X : Size.Y;
-				// Uniform scale so the arch spans the authoritative gate opening width.
-				const double Scale = CapScale(G.Width * CmPerMeter / SpanCm, Gate->MaxUniformScale);
-				if (Scale > FitEpsilon && FMath::IsFinite(Scale))
+				// Uniform scale from the inner arch opening, not the whole span, which can include piers or towers.
+				const double InnerCm = GateOpeningLocalCm(*Gate);
+				const double Scale = InnerCm > FitEpsilon ? G.Width * CmPerMeter / InnerCm : 0.0;
+				double WallHeight = 8.0;
+				for (const FAethervaleTownCollider& C : Layout.Colliders)
+				{
+					if (C.Source == TEXT("city_wall"))
+					{
+						WallHeight = C.YMax - C.YMin;
+						break;
+					}
+				}
+				const double Height = Size.Z * Scale / CmPerMeter;
+				FVector OpeningCenter = Gate->Bounds.Center();
+				if (bMeshLongX)
+				{
+					OpeningCenter.X += Gate->OpeningCenterOffsetCm;
+				}
+				else
+				{
+					OpeningCenter.Y += Gate->OpeningCenterOffsetCm;
+				}
+				if (!(Scale > FitEpsilon) || !FMath::IsFinite(Scale))
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), TEXT("invalid gate opening or scale; keeping the CC0 fallback"));
+				}
+				else if (!FMath::IsFinite(Gate->OpeningCenterOffsetCm)
+					|| FMath::Abs(Gate->OpeningCenterOffsetCm) + 0.5 * InnerCm > 0.5 * SpanCm + 0.5)
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), TEXT("gate opening center lies outside the mesh; keeping the CC0 fallback"));
+				}
+				else if (Gate->MaxUniformScale > 0.0 && Scale > Gate->MaxUniformScale + 1e-9)
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), FString::Printf(
+						TEXT("needs uniform scale %.3f for a %.2f m inner opening, above max_uniform_scale %.3f; keeping the CC0 fallback"),
+						Scale, G.Width, Gate->MaxUniformScale));
+				}
+				else if (!(Height <= MaxGateHeightToWall * WallHeight + 1e-6))
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), FString::Printf(
+						TEXT("needs height %.2f m for a %.2f m inner opening, above %.0fx the city wall height (%.2f m); keeping the CC0 fallback"),
+						Height, G.Width, MaxGateHeightToWall, WallHeight));
+				}
+				else
 				{
 					const FRotator Rotation(0.0, Yaw, 0.0);
 					const FVector Center = Gate->Bounds.Center();
-					const FVector ScaledCenter = Rotation.RotateVector(FVector(Center.X, Center.Y, 0.0)) * Scale;
+					const FVector ScaledOpening = Rotation.RotateVector(FVector(OpeningCenter.X, OpeningCenter.Y, 0.0)) * Scale;
 					const FVector Target = WireToUe(G.X, 0.0, G.Z);
 					FAethervaleKitPlacement Place;
 					Place.Scale = Scale;
 					Place.YawDeg = FRotator::NormalizeAxis(Yaw);
+					Place.GateOpeningM = InnerCm * Scale / CmPerMeter;
 					Place.Transform = FTransform(Rotation,
-						FVector(Target.X - ScaledCenter.X, Target.Y - ScaledCenter.Y, -Gate->Bounds.Min.Z * Scale),
+						FVector(Target.X - ScaledOpening.X, Target.Y - ScaledOpening.Y, -Gate->Bounds.Min.Z * Scale),
 						FVector(Scale));
-					Place.PlacedHeightM = Size.Z * Scale / CmPerMeter;
+					Place.PlacedHeightM = Height;
+					double MeshX = G.X;
+					double MeshZ = G.Z;
+					UeToWire(Place.Transform.TransformPosition(FVector(Center.X, Center.Y, Gate->Bounds.Min.Z)), MeshX, MeshZ);
 					const double HalfSpan = 0.5 * SpanCm * Scale / CmPerMeter;
 					const double HalfDepth = 0.5 * (bMeshLongX ? Size.Y : Size.X) * Scale / CmPerMeter;
-					Place.PlacedMinX = G.X - (G.bAlongX ? HalfSpan : HalfDepth);
-					Place.PlacedMaxX = G.X + (G.bAlongX ? HalfSpan : HalfDepth);
-					Place.PlacedMinZ = G.Z - (G.bAlongX ? HalfDepth : HalfSpan);
-					Place.PlacedMaxZ = G.Z + (G.bAlongX ? HalfDepth : HalfSpan);
+					Place.PlacedMinX = MeshX - (G.bAlongX ? HalfSpan : HalfDepth);
+					Place.PlacedMaxX = MeshX + (G.bAlongX ? HalfSpan : HalfDepth);
+					Place.PlacedMinZ = MeshZ - (G.bAlongX ? HalfDepth : HalfSpan);
+					Place.PlacedMaxZ = MeshZ + (G.bAlongX ? HalfDepth : HalfSpan);
 					Place.SlotId = Gate->SlotId;
 					Place.OwnerId = TEXT("gate");
 					Plan.Placements.Add(Place);
@@ -743,7 +835,7 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 				{
 					Side = DoorSide(B); // door lintel
 				}
-				bHide = KitCoversSide(B, Side, SwappedBuildingSlots, BuildingsWithAlignedDoor);
+				bHide = KitCoversSide(B, Side, SwappedBuildingSlots, BuildingsWithAlignedDoor, ShortBuildingSides);
 			}
 		}
 		else if (!P.ColliderId.IsEmpty())
@@ -753,7 +845,7 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 				const FString BuildingId = BuildingOfWall(P.ColliderId);
 				const FAethervaleTownBuilding* B = Layout.Buildings.FindByPredicate([&BuildingId](const FAethervaleTownBuilding& O) { return O.Id == BuildingId; });
 				bHide = B && SwappedBuildings.Contains(BuildingId)
-					&& KitCoversSide(*B, WallSide(P.ColliderId), SwappedBuildingSlots, BuildingsWithAlignedDoor);
+					&& KitCoversSide(*B, WallSide(P.ColliderId), SwappedBuildingSlots, BuildingsWithAlignedDoor, ShortBuildingSides);
 			}
 			else if (SwappedCityWalls.Contains(P.ColliderId) || SwappedTowers.Contains(P.ColliderId) || SwappedDressing.Contains(P.ColliderId))
 			{

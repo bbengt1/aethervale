@@ -12,6 +12,7 @@
 #include "AethervaleCollision.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervaleCharacterRigComponent.h"
+#include "AssetSlotResolver.h"
 #include "Components/PrimitiveComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -797,7 +798,8 @@ bool FAethervaleKitGateFitTest::RunTest(const FString& Parameters)
 		Delta = FMath::Min(Delta, 180.0 - Delta);
 		TestTrue(FString::Printf(TEXT("Gate arch runs along the wall (delta %.1f deg)"), Delta), Delta <= 5.0);
 		const double Span = L.Gate.bAlongX ? Gate->PlacedMaxX - Gate->PlacedMinX : Gate->PlacedMaxZ - Gate->PlacedMinZ;
-		TestTrue(TEXT("Gate spans the opening width"), FMath::IsNearlyEqual(Span, L.Gate.Width, 0.05));
+		const double Inner = Span * FAethervaleKingsmarketKit::DefaultGateOpeningFraction;
+		TestTrue(TEXT("Gate inner opening spans the server opening width"), Inner >= L.Gate.Width - 1e-4 && FMath::IsNearlyEqual(Inner, L.Gate.Width, 0.05));
 		const double CX = 0.5 * (Gate->PlacedMinX + Gate->PlacedMaxX);
 		const double CZ = 0.5 * (Gate->PlacedMinZ + Gate->PlacedMaxZ);
 		TestTrue(TEXT("Gate centered on the opening"), FMath::IsNearlyEqual(CX, L.Gate.X, 0.05) && FMath::IsNearlyEqual(CZ, L.Gate.Z, 0.05));
@@ -1082,6 +1084,225 @@ bool FAethervaleCharacterShadowTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Visible character meshes cast a dynamic shadow"), VisibleCasters > 0 || Children.Num() == 0);
 	}
 	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitGateInnerOpeningTest, "Aethervale.Kingsmarket.Kit.GateInnerOpening",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitGateInnerOpeningTest::RunTest(const FString& Parameters)
+{
+	FAethervaleTownLayout L;
+	if (!AethervaleKitTest::LoadTown(L) || !TestTrue(TEXT("Layout has a gate"), L.bHasGate))
+	{
+		return false;
+	}
+	const FAethervaleTownDoor& G = L.Gate;
+	double WallHeight = 8.0;
+	for (const FAethervaleTownCollider& C : L.Colliders)
+	{
+		if (C.Source == TEXT("city_wall")) { WallHeight = C.YMax - C.YMin; break; }
+	}
+
+	// Binding JSON carries the gate opening fields.
+	{
+		std::vector<aethervale::FLocalFabBinding> Parsed;
+		const bool bParsed = aethervale::ParseLocalFabBindingsJson(
+			R"({"bindings":[{"slot_id":"km_arch_gate","asset_path":"/Game/Test/Gate.Gate","opening_fraction":0.75,"opening_width_cm":675,"opening_center_offset_cm":20}]})",
+			Parsed);
+		if (TestTrue(TEXT("Gate binding parses"), bParsed && Parsed.size() == 1))
+		{
+			TestTrue(TEXT("opening_fraction parsed"), Parsed[0].has_opening_fraction && FMath::IsNearlyEqual(Parsed[0].opening_fraction, 0.75));
+			TestTrue(TEXT("opening_width_cm parsed"), Parsed[0].has_opening_width_cm && FMath::IsNearlyEqual(Parsed[0].opening_width_cm, 675.0));
+			TestTrue(TEXT("opening_center_offset_cm parsed"), FMath::IsNearlyEqual(Parsed[0].opening_center_offset_cm, 20.0));
+		}
+	}
+
+	// Cases 0-2 fit: default fraction, explicit fraction, explicit width with an off-center opening.
+	// Cases 3-6 are refused: scale cap, too tall, invalid fraction, invalid width.
+	for (int32 Case = 0; Case < 7; ++Case)
+	{
+		FAethervaleKitSlot S = AethervaleKitTest::MockSlot(TEXT("km_arch_gate"), FVector(200.0, 900.0, 800.0), false);
+		double Fraction = FAethervaleKingsmarketKit::DefaultGateOpeningFraction;
+		if (Case == 1)
+		{
+			Fraction = 0.75;
+			S.bHasOpeningFraction = true;
+			S.OpeningFraction = Fraction;
+			S.MaxUniformScale = 5.0; // high enough to allow the fit
+		}
+		else if (Case == 2)
+		{
+			Fraction = 0.65;
+			S.bHasOpeningWidth = true;
+			S.OpeningWidthCm = 900.0 * Fraction;
+			S.OpeningCenterOffsetCm = 40.0;
+		}
+		else if (Case == 3)
+		{
+			S.MaxUniformScale = 0.5;
+		}
+		else if (Case == 4)
+		{
+			S.Bounds.Max.Z = S.Bounds.Min.Z + 2000.0;
+		}
+		else if (Case == 5)
+		{
+			S.bHasOpeningFraction = true;
+			S.OpeningFraction = 0.0;
+		}
+		else if (Case == 6)
+		{
+			S.bHasOpeningWidth = true;
+			S.OpeningWidthCm = 1200.0;
+		}
+		const FString Label = FString::Printf(TEXT("Gate case %d"), Case);
+		TArray<FAethervaleKitSlot> OnlySlots;
+		OnlySlots.Add(S);
+		const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, OnlySlots);
+		const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([](const FAethervaleKitPlacement& Q)
+		{
+			return Q.SlotId == TEXT("km_arch_gate");
+		});
+
+		if (Case >= 3)
+		{
+			TestNull(Label + TEXT(" is not placed"), P);
+			TestTrue(Label + TEXT(" is rejected"), Plan.Rejections.ContainsByPredicate([](const FAethervaleKitRejection& R)
+			{
+				return R.SlotId == TEXT("km_arch_gate");
+			}));
+			TestEqual(Label + TEXT(" keeps the CC0 fallback"), Plan.NumHidden(), 0);
+			continue;
+		}
+		if (!TestNotNull(Label + TEXT(" is placed"), P))
+		{
+			continue;
+		}
+		// The stand-in arch runs along mesh Y; its inner edges are at +/- half the inner opening.
+		const double InnerCm = 900.0 * Fraction;
+		const FVector Center = S.Bounds.Center();
+		const FVector A = P->Transform.TransformPosition(FVector(Center.X, Center.Y + S.OpeningCenterOffsetCm - 0.5 * InnerCm, S.Bounds.Min.Z));
+		const FVector B = P->Transform.TransformPosition(FVector(Center.X, Center.Y + S.OpeningCenterOffsetCm + 0.5 * InnerCm, S.Bounds.Min.Z));
+		// Unreal (x, y) cm -> wire (y, -x) m.
+		const double AAlong = G.bAlongX ? A.Y / 100.0 : -A.X / 100.0;
+		const double BAlong = G.bAlongX ? B.Y / 100.0 : -B.X / 100.0;
+		const double GAlong = G.bAlongX ? G.X : G.Z;
+		const double Visible = FMath::Abs(BAlong - AAlong);
+		TestTrue(FString::Printf(TEXT("%s: visible opening %.3f m >= server gap %.3f m"), *Label, Visible, G.Width), Visible >= G.Width - 1e-4);
+		TestTrue(Label + TEXT(" inner piers stay outside the server gap"),
+			FMath::Min(AAlong, BAlong) <= GAlong - 0.5 * G.Width + 1e-4
+			&& FMath::Max(AAlong, BAlong) >= GAlong + 0.5 * G.Width - 1e-4);
+		TestTrue(Label + TEXT(" height within 2x wall height"), P->PlacedHeightM <= 2.0 * WallHeight + 1e-4);
+		const FVector Sc = P->Transform.GetScale3D();
+		TestTrue(Label + TEXT(" scale is uniform"), FMath::IsNearlyEqual(Sc.X, Sc.Y) && FMath::IsNearlyEqual(Sc.Y, Sc.Z));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitSideGapTest, "Aethervale.Kingsmarket.Kit.ShortSidesKeepFallbackWalls",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
+{
+	FAethervaleTownLayout L;
+	if (!AethervaleKitTest::LoadTown(L) || !TestTrue(TEXT("Layout has buildings"), L.Buildings.Num() > 0))
+	{
+		return false;
+	}
+	int32 CheckedBuildings = 0;
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		if (!B.bHasDoor)
+		{
+			continue;
+		}
+		++CheckedBuildings;
+		const FString SlotId = FAethervaleKingsmarketKit::BuildingSlotId(B.Id);
+		// Mesh +X faces out of the door; mesh +Y runs along the front wall.
+		const double Depth = B.Door.bAlongX ? B.MaxZ - B.MinZ : B.MaxX - B.MinX;
+		const double Front = B.Door.bAlongX ? B.MaxX - B.MinX : B.MaxZ - B.MinZ;
+		const TArray<FString> Along = B.Door.bAlongX
+			? TArray<FString>{ TEXT("east"), TEXT("west") }
+			: TArray<FString>{ TEXT("north"), TEXT("south") };
+		const TArray<FString> Across = B.Door.bAlongX
+			? TArray<FString>{ TEXT("north"), TEXT("south") }
+			: TArray<FString>{ TEXT("east"), TEXT("west") };
+
+		// Three stand-ins: exact fit, 0.2 m short on each side along the front, and 0.7 m short on each.
+		for (const double Shortfall : { 0.0, 0.2, 0.7 })
+		{
+			FAethervaleKitSlot S = AethervaleKitTest::MockSlot(*SlotId, FVector(Depth * 100.0, (Front - 2.0 * Shortfall) * 100.0, 800.0));
+			S.bHasOpenSides = true; // the kit declares every side closed
+			TArray<FAethervaleKitSlot> OnlySlots;
+		OnlySlots.Add(S);
+		const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, OnlySlots);
+			const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([&B, &SlotId](const FAethervaleKitPlacement& Q)
+			{
+				return Q.OwnerId == B.Id && Q.SlotId == SlotId;
+			});
+			const FString Label = FString::Printf(TEXT("%s shortfall %.2f m"), *B.Id, Shortfall);
+			if (!TestNotNull(Label + TEXT(" kit placed"), P))
+			{
+				continue;
+			}
+			const TMap<FString, double> Gaps = {
+				{ TEXT("north"), FMath::Max(0.0, P->PlacedMinZ - B.MinZ) },
+				{ TEXT("south"), FMath::Max(0.0, B.MaxZ - P->PlacedMaxZ) },
+				{ TEXT("east"), FMath::Max(0.0, B.MaxX - P->PlacedMaxX) },
+				{ TEXT("west"), FMath::Max(0.0, P->PlacedMinX - B.MinX) },
+			};
+			TestTrue(Label + TEXT(" north gap recorded"), FMath::IsNearlyEqual(P->GapNorthM, Gaps[TEXT("north")], 1e-6));
+			TestTrue(Label + TEXT(" south gap recorded"), FMath::IsNearlyEqual(P->GapSouthM, Gaps[TEXT("south")], 1e-6));
+			TestTrue(Label + TEXT(" east gap recorded"), FMath::IsNearlyEqual(P->GapEastM, Gaps[TEXT("east")], 1e-6));
+			TestTrue(Label + TEXT(" west gap recorded"), FMath::IsNearlyEqual(P->GapWestM, Gaps[TEXT("west")], 1e-6));
+
+			int32 ExpectedGaps = 0;
+			for (const FString& Side : Along)
+			{
+				TestTrue(Label + TEXT(" ") + Side + FString::Printf(TEXT(" gap %.3f m"), Gaps[Side]),
+					FMath::IsNearlyEqual(Gaps[Side], Shortfall, 0.001));
+				for (int32 i = 0; i < L.Parts.Num(); ++i)
+				{
+					if (L.Parts[i].ColliderId.StartsWith(B.Id + TEXT("_wall_") + Side))
+					{
+						const bool bKeepVisible = Shortfall > 0.3;
+						TestTrue(Label + TEXT(" ") + L.Parts[i].ColliderId + (bKeepVisible ? TEXT(" fallback wall stays visible") : TEXT(" fallback wall hidden")),
+							Plan.IsPartHidden(i) != bKeepVisible);
+					}
+				}
+			}
+			for (const auto& Pair : Gaps)
+			{
+				if (Pair.Value > 0.3 + 1e-6) { ++ExpectedGaps; }
+			}
+			TestEqual(Label + TEXT(" side gap warnings"), Plan.SideGaps.Num(), ExpectedGaps);
+			for (const FAethervaleKitSideGap& Gap : Plan.SideGaps)
+			{
+				TestTrue(Label + TEXT(" warning names this building"), Gap.BuildingId == B.Id);
+				const double* Want = Gaps.Find(Gap.Side);
+				TestTrue(Label + TEXT(" warning records the side gap"), Want && FMath::IsNearlyEqual(*Want, Gap.GapM, 1e-6));
+			}
+			if (Shortfall == 0.0)
+			{
+				// The door is aligned to the door wall's center line, 0.3 m inside its outer edge.
+				int32 DoorWalls = 0;
+				for (const FString& Side : Across)
+				{
+					for (int32 i = 0; i < L.Parts.Num(); ++i)
+					{
+						if (L.Parts[i].ColliderId.StartsWith(B.Id + TEXT("_wall_") + Side))
+						{
+							++DoorWalls;
+							TestTrue(Label + TEXT(" ") + L.Parts[i].ColliderId + TEXT(" hidden for an exact fit"), Plan.IsPartHidden(i));
+						}
+					}
+				}
+				TestTrue(Label + TEXT(" front and back walls found"), DoorWalls > 0);
+			}
+		}
+	}
+	TestEqual(TEXT("All 8 buildings checked"), CheckedBuildings, 8);
 	return true;
 }
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import pathlib
 import sys
@@ -314,3 +315,65 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
             ini.write_text("[/Script/Engine.Engine]\n", encoding="utf-8")
             hits = check_fab_leakage.find_local_secret_ini_lines(root, check_fab_leakage.list_tracked_files(root))
             self.assertEqual(hits, [])
+
+
+class TestGateOpeningBinding(unittest.TestCase):
+    """km_arch_gate binds the inner arch opening, not the whole mesh span."""
+
+    @staticmethod
+    def _quad(axis, a, b, z0, z1):
+        def pt(u, z):
+            return (u, 0.0, z) if axis == 0 else (0.0, u, z)
+        return [
+            (pt(a, z0), pt(b, z0), pt(b, z1)),
+            (pt(a, z0), pt(b, z1), pt(a, z1)),
+        ]
+
+    def _gate(self, axis=1, inner=(200.0, 800.0)):
+        tris = []
+        # Floor slab, two piers and the top lintel.
+        tris += self._quad(axis, 0.0, 1000.0, 0.0, 10.0)
+        tris += self._quad(axis, 0.0, inner[0], 0.0, 1000.0)
+        tris += self._quad(axis, inner[1], 1000.0, 0.0, 1000.0)
+        tris += self._quad(axis, 0.0, 1000.0, 800.0, 1000.0)
+        hi = (1000.0, 200.0, 1000.0) if axis == 0 else (200.0, 1000.0, 1000.0)
+        return tris, (0.0, 0.0, 0.0), hi
+
+    def test_measures_inner_opening_on_either_axis(self):
+        for axis in (0, 1):
+            tris, lo, hi = self._gate(axis, inner=(250.0, 850.0))
+            measured = bind_fab_assets.measure_gate_opening(tris, lo, hi)
+            self.assertIsNotNone(measured)
+            self.assertAlmostEqual(measured[0], 600.0)
+            self.assertAlmostEqual(measured[1], 50.0)
+
+    def test_closed_mesh_has_no_measured_opening(self):
+        tris = self._quad(0, 0.0, 1000.0, 0.0, 1000.0)
+        self.assertIsNone(bind_fab_assets.measure_gate_opening(tris, (0.0, 0.0, 0.0), (1000.0, 200.0, 1000.0)))
+
+    def test_binding_priority_and_offline_default(self):
+        slot = {"slot_id": "km_arch_gate", "pillar": "architecture", "target_width_cm": 150.0, "target_depth_cm": 800.0}
+        asset = bind_fab_assets.DiscoveredAsset(
+            object_path="/Game/Test/Gate.Gate", asset_name="Gate", asset_kind="static_mesh",
+            bounds_min_cm=(0.0, 0.0, 0.0), bounds_max_cm=(200.0, 1000.0, 1000.0),
+        )
+        default = bind_fab_assets.kit_fit_fields(slot, asset)
+        self.assertEqual(default["opening_source"], "default")
+        self.assertAlmostEqual(default["opening_fraction"], 0.60)
+        self.assertGreaterEqual(default["fit_uniform_scale"] * default["opening_width_cm"], 799.9)
+
+        measured_asset = dataclasses.replace(asset, gate_opening_cm=700.0, gate_opening_center_offset_cm=10.0)
+        measured = bind_fab_assets.kit_fit_fields(slot, measured_asset)
+        self.assertEqual(measured["opening_source"], "measured")
+        self.assertAlmostEqual(measured["opening_fraction"], 0.70)
+        self.assertAlmostEqual(measured["opening_center_offset_cm"], 10.0)
+
+        override = bind_fab_assets.kit_fit_fields({**slot, "opening_width_cm": 800.0}, measured_asset)
+        self.assertEqual(override["opening_source"], "config")
+        self.assertAlmostEqual(override["opening_fraction"], 0.80)
+
+        offline = bind_fab_assets.DiscoveredAsset(object_path="/Game/Test/Gate.Gate", asset_name="Gate", asset_kind="static_mesh")
+        self.assertAlmostEqual(bind_fab_assets.kit_fit_fields(slot, offline)["opening_fraction"], 0.60)
+
+        with self.assertRaises(bind_fab_assets.KitFitError):
+            bind_fab_assets.kit_fit_fields({**slot, "opening_fraction": 0.0}, asset)

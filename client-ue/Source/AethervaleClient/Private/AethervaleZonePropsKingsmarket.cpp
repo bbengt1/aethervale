@@ -315,6 +315,11 @@ TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots
 			Slot.TargetWidthCm = Binding->target_width_cm;
 			Slot.TargetDepthCm = Binding->target_depth_cm;
 			Slot.MaxUniformScale = Binding->max_uniform_scale;
+			Slot.bHasOpeningFraction = Binding->has_opening_fraction;
+			Slot.OpeningFraction = Binding->opening_fraction;
+			Slot.bHasOpeningWidth = Binding->has_opening_width_cm;
+			Slot.OpeningWidthCm = Binding->opening_width_cm;
+			Slot.OpeningCenterOffsetCm = Binding->opening_center_offset_cm;
 			Slot.bHasOpenSides = Binding->has_kit_open_sides;
 			for (const std::string& Side : Binding->kit_open_sides)
 			{
@@ -348,6 +353,11 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: slot %s (%s) not used: %s"), *R.SlotId, *R.OwnerId, *R.Reason);
 	}
+	for (const FAethervaleKitSideGap& Gap : TownKitPlan.SideGaps)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: building %s %s side is %.2f m short of the server footprint edge (limit %.2f m); keeping the CC0 fallback wall"),
+			*Gap.BuildingId, *Gap.Side, Gap.GapM, FAethervaleKingsmarketKit::MaxCoveredSideGapM);
+	}
 	for (const FAethervaleKitPlacement& Place : TownKitPlan.Placements)
 	{
 		const FAethervaleKitSlot* Slot = Slots.FindByPredicate([&Place](const FAethervaleKitSlot& S) { return S.SlotId == Place.SlotId; });
@@ -356,7 +366,9 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 		UE_LOG(LogTemp, Log, TEXT("Kingsmarket kit: slot %s owner %s mesh %s bounds %.0fx%.0fx%.0f cm scale %.3f (%.3f %.3f %.3f) yaw %.1f%s"),
 			*Place.SlotId, *Place.OwnerId, Slot ? *Slot->MeshName : TEXT("?"), Size.X, Size.Y, Size.Z,
 			Place.Scale, Sc.X, Sc.Y, Sc.Z, Place.YawDeg,
-			Place.bHasDoor ? *FString::Printf(TEXT(" door (%.2f, %.2f) alignment error %.2f m"), Place.DoorWireX, Place.DoorWireZ, Place.DoorAlignErrorM) : TEXT(""));
+			Place.bHasDoor ? *FString::Printf(TEXT(" door (%.2f, %.2f) alignment error %.2f m; gaps north %.2f m, south %.2f m, east %.2f m, west %.2f m"),
+				Place.DoorWireX, Place.DoorWireZ, Place.DoorAlignErrorM, Place.GapNorthM, Place.GapSouthM, Place.GapEastM, Place.GapWestM)
+				: (Place.SlotId == FAethervaleKingsmarketKit::GateSlot ? *FString::Printf(TEXT(" inner opening %.2f m"), Place.GateOpeningM) : TEXT(""));
 	}
 	if (TownKitPlan.Placements.Num() == 0)
 	{

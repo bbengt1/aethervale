@@ -39,6 +39,14 @@ struct FAethervaleKitSlot
 	bool bHasOpenSides = false;
 	TArray<FString> OpenSides;
 	double MaxUniformScale = 0.0;
+	/** Gate: inner arch opening as a fraction of the mesh span (longer horizontal axis). */
+	bool bHasOpeningFraction = false;
+	double OpeningFraction = 0.0;
+	/** Gate: alternative inner opening width in unscaled mesh cm; OpeningFraction wins when both are set. */
+	bool bHasOpeningWidth = false;
+	double OpeningWidthCm = 0.0;
+	/** Gate: inner opening center minus mesh bounds center, along the longer horizontal mesh axis. */
+	double OpeningCenterOffsetCm = 0.0;
 };
 
 /** Axis-aligned wire-space rectangle a kit mesh must stay inside, plus the ground it stands on. */
@@ -73,6 +81,13 @@ struct FAethervaleKitPlacement
 	double DoorAlignErrorM = 0.0;
 	/** Ratio between the two horizontal per-axis scales a non-uniform fit would need (1 = same shape). */
 	double ShapeRatio = 1.0;
+	/** Gate: width of the visible inner arch opening after scaling, in meters. */
+	double GateOpeningM = 0.0;
+	/** Buildings: how far the placed kit stops short of each server footprint edge, in meters (0 if it reaches it). */
+	double GapNorthM = 0.0;
+	double GapSouthM = 0.0;
+	double GapEastM = 0.0;
+	double GapWestM = 0.0;
 };
 
 /** A bound slot that was not used, so its CC0 fallback stays visible. */
@@ -83,6 +98,14 @@ struct FAethervaleKitRejection
 	FString Reason;
 };
 
+/** A building side where the kit stops too far short of the server wall, so the fallback wall stays visible. */
+struct FAethervaleKitSideGap
+{
+	FString BuildingId;
+	FString Side;
+	double GapM = 0.0;
+};
+
 /** Visual swap plan. Layout colliders, footprints and doors are never modified. */
 struct FAethervaleKitPlan
 {
@@ -90,6 +113,7 @@ struct FAethervaleKitPlan
 	/** Parallel to layout parts. True when the fallback part is hidden because a kit mesh replaced it. */
 	TArray<bool> HiddenParts;
 	TArray<FAethervaleKitRejection> Rejections;
+	TArray<FAethervaleKitSideGap> SideGaps;
 
 	int32 NumHidden() const;
 	bool IsPartHidden(int32 PartIndex) const { return HiddenParts.IsValidIndex(PartIndex) && HiddenParts[PartIndex]; }
@@ -114,6 +138,15 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 	static constexpr double MaxShapeRatio = 1.10;
 	/** Fractional overlap between neighbouring city-wall segments, so joins never show a slit. */
 	static constexpr double WallSegmentOverlap = 0.02;
+	/**
+	 * Assumed inner opening of a gate mesh when its binding gives neither opening_fraction nor opening_width_cm:
+	 * 60% of the span, i.e. two piers of 20% each. Keep in sync with scripts/bind_fab_assets.py.
+	 */
+	static constexpr double DefaultGateOpeningFraction = 0.60;
+	/** A fitted gate may be at most this many times the city wall height. */
+	static constexpr double MaxGateHeightToWall = 2.0;
+	/** Largest shortfall between a kit building and a server footprint edge before the fallback wall is kept. */
+	static constexpr double MaxCoveredSideGapM = 0.30;
 
 	/**
 	 * Unreal yaw that turns the mesh's authored front (+X, plus YawOffsetDeg) toward the outside
@@ -136,6 +169,9 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 		const FAethervaleKitMeshBounds& Bounds,
 		double YawDeg,
 		const FAethervaleKitFootprint& Footprint);
+
+	/** Gate inner opening in unscaled mesh cm, or a negative/zero value when the binding is invalid. */
+	static double GateOpeningLocalCm(const FAethervaleKitSlot& Slot);
 
 	/** Mesh-local door point (cm) for a slot: its door_local_offset, or the center of the +X front face. */
 	static FVector2D DoorLocalCm(const FAethervaleKitSlot& Slot);
