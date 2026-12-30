@@ -186,6 +186,53 @@ SCENERY = {
 }
 
 
+PLAYER_RADIUS_FOR_ROADS = 0.4
+APPROACH_LENGTH = 30.0
+
+
+def _link_roads():
+    """Road segments (world coords, half width) for corridors and their approaches."""
+    links = json.loads((TERRAIN_DIR / "zone_links.json").read_text(encoding="utf-8"))
+    origins = {}
+    for z in (1, 2, 3):
+        origins[z] = json.loads((TERRAIN_DIR / f"zone_{z}.json").read_text(encoding="utf-8"))["world_origin"]
+    roads = []
+    for link in links["links"]:
+        (sx, sz), (ex, ez) = link["start"], link["end"]
+        length = math.hypot(ex - sx, ez - sz)
+        ux, uz = (ex - sx) / length, (ez - sz) / length
+        a = (sx - ux * APPROACH_LENGTH, sz - uz * APPROACH_LENGTH)
+        b = (ex + ux * APPROACH_LENGTH, ez + uz * APPROACH_LENGTH)
+        roads.append((link["zone_ids"], a, b, link["width"] / 2.0))
+    return origins, roads
+
+
+def _seg_dist(px, pz, a, b):
+    ax, az = a
+    bx, bz = b
+    dx, dz = bx - ax, bz - az
+    t = max(0.0, min(1.0, ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz)))
+    return math.hypot(px - ax - t * dx, pz - az - t * dz)
+
+
+def clear_border_roads(zone_id, scenery):
+    """ADR-0023 section 8.2: clear only scenery blocking the approaches and mouths."""
+    origins, roads = _link_roads()
+    kept = []
+    for e in scenery:
+        blocked = False
+        if str(e.get("source", "")).startswith("scenery:") and "r" in e:
+            ox, oz = origins[zone_id]
+            wx, wz = e["x"] + ox, e["z"] + oz
+            for zones, a, b, half in roads:
+                if zone_id in zones and _seg_dist(wx, wz, a, b) < half + e["r"] + PLAYER_RADIUS_FOR_ROADS:
+                    blocked = True
+        if not blocked:
+            kept.append(e)
+    return kept
+
+
+
 def build_scenery(zone_id, height):
     items = list(SCENERY[zone_id])
     baked = json.loads((TERRAIN_DIR / "biome_scatter_baked.json").read_text(encoding="utf-8"))
@@ -271,7 +318,7 @@ def build(zone_id):
             entry["source"] = template
             entry["blocks_los"] = blocks_los
             out.append(entry)
-    return out + build_scenery(zone_id, height)
+    return out + clear_border_roads(zone_id, build_scenery(zone_id, height))
 
 
 def render(zone_id, meta):

@@ -181,50 +181,6 @@
           39.0
         ]
       ]
-    },
-    {
-      "name": "west_city_road_entrance_to_gate_road",
-      "width": 8.0,
-      "points": [
-        [
-          -85.0,
-          100.0
-        ],
-        [
-          -85.0,
-          88.0
-        ],
-        [
-          -40.0,
-          82.0
-        ],
-        [
-          0.0,
-          80.0
-        ]
-      ]
-    },
-    {
-      "name": "east_city_road_entrance_to_gate_road",
-      "width": 8.0,
-      "points": [
-        [
-          90.0,
-          100.0
-        ],
-        [
-          90.0,
-          88.0
-        ],
-        [
-          45.0,
-          82.0
-        ],
-        [
-          0.0,
-          80.0
-        ]
-      ]
     }
   ],
   "golden_samples": [
