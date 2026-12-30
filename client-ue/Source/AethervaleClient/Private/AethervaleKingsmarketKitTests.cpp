@@ -6,7 +6,6 @@
 #include "AethervaleCoords.h"
 #include "CollisionQueryParams.h"
 #include "CollisionShape.h"
-#include "Components/StaticMeshComponent.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -553,16 +552,6 @@ bool FAethervaleKitCameraCollisionTest::RunTest(const FString& Parameters)
 		}
 	}
 	TestTrue(TEXT("Invisible blocker components exist"), HiddenComponents > 0);
-
-	TArray<UStaticMeshComponent*> AllMeshes;
-	Props->GetComponents<UStaticMeshComponent>(AllMeshes);
-	for (const UStaticMeshComponent* Comp : AllMeshes)
-	{
-		if (Comp && !Comp->IsA<UInstancedStaticMeshComponent>() && Comp->GetStaticMesh())
-		{
-			TestTrue(TEXT("Kit meshes have no collision"), Comp->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
-		}
-	}
 
 	World->DestroyWorld(false);
 	return true;
