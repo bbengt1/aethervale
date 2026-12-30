@@ -18,7 +18,9 @@ use crate::protocol::{
     CHAT_RATE_LIMIT_MAX, CHAT_RATE_LIMIT_WINDOW_SECS, MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION,
     TICK_RATE_HZ,
 };
-use crate::session::{SessionStore, WorldSessionRecord};
+use crate::session::{
+    AccountClaim, SessionConnection, SessionId, SessionStore, WorldSessionRecord,
+};
 use crate::zone::ZoneHandle;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -59,6 +61,30 @@ async fn wait_for_save_barrier(
                 }
                 let remaining = timeout.saturating_sub(elapsed);
                 tokio::time::sleep(retry_interval.min(remaining)).await;
+            }
+        }
+    }
+}
+
+/// Claims an account, superseding an existing session only if its socket is
+/// closed or it is already draining. The previous connection registers any
+/// final-save barrier before releasing its account slot.
+async fn claim_account<S: SessionStore>(
+    sessions: &S,
+    session_id: SessionId,
+    account_id: i64,
+) -> Result<(), AuthRejectReason> {
+    loop {
+        match sessions.claim_account(session_id, account_id).await {
+            AccountClaim::Claimed => return Ok(()),
+            AccountClaim::Rejected => return Err(AuthRejectReason::AccountAlreadyLoggedIn),
+            AccountClaim::Stale(mut stale) => {
+                debug!(
+                    session_id,
+                    account_id, "superseding disconnected or draining session"
+                );
+                stale.connection.supersede();
+                let _ = stale.released.changed().await;
             }
         }
     }
@@ -294,6 +320,11 @@ async fn handle_connection<S: SessionStore>(
     let session_id = sessions.next_session_id();
     info!(session_id, %peer_addr, "client connected");
 
+    let connection = Arc::new(SessionConnection::from_stream(&stream));
+    sessions
+        .attach_connection(session_id, Arc::clone(&connection))
+        .await;
+
     let (mut reader, writer) = stream.into_split();
     let (outbound_tx, outbound_rx) = mpsc::channel::<ServerMessage>(128);
     // Dropping the guard unregisters the lane when this connection ends.
@@ -307,6 +338,9 @@ async fn handle_connection<S: SessionStore>(
     let mut despawn_reason = DespawnReason::Disconnected;
 
     loop {
+        if connection.is_superseded() {
+            break;
+        }
         let timeout_dur = match state {
             ConnectionState::Connected => config
                 .handshake_timeout()
@@ -326,6 +360,10 @@ async fn handle_connection<S: SessionStore>(
                     break;
                 }
                 continue;
+            }
+
+            _ = connection.wait_superseded() => {
+                break;
             }
 
             res = tokio::time::timeout(timeout_dur, read_raw_frame(&mut reader)) => res,
@@ -533,7 +571,8 @@ async fn handle_connection<S: SessionStore>(
                         }
                     };
 
-                    if let Err(reason) = sessions.authenticate_account(session_id, account.id).await
+                    if let Err(reason) =
+                        claim_account(sessions.as_ref(), session_id, account.id).await
                     {
                         let _ = outbound_tx.send(ServerMessage::AuthReject { reason }).await;
                         continue;
@@ -606,7 +645,8 @@ async fn handle_connection<S: SessionStore>(
                         continue;
                     }
 
-                    if let Err(reason) = sessions.authenticate_account(session_id, account.id).await
+                    if let Err(reason) =
+                        claim_account(sessions.as_ref(), session_id, account.id).await
                     {
                         let _ = outbound_tx.send(ServerMessage::AuthReject { reason }).await;
                         continue;
@@ -810,14 +850,17 @@ async fn handle_connection<S: SessionStore>(
                     }
 
                     ClientMessage::CharacterEnterWorld { character_id } => {
-                        match wait_for_save_barrier(
-                            &zone,
-                            character_id,
-                            SAVE_BARRIER_WAIT_TIMEOUT,
-                            SAVE_BARRIER_RETRY_INTERVAL,
-                        )
-                        .await
-                        {
+                        let barrier = tokio::select! {
+                            biased;
+                            _ = connection.wait_superseded() => break,
+                            result = wait_for_save_barrier(
+                                &zone,
+                                character_id,
+                                SAVE_BARRIER_WAIT_TIMEOUT,
+                                SAVE_BARRIER_RETRY_INTERVAL,
+                            ) => result,
+                        };
+                        match barrier {
                             Ok(waited) => {
                                 if !waited.is_zero() {
                                     debug!(
@@ -1218,7 +1261,10 @@ async fn handle_connection<S: SessionStore>(
                     }
                     ClientMessage::ReturnToCharacterSelect => {
                         if let Err(reason) = zone
-                            .leave_and_commit(entity_id, DespawnReason::ReturnedToCharacterSelect)
+                            .leave_and_save_in_background(
+                                entity_id,
+                                DespawnReason::ReturnedToCharacterSelect,
+                            )
                             .await
                         {
                             warn!(
@@ -1226,7 +1272,7 @@ async fn handle_connection<S: SessionStore>(
                                 account_id,
                                 entity_id,
                                 reason,
-                                "final save failed on ReturnToCharacterSelect; save barrier held"
+                                "could not register final save on ReturnToCharacterSelect"
                             );
                         }
                         sessions.leave_world(session_id).await;
@@ -1265,19 +1311,23 @@ async fn handle_connection<S: SessionStore>(
         }
     }
 
-    // Cleanup on disconnect.
+    // Cleanup on disconnect. From here on this session must not reject a new login.
+    connection.mark_draining();
     match state {
         ConnectionState::InWorld {
             account_id, world, ..
         } => {
-            if let Err(reason) = zone.leave_and_commit(world.entity_id, despawn_reason).await {
+            if let Err(reason) = zone
+                .leave_and_save_in_background(world.entity_id, despawn_reason)
+                .await
+            {
                 warn!(
                     session_id,
                     account_id,
                     character_id = world.character_id,
                     entity_id = world.entity_id,
                     reason,
-                    "final save failed on disconnect; save barrier held"
+                    "could not register final save on disconnect"
                 );
             }
             sessions.remove_session(session_id).await;
@@ -1300,6 +1350,8 @@ async fn handle_connection<S: SessionStore>(
         }
     }
 
+    sessions.detach_connection(session_id).await;
+    connection.close_probe();
     drop(voice);
     drop(outbound_tx);
     let _ = writer_handle.await;
@@ -1380,9 +1432,40 @@ mod tests {
         assert_eq!(lane.current(), None);
     }
 
+    struct SaveGate {
+        blocked: Mutex<Option<i64>>,
+        release: watch::Sender<bool>,
+        started: std::sync::atomic::AtomicUsize,
+        completed: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Default for SaveGate {
+        fn default() -> Self {
+            Self {
+                blocked: Mutex::new(None),
+                release: watch::channel(false).0,
+                started: std::sync::atomic::AtomicUsize::new(0),
+                completed: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl SaveGate {
+        fn block(&self, character_id: i64) {
+            *self.blocked.lock().unwrap() = Some(character_id);
+            self.release.send_replace(false);
+        }
+
+        fn open(&self) {
+            *self.blocked.lock().unwrap() = None;
+            self.release.send_replace(true);
+        }
+    }
+
     struct FailingSaveStore {
         inner: Arc<crate::persistence::SqliteStore>,
         fail_saves: Arc<std::sync::atomic::AtomicBool>,
+        gate: Option<Arc<SaveGate>>,
     }
 
     impl crate::persistence::CharacterStore for FailingSaveStore {
@@ -1443,6 +1526,33 @@ mod tests {
             seq: i64,
         ) -> crate::persistence::BoxFuture<'a, Result<(), crate::persistence::PersistenceError>>
         {
+            if let Some(gate) = self.gate.as_ref() {
+                if *gate.blocked.lock().unwrap() == Some(record.id) {
+                    use std::sync::atomic::Ordering;
+                    let gate = Arc::clone(gate);
+                    let inner = Arc::clone(&self.inner);
+                    let fail = Arc::clone(&self.fail_saves);
+                    return Box::pin(async move {
+                        let mut released = gate.release.subscribe();
+                        gate.started.fetch_add(1, Ordering::SeqCst);
+                        released
+                            .wait_for(|open| *open)
+                            .await
+                            .expect("save gate sender remains alive");
+                        let result = if fail.load(Ordering::SeqCst) {
+                            Err(crate::persistence::PersistenceError::Join(
+                                "injected save_seq failure".into(),
+                            ))
+                        } else {
+                            let mut record = record;
+                            record.gold = 777;
+                            inner.save_seq(record, seq).await
+                        };
+                        gate.completed.fetch_add(1, Ordering::SeqCst);
+                        result
+                    });
+                }
+            }
             if self.fail_saves.load(std::sync::atomic::Ordering::SeqCst) {
                 return Box::pin(async {
                     Err(crate::persistence::PersistenceError::Join(
@@ -1702,6 +1812,7 @@ mod tests {
         let failing_store: Arc<dyn CharacterStore> = Arc::new(FailingSaveStore {
             inner: Arc::clone(&sqlite),
             fail_saves: Arc::clone(&fail_saves),
+            gate: None,
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (zone, zone_task) = spawn_zone_manager(
@@ -1895,4 +2006,6 @@ mod tests {
         let _ = gw_task.await;
         let _ = zone_task.await;
     }
+    #[path = "reconnect_tests.rs"]
+    mod reconnect_tests;
 }

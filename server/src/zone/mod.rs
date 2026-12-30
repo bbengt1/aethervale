@@ -11,6 +11,7 @@ pub mod collision_check;
 #[cfg(test)]
 mod collision_tests;
 pub mod party;
+mod save_barrier;
 
 use self::party::{PartyManager, PartyRemovalOutcome};
 use crate::collision::{Body, CollisionWorld};
@@ -233,6 +234,33 @@ pub enum ZoneCommand {
         reason: DespawnReason,
         reply: Option<oneshot::Sender<Result<(), &'static str>>>,
     },
+    /// Removes the player and registers a final-save barrier in the same step.
+    /// Replies once the barrier exists; the save itself continues in the background.
+    LeaveInBackground {
+        entity_id: u64,
+        reason: DespawnReason,
+        registered: oneshot::Sender<Result<(), &'static str>>,
+    },
+}
+
+impl ZoneCommand {
+    fn into_leave_mode(self) -> (Self, bool) {
+        match self {
+            Self::LeaveInBackground {
+                entity_id,
+                reason,
+                registered,
+            } => (
+                Self::Leave {
+                    entity_id,
+                    reason,
+                    reply: Some(registered),
+                },
+                true,
+            ),
+            other => (other, false),
+        }
+    }
 }
 
 /// Cloneable handle used by the Gateway to talk to a Zone worker.
@@ -833,6 +861,25 @@ impl ZoneHandle {
 
     pub async fn leave(&self, entity_id: u64, reason: DespawnReason) {
         let _ = self.leave_and_commit(entity_id, reason).await;
+    }
+
+    /// Removes the player and returns as soon as the final-save barrier is
+    /// registered. The gateway can then release the account session immediately.
+    pub async fn leave_and_save_in_background(
+        &self,
+        entity_id: u64,
+        reason: DespawnReason,
+    ) -> Result<(), &'static str> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ZoneCommand::LeaveInBackground {
+                entity_id,
+                reason,
+                registered: reply_tx,
+            })
+            .await
+            .map_err(|_| "zone channel closed")?;
+        reply_rx.await.map_err(|_| "zone leave reply dropped")?
     }
 }
 
@@ -6542,7 +6589,7 @@ pub fn spawn_zone(
 
     let task = tokio::spawn(async move {
         let mut world = WorldState::new(zone_id, respawn_scale, store, terrain);
-        let mut save_barriers: HashMap<i64, CharacterRecord> = HashMap::new();
+        let mut save_barriers = save_barrier::SaveBarriers::default();
         let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -6559,11 +6606,13 @@ pub fn spawn_zone(
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         world.flush_all_on_shutdown().await;
+                        save_barriers.flush(&world.store).await;
                         info!(zone_id, tick = world.tick, "zone simulation shutting down");
                         break;
                     }
                 }
                 Some(cmd) = rx.recv() => {
+                    let (cmd, background) = cmd.into_leave_mode();
                     match cmd {
                         ZoneCommand::Join { entity_id, name, record, is_new_character, outbound, reply } => {
                             if world.players.values().any(|p| p.character_id == record.id) {
@@ -6579,20 +6628,8 @@ pub fn spawn_zone(
                         ZoneCommand::EnsureSaveBarrierCleared { character_id, reply } => {
                             if world.players.values().any(|p| p.character_id == character_id) {
                                 let _ = reply.send(Err("character still active in zone"));
-                            } else if let Some(rec) = save_barriers.get(&character_id).cloned() {
-                                let seq = world.store.next_save_seq(character_id);
-                                match world.store.save_seq(rec, seq).await {
-                                    Ok(()) => {
-                                        save_barriers.remove(&character_id);
-                                        let _ = reply.send(Ok(()));
-                                    }
-                                    Err(err) => {
-                                        tracing::error!(character_id, error = %err, "save barrier retry failed");
-                                        let _ = reply.send(Err("pending final save failed"));
-                                    }
-                                }
                             } else {
-                                let _ = reply.send(Ok(()));
+                                let _ = reply.send(save_barriers.ensure_cleared(&world.store, character_id).await);
                             }
                         }
                         ZoneCommand::MoveInput { entity_id, input } => {
@@ -6721,6 +6758,9 @@ pub fn spawn_zone(
                             world.handle_chat(entity_id, text);
                         }
                         ZoneCommand::AiNpcReply(reply) => world.handle_ai_reply(reply),
+                        ZoneCommand::LeaveInBackground { .. } => {
+                            unreachable!("background leave is normalized before dispatch")
+                        }
                         ZoneCommand::Leave {
                             entity_id,
                             reason,
@@ -6728,7 +6768,12 @@ pub fn spawn_zone(
                         } => {
                             debug!(zone_id, entity_id, ?reason, "player left zone");
                             let rec = world.handle_leave(entity_id, reason, false);
-                            let outcome = if let Some(record) = rec {
+                            let outcome = if background {
+                                if let Some(record) = rec {
+                                    save_barriers.start(&world.store, record);
+                                }
+                                Ok(())
+                            } else if let Some(record) = rec {
                                 let seq = world.store.next_save_seq(record.id);
                                 match world.store.save_seq(record.clone(), seq).await {
                                     Ok(()) => {
@@ -6869,7 +6914,7 @@ struct ZoneManager {
     portal_cooldown_until_tick: HashMap<u64, u64>,
     parties: PartyManager,
     store: Arc<dyn CharacterStore>,
-    save_barriers: HashMap<i64, CharacterRecord>,
+    save_barriers: save_barrier::SaveBarriers,
     pending_guild_invites: HashMap<i64, PendingGuildInvite>,
     tick: u64,
     world_clock: WorldClockConfig,
@@ -6937,7 +6982,7 @@ impl ZoneManager {
             portal_cooldown_until_tick: HashMap::new(),
             parties: PartyManager::new(),
             store,
-            save_barriers: HashMap::new(),
+            save_barriers: save_barrier::SaveBarriers::default(),
             pending_guild_invites: HashMap::new(),
             tick: 0,
             world_clock,
@@ -8139,6 +8184,7 @@ impl ZoneManager {
     }
 
     async fn handle_command(&mut self, cmd: ZoneCommand) {
+        let (cmd, background) = cmd.into_leave_mode();
         match cmd {
             ZoneCommand::Join {
                 entity_id,
@@ -8178,24 +8224,12 @@ impl ZoneManager {
             } => {
                 if self.find_player_by_character_id(character_id).is_some() {
                     let _ = reply.send(Err("character still active in zone"));
-                } else if let Some(record) = self.save_barriers.get(&character_id).cloned() {
-                    let seq = self.store.next_save_seq(character_id);
-                    match self.store.save_seq(record, seq).await {
-                        Ok(()) => {
-                            self.save_barriers.remove(&character_id);
-                            let _ = reply.send(Ok(()));
-                        }
-                        Err(err) => {
-                            tracing::error!(
-                                character_id,
-                                error = %err,
-                                "save barrier retry failed"
-                            );
-                            let _ = reply.send(Err("pending final save could not be committed"));
-                        }
-                    }
                 } else {
-                    let _ = reply.send(Ok(()));
+                    let result = self
+                        .save_barriers
+                        .ensure_cleared(&self.store, character_id)
+                        .await;
+                    let _ = reply.send(result);
                 }
             }
             ZoneCommand::PortalUse {
@@ -8485,16 +8519,19 @@ impl ZoneManager {
                     z.handle_ai_reply(reply);
                 }
             }
+            ZoneCommand::LeaveInBackground { .. } => {
+                unreachable!("background leave is normalized before dispatch")
+            }
             ZoneCommand::Leave {
                 entity_id,
                 reason,
-                reply,
+                mut reply,
             } => {
                 self.portal_cooldown_until_tick.remove(&entity_id);
                 let departing_info = self
                     .find_player_by_entity_id(entity_id)
                     .map(|(_, p)| (p.character_id, p.guild_id));
-                let rec = if let Some(zid) = self.entity_zones.remove(&entity_id) {
+                let mut rec = if let Some(zid) = self.entity_zones.remove(&entity_id) {
                     debug!(zone_id = zid, entity_id, ?reason, "player left zone");
                     self.zones
                         .get_mut(&zid)
@@ -8502,6 +8539,15 @@ impl ZoneManager {
                 } else {
                     None
                 };
+                if background {
+                    if let Some(record) = rec {
+                        self.save_barriers.start(&self.store, record);
+                    }
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(Ok(()));
+                    }
+                    rec = None;
+                }
                 if let Some((cid, gid)) = departing_info {
                     self.pending_guild_invites.remove(&cid);
                     self.pending_guild_invites
@@ -8513,7 +8559,11 @@ impl ZoneManager {
                     }
                     self.notify_reverse_friends(cid).await;
                 }
-                let save_outcome = if let Some(record) = rec {
+                let save_outcome = if background {
+                    // The final-save barrier was registered above; acknowledge now
+                    // without waiting for SQLite.
+                    Ok(())
+                } else if let Some(record) = rec {
                     let seq = self.store.next_save_seq(record.id);
                     match self.store.save_seq(record.clone(), seq).await {
                         Ok(()) => {
@@ -8598,17 +8648,7 @@ impl ZoneManager {
         for zone in self.zones.values_mut() {
             zone.flush_all_on_shutdown().await;
         }
-        let pending: Vec<(i64, CharacterRecord)> = self.save_barriers.drain().collect();
-        for (cid, rec) in pending {
-            let seq = self.store.next_save_seq(cid);
-            if let Err(err) = self.store.save_seq(rec, seq).await {
-                tracing::error!(
-                    character_id = cid,
-                    error = %err,
-                    "failed to flush save barrier on shutdown"
-                );
-            }
-        }
+        self.save_barriers.flush(&self.store).await;
     }
 }
 

@@ -5,6 +5,9 @@
 //! zone capacity enforcement, and `SessionId -> WorldSessionRecord` routing
 //! behind the `SessionStore` trait.
 
+mod connection;
+pub use connection::{SessionConnection, StaleSession};
+
 use crate::protocol::{
     AuthRejectReason, CharacterActionRejectReason, CharacterAppearance, CharacterClass,
 };
@@ -12,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tokio::sync::RwLock;
 
 /// Unique gateway connection/session identifier.
@@ -68,11 +72,46 @@ pub trait SessionStore: Send + Sync {
         session_id: SessionId,
     ) -> BoxFuture<'a, Option<WorldSessionRecord>>;
 
+    /// Attaches a gateway connection before it authenticates.
+    fn attach_connection<'a>(
+        &'a self,
+        _session_id: SessionId,
+        _connection: Arc<SessionConnection>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn detach_connection<'a>(&'a self, _session_id: SessionId) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    /// Atomically claims the account or reports whether the existing session
+    /// is live or stale. Avoids a race between a failed login and a release.
+    fn claim_account<'a>(
+        &'a self,
+        session_id: SessionId,
+        account_id: i64,
+    ) -> BoxFuture<'a, AccountClaim> {
+        Box::pin(async move {
+            match self.authenticate_account(session_id, account_id).await {
+                Ok(()) => AccountClaim::Claimed,
+                Err(_) => AccountClaim::Rejected,
+            }
+        })
+    }
+
     /// Fully removes a disconnected session (both in-world and account slot).
     fn remove_session<'a>(
         &'a self,
         session_id: SessionId,
     ) -> BoxFuture<'a, Option<WorldSessionRecord>>;
+}
+
+/// Result of claiming an account for a gateway connection.
+pub enum AccountClaim {
+    Claimed,
+    Rejected,
+    Stale(StaleSession),
 }
 
 #[derive(Default)]
@@ -81,6 +120,7 @@ struct StoreInner {
     session_to_account: HashMap<SessionId, i64>,
     world_sessions: HashMap<SessionId, WorldSessionRecord>,
     active_character_ids: HashSet<i64>,
+    connections: HashMap<SessionId, Arc<SessionConnection>>,
 }
 
 /// In-memory `SessionStore` implementation.
@@ -123,6 +163,52 @@ impl SessionStore for InMemorySessionStore {
         })
     }
 
+    fn attach_connection<'a>(
+        &'a self,
+        session_id: SessionId,
+        connection: Arc<SessionConnection>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.inner
+                .write()
+                .await
+                .connections
+                .insert(session_id, connection);
+        })
+    }
+
+    fn detach_connection<'a>(&'a self, session_id: SessionId) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(connection) = self.inner.write().await.connections.remove(&session_id) {
+                connection.close_probe();
+            }
+        })
+    }
+
+    fn claim_account<'a>(
+        &'a self,
+        session_id: SessionId,
+        account_id: i64,
+    ) -> BoxFuture<'a, AccountClaim> {
+        Box::pin(async move {
+            let mut inner = self.inner.write().await;
+            if let Some(existing) = inner.account_to_session.get(&account_id) {
+                return match inner.connections.get(existing) {
+                    Some(connection) if !connection.is_live() => {
+                        AccountClaim::Stale(StaleSession {
+                            connection: Arc::clone(connection),
+                            released: connection.subscribe_released(),
+                        })
+                    }
+                    _ => AccountClaim::Rejected,
+                };
+            }
+            inner.account_to_session.insert(account_id, session_id);
+            inner.session_to_account.insert(session_id, account_id);
+            AccountClaim::Claimed
+        })
+    }
+
     fn logout_account<'a>(&'a self, session_id: SessionId) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let mut inner = self.inner.write().await;
@@ -130,7 +216,12 @@ impl SessionStore for InMemorySessionStore {
                 inner.active_character_ids.remove(&world.character_id);
             }
             if let Some(account_id) = inner.session_to_account.remove(&session_id) {
-                inner.account_to_session.remove(&account_id);
+                if inner.account_to_session.get(&account_id) == Some(&session_id) {
+                    inner.account_to_session.remove(&account_id);
+                }
+                if let Some(connection) = inner.connections.get(&session_id) {
+                    connection.notify_released();
+                }
             }
         })
     }
@@ -197,7 +288,12 @@ impl SessionStore for InMemorySessionStore {
                 inner.active_character_ids.remove(&rec.character_id);
             }
             if let Some(account_id) = inner.session_to_account.remove(&session_id) {
-                inner.account_to_session.remove(&account_id);
+                if inner.account_to_session.get(&account_id) == Some(&session_id) {
+                    inner.account_to_session.remove(&account_id);
+                }
+                if let Some(connection) = inner.connections.get(&session_id) {
+                    connection.notify_released();
+                }
             }
             removed
         })

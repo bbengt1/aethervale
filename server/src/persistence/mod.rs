@@ -644,7 +644,7 @@ impl SqliteStore {
                 PRAGMA user_version = 2;",
             )?;
 
-            tx.commit()?;
+            timed_sqlite_commit("migration", || tx.commit())?;
             user_version = 2;
         }
 
@@ -662,7 +662,7 @@ impl SqliteStore {
                 )?;
             }
             tx.execute_batch("PRAGMA user_version = 2;")?;
-            tx.commit()?;
+            timed_sqlite_commit("migration", || tx.commit())?;
             user_version = 2;
         }
 
@@ -698,7 +698,7 @@ impl SqliteStore {
 
                 PRAGMA user_version = 3;",
             )?;
-            tx.commit()?;
+            timed_sqlite_commit("migration", || tx.commit())?;
             user_version = 3;
         }
 
@@ -717,7 +717,7 @@ impl SqliteStore {
 
                 PRAGMA user_version = 4;",
             )?;
-            tx.commit()?;
+            timed_sqlite_commit("migration", || tx.commit())?;
             user_version = 4;
         }
 
@@ -752,7 +752,7 @@ impl SqliteStore {
 
                 PRAGMA user_version = 5;",
             )?;
-            tx.commit()?;
+            timed_sqlite_commit("migration", || tx.commit())?;
         }
 
         // v6 (Kingsmarket, Protocol v0.11): per-player limited vendor stock and a
@@ -775,7 +775,7 @@ impl SqliteStore {
 
                 PRAGMA user_version = 6;",
             )?;
-            tx.commit()?;
+            timed_sqlite_commit("migration", || tx.commit())?;
         }
 
         Ok(())
@@ -908,6 +908,38 @@ fn write_character_in_tx(
     Ok(true)
 }
 
+/// Commits taking longer than this are logged as warnings.
+const SLOW_COMMIT_WARN_MS: u64 = 10;
+
+#[inline]
+fn timed_sqlite_commit<T, E>(
+    operation: &'static str,
+    commit: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let started = std::time::Instant::now();
+    let result = commit();
+    let elapsed = started.elapsed();
+    log_commit_timing(operation, elapsed);
+    result
+}
+
+#[inline]
+fn log_commit_timing(operation: &'static str, elapsed: std::time::Duration) {
+    if elapsed > std::time::Duration::from_millis(SLOW_COMMIT_WARN_MS) {
+        tracing::warn!(
+            operation,
+            duration_ms = elapsed.as_secs_f64() * 1000.0,
+            "slow SQLite commit"
+        );
+    } else {
+        tracing::debug!(
+            operation,
+            duration_ms = elapsed.as_secs_f64() * 1000.0,
+            "SQLite commit"
+        );
+    }
+}
+
 /// Writes gold, bag, equipment, quests and position for a record in one
 /// `BEGIN IMMEDIATE` transaction, unless a newer or equal snapshot
 /// (`save_seq >= seq`) is already stored.
@@ -917,12 +949,17 @@ fn write_character_tx(
     seq: i64,
     stock: Option<&VendorStockWrite>,
 ) -> Result<bool, PersistenceError> {
+    let operation = if stock.is_some() {
+        "vendor_trade"
+    } else {
+        "save_character"
+    };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if !write_character_in_tx(&tx, record, seq, stock)? {
         tx.rollback()?;
         return Ok(false);
     }
-    tx.commit()?;
+    timed_sqlite_commit(operation, || tx.commit())?;
     Ok(true)
 }
 
@@ -937,11 +974,13 @@ impl AccountStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
-                match guard.execute(
-                    "INSERT INTO accounts (email, email_lower, password_hash)
+                match timed_sqlite_commit("register_account", || {
+                    guard.execute(
+                        "INSERT INTO accounts (email, email_lower, password_hash)
                      VALUES (?1, ?2, ?3)",
-                    params![email, email_lower, password_hash],
-                ) {
+                        params![email, email_lower, password_hash],
+                    )
+                }) {
                     Ok(_) => {
                         let id = guard.last_insert_rowid();
                         Ok(AccountRecord {
@@ -1086,7 +1125,7 @@ impl CharacterStore for SqliteStore {
                 ) {
                     Ok(_) => {
                         let character_id = tx.last_insert_rowid();
-                        tx.commit().map_err(|e| {
+                        timed_sqlite_commit("create_character", || tx.commit()).map_err(|e| {
                             CharacterCreateError::Persistence(PersistenceError::Sqlite(e))
                         })?;
                         Ok(CharacterSummary {
@@ -1118,10 +1157,12 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
-                let affected = guard.execute(
-                    "DELETE FROM characters WHERE id = ?1 AND account_id = ?2",
-                    params![character_id, account_id],
-                )?;
+                let affected = timed_sqlite_commit("delete_character", || {
+                    guard.execute(
+                        "DELETE FROM characters WHERE id = ?1 AND account_id = ?2",
+                        params![character_id, account_id],
+                    )
+                })?;
                 Ok(affected > 0)
             })
             .await
@@ -1296,7 +1337,7 @@ impl CharacterStore for SqliteStore {
                 return Ok(false);
             }
         }
-        tx.commit()?;
+        timed_sqlite_commit("commit_characters", || tx.commit())?;
         Ok(true)
     }
 
@@ -1441,11 +1482,13 @@ impl CharacterStore for SqliteStore {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                match guard.execute(
-                    "INSERT INTO friends (character_id, friend_character_id, created_at)
+                match timed_sqlite_commit("add_friend", || {
+                    guard.execute(
+                        "INSERT INTO friends (character_id, friend_character_id, created_at)
                      VALUES (?1, ?2, ?3)",
-                    params![character_id, friend_character_id, now],
-                ) {
+                        params![character_id, friend_character_id, now],
+                    )
+                }) {
                     Ok(_) => Ok(true),
                     Err(e) if is_unique_violation(&e) => Ok(false),
                     Err(e) => Err(PersistenceError::Sqlite(e)),
@@ -1465,10 +1508,12 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
-                let deleted = guard.execute(
-                    "DELETE FROM friends WHERE character_id = ?1 AND friend_character_id = ?2",
-                    params![character_id, friend_character_id],
-                )?;
+                let deleted = timed_sqlite_commit("remove_friend", || {
+                    guard.execute(
+                        "DELETE FROM friends WHERE character_id = ?1 AND friend_character_id = ?2",
+                        params![character_id, friend_character_id],
+                    )
+                })?;
                 Ok(deleted > 0)
             })
             .await
@@ -1529,7 +1574,7 @@ impl CharacterStore for SqliteStore {
                 let row = load_guild_by_id_tx(&tx, guild_id)
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?
                     .expect("newly created guild must exist");
-                tx.commit()
+                timed_sqlite_commit("create_guild", || tx.commit())
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
                 Ok(row)
             })
@@ -1602,7 +1647,7 @@ impl CharacterStore for SqliteStore {
                 let row = load_guild_by_id_tx(&tx, guild_id)
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?
                     .expect("newly created guild must exist");
-                tx.commit()
+                timed_sqlite_commit("commit_guild_create", || tx.commit())
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
                 Ok(row)
             })
@@ -1665,11 +1710,13 @@ impl CharacterStore for SqliteStore {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                match guard.execute(
-                    "INSERT INTO guild_members (guild_id, character_id, rank, joined_at)
+                match timed_sqlite_commit("add_guild_member", || {
+                    guard.execute(
+                        "INSERT INTO guild_members (guild_id, character_id, rank, joined_at)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![guild_id, character_id, rank.as_str(), now],
-                ) {
+                        params![guild_id, character_id, rank.as_str(), now],
+                    )
+                }) {
                     Ok(_) => Ok(true),
                     Err(e) if is_unique_violation(&e) => Ok(false),
                     Err(e) => Err(PersistenceError::Sqlite(e)),
@@ -1689,10 +1736,12 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
-                let deleted = guard.execute(
-                    "DELETE FROM guild_members WHERE guild_id = ?1 AND character_id = ?2",
-                    params![guild_id, character_id],
-                )?;
+                let deleted = timed_sqlite_commit("remove_guild_member", || {
+                    guard.execute(
+                        "DELETE FROM guild_members WHERE guild_id = ?1 AND character_id = ?2",
+                        params![guild_id, character_id],
+                    )
+                })?;
                 Ok(deleted > 0)
             })
             .await
@@ -1710,10 +1759,12 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
-                let updated = guard.execute(
+                let updated = timed_sqlite_commit("update_guild_member_rank", || {
+                    guard.execute(
                     "UPDATE guild_members SET rank = ?3 WHERE guild_id = ?1 AND character_id = ?2",
                     params![guild_id, character_id, rank.as_str()],
-                )?;
+                )
+                })?;
                 Ok(updated > 0)
             })
             .await
@@ -1753,7 +1804,7 @@ impl CharacterStore for SqliteStore {
                         params![guild_id, old_leader_id],
                     )?;
                 }
-                tx.commit()?;
+                timed_sqlite_commit("transfer_guild_leader", || tx.commit())?;
                 Ok(())
             })
             .await
@@ -1770,10 +1821,12 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
-                let updated = guard.execute(
-                    "UPDATE guilds SET motd = ?2 WHERE id = ?1",
-                    params![guild_id, motd],
-                )?;
+                let updated = timed_sqlite_commit("update_guild_motd", || {
+                    guard.execute(
+                        "UPDATE guilds SET motd = ?2 WHERE id = ?1",
+                        params![guild_id, motd],
+                    )
+                })?;
                 Ok(updated > 0)
             })
             .await
@@ -1786,8 +1839,9 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
-                let deleted =
-                    guard.execute("DELETE FROM guilds WHERE id = ?1", params![guild_id])?;
+                let deleted = timed_sqlite_commit("delete_guild", || {
+                    guard.execute("DELETE FROM guilds WHERE id = ?1", params![guild_id])
+                })?;
                 Ok(deleted > 0)
             })
             .await
@@ -2888,5 +2942,76 @@ mod tests {
                 .gold,
             100
         );
+    }
+
+    #[test]
+    fn sqlite_commit_timing_logs_slow_commits_as_warnings_and_fast_ones_as_debug() {
+        use std::time::Duration;
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::prelude::*;
+
+        #[derive(Default)]
+        struct Fields(BTreeMap<String, String>);
+        impl Visit for Fields {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.0
+                    .insert(field.name().to_string(), format!("{value:?}"));
+            }
+        }
+
+        type Events = Arc<Mutex<Vec<(tracing::Level, BTreeMap<String, String>)>>>;
+        struct Capture(Events);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _ctx: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), fields.0));
+            }
+        }
+
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&events)));
+        tracing::subscriber::with_default(subscriber, || {
+            log_commit_timing("save_character", Duration::from_millis(SLOW_COMMIT_WARN_MS));
+            log_commit_timing(
+                "commit_characters",
+                Duration::from_millis(SLOW_COMMIT_WARN_MS) + Duration::from_micros(1),
+            );
+            let mut conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("CREATE TABLE timing_test (id INTEGER);")
+                .unwrap();
+            let tx = conn.transaction().unwrap();
+            tx.execute("INSERT INTO timing_test (id) VALUES (1)", [])
+                .unwrap();
+            timed_sqlite_commit("actual_commit", || tx.commit()).unwrap();
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM timing_test", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 1);
+
+            let failure: Result<(), &str> =
+                timed_sqlite_commit("failed_commit", || Err("commit failed"));
+            assert_eq!(failure, Err("commit failed"));
+        });
+
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 4, "{events:?}");
+        for ((level, fields), (expected_level, operation)) in events.iter().zip([
+            (tracing::Level::DEBUG, "save_character"),
+            (tracing::Level::WARN, "commit_characters"),
+            (tracing::Level::DEBUG, "actual_commit"),
+            (tracing::Level::DEBUG, "failed_commit"),
+        ]) {
+            assert_eq!(*level, expected_level);
+            assert_eq!(fields.get("operation").unwrap(), &format!("{operation:?}"));
+            assert!(fields.contains_key("duration_ms"));
+        }
     }
 }
