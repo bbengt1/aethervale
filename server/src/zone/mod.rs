@@ -6467,7 +6467,7 @@ const PORTALS: &[PortalDef] = &[
     PortalDef {
         portal_id: PORTAL_Z1_TO_Z2,
         from_zone_id: STARTER_ZONE_ID,
-        portal_x: 58.0,
+        portal_x: 56.9,
         portal_z: -52.0,
         to_zone_id: ZONE_2_ID,
         arrival_x: -9.0,
@@ -6477,18 +6477,19 @@ const PORTALS: &[PortalDef] = &[
     PortalDef {
         portal_id: PORTAL_Z2_TO_Z1,
         from_zone_id: ZONE_2_ID,
-        portal_x: -14.0,
+        portal_x: -12.9,
         portal_z: 12.0,
         to_zone_id: STARTER_ZONE_ID,
         arrival_x: 54.0,
         arrival_z: -48.0,
         arrival_yaw: 0.0,
     },
-    // Kingsmarket (Zone 3), placement from the Zone 3 spec (PR #197).
+    // Kingsmarket (Zone 3), placement from the Zone 3 spec (PR #197),
+    // adjusted in Zone 1 for collider clearance.
     PortalDef {
         portal_id: PORTAL_Z1_TO_Z3,
         from_zone_id: STARTER_ZONE_ID,
-        portal_x: -58.0,
+        portal_x: -61.0,
         portal_z: -52.0,
         to_zone_id: ZONE_3_ID,
         arrival_x: -6.0,
@@ -6501,7 +6502,7 @@ const PORTALS: &[PortalDef] = &[
         portal_x: -14.0,
         portal_z: 62.0,
         to_zone_id: STARTER_ZONE_ID,
-        arrival_x: -54.0,
+        arrival_x: -57.0,
         arrival_z: -48.0,
         arrival_yaw: 0.0,
     },

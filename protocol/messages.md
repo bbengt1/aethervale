@@ -914,8 +914,8 @@ Canonical v0.6 error codes and connection behavior:
 
 - `PORTAL_INTERACT_RANGE = 4.5` m (horizontal XZ distance from portal center).
 - `PORTAL_COOLDOWN_MS = 2000` (`40` ticks at 20 Hz).
-- `portal_z1_to_z2`: Zone 1 `(58.0, y, -52.0)` → Zone 2 arrival `(-9.0, y, 9.0)`, yaw `0.0` (`5.83 m` clearance from `portal_z2_to_z1`).
-- `portal_z2_to_z1`: Zone 2 `(-14.0, y, 12.0)` → Zone 1 arrival `(54.0, y, -48.0)`, yaw `0.0`.
+- `portal_z1_to_z2`: Zone 1 `(56.9, y, -52.0)` → Zone 2 arrival `(-9.0, y, 9.0)`, yaw `0.0` (`4.92 m` clearance from `portal_z2_to_z1`).
+- `portal_z2_to_z1`: Zone 2 `(-12.9, y, 12.0)` → Zone 1 arrival `(54.0, y, -48.0)`, yaw `0.0` (`4.94 m` clearance from `portal_z1_to_z2`).
 
 ### `PortalUse` (C → S)
 
@@ -1394,5 +1394,15 @@ No row means full stock. When `restock_at_unix` has passed, the stock reads as f
 ### Zone 3 and portals
 
 `ZoneTransfer.zone_name` is `"Kingsmarket"` for zone `3`. Four new bidirectional Runestone Portals connect
-Zone 1 ↔ Zone 3 and Zone 2 ↔ Zone 3 (placement per the Zone 3 spec). Players spawn and respawn in
+Zone 1 ↔ Zone 3 and Zone 2 ↔ Zone 3. Players spawn and respawn in
 Kingsmarket at `(0, 60)`, inside the south gate.
+
+| `portal_id` | From | Portal position (x, z) | To | Arrival (x, z) | Yaw |
+| --- | --- | --- | --- | --- | --- |
+| `portal_z1_to_z3` | 1 | `(-61.0, -52.0)` | 3 | `(-6.0, 60.0)` | `0.0` |
+| `portal_z3_to_z1` | 3 | `(-14.0, 62.0)` | 1 | `(-57.0, -48.0)` | `0.0` |
+| `portal_z2_to_z3` | 2 | `(14.0, 12.0)` | 3 | `(6.0, 60.0)` | `0.0` |
+| `portal_z3_to_z2` | 3 | `(14.0, 62.0)` | 2 | `(-9.0, 9.0)` | `0.0` |
+
+Every portal and arrival point in all zones is at least `1.4 m` from the surface of every collider:
+the `0.4 m` player capsule radius plus `1.0 m` of clearance. Gates are treated as closed.

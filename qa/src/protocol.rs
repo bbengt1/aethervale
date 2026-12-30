@@ -63,12 +63,12 @@ pub const ZONE_2_NPC_COUNT: usize = 9;
 pub const PORTAL_Z1_TO_Z2: &str = "portal_z1_to_z2";
 pub const PORTAL_Z2_TO_Z1: &str = "portal_z2_to_z1";
 pub const ZONE_1_PORTAL_POS: Vec3 = Vec3 {
-    x: 58.0,
+    x: 56.9,
     y: 0.0,
     z: -52.0,
 };
 pub const ZONE_2_PORTAL_POS: Vec3 = Vec3 {
-    x: -14.0,
+    x: -12.9,
     y: 0.0,
     z: 12.0,
 };

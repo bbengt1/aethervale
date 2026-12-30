@@ -30,7 +30,7 @@
     {
       "portal_id": "portal_z1_to_z3",
       "from_zone_id": 1,
-      "portal_x": -58.0,
+      "portal_x": -61.0,
       "portal_z": -52.0,
       "to_zone_id": 3,
       "arrival_x": -6.0,
@@ -43,7 +43,7 @@
       "portal_x": -14.0,
       "portal_z": 62.0,
       "to_zone_id": 1,
-      "arrival_x": -54.0,
+      "arrival_x": -57.0,
       "arrival_z": -48.0,
       "arrival_yaw": 0.0
     },

@@ -202,6 +202,59 @@ mod tests {
         }
     }
 
+    /// Every portal and every arrival point has 1.0 m of clearance beyond the
+    /// 0.4 m player capsule, measured to the real circle or OBB surface.
+    /// All colliders count, including gates, whether the gate is open or closed.
+    #[test]
+    fn all_portals_and_arrivals_have_collider_clearance() {
+        const REQUIRED: f64 = 0.4 + 1.0;
+        assert_eq!(Body::PLAYER.radius, 0.4);
+        let zones = [STARTER_ZONE_ID, ZONE_2_ID, ZONE_3_ID];
+        let mut errors = Vec::new();
+        let mut checked = 0;
+        for zone in zones {
+            let world = CollisionWorld::for_zone(zone).unwrap();
+            assert!(
+                !world.colliders().is_empty(),
+                "zone {zone} has no colliders"
+            );
+            let mut points = Vec::new();
+            for p in PORTALS {
+                if p.from_zone_id == zone {
+                    points.push((format!("portal {}", p.portal_id), p.portal_x, p.portal_z));
+                }
+                if p.to_zone_id == zone {
+                    points.push((
+                        format!("arrival of {}", p.portal_id),
+                        p.arrival_x,
+                        p.arrival_z,
+                    ));
+                }
+            }
+            assert!(!points.is_empty(), "zone {zone} has no portals");
+            for (what, x, z) in points {
+                checked += 1;
+                for c in world.colliders() {
+                    // Deliberately ignore c.is_active() and vertical bands so a
+                    // gate or door always counts as closed.
+                    let distance = c.gap((f64::from(x), f64::from(z)), 0.0).0;
+                    if distance < REQUIRED {
+                        errors.push(format!(
+                            "zone {zone}: {what} at ({x}, {z}) is {distance:.3} m from collider '{}' (need {REQUIRED:.1} m)",
+                            c.id
+                        ));
+                    }
+                }
+            }
+        }
+        for p in PORTALS {
+            assert!(zones.contains(&p.from_zone_id), "{}", p.portal_id);
+            assert!(zones.contains(&p.to_zone_id), "{}", p.portal_id);
+        }
+        assert_eq!(checked, 2 * PORTALS.len());
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
     #[test]
     fn real_zone_data_is_valid() {
         validate_all_zones().unwrap();
