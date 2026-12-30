@@ -12,6 +12,7 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/SOverlay.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
@@ -45,6 +46,8 @@ void SAethervaleChatPanel::Construct(const FArguments& InArgs)
 {
 	OnChatSubmitted = InArgs._OnChatSubmitted;
 	bAllowDrag = InArgs._bAllowDrag;
+	// Issue #178: Tick() runs the post-layout auto-scroll check.
+	SetCanTick(true);
 
 	auto MakeTabButton = [this](const FString& Label, EAethervaleChatTab Tab, TSharedPtr<SBorder>& OutBorder) -> TSharedRef<SWidget>
 	{
@@ -133,7 +136,32 @@ void SAethervaleChatPanel::Construct(const FArguments& InArgs)
 							SNew(SBox)
 							.HeightOverride(122.0f)
 							[
-								SAssignNew(ChatScrollBox, SScrollBox)
+								// Issue #178: the log, with a "New messages" marker over its bottom edge
+								// while the reader is scrolled up and newer lines have arrived.
+								SNew(SOverlay)
+								+ SOverlay::Slot()
+								[
+									SAssignNew(ChatScrollBox, SScrollBox)
+									.OnUserScrolled(this, &SAethervaleChatPanel::HandleUserScrolled)
+								]
+								+ SOverlay::Slot()
+								.HAlign(HAlign_Center)
+								.VAlign(VAlign_Bottom)
+								.Padding(FMargin(0.0f, 0.0f, 0.0f, 3.0f))
+								[
+									SNew(SButton)
+									.Visibility(this, &SAethervaleChatPanel::GetNewMessagesVisibility)
+									.ButtonColorAndOpacity(FAethervaleUITheme::GoldTrim())
+									.ContentPadding(FMargin(8.0f, 1.0f))
+									.ToolTipText(FText::FromString(TEXT("Jump to the newest messages")))
+									.OnClicked(this, &SAethervaleChatPanel::HandleNewMessagesClicked)
+									[
+										SNew(STextBlock)
+										.Text(FText::FromString(TEXT("New messages")))
+										.Font(FAethervaleUITheme::MakeFont(8, true))
+										.ColorAndOpacity(FSlateColor(FAethervaleUITheme::ObsidianInner()))
+									]
+								]
 							]
 						]
 						+ SVerticalBox::Slot().AutoHeight()
@@ -161,12 +189,17 @@ void SAethervaleChatPanel::AppendMessage(const FString& Line)
 	{
 		History.RemoveAt(0, History.Num() - MaxHistoryLines);
 		RebuildScrollback();
+		if (LineMatchesTab(Line, ActiveTab))
+		{
+			NoteVisibleContentChanged();
+		}
 		return;
 	}
 
 	if (LineMatchesTab(Line, ActiveTab))
 	{
 		AddLineWidget(Entry);
+		NoteVisibleContentChanged();
 	}
 }
 
@@ -184,6 +217,10 @@ void SAethervaleChatPanel::AppendColoredMessage(const FString& Line, const FLine
 		History.RemoveAt(0, History.Num() - MaxHistoryLines);
 	}
 	RebuildScrollback();
+	if (LineMatchesTab(Line, ActiveTab))
+	{
+		NoteVisibleContentChanged();
+	}
 }
 
 bool SAethervaleChatPanel::ReplaceMessage(const FString& OldLine, const FString& NewLine, const FLinearColor& Color)
@@ -204,6 +241,11 @@ bool SAethervaleChatPanel::ReplaceMessage(const FString& OldLine, const FString&
 				History[i].ColorOverride = Color;
 			}
 			RebuildScrollback();
+			// The thinking line turning into a (possibly long, wrapped) reply changes the log.
+			if (LineMatchesTab(NewLine.IsEmpty() ? OldLine : NewLine, ActiveTab))
+			{
+				NoteVisibleContentChanged();
+			}
 			return true;
 		}
 	}
@@ -260,6 +302,8 @@ void SAethervaleChatPanel::SetActiveTab(EAethervaleChatTab NewTab)
 	RefreshTab(TabBorderSystem, EAethervaleChatTab::System);
 
 	RebuildScrollback();
+	// A tab switch shows a different log; start it at the newest line.
+	JumpToLatest();
 }
 
 void SAethervaleChatPanel::FocusChatInput()
@@ -341,7 +385,9 @@ void SAethervaleChatPanel::AddLineWidget(const FChatEntry& Entry)
 			.ColorAndOpacity(FSlateColor(GetLineColor(Entry)))
 			.AutoWrapText(true)
 		];
-	ChatScrollBox->ScrollToEnd();
+	// Issue #178: do not call ScrollToEnd() here. SScrollBox applies it on its next Tick using the
+	// content size from the previous layout, before this new line has been measured, so the view
+	// stops short of the newest line. UpdateAutoScroll() follows to the end on later frames instead.
 }
 
 void SAethervaleChatPanel::HandleTextCommitted(const FText& Text, ETextCommit::Type CommitType)
@@ -400,4 +446,66 @@ FLinearColor SAethervaleChatPanel::GetLineColor(const FChatEntry& Entry) const
 		return Entry.ColorOverride;
 	}
 	return ResolveLineColor(Entry.Line);
+}
+
+void SAethervaleChatPanel::NoteVisibleContentChanged()
+{
+	// Pinned: the follow happens in UpdateAutoScroll() once the new line has been laid out.
+	// Scrolled up: leave the view alone and offer the "New messages" marker.
+	AethervaleChatAutoScroll::OnVisibleLineChanged(ScrollState);
+}
+
+void SAethervaleChatPanel::HandleUserScrolled(float CurrentOffset)
+{
+	if (ChatScrollBox.IsValid())
+	{
+		NotifyUserScrolled(CurrentOffset, ChatScrollBox->GetScrollOffsetOfEnd());
+	}
+}
+
+void SAethervaleChatPanel::NotifyUserScrolled(float CurrentOffset, float ScrollOffsetOfEnd)
+{
+	AethervaleChatAutoScroll::OnUserScrolled(ScrollState, CurrentOffset, ScrollOffsetOfEnd);
+}
+
+void SAethervaleChatPanel::JumpToLatest()
+{
+	AethervaleChatAutoScroll::JumpToBottom(ScrollState);
+	if (ChatScrollBox.IsValid())
+	{
+		ChatScrollBox->ScrollToEnd();
+	}
+}
+
+void SAethervaleChatPanel::UpdateAutoScroll()
+{
+	if (!ChatScrollBox.IsValid())
+	{
+		return;
+	}
+	const float Offset = ChatScrollBox->GetScrollOffset();
+	const float End = ChatScrollBox->GetScrollOffsetOfEnd();
+	if (AethervaleChatAutoScroll::ShouldScrollToEndAfterLayout(ScrollState, Offset, End))
+	{
+		// Re-issued every frame while pinned and short of the end, so a line whose wrapped
+		// height grows after it was added is still followed to the bottom.
+		ChatScrollBox->ScrollToEnd();
+	}
+}
+
+void SAethervaleChatPanel::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	UpdateAutoScroll();
+}
+
+EVisibility SAethervaleChatPanel::GetNewMessagesVisibility() const
+{
+	return IsNewMessagesMarkerVisible() ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+FReply SAethervaleChatPanel::HandleNewMessagesClicked()
+{
+	JumpToLatest();
+	return FReply::Handled();
 }

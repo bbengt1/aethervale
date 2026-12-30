@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
+#include "UI/AethervaleChatAutoScroll.h"
 
 DECLARE_DELEGATE_OneParam(FAethervaleChatPanelSubmit, const FString& /*Text*/);
 
@@ -54,6 +55,21 @@ public:
 
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 
+	/** Issue #178: keeps the log pinned to the newest line after layout while the reader is at the bottom. */
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+
+	// Issue #178: auto-scroll state (read by automation tests).
+	bool IsPinnedToBottom() const { return ScrollState.bPinnedToBottom; }
+	bool IsNewMessagesMarkerVisible() const { return AethervaleChatAutoScroll::ShouldShowNewMessagesMarker(ScrollState); }
+	/** The reader moved the chat scroll box (bound to SScrollBox::OnUserScrolled). */
+	void HandleUserScrolled(float CurrentOffset);
+	/** Same as HandleUserScrolled with an explicit end offset (tests, where nothing is laid out). */
+	void NotifyUserScrolled(float CurrentOffset, float ScrollOffsetOfEnd);
+	/** Clicking the "New messages" marker: jump to the newest line and resume tailing. */
+	void JumpToLatest();
+	/** Runs the post-layout follow check once (called from Tick; exposed for tests). */
+	void UpdateAutoScroll();
+
 private:
 	struct FChatEntry
 	{
@@ -66,6 +82,10 @@ private:
 	void RebuildScrollback();
 	void AddLineWidget(const FChatEntry& Entry);
 	void HandleTextCommitted(const FText& Text, ETextCommit::Type CommitType);
+	/** Issue #178: a line became visible on the active tab. */
+	void NoteVisibleContentChanged();
+	EVisibility GetNewMessagesVisibility() const;
+	FReply HandleNewMessagesClicked();
 	FLinearColor GetLineColor(const FChatEntry& Entry) const;
 
 	static constexpr int32 MaxHistoryLines = 200;
@@ -76,6 +96,7 @@ private:
 	TArray<FChatEntry> History;
 
 	TSharedPtr<class SScrollBox> ChatScrollBox;
+	FAethervaleChatScrollState ScrollState;
 	TSharedPtr<class SEditableTextBox> ChatInputBox;
 	TSharedPtr<SBorder> TabBorderAll;
 	TSharedPtr<SBorder> TabBorderZone;
