@@ -44,10 +44,17 @@ jobs:
 
       - name: Compile AethervaleEditor (Linux Development)
         run: |
+          set -o pipefail
           "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh" \
             AethervaleEditor Linux Development \
             -Project="$GITHUB_WORKSPACE/client-ue/Aethervale.uproject" \
-            -WaitMutex -FromMsBuild
+            -WaitMutex -FromMsBuild 2>&1 | tee "$GITHUB_WORKSPACE/ue-build.log"
+
+      # Fails on any compiler warning attributable to client-ue/Source, including
+      # warnings reported at an engine header whose "note: ... requested here"
+      # points into our sources. Warnings purely from engine headers pass.
+      - name: Fail on compiler warnings in client-ue/Source
+        run: python3 scripts/check_ue_warnings.py "$GITHUB_WORKSPACE/ue-build.log"
 
       - name: Run headless UE 5.9 Automation Tests
         run: |
