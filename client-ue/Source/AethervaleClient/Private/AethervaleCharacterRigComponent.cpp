@@ -2364,7 +2364,8 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 	bool bInHitReact,
 	EAethervaleGesture InGesture,
 	bool& bOutLoop,
-	EAethervaleEmote InEmote)
+	EAethervaleEmote InEmote,
+	bool bInTalkingEngaged)
 {
 	bOutLoop = false;
 	const TCHAR* Prefix = SkeletalClipPrefix(InArchetype);
@@ -2430,8 +2431,10 @@ FString UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			// stay attached and animate with the arms and torso.
 			break;
 		}
-		if (InArchetype == EAethervaleVisualArchetype::NpcQuestGiver
-			|| InArchetype == EAethervaleVisualArchetype::NpcVendor)
+		// M19.1 item 5: quest givers and vendors stand idle unless engaged with the local player.
+		if (bInTalkingEngaged
+			&& (InArchetype == EAethervaleVisualArchetype::NpcQuestGiver
+				|| InArchetype == EAethervaleVisualArchetype::NpcVendor))
 		{
 			return FString(Base) + TEXT("UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop");
 		}
@@ -2888,7 +2891,8 @@ void UAethervaleCharacterRigComponent::UpdateSkeletalPlayback()
 			HitReactTimerSec > 0.0f,
 			ActiveGesture,
 			bLoop,
-			ActiveEmote);
+			ActiveEmote,
+			bTalkingEngaged);
 	}
 	if (ClipPath.IsEmpty() || ClipPath == PlayingSkeletalClip)
 	{

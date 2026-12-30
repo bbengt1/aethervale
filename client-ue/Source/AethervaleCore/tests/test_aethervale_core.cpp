@@ -1,5 +1,6 @@
 
 #include "LyraNpc.h"
+#include "NpcTalkGesture.h"
 // Standalone clang++ unit test (Tier 1 CI). UBT also compiles every .cpp under
 // Source/AethervaleCore/, so the body is compiled out inside Unreal Engine builds.
 #if !defined(__UNREAL__)
@@ -533,6 +534,44 @@ void TestLocalMovementSmoother(const std::string& r16_path) {
 // ---------------------------------------------------------------------------
 // Side quest 21C (ADR-0021): Ranger Lyra client core logic
 // ---------------------------------------------------------------------------
+static void TestNpcTalkGestureM191() {
+	using namespace aethervale::npctalk;
+	FNpcTalkInputs In;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Idle, "m19.1 talk: nobody engaged -> idle");
+	Expect(!ShouldPlayTalkingLoop(EvaluateTalkState(In)), "m19.1 talk: idle does not play talking loop");
+
+	In.bDialogInteraction = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: quest/vendor dialog open -> talking");
+	In = FNpcTalkInputs{};
+	In.bLyraAwaitingReply = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: Lyra waiting for reply -> talking");
+	In = FNpcTalkInputs{};
+	In.bLyraBubbleVisible = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: Lyra reply bubble -> talking");
+	In = FNpcTalkInputs{};
+	In.bLyraVoicePlaying = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: Lyra voice playing -> talking");
+
+	// Sequence: idle -> engaged -> idle again.
+	In = FNpcTalkInputs{};
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Idle, "m19.1 talk: sequence starts idle");
+	In.bDialogInteraction = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: sequence engaged");
+	In.bDialogInteraction = false;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Idle, "m19.1 talk: sequence returns to idle after dialog closes");
+
+	FTalkFacingTransition T = ComputeFacingTransition(false, true, false);
+	Expect(T.bBeginFacing && !T.bEndFacing, "m19.1 talk: Lyra conversation start begins facing");
+	T = ComputeFacingTransition(true, true, false);
+	Expect(!T.bBeginFacing && !T.bEndFacing, "m19.1 talk: ongoing conversation keeps facing");
+	T = ComputeFacingTransition(true, false, false);
+	Expect(!T.bBeginFacing && T.bEndFacing, "m19.1 talk: conversation end returns to home facing");
+	T = ComputeFacingTransition(false, true, true);
+	Expect(!T.bBeginFacing, "m19.1 talk: dialog interaction already owns facing");
+	T = ComputeFacingTransition(true, false, true);
+	Expect(!T.bEndFacing, "m19.1 talk: dialog still open keeps facing when /talk ends");
+}
+
 static void TestLyraNpcCore() {
 	using namespace aethervale::lyra;
 	Expect(IsTalkCommand("/talk hello"), "lyra: /talk is a talk command");
@@ -1138,6 +1177,7 @@ int main(int argc, char** argv) {
 		"{\"type\":\"VendorSell\",\"npc_entity_id\":1000007,\"bag_slot\":0,\"quantity\":1}", "MakeVendorSell");
 
 	TestLyraNpcCore();
+	TestNpcTalkGestureM191();
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
 	return 0;
 }

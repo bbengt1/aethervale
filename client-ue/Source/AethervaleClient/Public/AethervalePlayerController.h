@@ -170,6 +170,8 @@ private:
 	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
 	void EndNpcInteraction();
 	void UpdateNpcInteraction();
+	/** M19.1 item 5: talking loop and /talk facing for friendly NPCs engaged with the local player. */
+	void UpdateNpcTalkGestures();
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	FVector LastAudioSamplePos = FVector::ZeroVector;
@@ -179,6 +181,8 @@ private:
 	int64 InteractingNpcId = 0;
 	bool bInteractionDialogSeen = false;
 	float InteractionElapsedSec = 0.0f;
+	/** True while Lyra is facing the local player because of a /talk conversation. */
+	bool bLyraTalkFacing = false;
 	int64 PendingLootPickupId = 0;
 	bool bHasCachedInventory = false;
 	FAethervaleInventoryData CachedInventory;

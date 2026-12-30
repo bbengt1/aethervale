@@ -66,6 +66,7 @@
 #include "ProtocolV5.h"
 #include "CombatState.h"
 #include "RemoteInterpolator.h"
+#include "NpcTalkGesture.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -1949,18 +1950,18 @@ bool FAethervaleSkeletalClipPathTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Interact does not loop"), bLoop);
 
 	TestEqual(
-		TEXT("Friendly NPC idle loops Idle_Talking_Loop"),
+		TEXT("Friendly NPC idle is the normal idle loop when nobody is talking to it"),
 		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			EAethervaleVisualArchetype::NpcQuestGiver, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),
-		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop")));
-	TestTrue(TEXT("Friendly NPC talking idle loops"), bLoop);
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop")));
+	TestTrue(TEXT("Friendly NPC idle loops"), bLoop);
 
 	TestEqual(
-		TEXT("Vendor NPC idle loops Idle_Talking_Loop"),
+		TEXT("Vendor NPC idle is the normal idle loop when nobody is talking to it"),
 		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			EAethervaleVisualArchetype::NpcVendor, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),
-		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop")));
-	TestTrue(TEXT("Vendor NPC talking idle loops"), bLoop);
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop")));
+	TestTrue(TEXT("Vendor NPC idle loops"), bLoop);
 
 	TestEqual(
 		TEXT("Training dummy has no skeletal clip"),
@@ -4203,6 +4204,54 @@ bool FAethervalePhase18CraftingWindowStaysOpenTest::RunTest(const FString& Param
 	TestTrue(TEXT("Crafting closes when combined X/Z distance is 5 m"),
 		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
 
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleNpcTalkGestureTest,
+	"Aethervale.Npc.TalkGestureM191",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleNpcTalkGestureTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::npctalk;
+	FNpcTalkInputs In;
+	TestTrue(TEXT("Friendly NPC with nobody talking to it is idle"), EvaluateTalkState(In) == ENpcTalkState::Idle);
+	In.bDialogInteraction = true;
+	TestTrue(TEXT("Quest/vendor dialog open -> talking"), EvaluateTalkState(In) == ENpcTalkState::Talking);
+	In.bDialogInteraction = false;
+	TestTrue(TEXT("Dialog closed -> idle again"), EvaluateTalkState(In) == ENpcTalkState::Idle);
+	In.bLyraBubbleVisible = true;
+	TestTrue(TEXT("Lyra reply bubble -> talking"), EvaluateTalkState(In) == ENpcTalkState::Talking);
+	In.bLyraBubbleVisible = false;
+	In.bLyraVoicePlaying = true;
+	TestTrue(TEXT("Lyra voice -> talking"), EvaluateTalkState(In) == ENpcTalkState::Talking);
+	In.bLyraVoicePlaying = false;
+	In.bLyraAwaitingReply = true;
+	TestTrue(TEXT("Lyra awaiting reply -> talking"), EvaluateTalkState(In) == ENpcTalkState::Talking);
+
+	bool bLoop = false;
+	const FString Idle = TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop");
+	const FString Talking = TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop");
+	TestEqual(TEXT("Quest giver engaged plays Idle_Talking_Loop"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::NpcQuestGiver, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::None, true),
+		Talking);
+	TestEqual(TEXT("Vendor engaged plays Idle_Talking_Loop"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::NpcVendor, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::None, true),
+		Talking);
+	TestEqual(TEXT("Engaged flag does not change player idle"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::None, true),
+		Idle);
+
+	const FTalkFacingTransition Start = ComputeFacingTransition(false, true, false);
+	TestTrue(TEXT("Lyra /talk start faces the local player"), Start.bBeginFacing);
+	const FTalkFacingTransition End = ComputeFacingTransition(true, false, false);
+	TestTrue(TEXT("Lyra /talk end returns to home facing"), End.bEndFacing);
 	return true;
 }
 

@@ -1,6 +1,7 @@
+#include "AethervalePlayerController.h"
 #include "AethervaleLyraClient.h"
 #include "LyraNpc.h"
-#include "AethervalePlayerController.h"
+#include "NpcTalkGesture.h"
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -202,6 +203,7 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 		}
 		RefreshInWorldHud();
 		UpdateNpcInteraction();
+		UpdateNpcTalkGestures();
 	}
 
 	// Phase 14C: advance music/ambience crossfades and footstep cadence (null-safe).
@@ -2129,6 +2131,92 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 	{
 		NpcRig->UpdateFaceTarget(LocalChar->GetActorLocation());
 	}
+}
+
+void AAethervalePlayerController::UpdateNpcTalkGestures()
+{
+	// M19.1 item 5 (ADR-0022 section 6): friendly NPCs stand idle unless engaged with the local player.
+	// Everything here is local: dialogs open on this client only, and Lyra's /talk replies (text and
+	// voice) are sent by the server only to the asking player, so a bystander keeps seeing them idle.
+	const AAethervaleRemoteCharacter* Lyra = FindLyra();
+	const int64 LyraId = Lyra ? Lyra->GetEntityId() : 0;
+
+	aethervale::npctalk::FNpcTalkInputs LyraTalk;
+	if (Lyra && LyraClient && FAethervaleLyraFeature::IsEnabled())
+	{
+		const aethervale::lyra::FLyraConversation& Conv = LyraClient->GetConversation();
+		// An out-of-range /talk is rejected by the server, so only count waiting while in range.
+		bool bLyraInRange = false;
+		if (const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+		{
+			bLyraInRange = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), Lyra->GetLatestWirePosition()) <= 5.0;
+		}
+		LyraTalk.bLyraAwaitingReply = Conv.IsWaiting() && bLyraInRange;
+		LyraTalk.bLyraBubbleVisible = LyraClient->IsBubbleVisible();
+		LyraTalk.bLyraVoicePlaying = LyraClient->IsAudioPlaying();
+	}
+	const bool bLyraTalking = LyraTalk.bLyraAwaitingReply || LyraTalk.bLyraBubbleVisible || LyraTalk.bLyraVoicePlaying;
+
+	for (const auto& Pair : RemoteEntities)
+	{
+		AAethervaleRemoteCharacter* Npc = Pair.Value.Get();
+		if (!Npc || (!Npc->IsQuestGiver() && !Npc->IsVendor()))
+		{
+			continue;
+		}
+		UAethervaleCharacterRigComponent* Rig = Npc->GetCharacterRig();
+		if (!Rig)
+		{
+			continue;
+		}
+		aethervale::npctalk::FNpcTalkInputs In;
+		In.bDialogInteraction = InteractingNpcId != 0 && InteractingNpcId == Npc->GetEntityId();
+		if (LyraId != 0 && Npc->GetEntityId() == LyraId)
+		{
+			In.bLyraAwaitingReply = LyraTalk.bLyraAwaitingReply;
+			In.bLyraBubbleVisible = LyraTalk.bLyraBubbleVisible;
+			In.bLyraVoicePlaying = LyraTalk.bLyraVoicePlaying;
+		}
+		const bool bTalking = Npc->IsAlive()
+			&& aethervale::npctalk::ShouldPlayTalkingLoop(aethervale::npctalk::EvaluateTalkState(In));
+		if (Rig->IsTalkingEngaged() != bTalking)
+		{
+			Rig->SetTalkingEngaged(bTalking);
+		}
+	}
+
+	// Lyra /talk does not open a dialog, so face the local player for the duration of the conversation.
+	if (Lyra)
+	{
+		const bool bLyraDialog = InteractingNpcId != 0 && InteractingNpcId == LyraId;
+		const aethervale::npctalk::FTalkFacingTransition Transition =
+			aethervale::npctalk::ComputeFacingTransition(bLyraTalkFacing, bLyraTalking, bLyraDialog);
+		if (TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(LyraId))
+		{
+			if (AAethervaleRemoteCharacter* LyraActor = Found->Get())
+			{
+				if (UAethervaleCharacterRigComponent* LyraRig = LyraActor->GetCharacterRig())
+				{
+					const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+					// Also re-face if a quest dialog with Lyra closed while the /talk conversation continues.
+					const bool bResumeFacing = bLyraTalking && !bLyraDialog && !LyraRig->IsFacingTarget();
+					if (Transition.bBeginFacing || bResumeFacing)
+					{
+						LyraRig->BeginFaceTarget(LocalChar ? LocalChar->GetActorLocation() : LyraActor->GetActorLocation());
+					}
+					else if (bLyraTalkFacing && bLyraTalking && !bLyraDialog && LocalChar)
+					{
+						LyraRig->UpdateFaceTarget(LocalChar->GetActorLocation());
+					}
+					if (Transition.bEndFacing)
+					{
+						LyraRig->EndFaceTarget();
+					}
+				}
+			}
+		}
+	}
+	bLyraTalkFacing = Lyra != nullptr && bLyraTalking;
 }
 
 void AAethervalePlayerController::OnNetServerError(const FString& Message)
