@@ -5,9 +5,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <utility>
 
+#include "HeightmapSampler.h"
 #include "MovementSim.h"
 
 namespace aethervale {
@@ -380,11 +382,18 @@ bool FCollisionWorld::IsObjectOccupied(uint64_t object_id, FCollisionVec2 p, dou
 }
 
 // Same candidate set, in the same (index) order, as the server's grid query.
-std::vector<size_t> FCollisionWorld::Query(FCollisionVec2 lo, FCollisionVec2 hi, double y, FCollisionBody body) const {
+std::vector<size_t> FCollisionWorld::Query(FCollisionVec2 lo, FCollisionVec2 hi, double y, FCollisionBody body,
+	const double* destination_y) const {
 	std::vector<size_t> out;
+	const auto blocks = [y, destination_y, body](const FCollider& c) {
+		const double y0 = y;
+		if (!destination_y) return c.OverlapsBand(y0, body.height);
+		const double y1 = *destination_y;
+		return (y0 < c.y_max && y0 + body.height > c.y_min) || (y1 < c.y_max && y1 + body.height > c.y_min);
+	};
 	for (size_t i = 0; i < colliders_.size(); ++i) {
 		const FCollider& c = colliders_[i];
-		if (!c.active || !c.OverlapsBand(y, body.height)
+		if (!c.active || !blocks(c)
 			|| c.bounds_max.x < lo.x || c.bounds_min.x > hi.x
 			|| c.bounds_max.z < lo.z || c.bounds_min.z > hi.z) continue;
 		out.push_back(i);
@@ -392,14 +401,15 @@ std::vector<size_t> FCollisionWorld::Query(FCollisionVec2 lo, FCollisionVec2 hi,
 	if (out.size() > FCollisionConstants::MAX_CANDIDATES) {
 		out.clear();
 		for (size_t i = 0; i < colliders_.size(); ++i)
-			if (colliders_[i].active && colliders_[i].OverlapsBand(y, body.height)) out.push_back(i);
+			if (colliders_[i].active && blocks(colliders_[i])) out.push_back(i);
 	}
 	return out;
 }
 
-std::vector<size_t> FCollisionWorld::Around(FCollisionVec2 p, double reach, double y, FCollisionBody body) const {
+std::vector<size_t> FCollisionWorld::Around(FCollisionVec2 p, double reach, double y, FCollisionBody body,
+	const double* destination_y) const {
 	const double m = reach + body.radius + 0.01;
-	return Query({p.x - m, p.z - m}, {p.x + m, p.z + m}, y, body);
+	return Query({p.x - m, p.z - m}, {p.x + m, p.z + m}, y, body, destination_y);
 }
 
 bool FCollisionWorld::IsOverlapping(FCollisionVec2 p, double y, FCollisionBody body) const {
@@ -424,23 +434,65 @@ FCollisionVec2 FCollisionWorld::PushOut(FCollisionVec2 p, double y, FCollisionBo
 }
 
 FCollisionVec2 FCollisionWorld::Resolve(FCollisionVec2 p, double y, FCollisionVec2 d, FCollisionBody body) const {
+	return ResolveOnTerrain(p, y, d, nullptr, body);
+}
+
+FCollisionVec2 FCollisionWorld::ResolveOnTerrain(FCollisionVec2 p, double y, FCollisionVec2 d,
+	const FHeightmapSampler* terrain, FCollisionBody body) const {
 	namespace cd = collision_detail;
 	using K = FCollisionConstants;
 	const double dist = cd::Len(d);
 	if (colliders_.empty() || dist <= 0.0) return cd::Add(p, d, 1.0);
+	const bool has_terrain = terrain && terrain->IsLoaded();
 	const double m = body.radius + 0.01;
 	const FCollisionVec2 lo{std::min(p.x, p.x + d.x) - m, std::min(p.z, p.z + d.z) - m};
 	const FCollisionVec2 hi{std::max(p.x, p.x + d.x) + m, std::max(p.z, p.z + d.z) + m};
-	if (Query(lo, hi, y, body).empty()) return cd::Add(p, d, 1.0);
+	// With terrain, a collider clear at the initial height may still block a later sub-step.
+	if (!has_terrain && Query(lo, hi, y, body).empty()) return cd::Add(p, d, 1.0);
 
-	const FCollisionVec2 start = PushOut(p, y, body);
 	const double steps = std::clamp(std::ceil(dist / K::MAX_SUBSTEP - 1e-6), 1.0, K::MAX_SUBSTEPS);
 	const FCollisionVec2 sub{d.x / steps, d.z / steps};
 	const double sub_len = dist / steps;
-	FCollisionVec2 pos = start;
-	bool touched = start.x != p.x || start.z != p.z;
+	FCollisionVec2 pos = p;
+	bool touched = false;
+	double y0 = y;
 	for (int step = 0; step < static_cast<int>(steps); ++step) {
-		const std::vector<size_t> cands = Around(pos, sub_len, y, body);
+		// Fix both heights before any push-out. Push-out, cancellation and sliding
+		// all use these same heights for this sub-step.
+		const FCollisionVec2 destination = cd::Add(pos, sub, 1.0);
+		const double y1 = has_terrain ? terrain->HeightAtWireMeters(destination.x, destination.z) : y0;
+		const auto blocks = [&](const FCollider& c) {
+			return c.active && (c.OverlapsBand(y0, body.height) || c.OverlapsBand(y1, body.height));
+		};
+
+		// At most one push per sub-step: the first overlapping collider in file order.
+		bool cancelled = false;
+		for (size_t i = 0; i < colliders_.size(); ++i) {
+			const FCollider& collider = colliders_[i];
+			if (!blocks(collider)) continue;
+			const FColliderContact contact = collider.Gap(pos, body.radius);
+			if (contact.gap >= -K::PUSH_OUT_EPS) continue;
+
+			// Gap() gives the shortest horizontal way out of the grown shape.
+			const FCollisionVec2 pushed = cd::Add(pos, contact.normal, -contact.gap);
+			touched = true;
+			for (size_t j = 0; j < colliders_.size(); ++j) {
+				if (j == i || !blocks(colliders_[j])) continue;
+				if (colliders_[j].Gap(pushed, body.radius).gap < -K::PUSH_OUT_EPS) {
+					cancelled = true;
+					break;
+				}
+			}
+			if (!cancelled) pos = pushed;
+			break;
+		}
+		if (cancelled) {
+			// Cancel the whole sub-step; the next sub-step starts here again.
+			if (has_terrain) y0 = terrain->HeightAtWireMeters(pos.x, pos.z);
+			continue;
+		}
+
+		const std::vector<size_t> cands = Around(pos, sub_len, y0, body, has_terrain ? &y1 : nullptr);
 		FCollisionVec2 rem = sub;
 		bool has_prev = false;
 		FCollisionVec2 prev;
@@ -464,6 +516,8 @@ FCollisionVec2 FCollisionWorld::Resolve(FCollisionVec2 p, double y, FCollisionVe
 			has_prev = true;
 			prev = hit.normal;
 		}
+		// The next sub-step starts where this one actually ended.
+		if (has_terrain) y0 = terrain->HeightAtWireMeters(pos.x, pos.z);
 	}
 	return touched ? pos : cd::Add(p, d, 1.0);
 }
@@ -511,6 +565,7 @@ FCollisionGoldenReport RunCollisionGoldenFile(const std::string& terrain_dir) {
 		if (!known) rep.failures.push_back("golden constant " + key + " is not mirrored by the client");
 	}
 
+	std::map<int, FHeightmapSampler> terrains;
 	for (const cd::JValue& cs : cases->arr) {
 		++rep.cases_run;
 		const cd::JValue* name_v = cs.Find("name");
@@ -518,6 +573,7 @@ FCollisionGoldenReport RunCollisionGoldenFile(const std::string& terrain_dir) {
 		FCollisionWorld world;
 		std::string err;
 		double zone = 0.0;
+		const FHeightmapSampler* terrain = nullptr;
 		bool ok = true;
 		if (const cd::JValue* arr = cs.Opt("colliders")) {
 			std::vector<FCollider> list;
@@ -525,6 +581,51 @@ FCollisionGoldenReport RunCollisionGoldenFile(const std::string& terrain_dir) {
 			world.SetColliders(std::move(list));
 		} else if (cd::Num(cs, "zone", zone)) {
 			ok = world.LoadFromZoneFile(terrain_dir + "/zone_" + std::to_string(static_cast<int>(zone)) + ".json", &err);
+			if (ok && zone >= 1.0 && zone <= 1000.0) {
+				const int zone_id = static_cast<int>(zone);
+				auto found = terrains.find(zone_id);
+				if (found == terrains.end()) {
+					found = terrains.emplace(zone_id, FHeightmapSampler{}).first;
+					const std::string zone_name = std::to_string(zone_id);
+					const std::string base = terrain_dir + "/zone_" + zone_name + "_heightmap";
+					// Zones 1 and 2 keep their metadata in a separate file; Zone 3 stores it
+					// at the top level of zone_3.json.
+					const std::string meta_path = zone_id == 3 ? terrain_dir + "/zone_3.json" : base + ".json";
+					HeightmapConfig cfg;
+					cd::JValue meta;
+					std::string meta_text;
+					bool meta_ok = cd::ReadFile(meta_path, meta_text) && cd::JParser(meta_text).Parse(meta)
+						&& meta.type == cd::JType::Object;
+					double width = 0.0, height = 0.0;
+					if (meta_ok) {
+						meta_ok = cd::Num(meta, "width", width) && cd::Num(meta, "height", height)
+							&& width >= 2.0 && width <= 65536.0 && width == std::floor(width)
+							&& height >= 2.0 && height <= 65536.0 && height == std::floor(height)
+							&& cd::Num(meta, "origin_x", cfg.origin_x)
+							&& cd::Num(meta, "origin_z", cfg.origin_z)
+							&& cd::Num(meta, "vertex_spacing", cfg.vertex_spacing) && cfg.vertex_spacing > 0.0
+							&& cd::Num(meta, "min_height", cfg.min_height)
+							&& cd::Num(meta, "height_scale", cfg.height_scale);
+					}
+					std::string r16_path = base + ".r16";
+					if (meta_ok && zone_id == 3) {
+						const cd::JValue* file = meta.Find("heightmap_file");
+						const cd::JValue* format = meta.Find("format");
+						meta_ok = file && file->type == cd::JType::String && !file->s.empty()
+							&& file->s.find('/') == std::string::npos
+							&& format && format->type == cd::JType::String && format->s == "u16_le"
+							&& cd::Num(meta, "water_level", cfg.water_level);
+						if (meta_ok) r16_path = terrain_dir + "/" + file->s;
+					}
+					if (meta_ok) {
+						cfg.width = static_cast<uint32_t>(width);
+						cfg.height = static_cast<uint32_t>(height);
+						found->second.LoadFromR16File(r16_path, cfg);
+					}
+				}
+				if (found->second.IsLoaded()) terrain = &found->second;
+			}
+			if (!terrain) ok = cd::Fail(&err, "cannot load zone heightmap");
 		} else {
 			ok = cd::Fail(&err, "no colliders or zone");
 		}
@@ -563,7 +664,7 @@ FCollisionGoldenReport RunCollisionGoldenFile(const std::string& terrain_dir) {
 			if (std::fabs(std::hypot(move[0], move[1]) - speed * dt) >= 1e-4) ok = cd::Fail(&err, "move length is not speed * dt");
 		}
 		if (!ok) { rep.failures.push_back(name + ": " + err); continue; }
-		const FCollisionVec2 got = world.Resolve({start[0], start[2]}, start[1], {move[0], move[1]});
+		const FCollisionVec2 got = world.ResolveOnTerrain({start[0], start[2]}, start[1], {move[0], move[1]}, terrain);
 		const double dx = got.x - want[0];
 		const double dz = got.z - want[2];
 		if (const cd::JValue* pred = cs.Opt("client_predicted")) {
@@ -572,7 +673,7 @@ FCollisionGoldenReport RunCollisionGoldenFile(const std::string& terrain_dir) {
 			const cd::JValue* doors = pred->Find("open_doors");
 			if (!doors || !cd::Vec(*pred, "position", 3, stale)) { rep.failures.push_back(name + ": bad client_predicted"); continue; }
 			for (const cd::JValue& door : doors->arr) world.SetObjectActive(static_cast<uint64_t>(door.n), false);
-			const FCollisionVec2 q = world.Resolve({start[0], start[2]}, start[1], {move[0], move[1]});
+			const FCollisionVec2 q = world.ResolveOnTerrain({start[0], start[2]}, start[1], {move[0], move[1]}, terrain);
 			FMovementPredictor predictor;
 			predictor.SetCollisionWorld(&world);
 			predictor.Reset({q.x, start[1], q.z}, 0.0);

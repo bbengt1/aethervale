@@ -10,6 +10,8 @@
 
 namespace aethervale {
 
+class FHeightmapSampler;
+
 /// Static prop collision (ADR-0022, M19.1). Line-for-line port of
 /// server/src/collision/mod.rs; rules in protocol/collision.md, expected
 /// results in protocol/terrain/collision_golden.json. Wire meters, Y-up.
@@ -103,10 +105,16 @@ public:
 	FCollisionVec2 PushOut(FCollisionVec2 p, double y, FCollisionBody body = {}) const;
 	/// Resolves a move from `p` by `d`; returns `p + d` when nothing is in the way.
 	FCollisionVec2 Resolve(FCollisionVec2 p, double y, FCollisionVec2 d, FCollisionBody body = {}) const;
+	/// Same, but each sub-step also blocks on colliders that overlap the body at
+	/// the ground height of that sub-step's intended destination.
+	FCollisionVec2 ResolveOnTerrain(FCollisionVec2 p, double y, FCollisionVec2 d, const FHeightmapSampler* terrain,
+		FCollisionBody body = {}) const;
 
 private:
-	std::vector<size_t> Query(FCollisionVec2 lo, FCollisionVec2 hi, double y, FCollisionBody body) const;
-	std::vector<size_t> Around(FCollisionVec2 p, double reach, double y, FCollisionBody body) const;
+	std::vector<size_t> Query(FCollisionVec2 lo, FCollisionVec2 hi, double y, FCollisionBody body,
+		const double* destination_y = nullptr) const;
+	std::vector<size_t> Around(FCollisionVec2 p, double reach, double y, FCollisionBody body,
+		const double* destination_y = nullptr) const;
 
 	std::vector<FCollider> colliders_;
 };

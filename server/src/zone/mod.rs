@@ -2018,7 +2018,7 @@ fn step_movement_inner(
 
     let (dx, dz) = (dir_x * step, dir_z * step);
     let (nx, nz) = match collision {
-        Some(c) => resolve_move(c, *position, dx, dz, Body::PLAYER),
+        Some(c) => resolve_move(c, *position, dx, dz, Body::PLAYER, terrain),
         None => (prev_x + dx, prev_z + dz),
     };
     position.x = nx.clamp(ZONE_MIN_X, ZONE_MAX_X);
@@ -2060,10 +2060,19 @@ fn step_towards(
 }
 
 /// Resolves a displacement, keeping the exact `f32` result when unobstructed.
-fn resolve_move(c: &CollisionWorld, pos: Vec3, dx: f32, dz: f32, body: Body) -> (f32, f32) {
+fn resolve_move(
+    c: &CollisionWorld,
+    pos: Vec3,
+    dx: f32,
+    dz: f32,
+    body: Body,
+    terrain: &dyn TerrainSampler,
+) -> (f32, f32) {
     let p = (pos.x as f64, pos.z as f64);
     let d = (dx as f64, dz as f64);
-    let out = c.resolve(p, pos.y as f64, d, body);
+    // Ground height at f32 precision, as stored in `position.y`.
+    let ground = |x: f64, z: f64| f64::from(terrain.height_at(x as f32, z as f32));
+    let out = c.resolve_on_ground(p, pos.y as f64, d, body, Some(&ground));
     if out == (p.0 + d.0, p.1 + d.1) {
         (pos.x + dx, pos.z + dz)
     } else {
@@ -2104,7 +2113,7 @@ fn step_npc_towards(
         return speed;
     }
     let (dx, dz) = (pos.x - start.x, pos.z - start.z);
-    let (nx, nz) = resolve_move(collision, start, dx, dz, Body::NPC);
+    let (nx, nz) = resolve_move(collision, start, dx, dz, Body::NPC, terrain);
     if nx == start.x + dx && nz == start.z + dz {
         return speed;
     }

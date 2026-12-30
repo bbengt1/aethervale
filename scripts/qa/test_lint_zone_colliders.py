@@ -203,14 +203,52 @@ class CliTest(unittest.TestCase):
             assert_golden(self, case, Constants(), 0.001)
 
 
-def assert_golden(test, case, consts, tol):
+def assert_golden(test, case, consts, tol, height=None):
     """Golden cases are moves. The resolved end is never inside a grown shape,
     and a move is deflected exactly when its straight path crosses one."""
-    _, shapes, start, target, end = case
+    name, shapes, start, target, end = case
+    if name == "push_out_cancelled_by_second_shape":
+        # The intended exception: pushing out of the first circle would enter
+        # the second, so the player remains at the starting position.
+        r, h = consts.radius, consts.height
+        test.assertEqual(len(shapes), 2)
+        a, b = shapes
+        dx, dz = start.x - a.x, start.z - a.z
+        dist = math.hypot(dx, dz)
+        reach = a.r + r
+        pushed = Point(a.x + dx / dist * reach, a.z + dz / dist * reach, start.y)
+        test.assertTrue(lint.point_in_shape(a, start, r - tol, h))
+        test.assertFalse(lint.point_in_shape(b, start, r, h))
+        test.assertTrue(lint.point_in_shape(b, pushed, r - tol, h))
+        test.assertEqual((end.x, end.z, end.y), (start.x, start.z, start.y))
+        test.assertNotEqual((target.x, target.z), (start.x, start.z))
+        return
     r, h = consts.radius, consts.height
-    test.assertFalse([s.label for s in shapes if lint.point_in_shape(s, end, r - tol, h)], "end inside a shape")
+    if height is None:
+        test.assertFalse([s.label for s in shapes if lint.point_in_shape(s, end, r - tol, h)], "end inside a shape")
+        crossed = any(lint.segment_crosses(s, start, target, r, h) for s in shapes)
+    else:
+        end_ground = Point(end.x, end.z, height(end.x, end.z))
+        test.assertFalse(
+            [s.label for s in shapes if lint.point_in_shape(s, end, r - tol, h)
+             or lint.point_in_shape(s, end_ground, r - tol, h)],
+            "end inside a shape")
+        dist = math.hypot(target.x - start.x, target.z - start.z)
+        n = int(min(max(math.ceil(dist / 0.25 - 1e-6), 1), 4096))
+        crossed = False
+        y0 = start.y
+        for i in range(n):
+            ax = start.x + (target.x - start.x) * i / n
+            az = start.z + (target.z - start.z) * i / n
+            bx = start.x + (target.x - start.x) * (i + 1) / n
+            bz = start.z + (target.z - start.z) * (i + 1) / n
+            y1 = height(bx, bz)
+            for s in shapes:
+                blocks = (y0 < s.y_max and y0 + h > s.y_min) or (y1 < s.y_max and y1 + h > s.y_min)
+                if blocks and lint.segment_hits(s, ax, az, bx, bz, r):
+                    crossed = True
+            y0 = y1
     deflected = math.hypot(end.x - target.x, end.z - target.z) > tol
-    crossed = any(lint.segment_crosses(s, start, target, r, h) for s in shapes)
     test.assertEqual(crossed, deflected)
 
 
@@ -236,9 +274,16 @@ class RepoDataTest(unittest.TestCase):
         doc = json.loads(lint.GOLDEN_PATH.read_text())
         cases = list(lint.golden_cases(doc))
         self.assertTrue(cases)
-        for case in cases:
+        terrains = {}
+        for raw, case in zip(doc["cases"], cases):
             with self.subTest(case=case[0]):
-                assert_golden(self, case, consts, doc.get("tolerance", 0.001))
+                height = None
+                if raw.get("colliders") is None:
+                    zone = raw["zone"]
+                    if zone not in terrains:
+                        terrains[zone] = lint.load_heightmap(zone)
+                    height = terrains[zone]
+                assert_golden(self, case, consts, doc.get("tolerance", 0.001), height)
 
 
 if __name__ == "__main__":
