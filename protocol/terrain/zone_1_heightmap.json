@@ -3,7 +3,7 @@
   "zone_id": 1,
   "name": "Aethervale Meadow",
   "heightmap_file": "zone_1_heightmap.r16",
-  "heightmap_sha256": "cc896d7dfa0ea2cda3481f535d91f1a51b7494f001cc1200a47829050440beaf",
+  "heightmap_sha256": "61e34d82795020e4a8645559bf338e237159724133f9a1f7a1e6ec9e379f4070",
   "format": "u16_le",
   "width": 256,
   "height": 256,
