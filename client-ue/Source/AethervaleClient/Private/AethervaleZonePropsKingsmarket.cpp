@@ -139,7 +139,7 @@ void AAethervaleZonePropsActor::BuildKingsmarket(const TArray<FAethervaleTownCol
 			TownPartInstances.Add(TPair<int32, int32>(-(Part.RoofOf + 1), RoofInstance));
 			continue;
 		}
-		const bool bCameraBlocker = Part.CeilingOf != INDEX_NONE || Part.WallOf != INDEX_NONE;
+		const bool bCameraBlocker = Part.CeilingOf != INDEX_NONE || Part.WallOf != INDEX_NONE || Part.bFortification;
 		const int32 Key = (static_cast<int32>(Part.Paint) * 2 + (Part.bCylinder ? 1 : 0)) * 2 + (bCameraBlocker ? 1 : 0);
 		int32 Bucket = INDEX_NONE;
 		if (const int32* Found = Buckets.Find(Key))

@@ -54,6 +54,8 @@ struct FAethervaleTownPart
 	int32 CeilingOf = INDEX_NONE;
 	/** Index of the building whose wall or door lintel this is, or INDEX_NONE. */
 	int32 WallOf = INDEX_NONE;
+	/** City wall, gate or gate tower part, including its upper decorations. */
+	bool bFortification = false;
 	EAethervaleTownPaint Paint = EAethervaleTownPaint::Stone;
 	double X = 0.0;
 	double Z = 0.0;

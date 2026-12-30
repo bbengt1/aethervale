@@ -412,7 +412,7 @@ bool FAethervaleKitCameraCollisionTest::RunTest(const FString& Parameters)
 		}
 		else if (C.Source == TEXT("gate_tower"))
 		{
-			AddTrace(C.Id + TEXT(" tower"), FVector(C.X, C.YMax + 2.0, C.Z), FVector(C.X, C.YMax - 1.0, C.Z));
+			AddTrace(C.Id + TEXT(" tower"), FVector(C.X, C.YMax + 5.0, C.Z), FVector(C.X, C.YMax - 1.0, C.Z));
 			++TowerTraces;
 		}
 	}
@@ -453,6 +453,55 @@ bool FAethervaleKitCameraCollisionTest::RunTest(const FString& Parameters)
 		VisibilityBefore.Add(Hits(Trace, ECC_Visibility));
 	}
 	const int32 InstancesBefore = Props->GetKingsmarketInstanceCount();
+
+	// Without the kit, the visible fallback city walls, gate and towers block the camera too.
+	if (TestEqual(TEXT("Plain build has no swapped parts before applying the kit"),
+		Props->GetKingsmarketKitPlan().Placements.Num(), 0))
+	{
+		int32 FortificationTraces = 0;
+		for (int32 i = 0; i < Traces.Num(); ++i)
+		{
+			const FCameraTrace& Trace = Traces[i];
+			TestFalse(Trace.Name + TEXT(": plain build does not block pawns"), PawnBefore[i]);
+			TestFalse(Trace.Name + TEXT(": plain build does not block pawn sweeps"), SweepBefore[i]);
+			TestFalse(Trace.Name + TEXT(": plain build does not block visibility or click picking"), VisibilityBefore[i]);
+			const bool bFortification = Trace.Name.EndsWith(TEXT(" city wall")) || Trace.Name.EndsWith(TEXT(" tower"))
+				|| Trace.Name == TEXT("gate upper section");
+			if (bFortification)
+			{
+				++FortificationTraces;
+				FHitResult Hit;
+				const FCollisionQueryParams Params(SCENE_QUERY_STAT(AethervalePlainFortificationTest), false);
+				if (TestTrue(Trace.Name + TEXT(": plain build blocks the camera"),
+					World->LineTraceSingleByChannel(Hit, Trace.Start, Trace.End, ECC_Camera, Params)))
+				{
+					const UPrimitiveComponent* Comp = Hit.GetComponent();
+					if (TestNotNull(Trace.Name + TEXT(": plain build camera hit component"), Comp))
+					{
+						TestTrue(Trace.Name + TEXT(": plain build blocker is visible"), Comp->IsVisible() && !Comp->bHiddenInGame);
+						TestTrue(Trace.Name + TEXT(": plain build blocker is query only"), Comp->GetCollisionEnabled() == ECollisionEnabled::QueryOnly);
+						for (int32 Channel = 0; Channel < static_cast<int32>(ECC_MAX); ++Channel)
+						{
+							const ECollisionChannel C = static_cast<ECollisionChannel>(Channel);
+							if (C == ECC_Camera)
+							{
+								TestTrue(TEXT("Plain fortification blocks the camera channel"), Comp->GetCollisionResponseToChannel(C) == ECR_Block);
+							}
+							else
+							{
+								TestTrue(TEXT("Plain fortification ignores every other channel"), Comp->GetCollisionResponseToChannel(C) == ECR_Ignore);
+							}
+						}
+					}
+				}
+			}
+			else if (Trace.Name == TEXT("gate passage stays open"))
+			{
+				TestFalse(TEXT("Plain build gate passage stays open to the camera"), Hits(Trace, ECC_Camera));
+			}
+		}
+		TestEqual(TEXT("Every plain city wall, tower and the gate were traced"), FortificationTraces, CityWallTraces + TowerTraces + 1);
+	}
 
 	Props->ApplyKingsmarketKitSlots(AethervaleKitTest::AllMockSlots());
 	// The roof update must not reveal the hidden blockers.

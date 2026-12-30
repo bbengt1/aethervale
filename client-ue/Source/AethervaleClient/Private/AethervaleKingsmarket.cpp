@@ -208,15 +208,19 @@ namespace AethervaleTownDetail
 			const EPaint Accent = AccentFor(FString(), Index);
 			if (S == TEXT("city_wall"))
 			{
+				const int32 First = L.Parts.Num();
 				Body(C, EPaint::Stone);
 				Battlements(C, 3.0);
+				for (int32 j = First; j < L.Parts.Num(); ++j) { L.Parts[j].bFortification = true; }
 			}
 			else if (S == TEXT("gate_tower"))
 			{
+				const int32 First = L.Parts.Num();
 				Body(C, EPaint::DarkStone);
 				Battlements(C, 1.3);
 				Add(EPaint::Accent7, false, C.X, C.Z, 0.06, 0.06, C.YMax, C.YMax + 3.0);
 				Add(EPaint::Accent7, false, C.X + 0.8, C.Z, 0.75, 0.04, C.YMax + 2.0, C.YMax + 3.0);
+				for (int32 j = First; j < L.Parts.Num(); ++j) { L.Parts[j].bFortification = true; }
 			}
 			else if (S == TEXT("fountain"))
 			{
@@ -551,6 +555,7 @@ FAethervaleTownLayout FAethervaleKingsmarket::BuildLayout(const TArray<FAetherva
 		if (GateWest->YMax >= 7.0)
 		{
 			B.Span(L.Gate, EPaint::DarkStone, 6.0, GateWest->YMax);
+			L.Parts.Last().bFortification = true;
 		}
 	}
 
