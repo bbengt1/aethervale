@@ -441,6 +441,11 @@ void SAethervaleCharSelectWidget::SetStatusText(const FString& Status)
 	}
 }
 
+FString SAethervaleCharSelectWidget::GetStatusText() const
+{
+	return StatusBlock.IsValid() ? StatusBlock->GetText().ToString() : FString();
+}
+
 void SAethervaleCharSelectWidget::RebuildCharacterRows()
 {
 	if (!CharacterListBox.IsValid())

@@ -134,6 +134,7 @@ public:
 	void Construct(const FArguments& InArgs);
 	void SetCharacters(const TArray<FAethervaleCharacterSummary>& Characters);
 	void SetStatusText(const FString& Status);
+	FString GetStatusText() const;
 
 private:
 	void RebuildCharacterRows();

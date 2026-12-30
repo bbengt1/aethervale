@@ -181,6 +181,7 @@ private:
 	void TickLyra(float DeltaSeconds);
 	AAethervaleRemoteCharacter* FindLyra() const;
 	void OnNetServerError(const FString& Message);
+	void OnNetEnterWorldStatus(const FString& Status);
 	void OnNetAbilityCooldown(const FAethervaleAbilityCooldownData& Cooldown);
 	void OnNetCombatEvent(const FAethervaleCombatEventData& Event);
 	void OnNetProgressionUpdate(const FAethervaleProgressionData& Progression);
@@ -230,6 +231,7 @@ private:
 #endif
 #if WITH_DEV_AUTOMATION_TESTS
 	friend struct FAethervaleTalkPlanarDistanceTestAccess;
+	friend struct FAethervaleCharacterSavingRetryTestAccess;
 #endif
 	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
 	void EndNpcInteraction();

@@ -8,6 +8,8 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,6 +20,7 @@
 #include "MovementSim.h"
 #include "ProtocolV5.h"
 #include "CombatState.h"
+#include "CharacterEnterRetry.h"
 #include "RemoteInterpolator.h"
 #include "AudioModel.h"
 #include "AssetSlotResolver.h"
@@ -883,8 +886,84 @@ static void TestLyraNpcCore() {
 	}
 }
 
+void TestCharacterEnterRetry() {
+	using aethervale::ECharacterRejectDecision;
+	using aethervale::FCharacterEnterRetry;
+
+	{
+		FCharacterEnterRetry r;
+		r.Begin(7);
+		const double expected[] = {1000.0, 1500.0, 2250.0, 3000.0, 3000.0};
+		for (int i = 0; i < 5; ++i) {
+			Expect(r.OnReject("enter_world", "character_saving", std::nullopt, true) == ECharacterRejectDecision::Retry,
+				"character retry: schedules each of five retries");
+			ExpectNear(r.RemainingMs(), expected[i], 0.001, "character retry: default delay and backoff");
+			Expect(!r.Advance(expected[i] - 1.0, true).has_value(), "character retry: waits for the full delay");
+			const auto id = r.Advance(1.0, true);
+			Expect(id.has_value() && *id == 7, "character retry: resends the same character");
+			Expect(!r.Advance(10.0, true).has_value(), "character retry: sends a scheduled retry only once");
+		}
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Exhausted,
+			"character retry: stops after five retries");
+		Expect(!r.IsPending() && !r.Advance(10000.0, true).has_value(), "character retry: no sixth retry");
+
+		r.Begin(8);
+		Expect(r.OnReject("enter_world", "character_saving", 400.0, true) == ECharacterRejectDecision::Retry,
+			"character retry: manual request resets the budget");
+		ExpectNear(r.RemainingMs(), 400.0, 0.001, "character retry: honors server delay");
+	}
+	{
+		FCharacterEnterRetry r;
+		r.Begin(7);
+		r.OnReject("enter_world", "character_saving", 4294967295.0, true);
+		ExpectNear(r.RemainingMs(), 3000.0, 0.001, "character retry: caps a large server delay");
+		for (const double bad : {-1.0, 1.5, 4294967296.0, std::numeric_limits<double>::quiet_NaN()}) {
+			FCharacterEnterRetry b;
+			b.Begin(7);
+			b.OnReject("enter_world", "character_saving", bad, true);
+			ExpectNear(b.RemainingMs(), 1000.0, 0.001, "character retry: invalid delay falls back to default");
+		}
+	}
+	{
+		FCharacterEnterRetry r;
+		r.Begin(7);
+		r.OnReject("enter_world", "character_saving", 1000.0, true);
+		Expect(r.Cancel(), "character retry: cancel reports an active retry");
+		Expect(!r.IsPending() && !r.Advance(5000.0, true).has_value(), "character retry: cancelled retry is not sent");
+
+		r.Begin(7);
+		r.Cancel();
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Ignored,
+			"character retry: late rejection after cancellation does not restart retries");
+
+		r.Begin(7);
+		r.OnReject("enter_world", "character_saving", 1000.0, true);
+		Expect(!r.Advance(5000.0, false).has_value() && !r.IsPending(),
+			"character retry: never sends on a dead connection");
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, false) == ECharacterRejectDecision::Ignored,
+			"character retry: disconnected rejection does not schedule");
+	}
+	{
+		FCharacterEnterRetry r;
+		r.Begin(7);
+		Expect(r.OnReject("enter_world", "zone_full", std::nullopt, true) == ECharacterRejectDecision::Other,
+			"character retry: other reasons keep existing behavior");
+		Expect(!r.IsPending(), "character retry: other reason schedules nothing");
+
+		r.Begin(7);
+		Expect(r.OnReject("create", "character_saving", 1000.0, true) == ECharacterRejectDecision::Other,
+			"character retry: other actions keep existing behavior");
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Retry,
+			"character retry: original enter-world attempt remains active");
+		Expect(r.OnReject("enter_world", "already_in_world", std::nullopt, true) == ECharacterRejectDecision::Other,
+			"character retry: terminal rejection is reported");
+		Expect(!r.IsPending(), "character retry: terminal rejection cancels pending retry");
+	}
+}
+
 int main(int argc, char** argv) {
 	const std::string r16_path = (argc > 1) ? argv[1] : "protocol/terrain/zone_1_heightmap.r16";
+	TestCharacterEnterRetry();
 	TestCoords();
 	TestHeightmapGoldenSamples(r16_path);
 	TestProtocolV5();

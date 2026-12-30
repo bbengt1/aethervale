@@ -91,10 +91,30 @@ bool UAethervaleNetSubsystem::ConnectToServer(const FString& Host, int32 Port)
 	return true;
 }
 
+bool UAethervaleNetSubsystem::IsConnectionAliveForEnterRetry() const
+{
+	if (!IsConnected())
+	{
+		return false;
+	}
+	const ESocketConnectionState State = Socket->GetConnectionState();
+	return State != SCS_ConnectionError && State != SCS_NotConnected;
+}
+
+void UAethervaleNetSubsystem::CancelCharacterEnterRetry()
+{
+	if (EnterRetry.Cancel())
+	{
+		OnEnterWorldStatus.Broadcast(FString());
+	}
+}
+
 void UAethervaleNetSubsystem::Disconnect()
 {
 	const bool bWasConnected = bConnected;
 	bConnected = false;
+	CancelCharacterEnterRetry();
+	EnterRetry.Reset();
 	RecvBuffer.clear();
 
 	if (Socket)
@@ -122,8 +142,10 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 {
 	if (!IsConnected())
 	{
+		CancelCharacterEnterRetry();
 		return;
 	}
+	const uint64 RetryScheduleSeqBeforePoll = EnterRetryScheduleSeq;
 
 	// Drain and process any pending bytes BEFORE checking for a connection error: the server may
 	// send a final frame (e.g. HelloReject / AuthReject) and then close the socket, and that data
@@ -180,6 +202,29 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 		return;
 	}
 
+	// Incoming messages above run first, so LoginOk or a disconnect cancels a due retry.
+	if (EnterRetry.IsPending() && RetryScheduleSeqBeforePoll == EnterRetryScheduleSeq)
+	{
+		const bool bAlive = IsConnectionAliveForEnterRetry();
+		const std::optional<int64_t> RetryCharacter =
+			EnterRetry.Advance(static_cast<double>(DeltaSeconds) * 1000.0, bAlive);
+		if (!bAlive)
+		{
+			Disconnect();
+			return;
+		}
+		if (RetryCharacter.has_value())
+		{
+			if (!SendJsonPayload(aethervale::FProtocolV5::MakeCharacterEnterWorld(
+				static_cast<uint64_t>(*RetryCharacter))))
+			{
+				CancelCharacterEnterRetry();
+				OnServerError.Broadcast(TEXT("Could not retry entering the world. Please try again."));
+				return;
+			}
+		}
+	}
+
 	// Server enforces AETHERVALE_IDLE_TIMEOUT_MS (5000 ms); ping every 1.5 s to match the Godot client.
 	PingAccumulatorSec += DeltaSeconds;
 	if (PingAccumulatorSec >= 1.5f)
@@ -224,6 +269,7 @@ bool UAethervaleNetSubsystem::SendHello()
 
 bool UAethervaleNetSubsystem::SendAuthRegister(const FString& Email, const FString& Password)
 {
+	CancelCharacterEnterRetry();
 	const FTCHARToUTF8 EmailUtf8(*Email);
 	const FTCHARToUTF8 PassUtf8(*Password);
 	return SendJsonPayload(aethervale::FProtocolV5::MakeAuthRegister(
@@ -234,6 +280,7 @@ bool UAethervaleNetSubsystem::SendAuthRegister(const FString& Email, const FStri
 
 bool UAethervaleNetSubsystem::SendAuthLogin(const FString& Email, const FString& Password)
 {
+	CancelCharacterEnterRetry();
 	const FTCHARToUTF8 EmailUtf8(*Email);
 	const FTCHARToUTF8 PassUtf8(*Password);
 	return SendJsonPayload(aethervale::FProtocolV5::MakeAuthLogin(
@@ -244,6 +291,7 @@ bool UAethervaleNetSubsystem::SendAuthLogin(const FString& Email, const FString&
 
 bool UAethervaleNetSubsystem::SendAuthLogout()
 {
+	CancelCharacterEnterRetry();
 	return SendJsonPayload(aethervale::FProtocolV5::MakeAuthLogout());
 }
 
@@ -266,16 +314,29 @@ bool UAethervaleNetSubsystem::SendCharacterCreate(const FString& Name, const FSt
 
 bool UAethervaleNetSubsystem::SendCharacterDelete(int64 CharacterId)
 {
+	if (EnterRetry.Character().has_value() && *EnterRetry.Character() == CharacterId)
+	{
+		CancelCharacterEnterRetry();
+	}
 	return SendJsonPayload(aethervale::FProtocolV5::MakeCharacterDelete(static_cast<uint64_t>(CharacterId)));
 }
 
 bool UAethervaleNetSubsystem::SendCharacterEnterWorld(int64 CharacterId)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeCharacterEnterWorld(static_cast<uint64_t>(CharacterId)));
+	// A manual request replaces any previous attempt and starts a fresh retry budget.
+	CancelCharacterEnterRetry();
+	EnterRetry.Reset();
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeCharacterEnterWorld(static_cast<uint64_t>(CharacterId)));
+	if (bSent)
+	{
+		EnterRetry.Begin(CharacterId);
+	}
+	return bSent;
 }
 
 bool UAethervaleNetSubsystem::SendReturnToCharacterSelect()
 {
+	CancelCharacterEnterRetry();
 	return SendJsonPayload(aethervale::FProtocolV5::MakeReturnToCharacterSelect());
 }
 
@@ -774,6 +835,12 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		return false;
 	}
 
+	if (MsgType == TEXT("HelloReject") || MsgType == TEXT("AuthReject") || MsgType == TEXT("AuthOk")
+		|| MsgType == TEXT("AuthLoggedOut") || MsgType == TEXT("ReturnedToCharacterSelect"))
+	{
+		CancelCharacterEnterRetry();
+	}
+
 	if (MsgType == TEXT("HelloAck"))
 	{
 		double ProtoVer = 0.0;
@@ -835,12 +902,40 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		FString Reason;
 		Root->TryGetStringField(TEXT("action"), Action);
 		Root->TryGetStringField(TEXT("reason"), Reason);
+		std::optional<double> RetryAfterMs;
+		double RetryAfterNum = 0.0;
+		if (Root->TryGetNumberField(TEXT("retry_after_ms"), RetryAfterNum))
+		{
+			RetryAfterMs = RetryAfterNum;
+		}
+		const FTCHARToUTF8 ActionUtf8(*Action);
+		const FTCHARToUTF8 ReasonUtf8(*Reason);
+		const aethervale::ECharacterRejectDecision Decision = EnterRetry.OnReject(
+			std::string_view(ActionUtf8.Get(), static_cast<size_t>(ActionUtf8.Length())),
+			std::string_view(ReasonUtf8.Get(), static_cast<size_t>(ReasonUtf8.Length())),
+			RetryAfterMs,
+			IsConnectionAliveForEnterRetry());
+		switch (Decision)
+		{
+		case aethervale::ECharacterRejectDecision::Retry:
+			++EnterRetryScheduleSeq;
+			OnEnterWorldStatus.Broadcast(UTF8_TO_TCHAR("Finishing your last save\u2026"));
+			return true;
+		case aethervale::ECharacterRejectDecision::Exhausted:
+			OnServerError.Broadcast(TEXT("Your character is still saving. Please try again in a moment."));
+			return true;
+		case aethervale::ECharacterRejectDecision::Ignored:
+			return true;
+		case aethervale::ECharacterRejectDecision::Other:
+			break;
+		}
 		OnServerError.Broadcast(FString::Printf(TEXT("%s rejected: %s"), *Action, *Reason));
 		return true;
 	}
 
 	if (MsgType == TEXT("LoginOk"))
 	{
+		CancelCharacterEnterRetry();
 		const FAethervaleEntityState SelfState = ParseEntityJson(Root);
 		OnEnterWorldOk.Broadcast(SelfState.EntityId, SelfState);
 		return true;
