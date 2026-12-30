@@ -21,6 +21,7 @@
 #include "HAL/PlatformProcess.h"
 #include "Dom/JsonObject.h"
 #include "Misc/Base64.h"
+#include "Misc/CommandLine.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Misc/Paths.h"
@@ -96,7 +97,7 @@ bool FAethervaleLyraTalkCapTest::RunTest(const FString& Parameters)
 	}
 	{
 		AethervaleLyraTest::FFlagOff Off;
-		TestFalse(TEXT("Lyra client feature is off by default override"), FAethervaleLyraFeature::IsEnabled());
+		TestFalse(TEXT("Lyra client feature is off when forced off by the test override"), FAethervaleLyraFeature::IsEnabled());
 		TSharedRef<SAethervaleChatPanel> Chat = SNew(SAethervaleChatPanel);
 		FString Long = TEXT("/talk ");
 		for (int32 i = 0; i < 300; ++i) { Long.AppendChar(TEXT('a')); }
@@ -969,6 +970,45 @@ bool FAethervaleLyraMalformedOtherNpcTest::RunTest(const FString& Parameters)
 		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(93, 0, false, Samples));
 		Lyra->OnNpcVoicePayload(AethervaleLyraTest::RawChunkJson(93, 1, false, TEXT("pcm16"), 24000, TEXT("!!!!"), 1000100));
 		TestFalse(TEXT("Malformed chunk naming Lyra fails the utterance"), Lyra->GetConversation().AcceptsAudioFor(93));
+	}
+	return true;
+}
+
+// Lyra client features are on by default, with an opt-out.
+// Precedence: command line, then an explicit [Aethervale.Lyra] Enabled in the ini, then the default (on).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraDefaultOnTest, "Aethervale.Lyra.FeatureDefaultOnAndOptOut",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraDefaultOnTest::RunTest(const FString& Parameters)
+{
+	using FFeature = FAethervaleLyraFeature;
+
+	// Default: nothing on the command line, no ini value.
+	TestTrue(TEXT("Default: on with an empty command line and no ini value"), FFeature::ResolveEnabled(TEXT(""), false, false));
+	TestTrue(TEXT("Default: on with a null command line and no ini value"), FFeature::ResolveEnabled(nullptr, false, false));
+	TestTrue(TEXT("Default: unrelated command line args leave it on"), FFeature::ResolveEnabled(TEXT("/Game/Map -windowed -ResX=1920"), false, false));
+
+	// Ini.
+	TestFalse(TEXT("Ini Enabled=False opts out"), FFeature::ResolveEnabled(TEXT(""), true, false));
+	TestTrue(TEXT("Ini Enabled=True stays on"), FFeature::ResolveEnabled(TEXT(""), true, true));
+
+	// Command line opt-out.
+	TestFalse(TEXT("-NoAethervaleLyra opts out"), FFeature::ResolveEnabled(TEXT("-NoAethervaleLyra"), false, false));
+	TestFalse(TEXT("-NoAethervaleLyra opts out even with ini Enabled=True"), FFeature::ResolveEnabled(TEXT("-windowed -NoAethervaleLyra"), true, true));
+
+	// Legacy -AethervaleLyra stays accepted and forces on.
+	TestTrue(TEXT("-AethervaleLyra keeps it on"), FFeature::ResolveEnabled(TEXT("-AethervaleLyra"), false, false));
+	TestTrue(TEXT("-AethervaleLyra wins over ini Enabled=False"), FFeature::ResolveEnabled(TEXT("-AethervaleLyra"), true, false));
+	TestFalse(TEXT("Both flags: the opt-out wins"), FFeature::ResolveEnabled(TEXT("-AethervaleLyra -NoAethervaleLyra"), false, false));
+
+	// The live path with no test override agrees with the resolver on this process's
+	// command line and GameUserSettings.ini.
+	{
+		FAethervaleLyraFeature::SetOverrideForTests(-1);
+		FAethervaleConfigStore Store;
+		bool bIni = false;
+		const bool bHasIni = Store.GetBool(TEXT("Aethervale.Lyra"), TEXT("Enabled"), bIni);
+		TestEqual(TEXT("IsEnabled matches ResolveEnabled for the running process"), FAethervaleLyraFeature::IsEnabled(),
+			FFeature::ResolveEnabled(FCommandLine::Get(), bHasIni, bIni));
 	}
 	return true;
 }
