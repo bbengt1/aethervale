@@ -634,7 +634,7 @@ bool FAethervaleKitDoorGapAlignmentTest::RunTest(const FString& Parameters)
 	int32 Checked = 0;
 	for (const FAethervaleTownBuilding& B : L.Buildings)
 	{
-		if (!TestTrue(*B.Id + TEXT(" has a door"), B.bHasDoor))
+		if (!TestTrue(B.Id + TEXT(" has a door"), B.bHasDoor))
 		{
 			continue;
 		}
@@ -643,15 +643,15 @@ bool FAethervaleKitDoorGapAlignmentTest::RunTest(const FString& Parameters)
 		const FString Side = B.Door.bAlongX ? (B.Door.Z < CZ ? TEXT("north") : TEXT("south")) : (B.Door.X < CX ? TEXT("west") : TEXT("east"));
 		if (const FString* Want = ExpectedSide.Find(B.Id))
 		{
-			TestEqual(*B.Id + TEXT(" door side matches the QA audit"), Side, *Want);
+			TestEqual(B.Id + TEXT(" door side matches the QA audit"), Side, *Want);
 		}
-		TestTrue(*B.Id + TEXT(" door gap is 2.4 m"), FMath::IsNearlyEqual(B.Door.Width, 2.4, 0.01));
+		TestTrue(B.Id + TEXT(" door gap is 2.4 m"), FMath::IsNearlyEqual(B.Door.Width, 2.4, 0.01));
 		const FString SlotId = FAethervaleKingsmarketKit::BuildingSlotId(B.Id);
 		const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([&B, &SlotId](const FAethervaleKitPlacement& Q)
 		{
 			return Q.OwnerId == B.Id && Q.SlotId == SlotId;
 		});
-		if (!TestNotNull(*B.Id + TEXT(" kit mesh placed"), P))
+		if (!TestNotNull(B.Id + TEXT(" kit mesh placed"), P))
 		{
 			continue;
 		}
@@ -662,7 +662,7 @@ bool FAethervaleKitDoorGapAlignmentTest::RunTest(const FString& Parameters)
 		const bool bInGap = B.Door.bAlongX
 			? FMath::Abs(P->DoorWireX - B.Door.X) <= 0.5 * B.Door.Width && FMath::Abs(P->DoorWireZ - B.Door.Z) <= B.Door.HalfThickness + 0.5
 			: FMath::Abs(P->DoorWireZ - B.Door.Z) <= 0.5 * B.Door.Width && FMath::Abs(P->DoorWireX - B.Door.X) <= B.Door.HalfThickness + 0.5;
-		TestTrue(*B.Id + TEXT(" kit door lands inside the collider door gap"), bInGap);
+		TestTrue(B.Id + TEXT(" kit door lands inside the collider door gap"), bInGap);
 	}
 	TestEqual(TEXT("All 8 buildings checked"), Checked, 8);
 	return true;
@@ -830,7 +830,7 @@ bool FAethervaleKitWallSeamTest::RunTest(const FString& Parameters)
 			}
 		}
 		Spans.Sort([](const FVector2D& A, const FVector2D& B) { return A.X < B.X; });
-		TestTrue(*C.Id + TEXT(" has wall segments"), Spans.Num() > 0);
+		TestTrue(C.Id + TEXT(" has wall segments"), Spans.Num() > 0);
 		for (int32 i = 1; i < Spans.Num(); ++i)
 		{
 			const double Gap = Spans[i].X - Spans[i - 1].Y;
@@ -841,7 +841,7 @@ bool FAethervaleKitWallSeamTest::RunTest(const FString& Parameters)
 		{
 			const double Lo = bAlongX ? C.X - C.HalfW : C.Z - C.HalfD;
 			const double Hi = bAlongX ? C.X + C.HalfW : C.Z + C.HalfD;
-			TestTrue(*C.Id + TEXT(" segments cover the whole run"), Spans[0].X <= Lo + 0.01 && Spans.Last().Y >= Hi - 0.01);
+			TestTrue(C.Id + TEXT(" segments cover the whole run"), Spans[0].X <= Lo + 0.01 && Spans.Last().Y >= Hi - 0.01);
 		}
 	}
 	TestTrue(TEXT("Adjacent segment pairs checked"), Pairs > 0);
@@ -899,7 +899,7 @@ bool FAethervaleKitFallbackDecorHiddenTest::RunTest(const FString& Parameters)
 			const FAethervaleTownPart& P = L.Parts[i];
 			if (P.WallOf != INDEX_NONE && L.Buildings.IsValidIndex(P.WallOf) && L.Buildings[P.WallOf].Id == B.Id && P.ColliderId.IsEmpty() && P.RoofOf == INDEX_NONE)
 			{
-				TestTrue(*B.Id + TEXT(" door lintel hidden"), Plan.IsPartHidden(i));
+				TestTrue(B.Id + TEXT(" door lintel hidden"), Plan.IsPartHidden(i));
 				++LintelsOrDecorHidden;
 			}
 		}
@@ -928,7 +928,7 @@ bool FAethervaleKitFallbackDecorHiddenTest::RunTest(const FString& Parameters)
 		const FAethervaleTownPart& P = L.Parts[i];
 		if (P.ColliderId.Contains(TEXT("_wall_")) && !P.ColliderId.Contains(TEXT("city_wall")))
 		{
-			TestTrue(*P.ColliderId + TEXT(" hidden when kit is closed on every side"), Plan.IsPartHidden(i));
+			TestTrue(P.ColliderId + TEXT(" hidden when kit is closed on every side"), Plan.IsPartHidden(i));
 		}
 	}
 

@@ -1,5 +1,5 @@
-#include "Components/DecalComponent.h"
 #include "AethervaleCharacterRigComponent.h"
+#include "Components/DecalComponent.h"
 #include "AethervaleFabAssetRegistry.h"
 
 #include "AethervaleAnimInstance.h"
