@@ -1527,7 +1527,7 @@ Every `ServerMessage` belongs to exactly one of four classes (enforced by an exh
 | **Sets epoch** | `LoginOk`, `ZoneTransfer` | Carries `transfer_epoch: u64`. Sets the client's current epoch. On `ZoneTransfer`, clear old-zone actors, close zone windows, cancel target. |
 | **Zone-scoped** | `Spawn`, `Despawn`, `WorldSnapshot`, `CombatEvent`, `LootSpawn`, `LootDespawn`, `WorldObjectSync`, `WorldObjectUpdate`, `VendorCatalog`, `NpcVoice` *(plus future `TradeInvited`, `TradeState`, `TradeClosed`, `AuctionPage`, `AuctionUpdated`)* | **Always** carries top-level `zone_epoch: u64`. Client drops the message if `zone_epoch` is missing or does not match the current epoch. |
 | **Mixed** | `EquipmentUpdate`, `ChatBroadcast`, `CraftRecipesSync`, `Error` | Carries optional top-level `zone_epoch: Option<u64>` (omitted when `None`):<br>• `EquipmentUpdate`: `Some(epoch)` when `entity_id != recipient_entity_id`; `None` for the recipient's own entity.<br>• `ChatBroadcast`: `Some(epoch)` on `"say"`, `"yell"`, `"zone"`, `"npc"`; `None` on `"party"`, `"guild"`, `"system"`.<br>• `CraftRecipesSync`: `Some(epoch)` when answering a station `WorldObjectInteract`; `None` for the login copy.<br>• `Error`: `Some(epoch)` when answering a zone-scoped request (vendor, loot, world object, crafting, quest NPC, portal, targeting, combat, trade, auction); `None` when answering an account-level request (auth, character select, mail, party, guild, friend, whisper, chat, gateway).<br>**Client rule:** If `zone_epoch` is present, treat as zone-scoped (drop if stale). If absent, **reject** (drop + log protocol warning) any `EquipmentUpdate` for another entity or `ChatBroadcast` on `"say"`/`"yell"`/`"zone"`/`"npc"`. A `CraftRecipesSync` or `Error` without `zone_epoch` is treated as account-level (may update data or show text, never opens a window). |
-| **Account-level** | `HelloAck`, `HelloReject`, `AuthOk`, `AuthReject`, `AuthLoggedOut`, `CharacterListOk`, `CharacterCreated`, `CharacterDeleted`, `CharacterActionReject`, `ReturnedToCharacterSelect`, `Pong`, `WorldTimeSync`, `AbilityCooldown`, `ProgressionUpdate`, `InventorySync`, `QuestSync`, `CraftResult`, `WhisperReceived`, `PartyInviteReceived`, `PartySync`, `FriendListSync`, `GuildInviteReceived`, `GuildSync`, `EconomyResult` *(plus future `MailPage`, `MailDetail`, `MailNotice`)* | **Never** carries `zone_epoch`. Always apply; never drop; never opens a zone window. |
+| **Account-level** | `HelloAck`, `HelloReject`, `AuthOk`, `AuthReject`, `AuthLoggedOut`, `CharacterListOk`, `CharacterCreated`, `CharacterDeleted`, `CharacterActionReject`, `ReturnedToCharacterSelect`, `Pong`, `WorldTimeSync`, `AbilityCooldown`, `ProgressionUpdate`, `InventorySync`, `QuestSync`, `CraftResult`, `WhisperReceived`, `PartyInviteReceived`, `PartySync`, `FriendListSync`, `GuildInviteReceived`, `GuildSync`, `EconomyResult` *(plus `MailPage`, `MailDetail`, `MailNotice`, `MailBlockList`)* | **Never** carries `zone_epoch`. Always apply; never drop; never opens a zone window. |
 
 ### New Error Codes (`ErrorCode`, v12)
 
@@ -1591,22 +1591,25 @@ Interacting with a mailbox (`WorldObjectInteract`) within `5.0 m` returns `MailN
 #### Mail (`C -> S`)
 
 Mailbox-scoped commands (require `zone_epoch`, alive, within `5.0 m` of a mailbox):
-- `MailList { "zone_epoch": u64, "page": u32 }` — 0-indexed page, up to 10 open mails per page.
-- `MailRead { "zone_epoch": u64, "mail_id": i64 }` — marks read and returns `MailDetail` + `MailNotice`.
+- `MailList { "zone_epoch": u64, "page": u32 }` — 0-indexed page, up to 10 open mails per page. Requires being within `5.0 m` of a mailbox; otherwise returns `out_of_range`.
+- `MailRead { "zone_epoch": u64, "mail_id": i64 }` — marks read and returns `MailDetail` + `MailNotice`. Requires being within `5.0 m` of a mailbox; otherwise returns `out_of_range` and the mail stays unread.
 - `MailSend { "zone_epoch": u64, "recipient_name": string, "subject": string, "body": string, "items": [...], "gold": u32, "request_id": string }` — up to 5 attachments, 200 total item units, subject 1–60 plain text chars (no control chars), body 0–1000 plain text chars (newlines allowed). **No COD in M20**: any `cod` / `cod_*` / `*_cod` field returns `bad_message`. Caps: 50 open player mails per recipient, 30 open sent+returned mails per sender. Rate limits (persisted): 10 per 10 minutes, 30 per 24 hours.
 - `MailClaim { "zone_epoch": u64, "mail_id": i64, "request_id": string }` — claims whole mail atomically; fails with `inventory_full` or `gold_cap` leaving mail open.
-- `MailReturn { "zone_epoch": u64, "mail_id": i64, "request_id": string }` — returns unclaimed player mail with assets once.
+- `MailReturn { "zone_epoch": u64, "mail_id": i64, "request_id": string }` — returns unclaimed player mail with assets once. Only mail still carrying gold or items can be returned. Text-only mail, fully claimed mail, already returned mail and system mail return `bad_message`; the rejected request records no `request_id`. Text-only mail can still be deleted with `MailDelete`.
 - `MailDelete { "zone_epoch": u64, "mail_id": i64, "request_id": string }` — deletes open mail without remaining assets.
 
 Account-level commands (no `zone_epoch` or mailbox required):
-- `MailBlock { "character_name": string, "request_id"?: string }` — blocks sender (blocked sends return `invalid_target`).
-- `MailUnblock { "character_name": string, "request_id"?: string }` — removes block.
+- `MailBlock { "character_name": string, "request_id"?: string }` — blocks sender (blocked sends return `invalid_target`). Success sends `MailBlockList`; failure returns `Error`.
+- `MailUnblock { "character_name": string, "request_id"?: string }` — removes block. Success sends `MailBlockList`; failure returns `Error`.
 
 #### Mail (`S -> C`, account-level, no `zone_epoch`)
 
 - `MailPage { "page": u32, "total_count": u32, "has_more": bool, "mails": [{ "mail_id": i64, "kind": string, "sender_name": string, "subject": string, "gold": u32, "attachment_count": u32, "is_read": bool, "can_return": bool, "created_at": i64, "expires_at": i64 }] }`
 - `MailDetail { "mail_id": i64, "kind": string, "sender_name": string, "subject": string, "body": string, "gold": u32, "items": [...], "is_read": bool, "can_return": bool, "created_at": i64, "expires_at": i64 }`
-- `MailNotice { "unread_count": u32, "open_count": u32 }`
+- `MailNotice { "unread_count": u32, "open_count": u32 }` — sent after `LoginOk` when the character has unread mail, regardless of distance from a mailbox, and when mail changes while online.
+- `MailBlockList { "blocked_characters": [string] }` — the full list of blocked character names, sorted by normalized name. Sent after every `LoginOk` (including when empty) and after every successful `MailBlock` or `MailUnblock`. Replaces the client's previous block list.
+
+Trade and mail are additive protocol v12 messages. Normal play does not require the client to send any of them. Clients that ignore unknown server message types continue to work.
 
 #### Party Gold Overflow (`#218`)
 

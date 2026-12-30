@@ -2113,3 +2113,415 @@ async fn d1_external_item_drop_during_open_trade_cancels_when_offered_asset_gone
     stop_server(srv).await;
     cleanup_db(&db);
 }
+
+#[tokio::test]
+async fn m5_mail_list_and_read_require_mailbox_and_login_notice_works_away() {
+    let db = temp_db_path("m5_proximity");
+    let srv = start_test_server(&db).await;
+    let a = TestClient::register_and_enter(srv.local_addr, "m5a@test.invalid", "ProxSender").await;
+    let b = TestClient::register_and_enter(srv.local_addr, "m5b@test.invalid", "ProxRecv").await;
+    let (ca, cb) = (a.character_id, b.character_id);
+    drop(a);
+    drop(b);
+    stop_server(srv).await;
+
+    seed_character_db(&db, ca, 1, 0.0, 4.0, 100, &[]);
+    seed_character_db(&db, cb, 1, 0.0, -5.0, 100, &[]);
+    let srv = start_test_server(&db).await;
+    let mut a = TestClient::login_and_enter(srv.local_addr, "m5a@test.invalid", ca).await;
+    a.send(&ClientMessage::MailSend {
+        recipient_name: "ProxRecv".into(),
+        subject: "Proximity".into(),
+        body: "Read me at a mailbox".into(),
+        items: vec![],
+        gold: 0,
+        request_id: "m5-send".into(),
+    })
+    .await;
+    a.recv_until(|m| match m {
+        ServerMessage::EconomyResult { request_id, .. } if request_id == "m5-send" => Some(()),
+        _ => None,
+    })
+    .await;
+    let mail_id: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT id FROM mail WHERE recipient_id = ?1",
+            params![cb],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    let mut b = TestClient::login_and_enter(srv.local_addr, "m5b@test.invalid", cb).await;
+    let unread = b
+        .recv_until(|m| match m {
+            ServerMessage::MailNotice { unread_count, .. } => Some(unread_count),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        unread, 1,
+        "login notice must reach a player away from a mailbox"
+    );
+
+    for request in [
+        ClientMessage::MailList { page: 0 },
+        ClientMessage::MailRead { mail_id },
+    ] {
+        b.send(&request).await;
+        let response = b
+            .recv_until(|m| match m {
+                ServerMessage::Error { code, .. } => Some(Err(code)),
+                ServerMessage::MailPage { .. } | ServerMessage::MailDetail { .. } => Some(Ok(())),
+                _ => None,
+            })
+            .await;
+        assert_eq!(response, Err(ErrorCode::OutOfRange));
+    }
+    let is_read: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT is_read FROM mail WHERE id = ?1",
+            params![mail_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(is_read, 0, "rejected read must not mark mail as read");
+
+    drop(a);
+    drop(b);
+    stop_server(srv).await;
+
+    // Exactly 5.0 m from the zone 1 mailbox at (0, 5) is allowed.
+    seed_character_db(&db, cb, 1, 0.0, 0.0, 100, &[]);
+    let srv = start_test_server(&db).await;
+    let mut b = TestClient::login_and_enter(srv.local_addr, "m5b@test.invalid", cb).await;
+    b.send(&ClientMessage::MailList { page: 0 }).await;
+    let total = b
+        .recv_until(|m| match m {
+            ServerMessage::MailPage { total_count, .. } => Some(total_count),
+            _ => None,
+        })
+        .await;
+    assert_eq!(total, 1);
+    b.send(&ClientMessage::MailRead { mail_id }).await;
+    let subject = b
+        .recv_until(|m| match m {
+            ServerMessage::MailDetail { subject, .. } => Some(subject),
+            _ => None,
+        })
+        .await;
+    assert_eq!(subject, "Proximity");
+
+    drop(b);
+    stop_server(srv).await;
+    cleanup_db(&db);
+}
+
+#[tokio::test]
+async fn m6_mail_block_list_login_updates_failures_and_restart() {
+    let db = temp_db_path("m6_blocks");
+    let srv = start_test_server(&db).await;
+    let mut a =
+        TestClient::register_and_enter(srv.local_addr, "m6a@test.invalid", "BlockOwner").await;
+    let initial = a
+        .recv_until(|m| match m {
+            ServerMessage::MailBlockList { blocked_characters } => Some(blocked_characters),
+            _ => None,
+        })
+        .await;
+    assert!(initial.is_empty());
+    let b = TestClient::register_and_enter(srv.local_addr, "m6b@test.invalid", "ZedSender").await;
+    let c = TestClient::register_and_enter(srv.local_addr, "m6c@test.invalid", "AmySender").await;
+    let ca = a.character_id;
+    drop(b);
+    drop(c);
+
+    for (name, expected) in [
+        ("ZedSender", vec!["ZedSender"]),
+        ("AmySender", vec!["AmySender", "ZedSender"]),
+        ("AmySender", vec!["AmySender", "ZedSender"]),
+    ] {
+        a.send(&ClientMessage::MailBlock {
+            character_name: name.into(),
+            request_id: None,
+        })
+        .await;
+        let list = a
+            .recv_until(|m| match m {
+                ServerMessage::MailBlockList { blocked_characters } => Some(blocked_characters),
+                ServerMessage::Error { code, message, .. } => {
+                    panic!("unexpected block error {code:?}: {message}")
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(list, expected);
+    }
+
+    let failures = [
+        (
+            ClientMessage::MailBlock {
+                character_name: "NoSuchPerson".into(),
+                request_id: None,
+            },
+            ErrorCode::PlayerNotFound,
+        ),
+        (
+            ClientMessage::MailBlock {
+                character_name: "BlockOwner".into(),
+                request_id: None,
+            },
+            ErrorCode::InvalidTarget,
+        ),
+        (
+            ClientMessage::MailUnblock {
+                character_name: "".into(),
+                request_id: None,
+            },
+            ErrorCode::BadMessage,
+        ),
+        (
+            ClientMessage::MailUnblock {
+                character_name: "NoSuchPerson".into(),
+                request_id: None,
+            },
+            ErrorCode::PlayerNotFound,
+        ),
+    ];
+    for (request, expected) in failures {
+        a.send(&request).await;
+        let result = a
+            .recv_until(|m| match m {
+                ServerMessage::Error { code, .. } => Some(Err(code)),
+                ServerMessage::MailBlockList { blocked_characters } => Some(Ok(blocked_characters)),
+                _ => None,
+            })
+            .await;
+        assert_eq!(result, Err(expected));
+    }
+
+    // A subsequent successful unblock is an ordered marker: no extra list may
+    // have been sent for the failed requests before it.
+    a.send(&ClientMessage::MailUnblock {
+        character_name: "ZedSender".into(),
+        request_id: Some("m6-unblock".into()),
+    })
+    .await;
+    let list = a
+        .recv_until(|m| match m {
+            ServerMessage::MailBlockList { blocked_characters } => Some(blocked_characters),
+            ServerMessage::Error { code, message, .. } => {
+                panic!("unexpected unblock error {code:?}: {message}")
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(list, vec!["AmySender"]);
+
+    drop(a);
+    stop_server(srv).await;
+    seed_character_db(&db, ca, 1, 0.0, -5.0, 0, &[]);
+
+    let srv = start_test_server(&db).await;
+    let mut a = TestClient::login_and_enter(srv.local_addr, "m6a@test.invalid", ca).await;
+    let list = a
+        .recv_until(|m| match m {
+            ServerMessage::MailBlockList { blocked_characters } => Some(blocked_characters),
+            _ => None,
+        })
+        .await;
+    assert_eq!(list, vec!["AmySender"]);
+
+    // Blocking and unblocking do not require standing at a mailbox.
+    a.send(&ClientMessage::MailUnblock {
+        character_name: "AmySender".into(),
+        request_id: None,
+    })
+    .await;
+    let list = a
+        .recv_until(|m| match m {
+            ServerMessage::MailBlockList { blocked_characters } => Some(blocked_characters),
+            _ => None,
+        })
+        .await;
+    assert!(list.is_empty());
+
+    drop(a);
+    stop_server(srv).await;
+    cleanup_db(&db);
+}
+
+#[tokio::test]
+async fn m7_text_only_mail_cannot_be_returned_but_can_be_deleted() {
+    let db = temp_db_path("m7_text_return");
+    let srv = start_test_server(&db).await;
+    let a = TestClient::register_and_enter(srv.local_addr, "m7a@test.invalid", "TextSender").await;
+    let b = TestClient::register_and_enter(srv.local_addr, "m7b@test.invalid", "TextRecv").await;
+    let (ca, cb) = (a.character_id, b.character_id);
+    drop(a);
+    drop(b);
+    stop_server(srv).await;
+
+    seed_character_db(
+        &db,
+        ca,
+        1,
+        0.0,
+        4.0,
+        100,
+        &[BagSlotEntry {
+            slot: 0,
+            item_id: "minor_healing_potion".into(),
+            quantity: 1,
+        }],
+    );
+    seed_character_db(&db, cb, 1, 0.0, 4.0, 100, &[]);
+    let srv = start_test_server(&db).await;
+    let mut a = TestClient::login_and_enter(srv.local_addr, "m7a@test.invalid", ca).await;
+    let mut b = TestClient::login_and_enter(srv.local_addr, "m7b@test.invalid", cb).await;
+
+    for (subject, gold, items) in [
+        ("TextOnly", 0, vec![]),
+        ("WithGold", 5, vec![]),
+        (
+            "WithItem",
+            0,
+            vec![EconomyItemEntry {
+                item_id: "minor_healing_potion".into(),
+                quantity: 1,
+            }],
+        ),
+    ] {
+        a.send(&ClientMessage::MailSend {
+            recipient_name: "TextRecv".into(),
+            subject: subject.into(),
+            body: "Body".into(),
+            items,
+            gold,
+            request_id: format!("send-{subject}"),
+        })
+        .await;
+        let expected = format!("send-{subject}");
+        a.recv_until(|m| match m {
+            ServerMessage::EconomyResult { request_id, .. } if request_id == expected => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+
+    b.send(&ClientMessage::MailList { page: 0 }).await;
+    let mails = b
+        .recv_until(|m| match m {
+            ServerMessage::MailPage { mails, .. } => Some(mails),
+            _ => None,
+        })
+        .await;
+    let find = |subject: &str| mails.iter().find(|m| m.subject == subject).unwrap().clone();
+    let text = find("TextOnly");
+    let gold = find("WithGold");
+    let item = find("WithItem");
+    assert!(!text.can_return);
+    assert!(gold.can_return);
+    assert!(item.can_return);
+
+    b.send(&ClientMessage::MailReturn {
+        mail_id: text.mail_id,
+        request_id: "m7-retry".into(),
+    })
+    .await;
+    let (code, req) = b
+        .recv_until(|m| match m {
+            ServerMessage::Error {
+                code, request_id, ..
+            } => Some((code, request_id)),
+            ServerMessage::EconomyResult { request_id, .. } => {
+                panic!("text-only return unexpectedly succeeded: {request_id}")
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(code, ErrorCode::BadMessage);
+    assert_eq!(req.as_deref(), Some("m7-retry"));
+
+    {
+        let conn = Connection::open(&db).unwrap();
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM mail WHERE id = ?1",
+                params![text.mail_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "open");
+        let recorded: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM economy_operations WHERE actor_character_id = ?1 AND request_id = 'm7-retry'",
+                params![cb],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, 0);
+    }
+
+    b.send(&ClientMessage::MailDelete {
+        mail_id: text.mail_id,
+        request_id: "m7-delete".into(),
+    })
+    .await;
+    b.recv_until(|m| match m {
+        ServerMessage::EconomyResult { request_id, status } if request_id == "m7-delete" => {
+            assert_eq!(status, "ok");
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+
+    // The rejected return did not consume its request_id.
+    for (mail_id, request_id) in [(gold.mail_id, "m7-retry"), (item.mail_id, "m7-return-item")] {
+        b.send(&ClientMessage::MailReturn {
+            mail_id,
+            request_id: request_id.into(),
+        })
+        .await;
+        b.recv_until(|m| match m {
+            ServerMessage::EconomyResult {
+                request_id: got,
+                status,
+            } if got == request_id => {
+                assert_eq!(status, "ok");
+                Some(())
+            }
+            ServerMessage::Error { code, message, .. } => {
+                panic!("asset return failed {code:?}: {message}")
+            }
+            _ => None,
+        })
+        .await;
+    }
+
+    b.send(&ClientMessage::MailList { page: 0 }).await;
+    let total = b
+        .recv_until(|m| match m {
+            ServerMessage::MailPage { total_count, .. } => Some(total_count),
+            _ => None,
+        })
+        .await;
+    assert_eq!(total, 0);
+
+    a.send(&ClientMessage::MailList { page: 0 }).await;
+    let returned = a
+        .recv_until(|m| match m {
+            ServerMessage::MailPage { mails, .. } => Some(mails),
+            _ => None,
+        })
+        .await;
+    assert_eq!(returned.len(), 2);
+    assert!(returned.iter().all(|m| m.kind == "returned"));
+
+    drop(a);
+    drop(b);
+    stop_server(srv).await;
+    cleanup_db(&db);
+}

@@ -8071,6 +8071,14 @@ impl ZoneManager {
                 });
             }
         }
+        match self.store.list_mail_blocks(character_id) {
+            Ok(blocked_characters) => {
+                let _ = outbound.try_send(ServerMessage::MailBlockList { blocked_characters });
+            }
+            Err(err) => {
+                tracing::error!(character_id, error = %err, "failed to load mail block list on login");
+            }
+        }
     }
 
     async fn handle_portal_use(&mut self, entity_id: u64, portal_id: String) {
@@ -15030,6 +15038,7 @@ mod tests {
                 | ServerMessage::MailPage { .. }
                 | ServerMessage::MailDetail { .. }
                 | ServerMessage::MailNotice { .. }
+                | ServerMessage::MailBlockList { .. }
                 | ServerMessage::Pong { .. } => return None,
             }
             Some(refs)

@@ -1021,6 +1021,26 @@ impl SqliteStore {
         Ok(result)
     }
 
+    pub(super) fn list_mail_blocks_impl(
+        &self,
+        character_id: i64,
+    ) -> Result<Vec<String>, PersistenceError> {
+        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut stmt = guard.prepare(
+            "SELECT c.name
+             FROM mail_blocks b
+             JOIN characters c ON c.id = b.blocked_character_id
+             WHERE b.character_id = ?1
+             ORDER BY c.name_lower ASC, c.id ASC",
+        )?;
+        let rows = stmt.query_map(params![character_id], |row| row.get::<_, String>(0))?;
+        let mut names = Vec::new();
+        for row in rows {
+            names.push(row?);
+        }
+        Ok(names)
+    }
+
     pub(super) fn set_mail_block_impl(
         &self,
         character_id: i64,

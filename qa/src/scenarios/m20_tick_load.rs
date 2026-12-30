@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
+#[path = "m20_tick_load_economy.rs"]
+mod economy;
+
 pub const PLAYERS: usize = 20;
 const ZONE_1_PLAYERS: usize = 16;
 const BUDGET_MS: f64 = 50.0;
@@ -66,6 +69,7 @@ impl Action {
 #[derive(Default, Clone)]
 struct Counts {
     actions: BTreeMap<Action, u64>,
+    economy: BTreeMap<economy::EconAction, u64>,
 }
 
 #[derive(Clone)]
@@ -96,6 +100,7 @@ struct World {
     action_error: Option<String>,
     disconnected: bool,
     closing: bool,
+    economy_events: std::collections::VecDeque<ServerMessage>,
 }
 
 #[derive(Default)]
@@ -113,6 +118,8 @@ struct Global {
     verified: usize,
     close: bool,
     finished: usize,
+    econ_peers: BTreeMap<usize, economy::Peer>,
+    econ_pairs: [economy::Pair; 2],
 }
 
 impl Global {
@@ -153,6 +160,9 @@ fn observe(shared: &Shared, world: &Mutex<World>, index: usize, msg: Option<&Ser
         }
         return;
     };
+    if economy::enabled(index) {
+        economy::record(&mut w, msg);
+    }
     match msg {
         ServerMessage::WorldSnapshot {
             server_tick,
@@ -299,6 +309,7 @@ fn observe(shared: &Shared, world: &Mutex<World>, index: usize, msg: Option<&Ser
 
 struct Player {
     index: usize,
+    name: String,
     client: HeadlessClient,
     world: Arc<Mutex<World>>,
     shared: Arc<Shared>,
@@ -1147,12 +1158,14 @@ async fn create_player(addr: &str, index: usize, run: &str, shared: Arc<Shared>)
         action_error: None,
         disconnected: false,
         closing: false,
+        economy_events: std::collections::VecDeque::new(),
     }));
     let ws = Arc::clone(&world);
     let ss = Arc::clone(&shared);
     client.start_background_reader(Box::new(move |msg| observe(&ss, &ws, index, msg)))?;
     Ok(Player {
         index,
+        name,
         client,
         world,
         shared,
@@ -1161,7 +1174,11 @@ async fn create_player(addr: &str, index: usize, run: &str, shared: Arc<Shared>)
 }
 
 async fn run_player(mut p: Player, target_zone: u32) -> Res<()> {
-    if let Err(e) = p.warmup(target_zone).await {
+    let mut setup = p.warmup(target_zone).await;
+    if setup.is_ok() && economy::enabled(p.index) {
+        setup = p.prepare_economy().await;
+    }
+    if let Err(e) = setup {
         lock(&p.shared.global).setup_failed = true;
         return Err(format!("setup: {e}"));
     }
@@ -1182,6 +1199,13 @@ async fn run_player(mut p: Player, target_zone: u32) -> Res<()> {
     };
 
     let result = async {
+        if economy::enabled(p.index) {
+            let r = p.run_economy(end).await;
+            if r.is_err() {
+                economy::mark_failed(&p);
+            }
+            return r;
+        }
         let mut cycle = p.index;
         while Instant::now() < end {
             p.release_all();
@@ -1508,6 +1532,7 @@ pub async fn run(addr: &str, options: Options) -> Res<()> {
                 failures.push(format!("no successful {} during the load", a.name()));
             }
         }
+        economy::check(&g, &mut failures);
         if g.verified != PLAYERS {
             failures.push(format!(
                 "{} of {PLAYERS} players passed the final connection check",
@@ -1603,6 +1628,7 @@ pub async fn run(addr: &str, options: Options) -> Res<()> {
             .collect();
         println!("  Zone {zone}:               {}", vals.join(" | "));
     }
+    economy::print(&g);
     let deaths: u64 = worlds.iter().map(|w| lock(w).deaths).sum();
     println!("Player deaths:          {deaths}");
     println!(
