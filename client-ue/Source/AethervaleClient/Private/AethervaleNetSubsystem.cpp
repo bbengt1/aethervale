@@ -117,8 +117,9 @@ void UAethervaleNetSubsystem::Disconnect()
 	EnterRetry.ClearConnection();
 	CurrentZoneEpoch = 0;
 	LocalEntityId = 0;
-	VendorRequestTracker.Clear();
-	LastVendorRequestId.Empty();
+	// The server may have committed a vendor request whose result never arrived.
+	// Keep it for an identical retry by the same character.
+	VendorRequestTracker.MarkRetryableFailure();
 	RecvBuffer.clear();
 
 	if (Socket)
@@ -447,21 +448,7 @@ bool UAethervaleNetSubsystem::SendVendorBuy(int64 NpcEntityId, const FString& It
 	const uint32_t SafeQty = static_cast<uint32_t>(FMath::Max(1, Quantity));
 	const FTCHARToUTF8 ItemUtf8(*ItemId);
 	const std::string ItemStr(ItemUtf8.Get(), static_cast<size_t>(ItemUtf8.Length()));
-	const aethervale::FVendorRequestKey Key{aethervale::EVendorActionKind::Buy, SafeNpcId, ItemStr, 0, SafeQty};
-	const std::string RequestId = VendorRequestTracker.AcquireRequestId(Key);
-	LastVendorRequestId = UTF8_TO_TCHAR(RequestId.c_str());
-	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeVendorBuy(
-		SafeNpcId,
-		ItemStr,
-		SafeQty,
-		RequestId,
-		CurrentZoneEpoch
-	));
-	if (!bSent)
-	{
-		VendorRequestTracker.MarkRetryableFailure();
-	}
-	return bSent;
+	return SendVendorRequest(aethervale::FVendorRequestKey{aethervale::EVendorActionKind::Buy, SafeNpcId, ItemStr, 0, SafeQty});
 }
 
 bool UAethervaleNetSubsystem::SendVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity)
@@ -469,16 +456,29 @@ bool UAethervaleNetSubsystem::SendVendorSell(int64 NpcEntityId, int32 BagSlot, i
 	const uint64_t SafeNpcId = static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId));
 	const uint32_t SafeSlot = static_cast<uint32_t>(FMath::Max(0, BagSlot));
 	const uint32_t SafeQty = static_cast<uint32_t>(FMath::Max(1, Quantity));
-	const aethervale::FVendorRequestKey Key{aethervale::EVendorActionKind::Sell, SafeNpcId, std::string(), SafeSlot, SafeQty};
+	return SendVendorRequest(aethervale::FVendorRequestKey{aethervale::EVendorActionKind::Sell, SafeNpcId, std::string(), SafeSlot, SafeQty});
+}
+
+bool UAethervaleNetSubsystem::ResendPendingVendorRequest()
+{
+	const std::optional<aethervale::FVendorRequestKey> Pending = VendorRequestTracker.MostRecentRequest();
+	if (!Pending.has_value())
+	{
+		return false;
+	}
+	return SendVendorRequest(*Pending);
+}
+
+bool UAethervaleNetSubsystem::SendVendorRequest(const aethervale::FVendorRequestKey& Key)
+{
 	const std::string RequestId = VendorRequestTracker.AcquireRequestId(Key);
 	LastVendorRequestId = UTF8_TO_TCHAR(RequestId.c_str());
-	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeVendorSell(
-		SafeNpcId,
-		SafeSlot,
-		SafeQty,
-		RequestId,
-		CurrentZoneEpoch
-	));
+	// Only zone_epoch changes on a retry: the server deduplicates by the business payload.
+	const std::string Payload = Key.kind == aethervale::EVendorActionKind::Buy
+		? aethervale::FProtocolV5::MakeVendorBuy(Key.npc_entity_id, Key.item_id, Key.quantity, RequestId, CurrentZoneEpoch)
+		: aethervale::FProtocolV5::MakeVendorSell(Key.npc_entity_id, Key.bag_slot, Key.quantity, RequestId, CurrentZoneEpoch);
+	VendorRequestTracker.SetPayload(RequestId, Payload);
+	const bool bSent = SendJsonPayload(Payload);
 	if (!bSent)
 	{
 		VendorRequestTracker.MarkRetryableFailure();
@@ -895,8 +895,9 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 	{
 		CurrentZoneEpoch = 0;
 		LocalEntityId = 0;
-		VendorRequestTracker.Clear();
-		LastVendorRequestId.Empty();
+		// Auth and character select do not resolve vendor requests; only a different
+		// character entering the world, EconomyResult, or a final error does.
+		VendorRequestTracker.MarkRetryableFailure();
 	}
 
 	// Protocol v12 (ADR-0023 §8.4): classify & filter incoming messages by zone_epoch.
@@ -1077,7 +1078,9 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		{
 			CurrentZoneEpoch = 0;
 		}
-		VendorRequestTracker.Clear();
+		double CharacterIdNum = 0.0;
+		Root->TryGetNumberField(TEXT("character_id"), CharacterIdNum);
+		VendorRequestTracker.OnEnterWorld(static_cast<int64_t>(CharacterIdNum));
 		const FAethervaleEntityState SelfState = ParseEntityJson(Root);
 		LocalEntityId = SelfState.EntityId;
 		OnEnterWorldOk.Broadcast(SelfState.EntityId, SelfState);
@@ -1395,7 +1398,8 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		{
 			Transfer.LastProcessedSeq = static_cast<int64>(Num);
 		}
-		VendorRequestTracker.Complete();
+		// An unresolved vendor request can still be retried by the same character in another zone.
+		VendorRequestTracker.MarkRetryableFailure();
 		OnZoneTransfer.Broadcast(Transfer);
 		return true;
 	}
@@ -1686,7 +1690,7 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		if (ErrorCode == TEXT("stale_state"))
 		{
 			// Protocol v12: handle stale_state quietly (clear pending action, no error toast/chat spam).
-			VendorRequestTracker.Complete();
+			VendorRequestTracker.CompleteInFlightOnError();
 			OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
 			return true;
 		}
@@ -1698,7 +1702,7 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 			return true;
 		}
 
-		VendorRequestTracker.Complete();
+		VendorRequestTracker.CompleteInFlightOnError();
 		if (Message.IsEmpty())
 		{
 			Message = ErrorCode;

@@ -53,32 +53,51 @@ struct FVendorRequestKey {
 	bool operator==(const FVendorRequestKey& other) const = default;
 };
 
-/// Tracks idempotency request_id values for VendorBuy / VendorSell (protocol v12).
-/// Reuses a request_id only for an identical explicit retry after a retryable failure;
-/// generates a fresh cross-session UUIDv4 for every new or modified request.
+/// Tracks idempotency request_id values and exact payloads for VendorBuy / VendorSell (protocol v12).
+/// Unresolved requests survive disconnects and relogs of the same character.
 class AETHERVALECORE_API FVendorRequestTracker {
 public:
-	/// Returns a request_id for `key`, reusing the previous id only when the previous
-	/// attempt failed retryably with the exact same payload.
+	/// Returns a request_id for `key`, reusing the id of an unresolved request with the
+	/// exact same payload. A different request always gets a fresh id.
 	std::string AcquireRequestId(const FVendorRequestKey& key);
 
-	/// Marks the currently in-flight request as retryable (send failure, timeout, or persistence_failed).
+	/// Records the serialized request sent for this id.
+	void SetPayload(std::string_view request_id, std::string_view payload);
+
+	/// Returns the most recent unresolved request (for an explicit resend).
+	std::optional<FVendorRequestKey> MostRecentRequest() const;
+
+	/// Marks in-flight requests as retryable (send failure, timeout, persistence_failed, disconnect,
+	/// or leaving the world). Retains their ids and payloads.
 	void MarkRetryableFailure();
 
-	/// Marks the request complete (EconomyResult, stale_state, non-retryable error, or zone transfer).
-	void Complete(std::string_view request_id = {});
+	/// Clears all unresolved requests only when a different character enters the world.
+	void OnEnterWorld(int64_t character_id);
 
-	/// Clears in-flight and retryable state (e.g. on disconnect/relog). Never resets the UUID generator.
+	/// Marks a specific request complete on its EconomyResult. An empty id does nothing.
+	void Complete(std::string_view request_id);
+
+	/// A final error answers the most recent in-flight request. Requests already retained
+	/// for retry after a disconnect are not affected by errors from the new connection.
+	void CompleteInFlightOnError();
+
+	/// Clears in-flight and retryable state. Never resets the UUID generator.
 	void Clear();
 
-	const std::string& InFlightRequestId() const { return in_flight_request_id_; }
-	const std::string& RetryableRequestId() const { return retryable_request_id_; }
+	const std::string& InFlightRequestId() const;
+	const std::string& RetryableRequestId() const;
+	const std::string& Payload(std::string_view request_id) const;
+	size_t Size() const { return entries_.size(); }
 
 private:
-	std::optional<FVendorRequestKey> in_flight_key_;
-	std::string in_flight_request_id_;
-	std::optional<FVendorRequestKey> retryable_key_;
-	std::string retryable_request_id_;
+	struct FEntry {
+		FVendorRequestKey key;
+		std::string request_id;
+		std::string payload;
+		bool retryable = false;
+	};
+	std::vector<FEntry> entries_;
+	std::optional<int64_t> character_id_;
 };
 
 /// Pure C++20 implementation of Aethervale protocol/messages.md framing, v12 epoch filtering & C->S builders.

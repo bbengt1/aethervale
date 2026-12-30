@@ -4,6 +4,12 @@
 #include "AethervaleNetSubsystem.h"
 #include "AethervalePlayerCharacter.h"
 #include "Engine/GameInstance.h"
+#include "HAL/PlatformProcess.h"
+#include "IPAddress.h"
+#include "Interfaces/IPv4/IPv4Address.h"
+#include "SocketSubsystem.h"
+#include "Sockets.h"
+#include "UObject/Package.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "ProtocolV5.h"
@@ -366,6 +372,214 @@ bool FAethervaleProtocolV12EconomyAndErrorsTest::RunTest(const FString& Paramete
 	TestTrue(TEXT("character_has_economy mentions auctions or mail"),
 		Errors[0].Contains(TEXT("auctions")) && Errors[0].Contains(TEXT("mail")));
 
+	return true;
+}
+
+
+namespace AethervaleVendorReconnectTest
+{
+	struct FLoopback
+	{
+		ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+		FSocket* Listener = nullptr;
+		FSocket* Peer = nullptr;
+		UAethervaleNetSubsystem* Net = nullptr;
+
+		FLoopback() = default;
+		FLoopback(const FLoopback&) = delete;
+		FLoopback& operator=(const FLoopback&) = delete;
+
+		~FLoopback()
+		{
+			ClosePeer();
+			if (Net) { Net->Disconnect(); }
+			if (Listener && Sockets)
+			{
+				Listener->Close();
+				Sockets->DestroySocket(Listener);
+			}
+		}
+
+		void ClosePeer()
+		{
+			if (Peer && Sockets)
+			{
+				Peer->Close();
+				Sockets->DestroySocket(Peer);
+				Peer = nullptr;
+			}
+		}
+
+		bool Start()
+		{
+			if (!Sockets) { return false; }
+			TSharedRef<FInternetAddr> Addr = Sockets->CreateInternetAddr();
+			Listener = Sockets->CreateSocket(NAME_Stream, TEXT("AethervaleVendorTestListener"), Addr->GetProtocolType());
+			if (!Listener) { return false; }
+			FIPv4Address Ip;
+			FIPv4Address::Parse(TEXT("127.0.0.1"), Ip);
+			Addr->SetIp(Ip.Value);
+			Addr->SetPort(0);
+			if (!Listener->Bind(*Addr) || !Listener->Listen(4)) { return false; }
+			Net = NewObject<UAethervaleNetSubsystem>(NewObject<UGameInstance>(GetTransientPackage()));
+			return Connect();
+		}
+
+		bool Connect()
+		{
+			ClosePeer();
+			if (!Net->ConnectToServer(TEXT("127.0.0.1"), Listener->GetPortNo())) { return false; }
+			Peer = Listener->Accept(TEXT("AethervaleVendorTestPeer"));
+			if (!Peer) { return false; }
+			Peer->SetNonBlocking(true);
+			return true;
+		}
+
+		void Login(int64 CharacterId)
+		{
+			Net->ProcessServerPayload(TEXT("{\"type\":\"AuthOk\",\"account_id\":42,\"email\":\"hero@aethervale.test\",\"max_characters\":5,\"characters\":[]}"));
+			const FString Json = FString::Printf(
+				TEXT("{\"type\":\"LoginOk\",\"character_id\":%lld,\"entity_id\":101,\"zone_id\":1,\"transfer_epoch\":0}"),
+				static_cast<long long>(CharacterId));
+			Net->ProcessServerPayload(Json);
+		}
+
+		TArray<FString> TakeVendorRequests()
+		{
+			TArray<FString> Requests;
+			if (!Peer) { return Requests; }
+			std::vector<uint8_t> Buffer;
+			for (int32 Attempt = 0; Attempt < 10; ++Attempt)
+			{
+				uint32 Pending = 0;
+				while (Peer->HasPendingData(Pending) && Pending > 0)
+				{
+					uint8 Chunk[4096];
+					int32 Read = 0;
+					if (!Peer->Recv(Chunk, static_cast<int32>(sizeof(Chunk)), Read) || Read <= 0) { break; }
+					Buffer.insert(Buffer.end(), Chunk, Chunk + Read);
+				}
+				const aethervale::FFrameDecodeResult Decoded = aethervale::FProtocolV5::DecodeFrames(Buffer);
+				for (const std::string& Payload : Decoded.payloads)
+				{
+					const FString Text(UTF8_TO_TCHAR(Payload.c_str()));
+					if (Text.Contains(TEXT("\"VendorBuy\"")) || Text.Contains(TEXT("\"VendorSell\"")))
+					{
+						Requests.Add(Text);
+					}
+				}
+				if (Requests.Num() > 0) { break; }
+				FPlatformProcess::Sleep(0.005f);
+			}
+			return Requests;
+		}
+	};
+}
+
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(
+	FAethervaleProtocolV12VendorReconnectTest,
+	"Aethervale.Net.ProtocolV12.VendorRequestSurvivesReconnect",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+void FAethervaleProtocolV12VendorReconnectTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
+{
+	OutBeautifiedNames.Add(TEXT("SameCharacter"));
+	OutTestCommands.Add(TEXT("same"));
+	OutBeautifiedNames.Add(TEXT("DifferentCharacter"));
+	OutTestCommands.Add(TEXT("different"));
+	OutBeautifiedNames.Add(TEXT("AfterEconomyResult"));
+	OutTestCommands.Add(TEXT("completed"));
+}
+
+bool FAethervaleProtocolV12VendorReconnectTest::RunTest(const FString& Parameters)
+{
+	AethervaleVendorReconnectTest::FLoopback Loop;
+	if (!TestTrue(TEXT("Loopback connection opens"), Loop.Start())) { return false; }
+	UAethervaleNetSubsystem* Net = Loop.Net;
+	Loop.Login(7);
+
+	TestTrue(TEXT("Initial buy is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+	const FString OriginalId = Net->GetLastVendorRequestId();
+	const std::string OriginalIdUtf8(TCHAR_TO_UTF8(*OriginalId));
+	const FString OriginalPayload = UTF8_TO_TCHAR(aethervale::FProtocolV5::MakeVendorBuy(
+		1000200, "minor_healing_potion", 2, OriginalIdUtf8, 0).c_str());
+	TArray<FString> Sent = Loop.TakeVendorRequests();
+	if (TestEqual(TEXT("Server receives initial buy"), Sent.Num(), 1))
+	{
+		TestEqual(TEXT("Server receives expected buy payload"), Sent[0], OriginalPayload);
+	}
+	TestEqual(TEXT("Buy is in flight"), FString(UTF8_TO_TCHAR(Net->GetVendorRequestTracker().InFlightRequestId().c_str())), OriginalId);
+
+	auto Complete = [&](const FString& Id)
+	{
+		return Net->ProcessServerPayload(FString::Printf(
+			TEXT("{\"type\":\"EconomyResult\",\"request_id\":\"%s\",\"status\":\"ok\"}"), *Id));
+	};
+
+	if (Parameters == TEXT("completed"))
+	{
+		TestTrue(TEXT("EconomyResult parses"), Complete(OriginalId));
+		TestTrue(TEXT("EconomyResult clears the request"), Net->GetVendorRequestTracker().Size() == 0);
+		TestTrue(TEXT("Identical later buy is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+		const FString LaterId = Net->GetLastVendorRequestId();
+		TestTrue(TEXT("Identical later buy after EconomyResult gets a new id"), LaterId != OriginalId);
+		Complete(LaterId);
+
+		// Also check the completed case across a reconnect.
+		Net->Disconnect();
+		if (!TestTrue(TEXT("Reconnects"), Loop.Connect())) { return false; }
+		Loop.Login(7);
+		TestTrue(TEXT("Buy after completed reconnect is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+		const FString AfterReconnect = Net->GetLastVendorRequestId();
+		TestTrue(TEXT("Completed buy is not reused after reconnect"), AfterReconnect != OriginalId && AfterReconnect != LaterId);
+		return true;
+	}
+
+	Net->Disconnect();
+	TestEqual(TEXT("Disconnect marks the buy retryable"),
+		FString(UTF8_TO_TCHAR(Net->GetVendorRequestTracker().RetryableRequestId().c_str())), OriginalId);
+	TestEqual(TEXT("Disconnect retains the exact payload"),
+		FString(UTF8_TO_TCHAR(Net->GetVendorRequestTracker().Payload(OriginalIdUtf8).c_str())), OriginalPayload);
+
+	if (!TestTrue(TEXT("Reconnects"), Loop.Connect())) { return false; }
+	TestTrue(TEXT("Reconnect does not automatically resend the buy"), Loop.TakeVendorRequests().Num() == 0);
+	// An error during reconnect, before entering the world, must not discard the retained request.
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"code\":\"bad_message\",\"message\":\"unrelated reconnect error\"}"));
+	Loop.Login(Parameters == TEXT("different") ? 8 : 7);
+
+	if (Parameters == TEXT("different"))
+	{
+		TestTrue(TEXT("Different character clears the previous request"), Net->GetVendorRequestTracker().Size() == 0);
+		TestTrue(TEXT("Different character buy is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+		TestTrue(TEXT("Different character gets a new request_id"), Net->GetLastVendorRequestId() != OriginalId);
+		return true;
+	}
+
+	// A different request gets a new id, without discarding the original unresolved buy.
+	TestTrue(TEXT("Different buy is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 3));
+	const FString DifferentId = Net->GetLastVendorRequestId();
+	TestTrue(TEXT("Different quantity gets a new request_id"), DifferentId != OriginalId);
+	Complete(DifferentId);
+	Loop.TakeVendorRequests();
+
+	TestTrue(TEXT("Identical buy is resent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+	TestEqual(TEXT("Identical buy after same-character reconnect reuses request_id"), Net->GetLastVendorRequestId(), OriginalId);
+	Sent = Loop.TakeVendorRequests();
+	if (TestEqual(TEXT("Server receives one retried buy"), Sent.Num(), 1))
+	{
+		TestEqual(TEXT("Retried buy has the identical payload"), Sent[0], OriginalPayload);
+	}
+
+	// Returning to character select and explicitly resending also keeps the original id.
+	Net->ProcessServerPayload(TEXT("{\"type\":\"ReturnedToCharacterSelect\",\"max_characters\":5,\"characters\":[]}"));
+	Loop.Login(7);
+	TestTrue(TEXT("Explicit resend is sent"), Net->ResendPendingVendorRequest());
+	TestEqual(TEXT("Explicit resend reuses request_id"), Net->GetLastVendorRequestId(), OriginalId);
+
+	Complete(OriginalId);
+	TestFalse(TEXT("Nothing remains to resend after EconomyResult"), Net->ResendPendingVendorRequest());
+	TestTrue(TEXT("New buy after completion is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+	TestTrue(TEXT("Identical buy after EconomyResult gets a new id"), Net->GetLastVendorRequestId() != OriginalId);
 	return true;
 }
 

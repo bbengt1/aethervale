@@ -92,6 +92,8 @@ public:
 	bool SendVendorCatalogRequest(int64 NpcEntityId);
 	bool SendVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity);
 	bool SendVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity);
+	/** Explicitly resend the most recent unresolved vendor request with its original request_id. */
+	bool ResendPendingVendorRequest();
 	bool SendPortalUse(const FString& PortalId);
 	bool SendZoneTransferReady(uint64 TransferEpoch);
 	bool SendWorldObjectInteract(int64 ObjectId);
@@ -176,11 +178,13 @@ public:
 	uint64 GetProtocolWarningCount() const { return ProtocolWarningCount; }
 	uint64 GetStaleEpochDropCount() const { return StaleEpochDropCount; }
 	const FString& GetLastVendorRequestId() const { return LastVendorRequestId; }
+	const aethervale::FVendorRequestTracker& GetVendorRequestTracker() const { return VendorRequestTracker; }
 	void MarkVendorRequestRetryable();
 	const TArray<FAethervaleCraftRecipe>& GetCachedCraftRecipes() const { return CachedCraftRecipes; }
 
 private:
 	bool SendJsonPayload(const std::string& JsonPayload);
+	bool SendVendorRequest(const aethervale::FVendorRequestKey& Key);
 	bool IsConnectionAliveForEnterRetry() const;
 	static FAethervaleEntityState ParseEntityJson(const TSharedPtr<class FJsonObject>& Obj);
 	static TArray<FAethervaleCharacterSummary> ParseCharacterListJson(const TSharedPtr<class FJsonObject>& Obj);

@@ -1306,6 +1306,60 @@ static void TestProtocolV12Core() {
 		Expect(after_relog != id1 && after_relog != id2 && after_relog != id2_again,
 			"Relog produces a non-colliding request_id");
 	}
+
+	// 4. Unresolved vendor requests survive disconnect and relog for the same character.
+	{
+		const FVendorRequestKey buy1{EVendorActionKind::Buy, 1000200, "minor_healing_potion", 0, 2};
+		const FVendorRequestKey buy2{EVendorActionKind::Buy, 1000200, "minor_healing_potion", 0, 3};
+
+		FVendorRequestTracker tracker;
+		tracker.OnEnterWorld(7);
+		const std::string id1 = tracker.AcquireRequestId(buy1);
+		const std::string payload1 = FProtocolV5::MakeVendorBuy(1000200, "minor_healing_potion", 2, id1, 0);
+		tracker.SetPayload(id1, payload1);
+		Expect(tracker.AcquireRequestId(buy1) == id1, "identical re-issue while unresolved reuses request_id");
+
+		tracker.MarkRetryableFailure(); // disconnect
+		tracker.OnEnterWorld(7);        // reconnect as the same character
+		Expect(tracker.RetryableRequestId() == id1, "disconnect keeps in-flight request retryable");
+		Expect(tracker.Payload(id1) == payload1, "disconnect keeps the exact request payload");
+		Expect(tracker.MostRecentRequest().has_value() && *tracker.MostRecentRequest() == buy1,
+			"same character relog keeps the request");
+
+		const std::string different = tracker.AcquireRequestId(buy2);
+		Expect(different != id1, "different request after relog gets a new request_id");
+		const std::string retry = tracker.AcquireRequestId(buy1);
+		Expect(retry == id1, "identical buy after same-character relog reuses request_id");
+
+		tracker.Complete("unrelated");
+		tracker.Complete("");
+		Expect(tracker.Size() == 2, "unmatched EconomyResult does not clear requests");
+		tracker.Complete(id1);
+		const std::string after_result = tracker.AcquireRequestId(buy1);
+		Expect(after_result != id1, "identical buy after EconomyResult gets a new request_id");
+
+		tracker.CompleteInFlightOnError();
+		Expect(tracker.RetryableRequestId() == different, "final error leaves other unresolved retryable requests");
+
+		const std::string before_switch = tracker.AcquireRequestId(buy1);
+		tracker.MarkRetryableFailure();
+		tracker.OnEnterWorld(8);
+		Expect(tracker.Size() == 0, "different character clears unresolved requests");
+		Expect(tracker.AcquireRequestId(buy1) != before_switch, "different character gets a new request_id");
+
+		FVendorRequestTracker selling;
+		selling.OnEnterWorld(7);
+		const FVendorRequestKey sell{EVendorActionKind::Sell, 1000200, std::string(), 0, 1};
+		const std::string sell1 = selling.AcquireRequestId(sell);
+		selling.MarkRetryableFailure();
+		selling.CompleteInFlightOnError();
+		Expect(selling.Size() == 1, "error before resending does not clear a request retained across disconnect");
+		selling.OnEnterWorld(7);
+		Expect(selling.AcquireRequestId(sell) == sell1, "identical sell after relog reuses request_id");
+		selling.CompleteInFlightOnError();
+		Expect(selling.Size() == 0, "final error for in-flight request clears it");
+		Expect(selling.AcquireRequestId(sell) != sell1, "identical sell after final error gets a new request_id");
+	}
 }
 
 int main(int argc, char** argv) {

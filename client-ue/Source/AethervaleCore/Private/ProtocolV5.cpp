@@ -44,45 +44,104 @@ uint64_t NextUuidRandomWord() {
 } // namespace
 
 std::string FVendorRequestTracker::AcquireRequestId(const FVendorRequestKey& key) {
-	if (retryable_key_.has_value() && *retryable_key_ == key && !retryable_request_id_.empty()) {
-		in_flight_key_ = key;
-		in_flight_request_id_ = std::move(retryable_request_id_);
-		retryable_key_.reset();
-		retryable_request_id_.clear();
-		return in_flight_request_id_;
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		if (entries_[i].key == key) {
+			FEntry entry = std::move(entries_[i]);
+			entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+			entry.retryable = false;
+			entries_.push_back(std::move(entry));
+			return entries_.back().request_id;
+		}
 	}
-	retryable_key_.reset();
-	retryable_request_id_.clear();
-	in_flight_key_ = key;
-	in_flight_request_id_ = FProtocolV5::GenerateEconomyRequestId();
-	return in_flight_request_id_;
+	FEntry entry{key, FProtocolV5::GenerateEconomyRequestId(), std::string(), false};
+	entries_.push_back(std::move(entry));
+	return entries_.back().request_id;
+}
+
+void FVendorRequestTracker::SetPayload(std::string_view request_id, std::string_view payload) {
+	for (FEntry& entry : entries_) {
+		if (entry.request_id == request_id) {
+			entry.payload = std::string(payload);
+			return;
+		}
+	}
+}
+
+std::optional<FVendorRequestKey> FVendorRequestTracker::MostRecentRequest() const {
+	if (entries_.empty()) {
+		return std::nullopt;
+	}
+	return entries_.back().key;
 }
 
 void FVendorRequestTracker::MarkRetryableFailure() {
-	if (in_flight_key_.has_value() && !in_flight_request_id_.empty()) {
-		retryable_key_ = std::move(in_flight_key_);
-		retryable_request_id_ = std::move(in_flight_request_id_);
+	for (FEntry& entry : entries_) {
+		entry.retryable = true;
 	}
-	in_flight_key_.reset();
-	in_flight_request_id_.clear();
+}
+
+void FVendorRequestTracker::OnEnterWorld(int64_t character_id) {
+	if (character_id_.has_value() && *character_id_ != character_id) {
+		Clear();
+	} else {
+		MarkRetryableFailure();
+	}
+	character_id_ = character_id;
 }
 
 void FVendorRequestTracker::Complete(std::string_view request_id) {
-	if (request_id.empty() || in_flight_request_id_ == request_id) {
-		in_flight_key_.reset();
-		in_flight_request_id_.clear();
+	if (request_id.empty()) {
+		return;
 	}
-	if (request_id.empty() || retryable_request_id_ == request_id) {
-		retryable_key_.reset();
-		retryable_request_id_.clear();
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		if (entries_[i].request_id == request_id) {
+			entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+			return;
+		}
+	}
+}
+
+void FVendorRequestTracker::CompleteInFlightOnError() {
+	for (size_t i = entries_.size(); i > 0; --i) {
+		if (!entries_[i - 1].retryable) {
+			entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+			return;
+		}
 	}
 }
 
 void FVendorRequestTracker::Clear() {
-	in_flight_key_.reset();
-	in_flight_request_id_.clear();
-	retryable_key_.reset();
-	retryable_request_id_.clear();
+	entries_.clear();
+}
+
+const std::string& FVendorRequestTracker::InFlightRequestId() const {
+	static const std::string empty;
+	for (size_t i = entries_.size(); i > 0; --i) {
+		if (!entries_[i - 1].retryable) {
+			return entries_[i - 1].request_id;
+		}
+	}
+	return empty;
+}
+
+const std::string& FVendorRequestTracker::RetryableRequestId() const {
+	static const std::string empty;
+	for (size_t i = entries_.size(); i > 0; --i) {
+		if (entries_[i - 1].retryable) {
+			return entries_[i - 1].request_id;
+		}
+	}
+	return empty;
+}
+
+const std::string& FVendorRequestTracker::Payload(std::string_view request_id) const {
+	static const std::string empty;
+	for (const FEntry& entry : entries_) {
+		if (entry.request_id == request_id) {
+			return entry.payload;
+		}
+	}
+	return empty;
 }
 
 std::optional<std::vector<uint8_t>> FProtocolV5::EncodeFrame(std::string_view json_payload) {
