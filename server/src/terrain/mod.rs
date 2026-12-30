@@ -127,7 +127,7 @@ impl AnalyticalTerrain {
         Ok(Self { spec })
     }
 
-    /// Loads the embedded Zone 1 ("Aethervale Starter Valley") terrain spec.
+    /// Loads the embedded Zone 1 ("Aethervale Meadow") terrain spec.
     pub fn from_zone_1_spec() -> Self {
         Self::from_json_str(ZONE_1_TERRAIN_JSON)
             .expect("embedded protocol/terrain/zone_1.json must be valid JSON")
@@ -275,7 +275,7 @@ impl HeightmapTerrain {
         Ok(Self { spec, samples })
     }
 
-    /// Loads the embedded Zone 1 ("Aethervale Starter Valley") Terrain3D heightmap.
+    /// Loads the embedded Zone 1 ("Aethervale Meadow") Terrain3D heightmap.
     pub fn from_zone_1_spec() -> Self {
         Self::from_parts(ZONE_1_HEIGHTMAP_JSON, ZONE_1_HEIGHTMAP_R16)
             .expect("embedded protocol/terrain/zone_1_heightmap.{json,r16} must be valid")

@@ -147,13 +147,13 @@ pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 5_000;
 /// Default maximum players in the starter zone.
 pub const DEFAULT_MAX_PLAYERS: usize = 100;
 
-/// Starter zone identifier ("Aethervale Starter Valley").
+/// Starter zone identifier ("Aethervale Meadow").
 pub const STARTER_ZONE_ID: u32 = 1;
 /// Zone 2 identifier ("Ashenwood Hollow").
 pub const ZONE_2_ID: u32 = 2;
 
 /// Canonical zone display names.
-pub const ZONE_1_NAME: &str = "Aethervale Starter Valley";
+pub const ZONE_1_NAME: &str = "Aethervale Meadow";
 pub const ZONE_2_NAME: &str = "Ashenwood Hollow";
 
 /// Returns the canonical display name for a known `zone_id`.
