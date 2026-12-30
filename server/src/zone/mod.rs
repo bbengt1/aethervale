@@ -12998,7 +12998,7 @@ mod tests {
         );
     }
 
-    async fn create_test_persisted_character(
+    pub(super) async fn create_test_persisted_character(
         store: &Arc<SqliteCharacterStore>,
         email: &str,
         name: &str,
@@ -16070,5 +16070,427 @@ mod tests {
             assert_eq!(world.players[&1].gold, 55);
             assert!(world.loot_drops.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod m20_217_transfer_and_competition_tests {
+    use super::*;
+    use crate::persistence::SqliteCharacterStore;
+    use crate::persistence::{
+        CharacterStore, EconomyCharacterWrite, EconomyCommit, EconomyCommitOutcome,
+        EconomyLedgerEntry,
+    };
+
+    struct TempDb(std::path::PathBuf);
+    impl TempDb {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "aethervale-217-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> std::path::PathBuf {
+            self.0.join("test.db")
+        }
+        fn conn(&self) -> rusqlite::Connection {
+            rusqlite::Connection::open(self.path()).unwrap()
+        }
+    }
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn manager(store: &Arc<SqliteCharacterStore>) -> ZoneManager {
+        ZoneManager::new(
+            1.0,
+            WorldClockConfig::Synthetic {
+                day_length_secs: 1200.0,
+                start_time_hours: 18.5,
+            },
+            store.clone(),
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        )
+    }
+
+    async fn create(
+        store: &Arc<SqliteCharacterStore>,
+        name: &str,
+        gold: u32,
+        items: u32,
+    ) -> CharacterRecord {
+        let mut rec = super::tests::create_test_persisted_character(
+            store,
+            &format!("{}@test.invalid", name.to_lowercase()),
+            name,
+            CharacterClass::Warrior,
+        )
+        .await;
+        rec.gold = gold;
+        rec.bag = if items > 0 {
+            vec![BagSlotEntry {
+                slot: 0,
+                item_id: "wolf_pelt".into(),
+                quantity: items,
+            }]
+        } else {
+            vec![]
+        };
+        rec.zone_id = STARTER_ZONE_ID;
+        rec.pos_x = 58.0;
+        rec.pos_z = -52.0;
+        let seq = store.next_save_seq(rec.id);
+        store.save_seq(rec.clone(), seq).await.unwrap();
+        store
+            .load_owned_character(rec.account_id, rec.id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn db_state(db: &TempDb) -> Vec<String> {
+        let conn = db.conn();
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT id || ':' || zone_id || ':' || pos_x || ':' || pos_y || ':' || pos_z || ':' || yaw || ':' || gold || ':' || save_seq FROM characters ORDER BY id",
+            "SELECT character_id || ':' || slot || ':' || item_id || ':' || quantity FROM character_inventory ORDER BY character_id, slot",
+            "SELECT id || ':' || kind FROM economy_operations ORDER BY id",
+            "SELECT id || ':' || from_location || ':' || to_location || ':' || asset || ':' || quantity FROM economy_ledger ORDER BY id",
+        ] {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            out.push(sql.to_string());
+            out.extend(rows.map(|r| r.unwrap()));
+        }
+        out
+    }
+
+    fn drain(rx: &mut mpsc::Receiver<ServerMessage>) -> Vec<ServerMessage> {
+        let mut out = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            out.push(m);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn f4_failed_portal_commit_leaves_memory_sqlite_and_player_unchanged() {
+        for commit_time in [false, true] {
+            let db = TempDb::new("portal-failure");
+            let store = Arc::new(SqliteCharacterStore::open(db.path().to_str().unwrap()).unwrap());
+            let traveler = create(&store, "Traveler", 75, 2).await;
+            let watcher = create(&store, "Watcher", 0, 0).await;
+            let mut mgr = manager(&store);
+            let (tx1, mut rx1) = mpsc::channel(512);
+            let (tx2, mut rx2) = mpsc::channel(512);
+            mgr.handle_join(1, traveler.name.clone(), traveler.clone(), false, tx1)
+                .await;
+            mgr.handle_join(2, watcher.name.clone(), watcher.clone(), false, tx2)
+                .await;
+            drain(&mut rx1);
+            drain(&mut rx2);
+
+            let before_db = db_state(&db);
+            let before_player =
+                mgr.zones[&STARTER_ZONE_ID].players[&1].to_character_record(STARTER_ZONE_ID);
+            let fault = if commit_time {
+                "CREATE TABLE fail_parent (id INTEGER PRIMARY KEY);
+                 CREATE TABLE fail_child (pid INTEGER REFERENCES fail_parent(id) DEFERRABLE INITIALLY DEFERRED);
+                 CREATE TRIGGER fail_portal AFTER UPDATE ON characters
+                 WHEN NEW.zone_id <> OLD.zone_id
+                 BEGIN INSERT INTO fail_child (pid) VALUES (999); END;"
+            } else {
+                "CREATE TRIGGER fail_portal BEFORE UPDATE ON characters
+                 WHEN NEW.zone_id <> OLD.zone_id
+                 BEGIN SELECT RAISE(ABORT, 'injected portal failure'); END;"
+            };
+            store.test_sql(fault);
+
+            mgr.handle_command(ZoneCommand::PortalUse {
+                entity_id: 1,
+                portal_id: PORTAL_Z1_TO_Z2.to_string(),
+            })
+            .await;
+
+            assert_eq!(db_state(&db), before_db, "commit_time={commit_time}");
+            assert_eq!(
+                store
+                    .load_owned_character(traveler.account_id, traveler.id)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                traveler
+            );
+            assert_eq!(mgr.entity_zones[&1], STARTER_ZONE_ID);
+            assert!(!mgr.zones[&ZONE_2_ID].players.contains_key(&1));
+            let player = &mgr.zones[&STARTER_ZONE_ID].players[&1];
+            assert_eq!(player.to_character_record(STARTER_ZONE_ID), before_player);
+            assert_eq!(player.zone_epoch, 0);
+            assert!(!mgr.portal_cooldown_until_tick.contains_key(&1));
+
+            let sent = drain(&mut rx1);
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(matches!(
+                &sent[0],
+                ServerMessage::Error {
+                    zone_epoch: Some(0),
+                    code: ErrorCode::PersistenceFailed,
+                    ..
+                }
+            ));
+            let observed = drain(&mut rx2);
+            assert!(
+                !observed.iter().any(|m| matches!(
+                    m,
+                    ServerMessage::Despawn { entity_id: 1, .. }
+                        | ServerMessage::Spawn { entity_id: 1, .. }
+                )),
+                "watcher saw a transfer: {observed:?}"
+            );
+
+            // Once storage recovers, an immediate retry succeeds.
+            store.test_sql("DROP TRIGGER fail_portal;");
+            mgr.handle_command(ZoneCommand::PortalUse {
+                entity_id: 1,
+                portal_id: PORTAL_Z1_TO_Z2.to_string(),
+            })
+            .await;
+            assert_eq!(mgr.entity_zones[&1], ZONE_2_ID);
+            assert!(!mgr.zones[&STARTER_ZONE_ID].players.contains_key(&1));
+            assert_eq!(mgr.zones[&ZONE_2_ID].players[&1].zone_epoch, 1);
+            assert!(drain(&mut rx1).iter().any(|m| matches!(
+                m,
+                ServerMessage::ZoneTransfer {
+                    transfer_epoch: 1,
+                    ..
+                }
+            )));
+            let saved = store
+                .load_owned_character(traveler.account_id, traveler.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.zone_id, ZONE_2_ID);
+            assert_eq!(saved.gold, 75);
+            assert_eq!(saved.bag, traveler.bag);
+        }
+    }
+
+    #[tokio::test]
+    async fn d1_two_players_competing_for_same_loot_have_exactly_one_winner() {
+        for order in [[1_u64, 2_u64], [2_u64, 1_u64]] {
+            let db = TempDb::new("loot-race");
+            let store = Arc::new(SqliteCharacterStore::open(db.path().to_str().unwrap()).unwrap());
+            let a = create(&store, "LooterA", 10, 0).await;
+            let b = create(&store, "LooterB", 10, 0).await;
+            let mut mgr = manager(&store);
+            let (tx1, mut rx1) = mpsc::channel(512);
+            let (tx2, mut rx2) = mpsc::channel(512);
+            mgr.handle_join(1, a.name.clone(), a.clone(), false, tx1)
+                .await;
+            mgr.handle_join(2, b.name.clone(), b.clone(), false, tx2)
+                .await;
+            drain(&mut rx1);
+            drain(&mut rx2);
+
+            let loot_id = LOOT_ID_BASE + 1;
+            let zone = mgr.zones.get_mut(&STARTER_ZONE_ID).unwrap();
+            let position = zone.players[&1].position;
+            zone.loot_drops.insert(
+                loot_id,
+                WorldLoot {
+                    loot_id,
+                    owner_entity_id: 1,
+                    position,
+                    gold: 25,
+                    items: vec![LootItem {
+                        item_id: "wolf_pelt".into(),
+                        quantity: 3,
+                    }],
+                    exclusive_until_tick: 0,
+                    expires_at_tick: 5000,
+                },
+            );
+
+            for entity_id in order {
+                mgr.handle_command(ZoneCommand::LootPickup { entity_id, loot_id })
+                    .await;
+            }
+
+            assert!(!mgr.zones[&STARTER_ZONE_ID]
+                .loot_drops
+                .contains_key(&loot_id));
+            let messages = [drain(&mut rx1), drain(&mut rx2)];
+            let mut total_gold = 0;
+            let mut total_items = 0;
+            for (i, rec) in [&a, &b].iter().enumerate() {
+                let entity = (i + 1) as u64;
+                let p = &mgr.zones[&STARTER_ZONE_ID].players[&entity];
+                let saved = store
+                    .load_owned_character(rec.account_id, rec.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(p.gold, saved.gold);
+                assert_eq!(p.bag_entries(), saved.bag);
+                let syncs = messages[i]
+                    .iter()
+                    .filter(|m| matches!(m, ServerMessage::InventorySync { .. }))
+                    .count();
+                if entity == order[0] {
+                    assert_eq!(saved.gold, 35);
+                    assert_eq!(saved.bag.len(), 1);
+                    assert_eq!(saved.bag[0].item_id, "wolf_pelt");
+                    assert_eq!(saved.bag[0].quantity, 3);
+                    assert_eq!(syncs, 1);
+                } else {
+                    assert_eq!(saved.gold, 10);
+                    assert!(saved.bag.is_empty());
+                    assert_eq!(syncs, 0);
+                    assert!(messages[i].iter().any(|m| matches!(
+                        m,
+                        ServerMessage::Error {
+                            code: ErrorCode::LootNotFound,
+                            ..
+                        }
+                    )));
+                }
+                total_gold += saved.gold;
+                total_items += saved.bag.iter().map(|s| s.quantity).sum::<u32>();
+            }
+            assert_eq!(total_gold, 45);
+            assert_eq!(total_items, 3);
+            let pickups: i64 = db
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM economy_operations WHERE kind = 'loot_pickup'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(pickups, 1);
+        }
+    }
+
+    fn transfer_commit(
+        store: &SqliteCharacterStore,
+        from: &CharacterRecord,
+        to: &CharacterRecord,
+        request: &str,
+    ) -> EconomyCommit {
+        let mut sender = from.clone();
+        let mut receiver = to.clone();
+        sender.gold = 0;
+        sender.bag.clear();
+        receiver.gold += from.gold;
+        receiver.bag = from.bag.clone();
+        EconomyCommit {
+            actor_character_id: Some(from.id),
+            request_id: Some(request.to_string()),
+            kind: "test_transfer".into(),
+            payload: format!("{}", to.id),
+            result_json: r#"{"status":"ok"}"#.into(),
+            now_unix: 1_700_000_000,
+            characters: vec![
+                EconomyCharacterWrite {
+                    seq: store.next_save_seq(sender.id),
+                    record: sender,
+                    vendor_stock: None,
+                },
+                EconomyCharacterWrite {
+                    seq: store.next_save_seq(receiver.id),
+                    record: receiver,
+                    vendor_stock: None,
+                },
+            ],
+            ledger: vec![
+                EconomyLedgerEntry {
+                    from_location: format!("character:{}", from.id),
+                    to_location: format!("character:{}", to.id),
+                    asset: "gold".into(),
+                    quantity: from.gold,
+                },
+                EconomyLedgerEntry {
+                    from_location: format!("character:{}", from.id),
+                    to_location: format!("character:{}", to.id),
+                    asset: "item:wolf_pelt".into(),
+                    quantity: 1,
+                },
+            ],
+        }
+    }
+
+    #[tokio::test]
+    async fn d1_concurrent_economy_commits_transfer_same_assets_only_once() {
+        let db = TempDb::new("commit-race");
+        let store = Arc::new(SqliteCharacterStore::open(db.path().to_str().unwrap()).unwrap());
+        let source = create(&store, "Source", 50, 1).await;
+        let a = create(&store, "ReceiverA", 0, 0).await;
+        let b = create(&store, "ReceiverB", 0, 0).await;
+
+        let first = transfer_commit(&store, &source, &a, "transfer-a");
+        let second = transfer_commit(&store, &source, &b, "transfer-b");
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = [first, second]
+            .into_iter()
+            .map(|commit| {
+                let store = Arc::clone(&store);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.commit_economy(&commit).unwrap()
+                })
+            })
+            .collect();
+        let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+
+        let winners: Vec<usize> = outcomes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| matches!(o, EconomyCommitOutcome::Committed { .. }).then_some(i))
+            .collect();
+        assert_eq!(winners.len(), 1, "{outcomes:?}");
+        let winner = winners[0];
+        assert_eq!(outcomes[1 - winner], EconomyCommitOutcome::StaleSave);
+
+        drop(store);
+        let reopened = SqliteCharacterStore::open(db.path().to_str().unwrap()).unwrap();
+        let load = |rec: &CharacterRecord| {
+            let (account, id) = (rec.account_id, rec.id);
+            reopened.load_owned_character(account, id)
+        };
+        let saved_source = load(&source).await.unwrap().unwrap();
+        assert_eq!(saved_source.gold, 0);
+        assert!(saved_source.bag.is_empty());
+        for (i, rec) in [&a, &b].iter().enumerate() {
+            let saved = load(rec).await.unwrap().unwrap();
+            if i == winner {
+                assert_eq!(saved.gold, 50);
+                assert_eq!(saved.bag, source.bag);
+            } else {
+                assert_eq!(&saved, *rec);
+            }
+        }
+        let conn = db.conn();
+        let ops: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM economy_operations WHERE kind = 'test_transfer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let ledger: i64 = conn
+            .query_row("SELECT COUNT(*) FROM economy_ledger", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((ops, ledger), (1, 2));
     }
 }
