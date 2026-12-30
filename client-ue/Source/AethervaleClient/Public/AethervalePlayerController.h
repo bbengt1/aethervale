@@ -72,6 +72,7 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAethervaleSelectedInteractionPromptTest;
+	friend struct FAethervaleVendorCatalogTestFixture;
 #endif
 	/** Prompt for the current target only; empty when nothing usable is targeted. */
 	FString BuildCurrentInteractionPrompt() const;
@@ -187,6 +188,8 @@ private:
 	void OnNetLootDespawn(int64 LootId, const FString& Reason);
 	void OnNetQuestSync(const TArray<FAethervaleQuestEntry>& Quests);
 	void OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog);
+	void OnNetServerErrorCode(const FString& Code, int32 RestockSeconds);
+	void TickVendorWindow(float DeltaSeconds);
 	void OnNetZoneTransfer(const FAethervaleZoneTransferData& Data);
 	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
 	void OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data);
@@ -229,8 +232,14 @@ private:
 	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
 	void EndNpcInteraction();
 	void UpdateNpcInteraction();
+	/** Shared interaction, dialog-closing and facing check; network callbacks do not advance time. */
+	void UpdateNpcInteractionState(bool bAdvanceTime);
 	/** M19.1 item 5: talking loop and /talk facing for friendly NPCs engaged with the local player. */
 	void UpdateNpcTalkGestures();
+	/** Vendor whose stock refresh reply is still outstanding. */
+	int64 PendingVendorRefreshNpcId = 0;
+	/** Last NPC asked for a catalog, so an invalid_target reply can be explained. */
+	int64 PendingVendorCatalogNpcId = 0;
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	FVector LastAudioSamplePos = FVector::ZeroVector;

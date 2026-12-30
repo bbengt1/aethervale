@@ -17,6 +17,7 @@
 #include "AethervaleLootActor.h"
 #include "AethervaleWorldObjectActor.h"
 #include "UI/AethervaleCraftingWidget.h"
+#include "UI/AethervaleVendorWidget.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleZonePropsActor.h"
@@ -204,6 +205,10 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 		RefreshInWorldHud();
 		UpdateNpcInteraction();
 		UpdateNpcTalkGestures();
+		if (ZoneChatWidget.IsValid())
+		{
+			TickVendorWindow(DeltaTime);
+		}
 	}
 
 	// Phase 14C: advance music/ambience crossfades and footstep cadence (null-safe).
@@ -344,6 +349,7 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnLootDespawn.AddUObject(this, &AAethervalePlayerController::OnNetLootDespawn);
 	Net->OnQuestSync.AddUObject(this, &AAethervalePlayerController::OnNetQuestSync);
 	Net->OnVendorCatalog.AddUObject(this, &AAethervalePlayerController::OnNetVendorCatalog);
+	Net->OnServerErrorCode.AddUObject(this, &AAethervalePlayerController::OnNetServerErrorCode);
 	Net->OnZoneTransfer.AddUObject(this, &AAethervalePlayerController::OnNetZoneTransfer);
 	Net->OnWorldTimeSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldTimeSync);
 	Net->OnWorldObjectSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectSync);
@@ -1654,7 +1660,7 @@ FString AAethervalePlayerController::BuildCurrentInteractionPrompt() const
 				{
 					return FString();
 				}
-				if (Npc->IsQuestGiver())
+				if (Npc->IsQuestGiver() || FAethervaleVendorWindowState::IsPlaceholderVendor(Npc->GetEntityId()))
 				{
 					return MakePrompt(true, true, FString::Printf(TEXT("Talk to %s"), *Npc->GetDisplayName()));
 				}
@@ -1713,7 +1719,8 @@ void AAethervalePlayerController::HandleLootNearby()
 		{
 			TargetNpc = Found->Get();
 		}
-		In.bTargetUsable = TargetNpc && TargetNpc->IsAlive() && (TargetNpc->IsQuestGiver() || TargetNpc->IsVendor());
+		In.bTargetUsable = TargetNpc && TargetNpc->IsAlive() && (TargetNpc->IsQuestGiver() || TargetNpc->IsVendor()
+			|| FAethervaleVendorWindowState::IsPlaceholderVendor(TargetNpc->GetEntityId()));
 		In.TargetDistanceMeters = In.bTargetUsable ? DistanceToNpcMeters(TargetNpc) : 0.0;
 		In.TargetRangeMeters = aethervale::interaction::kNpcInteractRangeMeters;
 	}
@@ -2205,6 +2212,22 @@ void AAethervalePlayerController::EndNpcInteraction()
 
 void AAethervalePlayerController::UpdateNpcInteraction()
 {
+	UpdateNpcInteractionState(true);
+}
+
+void AAethervalePlayerController::UpdateNpcInteractionState(bool bAdvanceTime)
+{
+	// This is the single place that ends interactions and auto-closes their dialogs.
+	// A vendor window left without its interaction (for example after a zone transfer) closes too.
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsVendorPanelOpen())
+	{
+		const TSharedPtr<SAethervaleVendorWidget> Vendor = ZoneChatWidget->GetVendorWindow();
+		if (InteractingNpcId == 0
+			|| (Vendor.IsValid() && Vendor->GetState().GetNpcEntityId() != InteractingNpcId))
+		{
+			ZoneChatWidget->CloseVendorPanel();
+		}
+	}
 	if (InteractingNpcId == 0)
 	{
 		return;
@@ -2217,12 +2240,19 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 	AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
 	if (!Npc || !LocalChar)
 	{
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsVendorPanelOpen())
+		{
+			ZoneChatWidget->CloseVendorPanel();
+		}
 		EndNpcInteraction();
 		return;
 	}
 
 	const UWorld* World = GetWorld();
-	InteractionElapsedSec += World ? World->GetDeltaSeconds() : 0.0f;
+	if (bAdvanceTime)
+	{
+		InteractionElapsedSec += World ? World->GetDeltaSeconds() : 0.0f;
+	}
 
 	const bool bDialogOpen = ZoneChatWidget.IsValid()
 		&& (ZoneChatWidget->IsQuestDialogOpen() || ZoneChatWidget->IsVendorPanelOpen());
@@ -2231,7 +2261,7 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 		bInteractionDialogSeen = true;
 	}
 
-	// Wire positions are Y-up meters; release when the player moves beyond 5.0 m on the X/Z ground plane.
+	// Wire positions are Y-up meters; release when the player moves beyond 5.0 m on the X/Z ground plane (#203).
 	const FVector PlayerWire = LocalChar->GetPredictedWirePosition();
 	const FVector NpcWire = Npc->GetLatestWirePosition();
 	const double DistMeters = aethervale::lyra::PlanarDistanceXZ(PlayerWire.X, PlayerWire.Z, NpcWire.X, NpcWire.Z);
@@ -2241,13 +2271,13 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 	if (DistMeters > 5.0 || bDialogClosed || bNeverOpened || !Npc->IsAlive())
 	{
 		// Walking away closes the quest dialog and the vendor window as well as ending the interaction.
-		if (DistMeters > 5.0 && ZoneChatWidget.IsValid())
+		if (ZoneChatWidget.IsValid())
 		{
-			if (ZoneChatWidget->IsQuestDialogOpen())
+			if (DistMeters > 5.0 && ZoneChatWidget->IsQuestDialogOpen())
 			{
 				ZoneChatWidget->CloseQuestDialog();
 			}
-			if (ZoneChatWidget->IsVendorPanelOpen())
+			if ((DistMeters > 5.0 || !Npc->IsAlive()) && ZoneChatWidget->IsVendorPanelOpen())
 			{
 				ZoneChatWidget->CloseVendorPanel();
 			}
@@ -2256,9 +2286,12 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 		return;
 	}
 
-	if (UAethervaleCharacterRigComponent* NpcRig = Npc->GetCharacterRig())
+	if (bAdvanceTime)
 	{
-		NpcRig->UpdateFaceTarget(LocalChar->GetActorLocation());
+		if (UAethervaleCharacterRigComponent* NpcRig = Npc->GetCharacterRig())
+		{
+			NpcRig->UpdateFaceTarget(LocalChar->GetActorLocation());
+		}
 	}
 }
 
@@ -3100,7 +3133,8 @@ bool AAethervalePlayerController::FindNearestUsableWithin(double MaxRangeMeters,
 	for (const auto& Pair : RemoteEntities)
 	{
 		const AAethervaleRemoteCharacter* Actor = Pair.Value.Get();
-		if (!Actor || !Actor->IsAlive() || (!Actor->IsQuestGiver() && !Actor->IsVendor()))
+		if (!Actor || !Actor->IsAlive() || (!Actor->IsQuestGiver() && !Actor->IsVendor()
+				&& !FAethervaleVendorWindowState::IsPlaceholderVendor(Actor->GetEntityId())))
 		{
 			continue;
 		}
@@ -3206,7 +3240,15 @@ void AAethervalePlayerController::ApplyNpcInteractDecision(
 		return;
 	}
 
-	if (Npc->IsQuestGiver())
+	if (FAethervaleVendorWindowState::IsPlaceholderVendor(Npc->GetEntityId()))
+	{
+		// The placeholder Auctioneer only says his line until the Auction House opens.
+		if (Npc->IsAlive() && ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(TEXT("[Vendor] ") + FAethervaleVendorWindowState::PlaceholderLine(Npc->GetEntityId(), Npc->GetDisplayName()));
+		}
+	}
+	else if (Npc->IsQuestGiver())
 	{
 		if (ZoneChatWidget.IsValid())
 		{
@@ -3221,7 +3263,10 @@ void AAethervalePlayerController::ApplyNpcInteractDecision(
 		{
 			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 			{
-				Net->SendVendorCatalogRequest(Npc->GetEntityId());
+				if (Net->SendVendorCatalogRequest(Npc->GetEntityId()))
+				{
+					PendingVendorCatalogNpcId = Npc->GetEntityId();
+				}
 			}
 		}
 		BeginNpcInteraction(Npc);
@@ -3278,7 +3323,8 @@ void AAethervalePlayerController::HandleRightClickInteract()
 	{
 		Picked = Found->Get();
 	}
-	const bool bFriendly = Picked && Picked->IsAlive() && (Picked->IsQuestGiver() || Picked->IsVendor());
+	const bool bFriendly = Picked && Picked->IsAlive() && (Picked->IsQuestGiver() || Picked->IsVendor()
+		|| FAethervaleVendorWindowState::IsPlaceholderVendor(Picked->GetEntityId()));
 	const aethervale::interaction::EInteractDecision Decision = aethervale::interaction::DecideRightClickInteract(
 		bFriendly, bFriendly ? DistanceToNpcMeters(Picked) : 0.0);
 	if (Decision == aethervale::interaction::EInteractDecision::None)
@@ -3350,31 +3396,31 @@ void AAethervalePlayerController::HandleQuestTurnIn(int64 NpcEntityId, const FSt
 
 void AAethervalePlayerController::HandleVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity)
 {
+	UGameInstance* GI = GetGameInstance();
+	UAethervaleNetSubsystem* Net = GI ? GI->GetSubsystem<UAethervaleNetSubsystem>() : nullptr;
+	if (!Net || !Net->SendVendorBuy(NpcEntityId, ItemId, Quantity))
+	{
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid()) { ZoneChatWidget->GetVendorWindow()->FailSend(); }
+		return;
+	}
 	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
 	{
 		Audio->PlaySfx(aethervale::audio::EAudioSfx::VendorBuy);
-	}
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-		{
-			Net->SendVendorBuy(NpcEntityId, ItemId, Quantity);
-		}
 	}
 }
 
 void AAethervalePlayerController::HandleVendorSell(int64 NpcEntityId, int32 BagSlot, int32 Quantity)
 {
+	UGameInstance* GI = GetGameInstance();
+	UAethervaleNetSubsystem* Net = GI ? GI->GetSubsystem<UAethervaleNetSubsystem>() : nullptr;
+	if (!Net || !Net->SendVendorSell(NpcEntityId, BagSlot, Quantity))
+	{
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid()) { ZoneChatWidget->GetVendorWindow()->FailSend(); }
+		return;
+	}
 	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
 	{
 		Audio->PlaySfx(aethervale::audio::EAudioSfx::VendorSell);
-	}
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
-		{
-			Net->SendVendorSell(NpcEntityId, BagSlot, Quantity);
-		}
 	}
 }
 
@@ -3390,9 +3436,83 @@ void AAethervalePlayerController::OnNetQuestSync(const TArray<FAethervaleQuestEn
 
 void AAethervalePlayerController::OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog)
 {
-	if (ZoneChatWidget.IsValid())
+	const bool bWasRefresh = PendingVendorRefreshNpcId != 0 && PendingVendorRefreshNpcId == Catalog.NpcEntityId;
+	if (bWasRefresh)
 	{
-		ZoneChatWidget->OpenVendorPanel(Catalog);
+		PendingVendorRefreshNpcId = 0;
+	}
+	if (!ZoneChatWidget.IsValid())
+	{
+		return;
+	}
+
+	// Catalogs arrive asynchronously. Drop them unless the same vendor interaction is still active.
+	// The player may have walked away or closed the dialog since the last tick.
+	bool bActiveVendor = Catalog.NpcEntityId != 0 && InteractingNpcId == Catalog.NpcEntityId;
+	if (bActiveVendor)
+	{
+		UpdateNpcInteractionState(false);
+		bActiveVendor = InteractingNpcId == Catalog.NpcEntityId;
+	}
+	if (!bActiveVendor)
+	{
+		// Keep the pending request of a different NPC the player may have switched to.
+		if (PendingVendorCatalogNpcId == Catalog.NpcEntityId)
+		{
+			PendingVendorCatalogNpcId = 0;
+		}
+		return;
+	}
+
+	PendingVendorCatalogNpcId = 0;
+	// OpenVendorPanel shows the Auctioneer's line instead of a window.
+	ZoneChatWidget->OpenVendorPanel(Catalog);
+}
+
+void AAethervalePlayerController::OnNetServerErrorCode(const FString& Code, int32 RestockSeconds)
+{
+	// A catalog request to the placeholder Auctioneer comes back invalid_target: say his line instead.
+	if (Code == TEXT("invalid_target") && FAethervaleVendorWindowState::IsPlaceholderVendor(PendingVendorCatalogNpcId))
+	{
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(TEXT("[Vendor] ") + FAethervaleVendorWindowState::PlaceholderLine(PendingVendorCatalogNpcId, FString()));
+		}
+		PendingVendorCatalogNpcId = 0;
+		return;
+	}
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid())
+	{
+		if (!ZoneChatWidget->GetVendorWindow()->ApplyError(Code, RestockSeconds)
+			&& (Code == TEXT("out_of_range") || Code == TEXT("invalid_target") || Code == TEXT("caster_dead")))
+		{
+			PendingVendorRefreshNpcId = 0;
+		}
+	}
+}
+
+void AAethervalePlayerController::TickVendorWindow(float DeltaSeconds)
+{
+	if (!ZoneChatWidget.IsValid() || !ZoneChatWidget->IsVendorPanelOpen())
+	{
+		return;
+	}
+	const TSharedPtr<SAethervaleVendorWidget> Window = ZoneChatWidget->GetVendorWindow();
+	if (!Window.IsValid())
+	{
+		return;
+	}
+	// UpdateNpcInteraction closes this window when the player leaves or the vendor is gone.
+	const int64 NpcId = Window->GetState().GetNpcEntityId();
+	Window->AdvanceTime(DeltaSeconds);
+	if (Window->ConsumeRefreshRequest())
+	{
+		UGameInstance* GI = GetGameInstance();
+		UAethervaleNetSubsystem* Net = GI ? GI->GetSubsystem<UAethervaleNetSubsystem>() : nullptr;
+		if (Net && Net->SendVendorCatalogRequest(NpcId))
+		{
+			PendingVendorRefreshNpcId = NpcId;
+		}
 	}
 }
 
