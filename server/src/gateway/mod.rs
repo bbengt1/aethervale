@@ -10,9 +10,10 @@ use crate::auth;
 use crate::config::ServerConfig;
 use crate::persistence::{AccountCreateError, AccountStore, CharacterCreateError, CharacterStore};
 use crate::protocol::{
-    decode_client_payload, encode_frame, normalize_and_validate_email, validate_chat,
-    validate_chat_text, validate_client_version, validate_display_name, validate_frame_length,
-    validate_move_input, validate_password, AuthRejectReason, CharacterAction,
+    client_vendor_request_id, decode_client_payload, encode_frame, extract_client_zone_epoch,
+    is_client_gameplay_command, normalize_and_validate_email, validate_chat, validate_chat_text,
+    validate_client_version, validate_display_name, validate_frame_length, validate_move_input,
+    validate_password, vendor_request_id_from_payload, AuthRejectReason, CharacterAction,
     CharacterActionRejectReason, CharacterClass, ClientMessage, DespawnReason, ErrorCode,
     FrameError, HelloRejectReason, MoveInputData, ServerMessage, AUTH_RATE_LIMIT_WINDOW_SECS,
     CHAT_RATE_LIMIT_MAX, CHAT_RATE_LIMIT_WINDOW_SECS, MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION,
@@ -21,7 +22,7 @@ use crate::protocol::{
 use crate::session::{
     AccountClaim, SessionConnection, SessionId, SessionStore, WorldSessionRecord,
 };
-use crate::zone::ZoneHandle;
+use crate::zone::{ZoneCommand, ZoneHandle};
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -398,6 +399,9 @@ async fn handle_connection<S: SessionStore>(
             }
         };
 
+        let client_zone_epoch = extract_client_zone_epoch(&payload);
+        let client_zone_epoch_invalid =
+            client_zone_epoch.is_none() && crate::protocol::client_has_zone_epoch(&payload);
         let msg = match decode_client_payload(&payload) {
             Ok(m) => {
                 last_valid_frame = Instant::now();
@@ -429,10 +433,13 @@ async fn handle_connection<S: SessionStore>(
                     last_valid_frame = Instant::now();
                     debug!(session_id, %peer_addr, %err, "invalid message payload");
                     let _ = outbound_tx
-                        .send(ServerMessage::error(
-                            ErrorCode::BadMessage,
-                            format!("invalid message: {err}"),
-                        ))
+                        .send(
+                            ServerMessage::error(
+                                ErrorCode::BadMessage,
+                                format!("invalid message: {err}"),
+                            )
+                            .with_request_id(vendor_request_id_from_payload(&payload)),
+                        )
                         .await;
                     continue;
                 }
@@ -821,14 +828,42 @@ async fn handle_connection<S: SessionStore>(
                     }
 
                     ClientMessage::CharacterDelete { character_id } => {
-                        match characters.delete_character(account_id, character_id).await {
-                            Ok(true) => {
+                        let barrier = tokio::select! {
+                            biased;
+                            _ = connection.wait_superseded() => break,
+                            result = wait_for_save_barrier(
+                                &zone,
+                                character_id,
+                                SAVE_BARRIER_WAIT_TIMEOUT,
+                                SAVE_BARRIER_RETRY_INTERVAL,
+                            ) => result,
+                        };
+                        if let Err((reason, waited)) = barrier {
+                            warn!(
+                                session_id,
+                                account_id,
+                                character_id,
+                                reason,
+                                waited_ms = waited.as_millis() as u64,
+                                "CharacterDelete timed out waiting for final save barrier"
+                            );
+                            let _ = outbound_tx
+                                .send(ServerMessage::CharacterActionReject {
+                                    action: CharacterAction::Delete,
+                                    reason: CharacterActionRejectReason::CharacterSaving,
+                                    retry_after_ms: Some(SAVE_BARRIER_RETRY_AFTER_MS),
+                                })
+                                .await;
+                            continue;
+                        }
+                        match zone.delete_character(account_id, character_id).await {
+                            Ok(crate::persistence::CharacterDeleteResult::Deleted) => {
                                 info!(session_id, account_id, character_id, "character deleted");
                                 let _ = outbound_tx
                                     .send(ServerMessage::CharacterDeleted { character_id })
                                     .await;
                             }
-                            Ok(false) => {
+                            Ok(crate::persistence::CharacterDeleteResult::NotFound) => {
                                 let _ = outbound_tx
                                     .send(ServerMessage::CharacterActionReject {
                                         action: CharacterAction::Delete,
@@ -837,11 +872,20 @@ async fn handle_connection<S: SessionStore>(
                                     })
                                     .await;
                             }
+                            Ok(crate::persistence::CharacterDeleteResult::HasEconomyAssets) => {
+                                let _ = outbound_tx
+                                    .send(ServerMessage::CharacterActionReject {
+                                        action: CharacterAction::Delete,
+                                        reason: CharacterActionRejectReason::CharacterHasEconomy,
+                                        retry_after_ms: None,
+                                    })
+                                    .await;
+                            }
                             Err(err) => {
                                 warn!(session_id, account_id, character_id, %err, "failed to delete character");
                                 let _ = outbound_tx
                                     .send(ServerMessage::error(
-                                        ErrorCode::BadMessage,
+                                        ErrorCode::PersistenceFailed,
                                         "failed to delete character",
                                     ))
                                     .await;
@@ -1025,6 +1069,7 @@ async fn handle_connection<S: SessionStore>(
                     | ClientMessage::VendorBuy { .. }
                     | ClientMessage::VendorSell { .. }
                     | ClientMessage::PortalUse { .. }
+                    | ClientMessage::ZoneTransferReady { .. }
                     | ClientMessage::WorldObjectInteract { .. }
                     | ClientMessage::EmoteSit
                     | ClientMessage::PartyInvite { .. }
@@ -1073,6 +1118,42 @@ async fn handle_connection<S: SessionStore>(
                 let account_id = *account_id;
                 let email_owned = email.clone();
                 let entity_id = world.entity_id;
+                let scoped_zone;
+                let zone = if is_client_gameplay_command(&msg) {
+                    if client_zone_epoch_invalid {
+                        let _ = outbound_tx
+                            .send(
+                                ServerMessage::error(
+                                    ErrorCode::BadMessage,
+                                    "zone_epoch must be a non-negative 64-bit integer",
+                                )
+                                .with_request_id(client_vendor_request_id(&msg)),
+                            )
+                            .await;
+                        continue;
+                    }
+                    if let Some(ep) = client_zone_epoch {
+                        scoped_zone = zone.with_client_epoch(entity_id, ep);
+                        &scoped_zone
+                    } else {
+                        if !matches!(msg, ClientMessage::MoveInput { .. }) {
+                            let _ = outbound_tx
+                                .send(
+                                    ServerMessage::error(
+                                        ErrorCode::BadMessage,
+                                        "gameplay command requires zone_epoch",
+                                    )
+                                    .with_request_id(client_vendor_request_id(&msg)),
+                                )
+                                .await;
+                        }
+                        continue;
+                    }
+                } else {
+                    &zone
+                };
+                // The check above rejects every gameplay command that lacks an epoch.
+                let ep = client_zone_epoch.unwrap_or_default();
                 match msg {
                     ClientMessage::MoveInput {
                         seq,
@@ -1102,17 +1183,38 @@ async fn handle_connection<S: SessionStore>(
                         }
                     }
                     ClientMessage::TargetSelect { target_id } => {
-                        zone.send_target_select(entity_id, target_id).await;
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::TargetSelect {
+                                entity_id,
+                                target_id,
+                            },
+                        )
+                        .await;
                     }
                     ClientMessage::AbilityUse {
                         ability_id,
                         target_id,
                     } => {
-                        zone.send_ability_use(entity_id, ability_id, target_id)
-                            .await;
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::AbilityUse {
+                                entity_id,
+                                ability_id,
+                                target_id,
+                            },
+                        )
+                        .await;
                     }
                     ClientMessage::LootPickup { loot_id } => {
-                        zone.send_loot_pickup(entity_id, loot_id).await;
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::LootPickup { entity_id, loot_id },
+                        )
+                        .await;
                     }
                     ClientMessage::ItemEquip { bag_slot } => {
                         zone.send_item_equip(entity_id, bag_slot).await;
@@ -1151,20 +1253,54 @@ async fn handle_connection<S: SessionStore>(
                         npc_entity_id,
                         item_id,
                         quantity,
+                        request_id,
                     } => {
-                        zone.send_vendor_buy(entity_id, npc_entity_id, item_id, quantity)
-                            .await;
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::VendorBuy {
+                                entity_id,
+                                npc_entity_id,
+                                item_id,
+                                quantity,
+                                request_id,
+                            },
+                        )
+                        .await;
                     }
                     ClientMessage::VendorSell {
                         npc_entity_id,
                         bag_slot,
                         quantity,
+                        request_id,
                     } => {
-                        zone.send_vendor_sell(entity_id, npc_entity_id, bag_slot, quantity)
-                            .await;
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::VendorSell {
+                                entity_id,
+                                npc_entity_id,
+                                bag_slot,
+                                quantity,
+                                request_id,
+                            },
+                        )
+                        .await;
                     }
                     ClientMessage::PortalUse { portal_id } => {
-                        zone.send_portal_use(entity_id, portal_id).await;
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::PortalUse {
+                                entity_id,
+                                portal_id,
+                            },
+                        )
+                        .await;
+                    }
+                    ClientMessage::ZoneTransferReady { transfer_epoch } => {
+                        zone.send_zone_transfer_ready(entity_id, transfer_epoch)
+                            .await;
                     }
                     ClientMessage::WorldObjectInteract { object_id } => {
                         zone.send_world_object_interact(entity_id, object_id).await;
@@ -1416,6 +1552,7 @@ mod tests {
         let lane = Arc::new(crate::ai_npc::voice::VoiceLane::default());
         lane.fill_for_test(3);
         let snap = |t| ServerMessage::WorldSnapshot {
+            zone_epoch: 0,
             server_tick: t,
             last_processed_seq: 0,
             entities: Vec::new(),
@@ -1515,13 +1652,16 @@ mod tests {
                 .create_character(account_id, name, class_id, appearance)
         }
 
-        fn delete_character<'a>(
+        fn delete_character_checked<'a>(
             &'a self,
             account_id: i64,
             character_id: i64,
-        ) -> crate::persistence::BoxFuture<'a, Result<bool, crate::persistence::PersistenceError>>
-        {
-            self.inner.delete_character(account_id, character_id)
+        ) -> crate::persistence::BoxFuture<
+            'a,
+            Result<crate::persistence::CharacterDeleteResult, crate::persistence::PersistenceError>,
+        > {
+            self.inner
+                .delete_character_checked(account_id, character_id)
         }
 
         fn load_owned_character<'a>(
@@ -1540,6 +1680,111 @@ mod tests {
 
         fn next_save_seq(&self, character_id: i64) -> i64 {
             self.inner.next_save_seq(character_id)
+        }
+
+        fn queue_background_save(&self, record: crate::persistence::CharacterRecord) -> i64 {
+            self.inner.queue_background_save(record)
+        }
+
+        fn abort_save(&self, character_id: i64, seq: i64) {
+            self.inner.abort_save(character_id, seq);
+        }
+
+        fn retain_failed_save(&self, record: crate::persistence::CharacterRecord, seq: i64) {
+            self.inner.retain_failed_save(record, seq);
+        }
+
+        fn reset_save_chain(
+            &self,
+            character_id: i64,
+        ) -> Result<(), crate::persistence::PersistenceError> {
+            self.inner.reset_save_chain(character_id)
+        }
+
+        fn allocated_save_base(&self, character_id: i64, seq: i64) -> Option<i64> {
+            self.inner.allocated_save_base(character_id, seq)
+        }
+
+        fn allocate_tracked_save(&self, character_id: i64) -> crate::persistence::SaveTicket {
+            self.inner.allocate_tracked_save(character_id)
+        }
+
+        fn queue_tracked_save(
+            &self,
+            record: crate::persistence::CharacterRecord,
+        ) -> crate::persistence::SaveTicket {
+            self.inner.queue_tracked_save(record)
+        }
+
+        fn finish_recovered_save<'a>(
+            &'a self,
+            ticket: crate::persistence::SaveTicket,
+        ) -> crate::persistence::BoxFuture<'a, Result<(), crate::persistence::PersistenceError>>
+        {
+            self.inner.finish_recovered_save(ticket)
+        }
+
+        fn peek_restored_memory(
+            &self,
+            character_id: i64,
+        ) -> Option<crate::persistence::RestoreMemory> {
+            self.inner.peek_restored_memory(character_id)
+        }
+
+        fn take_restored_memory(
+            &self,
+            character_id: i64,
+        ) -> Option<crate::persistence::RestoreMemory> {
+            self.inner.take_restored_memory(character_id)
+        }
+
+        fn save_tracked<'a>(
+            &'a self,
+            record: crate::persistence::CharacterRecord,
+            ticket: crate::persistence::SaveTicket,
+        ) -> crate::persistence::BoxFuture<'a, Result<(), crate::persistence::PersistenceError>>
+        {
+            if let Some(gate) = self.gate.as_ref() {
+                if *gate.blocked.lock().unwrap() == Some(record.id) {
+                    use std::sync::atomic::Ordering;
+                    let gate = Arc::clone(gate);
+                    let inner = Arc::clone(&self.inner);
+                    let fail = Arc::clone(&self.fail_saves);
+                    return Box::pin(async move {
+                        let mut released = gate.release.subscribe();
+                        gate.started.fetch_add(1, Ordering::SeqCst);
+                        released
+                            .wait_for(|open| *open)
+                            .await
+                            .expect("save gate sender remains alive");
+                        let result = if fail.load(Ordering::SeqCst) {
+                            if ticket.replacement().is_none() {
+                                inner.retain_failed_save(record, ticket.seq());
+                            }
+                            Err(crate::persistence::PersistenceError::Join(
+                                "injected save_seq failure".into(),
+                            ))
+                        } else {
+                            let mut record = record;
+                            record.gold = 777;
+                            inner.save_tracked(record, ticket).await
+                        };
+                        gate.completed.fetch_add(1, Ordering::SeqCst);
+                        result
+                    });
+                }
+            }
+            if self.fail_saves.load(std::sync::atomic::Ordering::SeqCst) {
+                if ticket.replacement().is_none() {
+                    self.inner.retain_failed_save(record, ticket.seq());
+                }
+                return Box::pin(async {
+                    Err(crate::persistence::PersistenceError::Join(
+                        "injected save_seq failure".into(),
+                    ))
+                });
+            }
+            self.inner.save_tracked(record, ticket)
         }
 
         fn save_seq<'a>(
@@ -1562,6 +1807,7 @@ mod tests {
                             .await
                             .expect("save gate sender remains alive");
                         let result = if fail.load(Ordering::SeqCst) {
+                            inner.retain_failed_save(record, seq);
                             Err(crate::persistence::PersistenceError::Join(
                                 "injected save_seq failure".into(),
                             ))
@@ -1576,6 +1822,7 @@ mod tests {
                 }
             }
             if self.fail_saves.load(std::sync::atomic::Ordering::SeqCst) {
+                self.inner.retain_failed_save(record, seq);
                 return Box::pin(async {
                     Err(crate::persistence::PersistenceError::Join(
                         "injected save_seq failure".into(),
@@ -1599,6 +1846,27 @@ mod tests {
             stock: Option<&crate::persistence::VendorStockWrite>,
         ) -> Result<bool, crate::persistence::PersistenceError> {
             self.inner.commit_vendor_trade(record, seq, stock)
+        }
+
+        fn lookup_economy_request(
+            &self,
+            actor_character_id: i64,
+            request_id: &str,
+            payload: &str,
+        ) -> Result<
+            Option<crate::persistence::EconomyCommitOutcome>,
+            crate::persistence::PersistenceError,
+        > {
+            self.inner
+                .lookup_economy_request(actor_character_id, request_id, payload)
+        }
+
+        fn commit_economy(
+            &self,
+            commit: &crate::persistence::EconomyCommit,
+        ) -> Result<crate::persistence::EconomyCommitOutcome, crate::persistence::PersistenceError>
+        {
+            self.inner.commit_economy(commit)
         }
 
         fn load_vendor_stock(

@@ -1,10 +1,18 @@
 //! Async headless TCP client for black-box testing against `aethervale-server`.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static QA_REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_qa_request_id(prefix: &str) -> String {
+    let n = QA_REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("qa-{prefix}-{n}")
+}
 use crate::protocol::{
-    encode_client_message, encode_frame, BagSlot, CharacterAppearance, CharacterSummary,
-    ClientMessage, CraftRecipeDef, DerivedStats, EntitySnapshot, EquipmentSlots, FriendEntry,
-    GuildInfo, QuestEntry, ServerMessage, Vec3, VendorCatalogItem, MAX_FRAME_LEN, MIN_FRAME_LEN,
-    PROTOCOL_VERSION, SERVER_TICK_RATE,
+    encode_frame, BagSlot, CharacterAppearance, CharacterSummary, ClientMessage, CraftRecipeDef,
+    DerivedStats, EntitySnapshot, EquipmentSlots, FriendEntry, GuildInfo, QuestEntry,
+    ServerMessage, Vec3, VendorCatalogItem, MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION,
+    SERVER_TICK_RATE,
 };
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -105,6 +113,7 @@ pub struct HeadlessClient {
     stream: TcpStream,
     next_seq: u32,
     background: Option<BackgroundReader>,
+    zone_epoch: std::sync::Arc<AtomicU64>,
 }
 
 impl HeadlessClient {
@@ -120,6 +129,7 @@ impl HeadlessClient {
             stream,
             next_seq: 1,
             background: None,
+            zone_epoch: std::sync::Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -147,6 +157,7 @@ impl HeadlessClient {
             .map_err(|e| format!("failed to start background reader: {e}"))?;
         let inbox = std::sync::Arc::new(std::sync::Mutex::new(InboxState::default()));
         let shared = std::sync::Arc::clone(&inbox);
+        let epoch = std::sync::Arc::clone(&self.zone_epoch);
         let task = tokio::spawn(async move {
             loop {
                 let result: Result<ServerMessage, Option<String>> = async {
@@ -175,7 +186,12 @@ impl HeadlessClient {
                 }
                 .await;
                 match &result {
-                    Ok(msg) => observer(Some(msg)),
+                    Ok(msg) => {
+                        if let Some(e) = crate::protocol::server_transfer_epoch(msg) {
+                            epoch.store(e, Ordering::SeqCst);
+                        }
+                        observer(Some(msg))
+                    }
                     Err(_) => observer(None),
                 }
                 let mut state = shared.lock().unwrap();
@@ -232,9 +248,12 @@ impl HeadlessClient {
         self.send_raw_bytes(&frame).await
     }
 
-    /// Send a typed `ClientMessage`.
+    /// Send a typed `ClientMessage`, adding the current epoch to gameplay commands.
     pub async fn send(&mut self, msg: &ClientMessage) -> Result<(), String> {
-        let frame = encode_client_message(msg)?;
+        let frame = crate::protocol::encode_client_message_with_epoch(
+            msg,
+            self.zone_epoch.load(Ordering::SeqCst),
+        )?;
         self.send_raw_bytes(&frame).await
     }
 
@@ -354,6 +373,7 @@ impl HeadlessClient {
             npc_entity_id,
             item_id: item_id.to_string(),
             quantity,
+            request_id: next_qa_request_id("buy"),
         })
         .await
     }
@@ -369,6 +389,7 @@ impl HeadlessClient {
             npc_entity_id,
             bag_slot,
             quantity,
+            request_id: next_qa_request_id("sell"),
         })
         .await
     }
@@ -428,7 +449,9 @@ impl HeadlessClient {
         wait: Duration,
     ) -> Result<(u32, Vec<crate::protocol::WorldObjectEntry>), String> {
         self.recv_until(wait, |msg| match msg {
-            ServerMessage::WorldObjectSync { zone_id, objects } => Some((zone_id, objects)),
+            ServerMessage::WorldObjectSync {
+                zone_id, objects, ..
+            } => Some((zone_id, objects)),
             _ => None,
         })
         .await
@@ -454,6 +477,7 @@ impl HeadlessClient {
                 npc_entity_id: id,
                 npc_name,
                 items,
+                ..
             } if id == npc_entity_id => Some((npc_name, items)),
             _ => None,
         })
@@ -537,6 +561,9 @@ impl HeadlessClient {
                         String::from_utf8_lossy(&payload)
                     )
                 })?;
+                if let Some(e) = crate::protocol::server_transfer_epoch(&msg) {
+                    self.zone_epoch.store(e, Ordering::SeqCst);
+                }
                 Ok(Some(msg))
             }
         }
@@ -575,6 +602,13 @@ impl HeadlessClient {
                         String::from_utf8_lossy(&payload)
                     )
                 })?;
+                if value.get("type").and_then(|t| t.as_str()) == Some("LoginOk")
+                    || value.get("type").and_then(|t| t.as_str()) == Some("ZoneTransfer")
+                {
+                    if let Some(e) = value.get("transfer_epoch").and_then(|e| e.as_u64()) {
+                        self.zone_epoch.store(e, Ordering::SeqCst);
+                    }
+                }
                 Ok(Some(value))
             }
         }
@@ -938,6 +972,7 @@ impl HeadlessClient {
                 level,
                 xp,
                 xp_to_next,
+                ..
             } => Ok(SessionInfo {
                 character_id,
                 entity_id,
@@ -1253,7 +1288,7 @@ impl HeadlessClient {
         wait: Duration,
     ) -> Result<Vec<CraftRecipeDef>, String> {
         self.recv_until(wait, |msg| match msg {
-            ServerMessage::CraftRecipesSync { recipes } => Some(recipes),
+            ServerMessage::CraftRecipesSync { recipes, .. } => Some(recipes),
             _ => None,
         })
         .await
@@ -1281,7 +1316,7 @@ impl HeadlessClient {
     /// Wait for the next `Error` frame, returning `(code, message)`.
     pub async fn expect_error(&mut self, wait: Duration) -> Result<(String, String), String> {
         self.recv_until(wait, |msg| match msg {
-            ServerMessage::Error { code, message } => Some((code, message)),
+            ServerMessage::Error { code, message, .. } => Some((code, message)),
             _ => None,
         })
         .await

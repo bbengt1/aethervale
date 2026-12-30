@@ -4,8 +4,7 @@
 use aethervale_server::ai_npc::{HINT_TOO_FAR, LYRA_ENTITY_ID, THINKING_LINE};
 use aethervale_server::config::{ApiKey, Argon2Profile, ServerConfig};
 use aethervale_server::protocol::{
-    decode_server_payload, encode_frame, CharacterAppearance, ClientMessage, ServerMessage,
-    PROTOCOL_VERSION,
+    decode_server_payload, CharacterAppearance, ClientMessage, ServerMessage, PROTOCOL_VERSION,
 };
 use aethervale_server::{start_server, RunningServer};
 use serde_json::{json, Value};
@@ -128,11 +127,16 @@ impl Stub {
     }
 }
 
-struct Client(TcpStream);
+struct Client(TcpStream, u64);
 
 impl Client {
     async fn send(&mut self, m: ClientMessage) {
-        self.0.write_all(&encode_frame(&m).unwrap()).await.unwrap();
+        self.0
+            .write_all(
+                &aethervale_server::protocol::encode_client_frame_with_epoch(&m, self.1).unwrap(),
+            )
+            .await
+            .unwrap();
     }
     async fn recv(&mut self) -> ServerMessage {
         let mut h = [0u8; 4];
@@ -142,7 +146,9 @@ impl Client {
             .unwrap();
         let mut b = vec![0u8; u32::from_be_bytes(h) as usize];
         self.0.read_exact(&mut b).await.unwrap();
-        decode_server_payload(&b).unwrap()
+        let m = decode_server_payload(&b).unwrap();
+        aethervale_server::protocol::update_client_zone_epoch(&m, &mut self.1);
+        m
     }
     async fn chat(&mut self, text: &str) {
         self.send(ClientMessage::ChatSend {
@@ -218,7 +224,7 @@ impl Env {
 
     async fn player(&self, name: &str, zone: u32, x: f64, z: f64) -> Client {
         let addr: SocketAddr = self.server.local_addr;
-        let mut c = Client(TcpStream::connect(addr).await.unwrap());
+        let mut c = Client(TcpStream::connect(addr).await.unwrap(), 0);
         c.send(ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             client_version: "test".into(),
