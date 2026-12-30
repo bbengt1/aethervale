@@ -10,10 +10,10 @@
 
 namespace
 {
-	constexpr float MetersToCm = 100.0f;
-	float SharedSpeedCm(double MetersPerSec)
+	constexpr float PlayRateTestMetersToCm = 100.0f;
+	float PlayRateTestSharedSpeedCm(double MetersPerSec)
 	{
-		return static_cast<float>(MetersPerSec) * MetersToCm;
+		return static_cast<float>(MetersPerSec) * PlayRateTestMetersToCm;
 	}
 }
 
@@ -53,9 +53,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLocomotionPlayRateRigTest, "Aetherva
 bool FAethervaleLocomotionPlayRateRigTest::RunTest(const FString& Parameters)
 {
 	using Rig = UAethervaleCharacterRigComponent;
-	const float WalkSpeed = SharedSpeedCm(aethervale::FMovementSim::WALK_SPEED);
-	const float RunSpeed = SharedSpeedCm(aethervale::FMovementSim::RUN_SPEED);
-	const float BackpedalSpeed = SharedSpeedCm(aethervale::FMovementSim::BACKPEDAL_SPEED);
+	const float WalkSpeed = PlayRateTestSharedSpeedCm(aethervale::FMovementSim::WALK_SPEED);
+	const float RunSpeed = PlayRateTestSharedSpeedCm(aethervale::FMovementSim::RUN_SPEED);
+	const float BackpedalSpeed = PlayRateTestSharedSpeedCm(aethervale::FMovementSim::BACKPEDAL_SPEED);
 
 	Rig* RigComp = NewObject<Rig>();
 	if (!TestNotNull(TEXT("Rig created"), RigComp))
