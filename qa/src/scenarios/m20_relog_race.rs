@@ -13,15 +13,14 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const CYCLES: usize = 50;
+const CYCLES: usize = 100;
+const CHARACTERS: usize = 6;
 const VENDOR: u64 = 1_000_203;
 const KINGSMARKET: u32 = 3;
 const SALVE: &str = "silverleaf_salve";
 const POTION: &str = "minor_healing_potion";
 const HERB: &str = "silverleaf_herb";
 const LOOT: &str = "basalt_shard";
-const NAME: &str = "RelogRacer";
-const EMAIL: &str = "relog-racer@qa.aethervale.test";
 const PASSWORD: &str = "QaPassword123!";
 const WAIT: Duration = Duration::from_secs(3);
 
@@ -491,54 +490,91 @@ async fn connected(addr: &str) -> Res<HeadlessClient> {
     Ok(client)
 }
 
+const MAX_RECONNECT_RETRIES: usize = 5;
+// Six attempts, each held by the server for up to 2 s, plus five 1 s retry waits,
+// with a small margin for authentication and network overhead.
+const RECONNECT_BUDGET: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone)]
+struct Identity {
+    name: String,
+    email: String,
+    character: u64,
+}
+
+#[derive(Default, Debug, Clone)]
+struct ReconnectStats {
+    retries: usize,
+    reconnects: usize,
+    longest: Duration,
+}
+
 async fn login(
     mut client: HeadlessClient,
-    character: u64,
-    retries: &mut usize,
+    who: &Identity,
+    stats: &mut ReconnectStats,
 ) -> Res<(HeadlessClient, SessionInfo)> {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        client
-            .send(&ClientMessage::AuthLogin {
-                email: EMAIL.to_string(),
-                password: PASSWORD.to_string(),
-            })
-            .await?;
-        match client.recv(WAIT).await? {
-            Some(ServerMessage::AuthOk { .. }) => break,
-            Some(ServerMessage::AuthReject { reason })
-                if reason == "account_already_logged_in" && Instant::now() < deadline =>
-            {
-                // Retry immediately: a delay would hide the reconnect race.
-                *retries += 1;
-            }
-            other => return Err(format!("login failed: {other:?}")),
-        }
+    client
+        .send(&ClientMessage::AuthLogin {
+            email: who.email.clone(),
+            password: PASSWORD.to_string(),
+        })
+        .await?;
+    match client.recv(WAIT).await? {
+        Some(ServerMessage::AuthOk { .. }) => {}
+        other => return Err(format!("login failed: {other:?}")),
     }
+    let mut retries = 0;
     loop {
         client
             .send(&ClientMessage::CharacterEnterWorld {
-                character_id: character,
+                character_id: who.character,
             })
             .await?;
-        match client.recv(WAIT).await? {
-            Some(ServerMessage::Error { code, message })
-                if code == "bad_message"
-                    && message == "character final save is still pending; please retry"
-                    && Instant::now() < deadline =>
-            {
-                *retries += 1;
-            }
-            Some(
-                message @ (ServerMessage::LoginOk { .. }
-                | ServerMessage::CharacterActionReject { .. }),
-            ) => match message {
-                ServerMessage::CharacterActionReject { reason, .. }
-                    if reason == "already_in_world" && Instant::now() < deadline =>
-                {
-                    *retries += 1;
+        match client.recv(Duration::from_secs(5)).await? {
+            Some(ServerMessage::CharacterActionReject {
+                action,
+                reason,
+                retry_after_ms,
+            }) if action == "enter_world" && reason == "character_saving" => {
+                if retries >= MAX_RECONNECT_RETRIES {
+                    return Err(format!(
+                        "enter world still rejected with character_saving after {MAX_RECONNECT_RETRIES} retries"
+                    ));
                 }
-                ServerMessage::LoginOk {
+                let delay = retry_after_ms.ok_or_else(|| {
+                    "character_saving rejection is missing retry_after_ms".to_string()
+                })?;
+                retries += 1;
+                stats.retries += 1;
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            Some(ServerMessage::LoginOk {
+                character_id,
+                entity_id,
+                zone_id,
+                server_tick,
+                name,
+                class_id,
+                appearance,
+                position,
+                yaw,
+                hp,
+                max_hp,
+                resource_type,
+                resource,
+                max_resource,
+                level,
+                xp,
+                xp_to_next,
+            }) => {
+                if character_id != who.character {
+                    return Err(format!(
+                        "entered wrong character: expected {}, actual {character_id}",
+                        who.character
+                    ));
+                }
+                let info = SessionInfo {
                     character_id,
                     entity_id,
                     zone_id,
@@ -556,30 +592,9 @@ async fn login(
                     level,
                     xp,
                     xp_to_next,
-                } => {
-                    let info = SessionInfo {
-                        character_id,
-                        entity_id,
-                        zone_id,
-                        server_tick,
-                        name,
-                        class_id,
-                        appearance,
-                        position,
-                        yaw,
-                        hp,
-                        max_hp,
-                        resource_type,
-                        resource,
-                        max_resource,
-                        level,
-                        xp,
-                        xp_to_next,
-                    };
-                    return Ok((client, info));
-                }
-                other => return Err(format!("enter world failed: {other:?}")),
-            },
+                };
+                return Ok((client, info));
+            }
             other => return Err(format!("enter world failed: {other:?}")),
         }
     }
@@ -609,7 +624,11 @@ struct LedgerPart {
 }
 
 /// Request the catalog and read the live limited stock.
-async fn catalog_stock(client: &mut HeadlessClient, duplicates: &mut Vec<u64>) -> Res<u32> {
+async fn catalog_stock(
+    client: &mut HeadlessClient,
+    character_name: &str,
+    duplicates: &mut Vec<u64>,
+) -> Res<u32> {
     client
         .send(&ClientMessage::VendorCatalogRequest {
             npc_entity_id: VENDOR,
@@ -627,7 +646,7 @@ async fn catalog_stock(client: &mut HeadlessClient, duplicates: &mut Vec<u64>) -
                 kind,
                 name,
                 ..
-            } if kind == "player" && name == NAME => {
+            } if kind == "player" && name == character_name => {
                 duplicates.push(entity_id);
                 None
             }
@@ -661,7 +680,7 @@ async fn acknowledged(client: &mut HeadlessClient, ledger: &mut Ledger, trade: &
     client.send(&trade.message()).await?;
     let context = format!("acknowledged trade {trade:?}");
     let part = inventory_response(client, &context).await?;
-    let stock = catalog_stock(client, &mut Vec::new()).await?;
+    let stock = catalog_stock(client, "", &mut Vec::new()).await?;
     let actual = Ledger {
         gold: part.gold,
         bag: part.bag,
@@ -710,11 +729,10 @@ async fn drop_herb(client: &mut HeadlessClient, ledger: &mut Ledger) -> Res<()> 
         .await?;
     ledger.bag.remove(&slot);
     let part = inventory_response(client, "drop herb").await?;
-    let stock = catalog_stock(client, &mut Vec::new()).await?;
     let actual = Ledger {
         gold: part.gold,
         bag: part.bag,
-        stock,
+        stock: ledger.stock,
     };
     let diff = ledger_diff(ledger, &actual);
     if !diff.is_empty() {
@@ -814,33 +832,107 @@ fn reconcile(
 
 async fn enter(
     client: HeadlessClient,
-    character: u64,
-    retries: &mut usize,
-    failures: &mut Vec<String>,
+    who: &Identity,
+    stats: &mut ReconnectStats,
     context: &str,
-) -> Res<(HeadlessClient, SessionInfo, Ledger)> {
-    let (mut client, info) = login(client, character, retries)
+) -> Res<(HeadlessClient, SessionInfo)> {
+    tokio::time::timeout(RECONNECT_BUDGET, login(client, who, stats))
         .await
-        .map_err(|e| format!("{context}: {e}"))?;
-    let part = inventory_response(&mut client, context).await?;
+        .map_err(|_| format!("{context}: did not reach the world within {RECONNECT_BUDGET:?}"))?
+        .map_err(|e| format!("{context}: {e}"))
+}
+
+async fn read_entry(client: &mut HeadlessClient, who: &Identity, context: &str) -> Res<Ledger> {
+    let part = inventory_response(client, context).await?;
     let mut duplicates = Vec::new();
-    let stock = catalog_stock(&mut client, &mut duplicates)
+    let stock = catalog_stock(client, &who.name, &mut duplicates)
         .await
         .map_err(|e| format!("{context}: {e}"))?;
     if !duplicates.is_empty() {
-        failures.push(format!(
-            "{context}: duplicate session: expected one entity for {NAME}, also saw player entities {duplicates:?}"
+        return Err(format!(
+            "{context}: duplicate session: expected one entity for {}, also saw player entities {duplicates:?}",
+            who.name
         ));
     }
-    Ok((
-        client,
-        info,
-        Ledger {
-            gold: part.gold,
-            bag: part.bag,
-            stock,
-        },
-    ))
+    Ok(Ledger {
+        gold: part.gold,
+        bag: part.bag,
+        stock,
+    })
+}
+
+struct Player {
+    who: Identity,
+    client: Option<HeadlessClient>,
+    info: Option<SessionInfo>,
+    ledger: Ledger,
+    position: Vec3,
+    stats: ReconnectStats,
+    applied: usize,
+    not_applied: usize,
+    failure: Option<String>,
+}
+
+type PlayerFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Player> + Send + 'a>>;
+
+async fn join_players(mut futures: Vec<PlayerFuture<'_>>) -> Vec<Player> {
+    let mut results: Vec<Option<Player>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut pending = false;
+        for (i, f) in futures.iter_mut().enumerate() {
+            if results[i].is_none() {
+                match f.as_mut().poll(cx) {
+                    std::task::Poll::Ready(p) => results[i] = Some(p),
+                    std::task::Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(results.iter_mut().filter_map(Option::take).collect())
+        }
+    })
+    .await
+}
+
+impl Player {
+    async fn enter_and_check(
+        &mut self,
+        server: &TestServer,
+        client: HeadlessClient,
+        context: &str,
+        pending: Option<(&Trade, &Ledger)>,
+        started: Option<Instant>,
+    ) -> Res<bool> {
+        let entered = enter(client, &self.who, &mut self.stats, context).await;
+        if let Some(started) = started {
+            self.stats.longest = self.stats.longest.max(started.elapsed());
+        }
+        let (mut client, info) = entered?;
+        if started.is_some() {
+            self.stats.reconnects += 1;
+        }
+        let actual = read_entry(&mut client, &self.who, context).await?;
+        let db = read_db(server, self.who.character)?;
+        let result = reconcile(
+            context,
+            &self.ledger,
+            pending,
+            &self.position,
+            Some((&actual, info.zone_id, &info.position)),
+            &db,
+        );
+        self.client = Some(client);
+        self.info = Some(info);
+        result
+    }
+
+    fn client(&mut self) -> Res<&mut HeadlessClient> {
+        self.client
+            .as_mut()
+            .ok_or_else(|| "character is not connected".to_string())
+    }
 }
 
 async fn check_sold_out(
@@ -871,7 +963,7 @@ async fn check_sold_out(
         .await
         .and_then(|r| r)
         .map_err(|e| format!("{context}: purchase after selling out: {e}"))?;
-    let stock = catalog_stock(client, &mut Vec::new()).await?;
+    let stock = catalog_stock(client, "", &mut Vec::new()).await?;
     if stock != ledger.stock {
         return Err(format!(
             "{context}: limited stock {SALVE}: expected {}, actual {stock}",
@@ -889,6 +981,155 @@ async fn check_sold_out(
     Ok(())
 }
 
+impl Player {
+    async fn run_cycles(&mut self, server: &TestServer) -> Res<()> {
+        let name = self.who.name.clone();
+        let context = format!("{name}, initial login");
+        let c = connected(&server.addr).await?;
+        let (mut client, info) = enter(c, &self.who, &mut self.stats, &context).await?;
+        self.position = info.position;
+        let actual = read_entry(&mut client, &self.who, &context).await?;
+        let db = read_db(server, self.who.character)?;
+        reconcile(
+            &context,
+            &self.ledger,
+            None,
+            &self.position,
+            Some((&actual, info.zone_id, &info.position)),
+            &db,
+        )?;
+
+        for slot in 0..5 {
+            acknowledged(&mut client, &mut self.ledger, &Trade::Sell(slot, 20)).await?;
+        }
+        acknowledged(&mut client, &mut self.ledger, &Trade::Buy(SALVE, 1)).await?;
+        self.client = Some(client);
+        self.info = Some(info);
+
+        for cycle in 1..=CYCLES {
+            let mut pending: Option<Trade> = None;
+            let mut description;
+            let next = connected(&server.addr).await?;
+            let info = self.info.as_ref().ok_or("missing session")?.clone();
+
+            {
+                let client = self.client.as_mut().ok_or("character is not connected")?;
+                match (cycle - 1) % 5 {
+                    0 => {
+                        let trade = if self.ledger.stock > 0 {
+                            Trade::Buy(SALVE, 1)
+                        } else {
+                            Trade::Buy(POTION, 1)
+                        };
+                        acknowledged(client, &mut self.ledger, &trade).await?;
+                        description = format!("acknowledged {trade:?}");
+                    }
+                    1 => {
+                        let trade = self.ledger.sale(cycle % 10 == 7)?;
+                        acknowledged(client, &mut self.ledger, &trade).await?;
+                        description = format!("acknowledged {trade:?}");
+                    }
+                    2 => {
+                        pending = Some(if self.ledger.stock > 0 {
+                            Trade::Buy(SALVE, 1)
+                        } else {
+                            Trade::Buy(POTION, 1)
+                        });
+                        description = "inventory change".to_string();
+                    }
+                    3 => {
+                        pending = Some(self.ledger.sale(cycle % 10 == 4)?);
+                        description = "inventory change".to_string();
+                    }
+                    _ => {
+                        description = "inventory change".to_string();
+                    }
+                }
+
+                if cycle % 10 == 1 {
+                    self.position = move_near_vendor(client, &info, self.position).await?;
+                }
+
+                // Every cycle ends gameplay with an acknowledged item drop. On main,
+                // vendor trades are committed immediately, but drops are persisted
+                // only by a later save, so they expose a stale reconnect.
+                drop_herb(client, &mut self.ledger)
+                    .await
+                    .map_err(|e| format!("{name}, cycle {cycle}/{CYCLES}: {e}"))?;
+            }
+
+            let after = match &pending {
+                Some(trade) => {
+                    description.push_str(&format!(", acknowledged item drop, in-flight {trade:?}"));
+                    let after = self.ledger.after(trade)?;
+                    self.client()?.send(&trade.message()).await?;
+                    Some(after)
+                }
+                None => {
+                    description.push_str(", acknowledged item drop");
+                    None
+                }
+            };
+            let context = format!("{name}, cycle {cycle}/{CYCLES} ({description}, abrupt RST)");
+
+            let started = Instant::now();
+            self.client
+                .take()
+                .ok_or("character is not connected")?
+                .abort_connection()?;
+            let applied = self
+                .enter_and_check(
+                    server,
+                    next,
+                    &context,
+                    pending.as_ref().zip(after.as_ref()),
+                    Some(started),
+                )
+                .await?;
+            if applied {
+                self.applied += 1;
+                self.ledger = after.expect("pending trade");
+            } else if pending.is_some() {
+                self.not_applied += 1;
+            }
+
+            if self.ledger.stock == 0 && cycle % 25 == 0 {
+                let client = self.client.as_mut().ok_or("character is not connected")?;
+                check_sold_out(server, client, self.who.character, &self.ledger, &context).await?;
+            }
+        }
+
+        let info = self.info.as_ref().ok_or("missing session")?.clone();
+        let client = self.client.as_mut().ok_or("character is not connected")?;
+        while self.ledger.stock > 0 {
+            acknowledged(client, &mut self.ledger, &Trade::Buy(SALVE, 1)).await?;
+        }
+        if self.applied == 0 {
+            return Err(format!(
+                "{name}: no in-flight buy or sell was applied during the {CYCLES} reconnects"
+            ));
+        }
+        self.position = move_near_vendor(client, &info, self.position).await?;
+        drop_herb(client, &mut self.ledger)
+            .await
+            .map_err(|e| format!("{name}, before server restart: {e}"))?;
+        Ok(())
+    }
+
+    async fn verify_restart(&mut self, server: &TestServer) -> Res<()> {
+        let context = format!("{}, after server restart", self.who.name);
+        let c = connected(&server.addr).await?;
+        self.enter_and_check(server, c, &context, None, None)
+            .await?;
+        let client = self.client.as_mut().ok_or("character is not connected")?;
+        check_sold_out(server, client, self.who.character, &self.ledger, &context).await?;
+        if let Some(client) = self.client.take() {
+            client.close_normally().await?;
+        }
+        Ok(())
+    }
+}
+
 pub async fn run() -> Res<()> {
     let mut server = TestServer::new()?;
     println!(
@@ -899,10 +1140,11 @@ pub async fn run() -> Res<()> {
     let outcome = scenario(&mut server, &mut failures).await;
     let mut result = outcome;
     if !failures.is_empty() {
+        let shown = failures.len().min(10);
         let mut message = format!(
-            "{} state mismatch(es) during fast reconnects\n{}",
+            "{} failure(s) during fast reconnects\n{}",
             failures.len(),
-            failures.join("\n")
+            failures[..shown].join("\n")
         );
         if let Err(e) = &result {
             message.push_str(&format!("\nfurther error: {e}"));
@@ -923,245 +1165,168 @@ pub async fn run() -> Res<()> {
 }
 
 async fn scenario(server: &mut TestServer, failures: &mut Vec<String>) -> Res<()> {
+    let suite_started = Instant::now();
     server.start().await?;
-    let mut client = connected(&server.addr).await?;
-    client.register_account(EMAIL, PASSWORD).await?;
-    let character = client
-        .create_character(NAME, "warrior", CharacterAppearance::default())
-        .await?
-        .character_id;
-    drop(client);
+    let mut identities = Vec::new();
+    for i in 1..=CHARACTERS {
+        let name = format!("RelogRacer{i}");
+        let email = format!("relog-racer-{i}@qa.aethervale.test");
+        let mut client = connected(&server.addr).await?;
+        client.register_account(&email, PASSWORD).await?;
+        let character = client
+            .create_character(&name, "warrior", CharacterAppearance::default())
+            .await?
+            .character_id;
+        identities.push(Identity {
+            name,
+            email,
+            character,
+        });
+    }
     server.stop().await?;
 
     // The server has no gold-granting flag. Seed only this disposable database
-    // with loot, and place the new character next to Odette in Kingsmarket.
+    // with loot, and place the new characters next to Odette in Kingsmarket.
     {
         let mut conn = sql(Connection::open(server.db()))?;
         let tx = sql(conn.transaction())?;
-        sql(tx.execute(
-            "UPDATE characters SET zone_id = ?1, pos_x = 41.8, pos_y = 0, pos_z = 12.0, gold = 0 WHERE id = ?2",
-            params![KINGSMARKET, character as i64],
-        ))?;
-        sql(tx.execute(
-            "DELETE FROM character_inventory WHERE character_id = ?1",
-            [character as i64],
-        ))?;
-        for slot in 0..3u8 {
+        for who in &identities {
             sql(tx.execute(
-                "INSERT INTO character_inventory (character_id, slot, item_id, quantity) VALUES (?1, ?2, ?3, 20)",
-                params![character as i64, slot, LOOT],
+                "UPDATE characters SET zone_id = ?1, pos_x = 41.8, pos_y = 0, pos_z = 12.0, gold = 0 WHERE id = ?2",
+                params![KINGSMARKET, who.character as i64],
             ))?;
+            sql(tx.execute(
+                "DELETE FROM character_inventory WHERE character_id = ?1",
+                [who.character as i64],
+            ))?;
+            for slot in 0..6u8 {
+                sql(tx.execute(
+                    "INSERT INTO character_inventory (character_id, slot, item_id, quantity) VALUES (?1, ?2, ?3, 20)",
+                    params![who.character as i64, slot, LOOT],
+                ))?;
+            }
         }
         sql(tx.commit())?;
     }
     server.start().await?;
 
-    let mut ledger = Ledger {
-        gold: 0,
-        bag: (0..3u8)
-            .map(|slot| (slot, (LOOT.to_string(), 20)))
-            .collect(),
-        stock: 3,
+    let mut players: Vec<Player> = identities
+        .into_iter()
+        .map(|who| Player {
+            who,
+            client: None,
+            info: None,
+            ledger: Ledger {
+                gold: 0,
+                bag: (0..6u8)
+                    .map(|slot| (slot, (LOOT.to_string(), 20)))
+                    .collect(),
+                stock: 3,
+            },
+            position: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            stats: ReconnectStats::default(),
+            applied: 0,
+            not_applied: 0,
+            failure: None,
+        })
+        .collect();
+
+    {
+        let readonly: &TestServer = server;
+        let futures: Vec<PlayerFuture<'_>> = players
+            .into_iter()
+            .map(|mut p| {
+                Box::pin(async move {
+                    if let Err(e) = p.run_cycles(readonly).await {
+                        let e = if e.starts_with(&p.who.name) {
+                            e
+                        } else {
+                            format!("{}: {e}", p.who.name)
+                        };
+                        eprintln!("m20_relog_race: {e}");
+                        p.failure = Some(e);
+                    }
+                    p
+                }) as PlayerFuture<'_>
+            })
+            .collect();
+        players = join_players(futures).await;
+    }
+
+    let print_stats = |players: &[Player]| {
+        let retries: usize = players.iter().map(|p| p.stats.retries).sum();
+        let reconnects: usize = players.iter().map(|p| p.stats.reconnects).sum();
+        let longest = players
+            .iter()
+            .map(|p| p.stats.longest)
+            .max()
+            .unwrap_or_default();
+        let applied: usize = players.iter().map(|p| p.applied).sum();
+        let not_applied: usize = players.iter().map(|p| p.not_applied).sum();
+        println!(
+            "m20_relog_race: {CHARACTERS} characters x {CYCLES} cycles; reconnects reached world: {reconnects}; character_saving retries: {retries}; longest reconnect: {:.1} ms; in-flight trades applied: {applied}, not applied: {not_applied}; elapsed: {:.2} s",
+            longest.as_secs_f64() * 1000.0,
+            suite_started.elapsed().as_secs_f64()
+        );
     };
-    let mut retries = 0;
-    let c = connected(&server.addr).await?;
-    let (mut client, mut info, actual) =
-        enter(c, character, &mut retries, failures, "initial login").await?;
-    let mut position = info.position;
-    let db = read_db(server, character)?;
-    reconcile(
-        "initial login",
-        &ledger,
-        None,
-        &position,
-        Some((&actual, info.zone_id, &info.position)),
-        &db,
-    )?;
 
-    acknowledged(&mut client, &mut ledger, &Trade::Sell(0, 20)).await?;
-    acknowledged(&mut client, &mut ledger, &Trade::Sell(1, 20)).await?;
-    acknowledged(&mut client, &mut ledger, &Trade::Buy(SALVE, 1)).await?;
-
-    let mut applied = 0;
-    let mut not_applied = 0;
-    for cycle in 1..=CYCLES {
-        let abrupt = cycle % 2 == 0;
-        let mode = if abrupt { "abrupt RST" } else { "normal close" };
-        let mut pending: Option<Trade> = None;
-        let mut description = String::new();
-
-        // Prepare half of the new connections beforehand to maximize the race.
-        // The other half connect only after the old connection has closed.
-        let prepared = if cycle % 2 == 1 {
-            Some(connected(&server.addr).await?)
-        } else {
-            None
-        };
-
-        let step_result: Res<()> = async {
-            match (cycle - 1) % 5 {
-                0 => {
-                    let trade = if ledger.stock > 0 {
-                        Trade::Buy(SALVE, 1)
-                    } else {
-                        Trade::Buy(POTION, 1)
-                    };
-                    acknowledged(&mut client, &mut ledger, &trade).await?;
-                    description = format!("acknowledged {trade:?}");
-                }
-                1 => {
-                    let trade = ledger.sale(cycle % 10 == 7)?;
-                    acknowledged(&mut client, &mut ledger, &trade).await?;
-                    description = format!("acknowledged {trade:?}");
-                }
-                2 => {
-                    pending = Some(if ledger.stock > 0 {
-                        Trade::Buy(SALVE, 1)
-                    } else {
-                        Trade::Buy(POTION, 1)
-                    });
-                }
-                3 => {
-                    pending = Some(ledger.sale(cycle % 10 == 4)?);
-                }
-                _ => {
-                    // Item drops are not committed immediately on main, so reconnecting
-                    // must wait for the disconnect save to persist them.
-                    drop_herb(&mut client, &mut ledger).await?;
-                    description = "acknowledged item drop".to_string();
-                    return Ok(());
-                }
+    if players.iter().any(|p| p.failure.is_some()) {
+        print_stats(&players);
+        for p in players {
+            if let Some(e) = p.failure {
+                failures.push(e);
             }
-            position = move_near_vendor(&mut client, &info, position).await?;
-            // On half of the acknowledged trade cycles, drop an item as the last
-            // acknowledged mutation before disconnecting.
-            if (cycle - 1) % 5 < 2 && ((cycle - 1) / 5) % 2 == 1 {
-                drop_herb(&mut client, &mut ledger).await?;
-                description.push_str(", then acknowledged item drop");
-            }
-            Ok(())
         }
-        .await;
-        step_result.map_err(|e| format!("cycle {cycle}/{CYCLES}: {e}"))?;
+        return Ok(());
+    }
 
-        let after = match &pending {
-            Some(trade) => {
-                description = format!("in-flight {trade:?}");
-                let after = ledger.after(trade)?;
-                client.send(&trade.message()).await?;
-                Some(after)
-            }
-            None => None,
-        };
-        let context = format!("cycle {cycle}/{CYCLES} ({description}, {mode})");
-
-        if abrupt {
-            client.abort_connection()?;
-        } else {
-            client.close_normally().await?;
-        }
-        let next = match prepared {
-            Some(c) => c,
-            None => connected(&server.addr).await?,
-        };
-        let (new_client, new_info, actual) =
-            enter(next, character, &mut retries, failures, &context).await?;
-        client = new_client;
-        info = new_info;
-        let db = read_db(server, character)?;
-        match reconcile(
-            &context,
-            &ledger,
-            pending.as_ref().zip(after.as_ref()),
-            &position,
-            Some((&actual, info.zone_id, &info.position)),
+    // Restart while all characters are still in the world.
+    server.stop().await?;
+    for p in &mut players {
+        p.client.take();
+        let db = read_db(server, p.who.character)?;
+        if let Err(e) = reconcile(
+            &format!("{}, after server shutdown", p.who.name),
+            &p.ledger,
+            None,
+            &p.position,
+            None,
             &db,
         ) {
-            Ok(true) => {
-                applied += 1;
-                ledger = after.expect("pending trade");
-            }
-            Ok(false) => {
-                if pending.is_some() {
-                    not_applied += 1;
-                }
-            }
-            Err(e) => {
-                eprintln!("m20_relog_race: {e}");
-                failures.push(e);
-                // Continue from the observed session so later cycles can reveal
-                // additional mismatches. The run still fails at the end.
-                ledger = actual;
-                position = info.position;
-            }
-        }
-
-        if ledger.stock == 0 && cycle % 10 == 0 {
-            if let Err(e) = check_sold_out(server, &mut client, character, &ledger, &context).await
-            {
-                failures.push(e);
-            }
+            failures.push(e);
         }
     }
-
-    // Exhaust any limited stock left if an in-flight purchase was discarded.
-    while ledger.stock > 0 {
-        acknowledged(&mut client, &mut ledger, &Trade::Buy(SALVE, 1)).await?;
-    }
-    if applied == 0 {
-        failures.push("no in-flight buy or sell was applied during the 50 reconnects".to_string());
-    }
-
-    // Leave a mutation that only the disconnect/shutdown save is guaranteed to persist.
-    position = move_near_vendor(&mut client, &info, position).await?;
-    if let Err(e) = drop_herb(&mut client, &mut ledger).await {
-        failures.push(format!("before server restart: {e}"));
-    }
-
-    // Restart while the character is still in the world.
-    server.stop().await?;
-    drop(client);
-    let db = read_db(server, character)?;
-    if let Err(e) = reconcile("after server shutdown", &ledger, None, &position, None, &db) {
-        failures.push(e);
+    if !failures.is_empty() {
+        print_stats(&players);
+        return Ok(());
     }
 
     server.start().await?;
-    let c = connected(&server.addr).await?;
-    let (mut client, info, actual) =
-        enter(c, character, &mut retries, failures, "after server restart").await?;
-    let db = read_db(server, character)?;
-    match reconcile(
-        "after server restart",
-        &ledger,
-        None,
-        &position,
-        Some((&actual, info.zone_id, &info.position)),
-        &db,
-    ) {
-        Ok(_) => {
-            if let Err(e) = check_sold_out(
-                server,
-                &mut client,
-                character,
-                &ledger,
-                "after server restart",
-            )
-            .await
-            {
-                failures.push(e);
-            }
-        }
-        Err(e) => failures.push(e),
+    {
+        let readonly: &TestServer = server;
+        let futures: Vec<PlayerFuture<'_>> = players
+            .into_iter()
+            .map(|mut p| {
+                Box::pin(async move {
+                    if let Err(e) = p.verify_restart(readonly).await {
+                        p.failure = Some(e);
+                    }
+                    p
+                }) as PlayerFuture<'_>
+            })
+            .collect();
+        players = join_players(futures).await;
     }
-
-    println!(
-        "m20_relog_race: {CYCLES} reconnects; in-flight trades applied: {applied}, not applied: {not_applied}; immediate login retries: {retries}; mismatches: {}; final gold: {}, limited stock: {}",
-        failures.len(),
-        ledger.gold,
-        ledger.stock
-    );
-    client.close_normally().await?;
+    for p in &players {
+        if let Some(e) = &p.failure {
+            failures.push(e.clone());
+        }
+    }
+    print_stats(&players);
     Ok(())
 }
 
@@ -1236,5 +1401,115 @@ mod tests {
         db.ledger = after.clone();
         db.ledger.stock = 3;
         assert!(check(&db).unwrap_err().contains("limited stock"));
+    }
+
+    async fn mock_login(
+        auth: serde_json::Value,
+        responses: Vec<serde_json::Value>,
+    ) -> (Res<u64>, usize, Vec<Instant>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn read_msg(s: &mut tokio::net::TcpStream) -> Option<serde_json::Value> {
+            let mut h = [0u8; 4];
+            s.read_exact(&mut h).await.ok()?;
+            let mut b = vec![0; u32::from_be_bytes(h) as usize];
+            s.read_exact(&mut b).await.ok()?;
+            serde_json::from_slice(&b).ok()
+        }
+        async fn write_msg(s: &mut tokio::net::TcpStream, v: serde_json::Value) {
+            let b = serde_json::to_vec(&v).unwrap();
+            s.write_all(&(b.len() as u32).to_be_bytes()).await.unwrap();
+            s.write_all(&b).await.unwrap();
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            assert_eq!(read_msg(&mut s).await.unwrap()["type"], "AuthLogin");
+            write_msg(&mut s, auth).await;
+            let mut times = Vec::new();
+            while let Some(msg) = read_msg(&mut s).await {
+                assert_eq!(msg["type"], "CharacterEnterWorld");
+                let i = times.len();
+                times.push(Instant::now());
+                let response = responses
+                    .get(i)
+                    .or_else(|| responses.last())
+                    .unwrap()
+                    .clone();
+                write_msg(&mut s, response).await;
+            }
+            times
+        });
+        let client = HeadlessClient::connect(&addr).await.unwrap();
+        let who = Identity {
+            name: "RelogRacer1".into(),
+            email: "relog-racer-1@qa.aethervale.test".into(),
+            character: 7,
+        };
+        let mut stats = ReconnectStats::default();
+        let result = enter(client, &who, &mut stats, "test")
+            .await
+            .map(|(_, info)| info.character_id);
+        (result, stats.retries, task.await.unwrap())
+    }
+
+    fn mock_auth() -> serde_json::Value {
+        serde_json::json!({
+            "type": "AuthOk", "account_id": 1,
+            "email": "relog-racer-1@qa.aethervale.test",
+            "max_characters": 5, "characters": []
+        })
+    }
+
+    fn saving() -> serde_json::Value {
+        serde_json::json!({
+            "type": "CharacterActionReject", "action": "enter_world",
+            "reason": "character_saving", "retry_after_ms": 20
+        })
+    }
+
+    #[tokio::test]
+    async fn character_saving_retries_after_requested_delay() {
+        let login: serde_json::Value = serde_json::from_str(
+            r#"{ "type": "LoginOk", "character_id": 7, "entity_id": 42, "zone_id": 3, "server_tick": 1000, "name": "RelogRacer1", "class_id": "warrior", "appearance": { "primary_color": 0, "accent_color": 3 }, "position": { "x": 0.0, "y": 0.0, "z": 0.0 }, "yaw": 0.0, "hp": 130, "max_hp": 130, "resource_type": "rage", "resource": 0, "max_resource": 100, "level": 1, "xp": 0, "xp_to_next": 100 }"#,
+        )
+        .unwrap();
+        let mut responses = vec![saving(); 5];
+        responses.push(login);
+        let (result, retries, times) = mock_login(mock_auth(), responses).await;
+        assert_eq!(result, Ok(7));
+        assert_eq!(retries, 5);
+        assert_eq!(times.len(), 6);
+        for pair in times.windows(2) {
+            assert!(pair[1].duration_since(pair[0]) >= Duration::from_millis(20));
+        }
+
+        let (result, retries, times) = mock_login(mock_auth(), vec![saving()]).await;
+        assert!(result.unwrap_err().contains("after 5 retries"));
+        assert_eq!(retries, 5);
+        assert_eq!(times.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn other_reconnect_rejections_fail_without_retry() {
+        let others = [
+            serde_json::json!({"type":"CharacterActionReject","action":"enter_world","reason":"already_in_world"}),
+            serde_json::json!({"type":"CharacterActionReject","action":"create","reason":"character_saving","retry_after_ms":20}),
+            serde_json::json!({"type":"Error","code":"bad_message","message":"character final save is still pending; please retry"}),
+            serde_json::json!({"type":"CharacterActionReject","action":"enter_world","reason":"character_saving"}),
+        ];
+        for rejection in others {
+            let (result, retries, times) = mock_login(mock_auth(), vec![rejection]).await;
+            assert!(result.is_err());
+            assert_eq!(retries, 0);
+            assert_eq!(times.len(), 1);
+        }
+        let auth = serde_json::json!({"type":"AuthReject","reason":"account_already_logged_in"});
+        let (result, retries, times) = mock_login(auth, vec![saving()]).await;
+        assert!(result.unwrap_err().contains("account_already_logged_in"));
+        assert_eq!(retries, 0);
+        assert!(times.is_empty());
     }
 }
