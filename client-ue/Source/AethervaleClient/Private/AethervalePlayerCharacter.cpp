@@ -1,6 +1,11 @@
 #include "AethervalePlayerCharacter.h"
 
+#include "AethervaleCameraBoom.h"
 #include "AethervaleCharacterRigComponent.h"
+#include "AethervaleKingsmarket.h"
+#include "AethervaleZonePropsActor.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
 #include "AethervaleCollision.h"
 #include "AethervalePlayerController.h"
 #include "AethervaleCoords.h"
@@ -26,7 +31,9 @@ AAethervalePlayerCharacter::AAethervalePlayerCharacter()
 		MoveComp->SetMovementMode(MOVE_None);
 	}
 
-	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
+	CameraBoom = CreateDefaultSubobject<UAethervaleCameraBoom>(TEXT("CameraBoom"));
+	CameraBoom->ProbeChannel = ECC_Camera;
+	CameraBoom->ProbeSize = 12.0f;
 	CameraBoom->SetupAttachment(RootComponent);
 	CameraBoom->TargetArmLength = TargetZoomCm;
 	// Use absolute world rotation on the spring arm and keep bInherit* = true so
@@ -153,6 +160,7 @@ void AAethervalePlayerCharacter::ResetAuthoritativeState(const FVector& WirePos,
 	LastActorWorldPos = GetActorLocation();
 	bHasLastActorWorldPos = true;
 	SmoothedHorizontalSpeedCm = 0.0f;
+	UpdateIndoorCamera(0.0f);
 	if (CharacterRig)
 	{
 		CharacterRig->SetHorizontalSpeedCmPerSec(0.0f);
@@ -292,10 +300,113 @@ void AAethervalePlayerCharacter::UpdateWoWCamera(float DeltaSeconds, bool bIsMov
 		TargetZoomCm = FMath::Clamp(TargetZoomCm + 80.0f, 250.0f, 1400.0f);
 	}
 
-	CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetZoomCm, DeltaSeconds, 12.0f);
+	SmoothedCameraZoomCm = FMath::FInterpTo(SmoothedCameraZoomCm, TargetZoomCm, DeltaSeconds, 12.0f);
 
 	const float CharYawUeDeg = static_cast<float>(aethervale::FAethervaleCoords::WireYawToUnrealDeg(CharYawRad));
 	CameraBoom->SetWorldRotation(FRotator(CameraPitchDeg, CharYawUeDeg + CameraYawOffsetDeg, 0.0f));
+}
+
+void AAethervalePlayerCharacter::UpdateIndoorCamera(float DeltaSeconds)
+{
+	if (!CameraBoom)
+	{
+		return;
+	}
+	UAethervaleCameraBoom* Boom = Cast<UAethervaleCameraBoom>(CameraBoom.Get());
+	AAethervaleZonePropsActor* Props = CameraZoneProps.Get();
+	if (!Props && GetWorld())
+	{
+		for (TActorIterator<AAethervaleZonePropsActor> It(GetWorld()); It; ++It)
+		{
+			if (IsValid(*It))
+			{
+				Props = *It;
+				CameraZoneProps = Props;
+				break;
+			}
+		}
+	}
+
+	int32 Inside = INDEX_NONE;
+	const FAethervaleTownLayout* Layout = Props ? &Props->GetKingsmarketLayout() : nullptr;
+	FTransform BuildingTM = FTransform::Identity;
+	aethervale::WireVec3 Origin;
+	if (Layout && Layout->Buildings.Num() > 0)
+	{
+		BuildingTM = Props->GetActorTransform();
+		const FVector PlayerLocal = BuildingTM.InverseTransformPosition(GetActorLocation());
+		const aethervale::WireVec3 Player = aethervale::FAethervaleCoords::UnrealToWirePos({PlayerLocal.X, PlayerLocal.Y, PlayerLocal.Z});
+		Inside = Layout->FindBuildingAt(Player.x, Player.z);
+		const FVector OriginLocal = BuildingTM.InverseTransformPosition(CameraBoom->GetComponentLocation());
+		Origin = aethervale::FAethervaleCoords::UnrealToWirePos({OriginLocal.X, OriginLocal.Y, OriginLocal.Z});
+		if (Inside != INDEX_NONE && Player.y > Layout->Buildings[Inside].WallHeight)
+		{
+			Inside = INDEX_NONE;
+		}
+	}
+
+	// These camera-only colliders also keep the camera out of walls while leaving a building.
+	CameraBoom->bDoCollisionTest = Layout && Layout->Buildings.Num() > 0;
+
+	float Length = CameraBoom->TargetArmLength;
+	const float Dt = FMath::Max(0.0f, DeltaSeconds);
+	if (Inside != INDEX_NONE)
+	{
+		const aethervale::FInteriorBounds Safe = aethervale::indoor_camera::SafeBounds(Layout->Buildings[Inside].Interior);
+		if (Boom)
+		{
+			Boom->SetInterior(Props, Safe);
+		}
+		const FVector Back = -CameraBoom->GetTargetRotation().Vector();
+		const FVector LocalBack = BuildingTM.InverseTransformVectorNoScale(Back).GetSafeNormal();
+		const aethervale::WireVec3 Direction{LocalBack.Y, LocalBack.Z, -LocalBack.X};
+		const float SafeLength = static_cast<float>(
+			aethervale::indoor_camera::ClampLength(Safe, Origin, Direction, SmoothedCameraZoomCm * 0.01) * 100.0);
+
+		if (SafeLength < SmoothedCameraZoomCm - KINDA_SMALL_NUMBER)
+		{
+			bCameraRestricted = true;
+		}
+		if (!bCameraRestricted)
+		{
+			Length = SmoothedCameraZoomCm;
+		}
+		else if (Length >= SafeLength)
+		{
+			// Never let an obstructed camera pass through the ceiling or a wall.
+			Length = SafeLength;
+		}
+		else
+		{
+			Length = FMath::Min(SafeLength, FMath::FInterpTo(Length, SafeLength, Dt, 12.0f));
+		}
+		if (bCameraRestricted && Length >= SmoothedCameraZoomCm - 0.5f)
+		{
+			Length = FMath::Min(SmoothedCameraZoomCm, SafeLength);
+			bCameraRestricted = false;
+		}
+	}
+	else
+	{
+		if (Boom)
+		{
+			Boom->ClearInterior();
+		}
+		if (bCameraRestricted)
+		{
+			Length = FMath::FInterpTo(Length, SmoothedCameraZoomCm, Dt, 5.0f);
+			if (FMath::Abs(Length - SmoothedCameraZoomCm) < 0.5f)
+			{
+				Length = SmoothedCameraZoomCm;
+				bCameraRestricted = false;
+			}
+		}
+		else
+		{
+			Length = SmoothedCameraZoomCm;
+		}
+	}
+	CameraBoom->TargetArmLength = Length;
 }
 
 void AAethervalePlayerCharacter::SyncActorToVisualPose()
@@ -321,6 +432,7 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 		{
 			CharacterRig->SetHorizontalSpeedCmPerSec(0.0f);
 		}
+		UpdateIndoorCamera(DeltaSeconds);
 		return;
 	}
 
@@ -455,6 +567,8 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
 		CharacterRig->SetMovingBackward(Forward < 0);
 	}
+
+	UpdateIndoorCamera(DeltaSeconds);
 }
 
 float AAethervalePlayerCharacter::ComputeLocomotionAnimTargetSpeedCm(float InstantSpeedCmPerSec, bool bTranslating, bool bRunEnabled)

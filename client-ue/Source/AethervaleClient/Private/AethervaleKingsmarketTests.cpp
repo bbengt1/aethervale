@@ -1,5 +1,10 @@
 #include "AethervaleKingsmarket.h"
 
+#include "AethervalePlayerCharacter.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "GameFramework/SpringArmComponent.h"
+#include <cmath>
+
 #include "AethervalePlayerController.h"
 #include "AethervaleSlateWidgets.h"
 #include "AethervaleTerrainActor.h"
@@ -225,10 +230,11 @@ bool FAethervaleZone3FixtureTest::RunTest(const FString& Parameters)
 			&& FMath::Abs(Shop.MinZ + 5.0) < 0.01 && FMath::Abs(Shop.MaxZ - 5.0) < 0.01);
 		TestTrue(TEXT("Square stops at the buildings"), FMath::Abs(L.SquareMinX + 25.0) < 0.01 && FMath::Abs(L.SquareMinZ + 22.0) < 0.01);
 		Props->UpdateKingsmarketRoofs(-30.0, 0.0);
-		TestTrue(TEXT("Roof hidden inside"), Props->IsKingsmarketRoofHidden(0));
+		TestTrue(TEXT("Roof exists and stays visible inside"),
+			Props->GetKingsmarketRoof(0) && !Props->IsKingsmarketRoofHidden(0));
 		TestFalse(TEXT("Other roof stays"), Props->IsKingsmarketRoofHidden(1));
 		Props->UpdateKingsmarketRoofs(0.0, 0.0);
-		TestFalse(TEXT("Roof back outside"), Props->IsKingsmarketRoofHidden(0));
+		TestFalse(TEXT("Roof stays visible outside"), Props->IsKingsmarketRoofHidden(0));
 	}
 	TestWorld->DestroyWorld(false);
 	return true;
@@ -304,6 +310,268 @@ bool FAethervaleZone3DataTest::RunTest(const FString& Parameters)
 				const aethervale::WireVec3 W = aethervale::FAethervaleCoords::UnrealToWirePos({Body.GetLocation().X, Body.GetLocation().Y, Body.GetLocation().Z});
 				TestTrue(FString::Printf(TEXT("%s mesh sits on its collider"), *C.Id), Collision.IsOverlapping({W.x, W.z}, C.YMin));
 			}
+		}
+	}
+	TestWorld->DestroyWorld(false);
+	return true;
+}
+
+namespace AethervaleTownCeilingTest
+{
+	bool BlocksCameraOnly(const UInstancedStaticMeshComponent* Comp)
+	{
+		return Comp
+			&& Comp->GetCollisionEnabled() == ECollisionEnabled::QueryOnly
+			&& Comp->GetCollisionResponseToChannel(ECC_Camera) == ECR_Block
+			&& Comp->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Ignore
+			&& Comp->GetCollisionResponseToChannel(ECC_Visibility) == ECR_Ignore;
+	}
+
+	const UInstancedStaticMeshComponent* FindRenderedPart(AAethervaleZonePropsActor* Props, const FAethervaleTownPart& Part)
+	{
+		const FTransform Wanted = FAethervaleKingsmarket::PartTransform(Part) * Props->GetActorTransform();
+		TArray<UInstancedStaticMeshComponent*> Components;
+		Props->GetComponents<UInstancedStaticMeshComponent>(Components);
+		for (const UInstancedStaticMeshComponent* Comp : Components)
+		{
+			if (!Comp || !Comp->IsRegistered())
+			{
+				continue;
+			}
+			for (int32 i = 0; i < Comp->GetInstanceCount(); ++i)
+			{
+				FTransform Xf;
+				if (Comp->GetInstanceTransform(i, Xf, true) && Xf.Equals(Wanted, 0.01))
+				{
+					return Comp;
+				}
+			}
+		}
+		return nullptr;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKingsmarketCeilingsTest, "Aethervale.Kingsmarket.CeilingsAndVisibleRoofs",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleKingsmarketCeilingsTest::RunTest(const FString& Parameters)
+{
+	TArray<FAethervaleTownCollider> Colliders;
+	if (!TestTrue(TEXT("Kingsmarket colliders load"), FAethervaleKingsmarket::LoadColliders(Colliders)))
+	{
+		return false;
+	}
+	UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("World created"), TestWorld))
+	{
+		return false;
+	}
+	AAethervaleZonePropsActor* Props = TestWorld->SpawnActor<AAethervaleZonePropsActor>();
+	if (!TestNotNull(TEXT("Props spawned"), Props))
+	{
+		TestWorld->DestroyWorld(false);
+		return false;
+	}
+	Props->BuildKingsmarket(Colliders);
+	const FAethervaleTownLayout& L = Props->GetKingsmarketLayout();
+	TestEqual(TEXT("Seven vendor buildings and the auction house"), L.Buildings.Num(), 8);
+	TestEqual(TEXT("Colliders unchanged in number"), L.Colliders.Num(), Colliders.Num());
+	TestEqual(TEXT("Every part is rendered"), Props->GetKingsmarketInstanceCount(), L.Parts.Num());
+
+	for (int32 i = 0; i < L.Buildings.Num(); ++i)
+	{
+		const FAethervaleTownBuilding& B = L.Buildings[i];
+		const FAethervaleTownPart* Ceiling = nullptr;
+		int32 Ceilings = 0;
+		double RoofBottom = TNumericLimits<double>::Max();
+		int32 Roofs = 0;
+		for (const FAethervaleTownPart& P : L.Parts)
+		{
+			if (P.CeilingOf == i)
+			{
+				Ceiling = &P;
+				++Ceilings;
+			}
+			if (P.RoofOf == i)
+			{
+				RoofBottom = FMath::Min(RoofBottom, P.YMin);
+				++Roofs;
+			}
+		}
+		if (!TestTrue(B.Id + TEXT(" has one ceiling and a roof"), Ceilings == 1 && Ceiling && Roofs > 0))
+		{
+			continue;
+		}
+
+		TestTrue(B.Id + TEXT(" ceiling is a solid cube"), !Ceiling->bCylinder && Ceiling->YMax > Ceiling->YMin);
+		TestTrue(B.Id + TEXT(" ceiling is directly under its roof"),
+			FMath::Abs(Ceiling->YMax - RoofBottom) < 0.001 && FMath::Abs(Ceiling->YMin - B.Interior.max.y) < 0.001);
+		TestTrue(B.Id + TEXT(" ceiling is dark timber or plaster"),
+			Ceiling->Paint == EAethervaleTownPaint::DarkTimber || Ceiling->Paint == EAethervaleTownPaint::Plaster);
+		TestTrue(B.Id + TEXT(" ceiling covers the entire interior and overlaps the walls"),
+			Ceiling->X - Ceiling->HalfW < B.Interior.min.x && Ceiling->X + Ceiling->HalfW > B.Interior.max.x
+			&& Ceiling->Z - Ceiling->HalfD < B.Interior.min.z && Ceiling->Z + Ceiling->HalfD > B.Interior.max.z);
+		TestTrue(B.Id + TEXT(" interior is bounded by the inner wall faces"),
+			B.Interior.min.x > B.MinX && B.Interior.max.x < B.MaxX
+			&& B.Interior.min.z > B.MinZ && B.Interior.max.z < B.MaxZ);
+		TestTrue(B.Id + TEXT(" ceiling leaves headroom for players and NPCs"), Ceiling->YMin >= 4.0);
+		TestTrue(B.Id + TEXT(" ceiling leaves the doorway open"), B.bHasDoor && AethervaleTownTest::IsOpen(L, B.Door)
+			&& Ceiling->YMin >= FMath::Min(3.2, B.WallHeight - 1.0));
+
+		const UInstancedStaticMeshComponent* CeilingComp = AethervaleTownCeilingTest::FindRenderedPart(Props, *Ceiling);
+		TestTrue(B.Id + TEXT(" ceiling is rendered and visible"),
+			CeilingComp && CeilingComp->IsVisible() && !CeilingComp->bHiddenInGame);
+		TestTrue(B.Id + TEXT(" ceiling blocks only the camera"), AethervaleTownCeilingTest::BlocksCameraOnly(CeilingComp));
+
+		const UInstancedStaticMeshComponent* Roof = Props->GetKingsmarketRoof(i);
+		TestTrue(B.Id + TEXT(" roof blocks only the camera"), AethervaleTownCeilingTest::BlocksCameraOnly(Roof));
+
+		int32 WallParts = 0;
+		bool bWallsBlockCamera = true;
+		for (const FAethervaleTownPart& P : L.Parts)
+		{
+			if (P.WallOf == i)
+			{
+				++WallParts;
+				bWallsBlockCamera &= AethervaleTownCeilingTest::BlocksCameraOnly(AethervaleTownCeilingTest::FindRenderedPart(Props, P));
+			}
+		}
+		TestTrue(B.Id + TEXT(" walls block only the camera"), WallParts > 0 && bWallsBlockCamera);
+
+		Props->UpdateKingsmarketRoofs(0.5 * (B.MinX + B.MaxX), 0.5 * (B.MinZ + B.MaxZ));
+		for (int32 j = 0; j < L.Buildings.Num(); ++j)
+		{
+			const UInstancedStaticMeshComponent* OtherRoof = Props->GetKingsmarketRoof(j);
+			TestTrue(L.Buildings[j].Id + TEXT(" roof stays visible while inside ") + B.Id,
+				OtherRoof && OtherRoof->GetInstanceCount() > 0 && OtherRoof->IsVisible()
+				&& !OtherRoof->bHiddenInGame && !Props->IsKingsmarketRoofHidden(j));
+		}
+		TestTrue(B.Id + TEXT(" ceiling stays visible from inside"), CeilingComp && CeilingComp->IsVisible());
+	}
+
+	Props->UpdateKingsmarketRoofs(0.0, 0.0);
+	for (int32 i = 0; i < L.Buildings.Num(); ++i)
+	{
+		const UInstancedStaticMeshComponent* Roof = Props->GetKingsmarketRoof(i);
+		TestTrue(L.Buildings[i].Id + TEXT(" roof is visible outside"), Roof && Roof->IsVisible());
+	}
+
+	Props->BuildKingsmarket(TArray<FAethervaleTownCollider>());
+	TestEqual(TEXT("Ceilings and roofs removed when the town is cleared"), Props->GetKingsmarketInstanceCount(), 0);
+	TestWorld->DestroyWorld(false);
+	return true;
+}
+
+struct FAethervaleKingsmarketCameraTestAccess
+{
+	static void Update(AAethervalePlayerCharacter* Player, float Dt) { Player->UpdateIndoorCamera(Dt); }
+	static USpringArmComponent* Boom(AAethervalePlayerCharacter* Player) { return Player->CameraBoom.Get(); }
+};
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKingsmarketCameraTest, "Aethervale.Kingsmarket.IndoorCameraClamp",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleKingsmarketCameraTest::RunTest(const FString& Parameters)
+{
+	TArray<FAethervaleTownCollider> Colliders;
+	if (!TestTrue(TEXT("Kingsmarket colliders load"), FAethervaleKingsmarket::LoadColliders(Colliders)))
+	{
+		return false;
+	}
+	const FAethervaleTownLayout Layout = FAethervaleKingsmarket::BuildLayout(Colliders);
+	TestEqual(TEXT("Eight buildings"), Layout.Buildings.Num(), 8);
+
+	using namespace aethervale;
+	for (const FAethervaleTownBuilding& B : Layout.Buildings)
+	{
+		const FInteriorBounds Safe = indoor_camera::SafeBounds(B.Interior);
+		TestTrue(B.Id + TEXT(" camera stays below the ceiling"),
+			indoor_camera::MaxHeight(B.Interior) < B.Interior.max.y
+			&& FMath::Abs(indoor_camera::MaxHeight(B.Interior) - Safe.max.y) < 1e-9);
+
+		bool bAllInside = true;
+		for (const double FX : { 0.0, 0.01, 0.5, 0.99, 1.0 })
+		{
+			for (const double FZ : { 0.0, 0.01, 0.5, 0.99, 1.0 })
+			{
+				const WireVec3 Origin{
+					FMath::Lerp(B.MinX, B.MaxX, FX), 2.08, FMath::Lerp(B.MinZ, B.MaxZ, FZ) };
+				for (const double Pitch : { -75.0, -22.0, 0.0, 15.0 })
+				{
+					for (int32 Step = 0; Step < 8; ++Step)
+					{
+						const double Yaw = Step * aethervale::FAethervaleCoords::kPi / 4.0;
+						const double P = FMath::DegreesToRadians(Pitch);
+						const WireVec3 Dir{ std::cos(P) * std::cos(Yaw), -std::sin(P), std::cos(P) * std::sin(Yaw) };
+						for (const double Desired : { 2.5, 6.0, 14.0 })
+						{
+							const double Length = indoor_camera::ClampLength(Safe, Origin, Dir, Desired);
+							const WireVec3 End = indoor_camera::Advance(Origin, Dir, Length);
+							const WireVec3 Final = indoor_camera::Constrain(Safe, Origin, End);
+							bAllInside &= Length >= 0.0 && Length <= Desired && Safe.Contains(Final, 1e-8);
+							if (Safe.Contains(Origin))
+							{
+								bAllInside &= Safe.Contains(End, 1e-8);
+							}
+							// Lag can displace the rendered camera; the final correction must still contain it.
+							const WireVec3 Lagged{ End.x + 0.35, End.y + 0.1, End.z - 0.35 };
+							bAllInside &= B.Interior.Contains(indoor_camera::Constrain(Safe, Origin, Lagged), 1e-8);
+						}
+					}
+				}
+			}
+		}
+		TestTrue(B.Id + TEXT(" clamps the camera inside for every direction"), bAllInside);
+
+		const WireVec3 Center{
+			0.5 * (B.Interior.min.x + B.Interior.max.x), 2.08,
+			0.5 * (B.Interior.min.z + B.Interior.max.z) };
+		TestTrue(B.Id + TEXT(" short unobstructed boom is unchanged"),
+			FMath::Abs(indoor_camera::ClampLength(Safe, Center, { 0.0, 0.0, 1.0 }, 1.0) - 1.0) < 1e-9);
+		const double Up = indoor_camera::ClampLength(Safe, Center, { 0.0, 1.0, 0.0 }, 100.0);
+		TestTrue(B.Id + TEXT(" upward boom stops under the ceiling"),
+			FMath::Abs(Center.y + Up - indoor_camera::MaxHeight(B.Interior)) < 1e-9);
+	}
+
+	// Exercise the actual player camera and its recovery on leaving a building.
+	UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("World created"), TestWorld))
+	{
+		return false;
+	}
+	AAethervaleZonePropsActor* Props = TestWorld->SpawnActor<AAethervaleZonePropsActor>();
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervalePlayerCharacter* Player = TestWorld->SpawnActor<AAethervalePlayerCharacter>(
+		AAethervalePlayerCharacter::StaticClass(), FVector(0.0, 0.0, 88.0), FRotator::ZeroRotator, Params);
+	if (TestTrue(TEXT("Props and player spawned"), Props && Player) && Layout.Buildings.Num() > 0)
+	{
+		Props->BuildKingsmarket(Colliders);
+		USpringArmComponent* Boom = FAethervaleKingsmarketCameraTestAccess::Boom(Player);
+		if (TestNotNull(TEXT("Camera boom exists"), Boom))
+		{
+			const FAethervaleTownBuilding& B = Props->GetKingsmarketLayout().Buildings[0];
+			Player->ResetAuthoritativeState(FVector(
+				0.5 * (B.Interior.min.x + B.Interior.max.x), 0.0,
+				0.5 * (B.Interior.min.z + B.Interior.max.z)), 0.0);
+			Boom->SetWorldRotation(FRotator(-75.0, 0.0, 0.0));
+			FAethervaleKingsmarketCameraTestAccess::Update(Player, 1.0f / 60.0f);
+			TestTrue(TEXT("Camera collision is enabled indoors"), Boom->bDoCollisionTest && Boom->ProbeChannel == ECC_Camera);
+			TestTrue(TEXT("Steep indoor camera is shortened"), Boom->TargetArmLength < 600.0f && Boom->TargetArmLength > 0.0f);
+
+			Boom->TickComponent(1.0f / 60.0f, LEVELTICK_All, nullptr);
+			const FVector Cam = Boom->GetSocketLocation(USpringArmComponent::SocketName);
+			const WireVec3 CamWire = FAethervaleCoords::UnrealToWirePos({ Cam.X, Cam.Y, Cam.Z });
+			TestTrue(TEXT("Rendered indoor camera is under the ceiling and within the walls"), B.Interior.Contains(CamWire));
+
+			const float IndoorLength = Boom->TargetArmLength;
+			Player->ResetAuthoritativeState(FVector(0.0, 0.0, 58.0), 0.0);
+			FAethervaleKingsmarketCameraTestAccess::Update(Player, 1.0f / 60.0f);
+			TestTrue(TEXT("Exiting starts a smooth restoration"),
+				Boom->TargetArmLength > IndoorLength && Boom->TargetArmLength < 600.0f);
+			for (int32 i = 0; i < 180; ++i)
+			{
+				FAethervaleKingsmarketCameraTestAccess::Update(Player, 1.0f / 60.0f);
+			}
+			TestTrue(TEXT("Outside camera returns to the user's zoom"), FMath::IsNearlyEqual(Boom->TargetArmLength, 600.0f, 0.5f));
 		}
 	}
 	TestWorld->DestroyWorld(false);

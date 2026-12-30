@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "AethervaleCoords.h"
+#include "IndoorCamera.h"
 #include "TileManifest.h"
 #include "HeightmapSampler.h"
 #include "ItemCatalog.h"
@@ -531,6 +532,43 @@ void TestLocalMovementSmoother(const std::string& r16_path) {
 	const WireVec3 after_tp = smoother.SampleVisualPosition(&hm);
 	ExpectNear(after_tp.x, teleport_pos.x, 1e-6, "large teleport snaps X immediately");
 	ExpectNear(after_tp.z, teleport_pos.z, 1e-6, "large teleport snaps Z immediately");
+}
+
+void TestIndoorCamera() {
+	using namespace aethervale;
+	const FInteriorBounds room{{ -10.0, 0.05, -8.0 }, { 10.0, 5.8, 8.0 }};
+	const FInteriorBounds safe = indoor_camera::SafeBounds(room);
+	ExpectNear(indoor_camera::MaxHeight(room), 5.6, 1e-9, "indoor camera stays below ceiling");
+	const WireVec3 center{0.0, 2.08, 0.0};
+	ExpectNear(indoor_camera::ClampLength(safe, center, {1.0, 0.0, 0.0}, 6.0), 6.0, 1e-9,
+		"unobstructed indoor camera keeps its length");
+	ExpectNear(indoor_camera::ClampLength(safe, center, {1.0, 0.0, 0.0}, 14.0), 9.8, 1e-9,
+		"indoor camera stops before wall");
+	ExpectNear(indoor_camera::ClampLength(safe, center, {0.0, 1.0, 0.0}, 14.0), 3.52, 1e-9,
+		"indoor camera stops before ceiling");
+
+	bool allInside = true;
+	const double coords[] = {-10.6, -10.0, -9.9, 0.0, 9.9, 10.0, 10.6};
+	for (double x : coords) {
+		for (int yaw = 0; yaw < 16; ++yaw) {
+			for (double vertical : {-0.3, 0.0, 0.4, 0.95}) {
+				const double angle = yaw * FAethervaleCoords::kPi / 8.0;
+				const double horizontal = std::sqrt(1.0 - vertical * vertical);
+				const WireVec3 dir{horizontal * std::cos(angle), vertical, horizontal * std::sin(angle)};
+				const WireVec3 origin{x, 2.08, 1.0};
+				const double len = indoor_camera::ClampLength(safe, origin, dir, 14.0);
+				const WireVec3 end = indoor_camera::Advance(origin, dir, len);
+				allInside = allInside && len >= 0.0 && len <= 14.0
+					&& safe.Contains(indoor_camera::Constrain(safe, origin, end), 1e-8);
+				if (safe.Contains(origin)) {
+					allInside = allInside && safe.Contains(end, 1e-8);
+				}
+			}
+		}
+	}
+	Expect(allInside, "indoor camera clamp contains every sampled camera position");
+	const WireVec3 corrected = indoor_camera::Constrain(safe, center, {0.0, 9.0, 12.0});
+	Expect(safe.Contains(corrected, 1e-8), "lagged camera is corrected into the interior");
 }
 
 } // namespace
@@ -1127,6 +1165,7 @@ int main(int argc, char** argv) {
 	TestCharacterEnterRetry();
 	TestCharacterLoadFailed();
 	TestCoords();
+	TestIndoorCamera();
 	TestHeightmapGoldenSamples(r16_path);
 	TestProtocolV5();
 	TestItemCatalog();
