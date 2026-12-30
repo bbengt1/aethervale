@@ -111,8 +111,8 @@ bool FAethervaleWorldMapData::ParseZoneJson(const FString& Json, int32 FallbackZ
 	{
 		Zone.Name = FString::Printf(TEXT("Zone %d"), Zone.ZoneId);
 	}
-	// Labels use the same zone names as the rest of the client UI (Zone 1 is "Aethervale Meadow" there,
-	// while the terrain data says "Aethervale Starter Valley"). Unknown ids keep their data name.
+	// Labels match the zone names used across the client UI (Zone 1 = "Aethervale Meadow", now also the
+	// data name after #199). Unknown ids keep their data name, so new zones label themselves.
 	if (Zone.ZoneId == 1 || Zone.ZoneId == 2)
 	{
 		Zone.Name = FAethervaleMapProjection::GetZoneDisplayName(Zone.ZoneId);
