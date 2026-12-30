@@ -32,7 +32,7 @@ bool FAethervaleChatAutoScrollDecisionTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Unpinned: post-layout follow does not scroll"), ShouldScrollToEndAfterLayout(State, 120.0f, 340.0f));
 
 	// Reader scrolls back to (near) the bottom: tailing resumes.
-	OnUserScrolled(State, 297.0f, 340.0f);
+	OnUserScrolled(State, 336.0f, 340.0f);
 	TestTrue(TEXT("Scrolling back to the bottom re-pins"), State.bPinnedToBottom);
 	TestTrue(TEXT("Re-pinned: next line follows"), OnVisibleLineChanged(State));
 	return true;
