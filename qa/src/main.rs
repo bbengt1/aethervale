@@ -8,8 +8,7 @@ use std::process::ExitCode;
 
 fn print_usage() {
     eprintln!(
-        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|m20_tick_load|timeout] [--idle-timeout-ms MS] [--duration-secs SECS] [--server-log PATH] [--require-server-ticks]"
-    );
+        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|m20_relog_race|m20_tick_load|timeout] [--idle-timeout-ms MS] [--duration-secs SECS] [--server-log PATH] [--require-server-ticks] [--server-bin PATH]"    );
 }
 
 #[tokio::main]
@@ -40,6 +39,14 @@ async fn main() -> ExitCode {
                     suite = v;
                 } else {
                     eprintln!("--suite requires a value");
+                    print_usage();
+                    return ExitCode::from(2);
+                }
+            }
+            "--server-bin" => {
+                // Read by the m20_relog_race suite, which starts its own server.
+                if args.next().is_none() {
+                    eprintln!("--server-bin requires a path");
                     print_usage();
                     return ExitCode::from(2);
                 }

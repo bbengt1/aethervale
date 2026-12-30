@@ -20,6 +20,7 @@ use tokio::time::Instant;
 
 mod m19_1;
 mod m19_1_collision;
+mod m20_relog_race;
 pub mod m20_tick_load;
 
 #[derive(Debug)]
@@ -6653,6 +6654,17 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = idle_timeout_despawn(addr, idle_timeout_ms).await;
         results.push(ScenarioResult {
             name: "idle_timeout_despawn",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    // Opt-in until #216 lands. This suite starts and restarts its own server.
+    if suite == "m20_relog_race" {
+        let t = Instant::now();
+        let outcome = m20_relog_race::run().await;
+        results.push(ScenarioResult {
+            name: "m20_relog_race",
             outcome,
             elapsed: t.elapsed(),
         });
