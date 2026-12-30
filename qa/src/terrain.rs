@@ -12,6 +12,9 @@ const ZONE_1_HEIGHTMAP_JSON: &str = include_str!("../../protocol/terrain/zone_1_
 const ZONE_1_HEIGHTMAP_R16: &[u8] = include_bytes!("../../protocol/terrain/zone_1_heightmap.r16");
 const ZONE_2_HEIGHTMAP_JSON: &str = include_str!("../../protocol/terrain/zone_2_heightmap.json");
 const ZONE_2_HEIGHTMAP_R16: &[u8] = include_bytes!("../../protocol/terrain/zone_2_heightmap.r16");
+/// Zone 3 ("Kingsmarket") keeps its heightmap descriptor in the zone file itself.
+const ZONE_3_SPEC_JSON: &str = include_str!("../../protocol/terrain/zone_3.json");
+const ZONE_3_HEIGHTMAP_R16: &[u8] = include_bytes!("../../protocol/terrain/zone_3_heightmap.r16");
 
 /// Maximum allowed discrepancy (meters) between evaluated heights and `golden_samples`.
 #[cfg(test)]
@@ -162,6 +165,11 @@ impl HeightmapTerrain {
             ZONE_2_HEIGHTMAP_R16,
             "zone_2_heightmap",
         )
+    }
+
+    /// Load Zone 3's canonical heightmap embedded from `protocol/terrain/zone_3.json` and `zone_3_heightmap.r16`.
+    pub fn zone_3() -> Self {
+        Self::from_embedded(ZONE_3_SPEC_JSON, ZONE_3_HEIGHTMAP_R16, "zone_3")
     }
 
     #[allow(dead_code)]

@@ -141,6 +141,8 @@ aethervale-qa --addr 127.0.0.1:7777 --suite m19_1_collision   # on demand; not i
 
 `m19_1_collision` is left out of `--suite all` for now because it fails on a known server bug: on slopes a player can walk into a boulder's footprint from the uphill side, where the feet are above the collider's `y_max`, and then stand inside the grown shape once the terrain drops (for example `z1_boulder_212`, about 0.1 m inside). Run it on demand until that is fixed.
 
+The walk also covers Zone 3 (Kingsmarket, 87 colliders in `protocol/terrain/zone_3.json`). Clients reach it from Zone 1 through `portal_z1_to_z3`. Kingsmarket's portals have no pillar colliders, and its spawn and arrival points are clear, so the Zone 3 walk needs no exemptions. A pass-through is only reported when the player ends up on the far side of the shape from where the approach started, so sliding along a long wall (city and building walls) is not counted.
+
 ### Rust vs C++ collision comparison
 
 `scripts/qa/compare_collision_rust_cpp.py` generates random cases (fixed seed, default 2000: random circles and OBBs, real zone colliders, starts inside shapes, walk/run/burst and large-dt moves, height-band variants), runs them through `server/examples/collision_fuzz.rs` and `client-ue/Source/AethervaleCore/tools/collision_fuzz.cpp`, and fails if any resolved position differs by more than 1 mm, printing the first failing case. It needs the client `FCollisionWorld` from #196.
