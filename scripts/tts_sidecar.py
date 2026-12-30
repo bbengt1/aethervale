@@ -144,7 +144,11 @@ def _biquad(x, c, block=256):
     if n == 0:
         return x.copy()
     # Input contribution v[i] = b0 x[i] + b1 x[i-1] + b2 x[i-2].
-    v = b0 * x
+    # Always write into a fresh buffer: on numpy < 2.3 with Python 3.14,
+    # temporary elision is broken (numpy/numpy#28681) and `v = b0 * x` can
+    # reuse x's own storage when x is a large temporary, so the in-place
+    # updates below would overwrite the input.
+    v = np.multiply(b0, x, out=np.empty_like(x))
     v[1:] += b1 * x[:-1]
     if n > 2:
         v[2:] += b2 * x[:-2]
