@@ -1,6 +1,7 @@
 
 #include "LyraNpc.h"
 #include "NpcInteraction.h"
+#include "NpcTalkGesture.h"
 // Standalone clang++ unit test (Tier 1 CI). UBT also compiles every .cpp under
 // Source/AethervaleCore/, so the body is compiled out inside Unreal Engine builds.
 #if !defined(__UNREAL__)
@@ -535,6 +536,7 @@ void TestLocalMovementSmoother(const std::string& r16_path) {
 // ---------------------------------------------------------------------------
 // Side quest 21C (ADR-0021): Ranger Lyra client core logic
 // ---------------------------------------------------------------------------
+
 static void TestNpcInteractionM191() {
 	using namespace aethervale::interaction;
 	// E with a targeted friendly NPC in range -> interact.
@@ -639,6 +641,64 @@ static void TestNpcInteractionM191() {
 		Loot.TargetDistanceMeters = PlanarDistanceXZ(0.0, 0.0, 0.0, 5.0);
 		Expect(DecideKeyPress(Loot) == EKeyPressAction::Interact, "m19.1 interact: loot exactly 5 m away along Z is in range");
 	}
+}
+
+static void TestNpcTalkGestureM191() {
+	using namespace aethervale::npctalk;
+	FNpcTalkInputs In;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Idle, "m19.1 talk: nobody engaged -> idle");
+	Expect(!ShouldPlayTalkingLoop(EvaluateTalkState(In)), "m19.1 talk: idle does not play talking loop");
+
+	In.bDialogInteraction = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: quest/vendor dialog open -> talking");
+	In = FNpcTalkInputs{};
+	In.bLyraAwaitingReply = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: Lyra waiting for reply -> talking");
+	In = FNpcTalkInputs{};
+	In.bLyraBubbleVisible = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: Lyra reply bubble -> talking");
+	In = FNpcTalkInputs{};
+	In.bLyraVoicePlaying = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: Lyra voice playing -> talking");
+
+	// Sequence: idle -> engaged -> idle again.
+	In = FNpcTalkInputs{};
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Idle, "m19.1 talk: sequence starts idle");
+	In.bDialogInteraction = true;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Talking, "m19.1 talk: sequence engaged");
+	In.bDialogInteraction = false;
+	Expect(EvaluateTalkState(In) == ENpcTalkState::Idle, "m19.1 talk: sequence returns to idle after dialog closes");
+
+	FTalkFacingTransition T = ComputeFacingTransition(false, true, false);
+	Expect(T.bBeginFacing && !T.bEndFacing, "m19.1 talk: Lyra conversation start begins facing");
+	T = ComputeFacingTransition(true, true, false);
+	Expect(!T.bBeginFacing && !T.bEndFacing, "m19.1 talk: ongoing conversation keeps facing");
+	T = ComputeFacingTransition(true, false, false);
+	Expect(!T.bBeginFacing && T.bEndFacing, "m19.1 talk: conversation end returns to home facing");
+	T = ComputeFacingTransition(false, true, true);
+	Expect(!T.bBeginFacing, "m19.1 talk: dialog interaction already owns facing");
+	T = ComputeFacingTransition(true, false, true);
+	Expect(!T.bEndFacing, "m19.1 talk: dialog still open keeps facing when /talk ends");
+
+	// Aldric, Mara and Bram engage through quest/vendor dialogs.
+	{
+		FNpcTalkInputs Dialog;
+		Expect(DecideNpcFacing(IsEngagedWithLocalPlayer(Dialog), false, false) == EFacingAction::None,
+			"m19.1 talk: idle non-Lyra NPC keeps home facing");
+		Dialog.bDialogInteraction = true;
+		Expect(DecideNpcFacing(IsEngagedWithLocalPlayer(Dialog), false, false) == EFacingAction::Begin,
+			"m19.1 talk: non-Lyra NPC starts facing the player when its dialog opens");
+		Expect(DecideNpcFacing(IsEngagedWithLocalPlayer(Dialog), true, true) == EFacingAction::Update,
+			"m19.1 talk: non-Lyra NPC keeps facing the player during the dialog");
+		Dialog.bDialogInteraction = false;
+		Expect(DecideNpcFacing(IsEngagedWithLocalPlayer(Dialog), true, true) == EFacingAction::End,
+			"m19.1 talk: non-Lyra NPC turns back after the dialog closes");
+	}
+
+	Expect(!IsWithinTalkRange(10.0, 26.0, 10.0, 20.0), "m19.1 talk: dx=0, dz=6 is out of Lyra's talk range");
+	Expect(!IsWithinTalkRange(10.0, 14.0, 10.0, 20.0), "m19.1 talk: dx=0, dz=-6 is out of Lyra's talk range");
+	Expect(IsWithinTalkRange(10.0, 25.0, 10.0, 20.0), "m19.1 talk: dx=0, dz=5 is within Lyra's talk range");
+	Expect(IsWithinTalkRange(13.0, 24.0, 10.0, 20.0), "m19.1 talk: dx=3, dz=4 is within Lyra's talk range");
 }
 
 static void TestLyraNpcCore() {
@@ -1254,6 +1314,7 @@ int main(int argc, char** argv) {
 
 	TestLyraNpcCore();
 	TestNpcInteractionM191();
+	TestNpcTalkGestureM191();
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
 	return 0;
 }

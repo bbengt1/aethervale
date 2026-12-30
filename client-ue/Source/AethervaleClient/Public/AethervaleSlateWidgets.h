@@ -364,6 +364,9 @@ private:
 	TSharedPtr<SAethervaleCastBar> SpellCastBar;
 	TSharedPtr<SAethervaleActionBar> ActionBarWidget;
 	TMap<FString, FVector2D> SavedLayoutOffsets;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervaleTalkPlanarDistanceTestAccess;
+#endif
 	TSharedPtr<SBorder> LootPromptContainer;
 	TSharedPtr<STextBlock> LootPromptBlock;
 	TSharedPtr<SBorder> InventoryContainer;

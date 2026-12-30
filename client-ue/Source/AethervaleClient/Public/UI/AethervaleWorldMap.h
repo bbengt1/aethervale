@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "UI/AethervaleMinimap.h"
+#include "UI/AethervaleWorldMapLayout.h"
 #include "Widgets/SCompoundWidget.h"
 
 /**
@@ -25,6 +26,14 @@ public:
 
 	void SetZoneId(int32 InZoneId);
 	int32 GetZoneId() const { return ActiveZoneId; }
+
+	/** M19.1 item 10: Zone view (the current zone) vs World view (every zone placed in the world). */
+	enum class EMapView : uint8 { Zone, World };
+	void SetMapView(EMapView InView);
+	EMapView GetMapView() const { return MapView; }
+	void ToggleMapView();
+	/** Replaces the zone list the World view draws (tests inject fake zones; default is the repository zone data). */
+	void SetWorldZones(const TArray<FAethervaleWorldZone>& InZones);
 	void ToggleMap();
 	void SetMapOpen(bool bOpen);
 	bool IsMapOpen() const { return bMapOpen; }
@@ -34,9 +43,19 @@ public:
 private:
 	class SWorldMapCanvas;
 
+	void RefreshTitle();
+
 	int32 ActiveZoneId = 1;
+	/** Unclamped zone id from the server, used to highlight the current zone on the World view. */
+	int32 CurrentZoneId = 1;
 	bool bMapOpen = false;
+	EMapView MapView = EMapView::Zone;
+	bool bWorldZonesOverridden = false;
 	TSharedPtr<STextBlock> TitleBlock;
 	FSimpleDelegate OnCloseClicked;
 	TSharedPtr<SWorldMapCanvas> CanvasWidget;
+	class SWorldOverviewCanvas;
+	TSharedPtr<SWorldOverviewCanvas> WorldCanvasWidget;
+	TSharedPtr<class SWidgetSwitcher> ViewSwitcher;
+	TSharedPtr<STextBlock> LegendBlock;
 };

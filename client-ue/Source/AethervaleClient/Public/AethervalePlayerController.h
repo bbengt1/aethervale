@@ -223,9 +223,19 @@ private:
 
 	// Phase 12C (ADR-0013 §3.2, §3.4)
 	void PlayEmoteOnEntity(int64 EntityId, EAethervaleEmote Emote);
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAethervaleNpcTalkFacingM191Test;
+#endif
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervaleTalkPlanarDistanceTestAccess;
+#endif
 	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
 	void EndNpcInteraction();
 	void UpdateNpcInteraction();
+	/** Shared interaction, dialog-closing and facing check; network callbacks do not advance time. */
+	void UpdateNpcInteractionState(bool bAdvanceTime);
+	/** M19.1 item 5: talking loop and /talk facing for friendly NPCs engaged with the local player. */
+	void UpdateNpcTalkGestures();
 	/** Vendor whose stock refresh reply is still outstanding. */
 	int64 PendingVendorRefreshNpcId = 0;
 	/** Last NPC asked for a catalog, so an invalid_target reply can be explained. */
