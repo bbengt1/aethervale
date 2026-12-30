@@ -2,6 +2,10 @@
   "schema_version": 1,
   "zone_id": 1,
   "name": "Aethervale Starter Valley",
+  "world_origin": [
+    0.0,
+    0.0
+  ],
   "bounds": {
     "min_x": -100.0,
     "max_x": 100.0,
