@@ -263,7 +263,9 @@ def main() -> None:
     }
     meta_text = json.dumps(meta, indent=2) + "\n"
     JSON_PATH.write_text(meta_text, encoding="utf-8")
-    ZONE_JSON_PATH.write_text(meta_text, encoding="utf-8")
+    # Keep the M19.1 collider data (generate_zone_colliders.py) in zone_2.json.
+    import generate_zone_colliders
+    ZONE_JSON_PATH.write_text(generate_zone_colliders.render(2, meta), encoding="utf-8")
 
     tiles_manifest = {
         "schema_version": 1,

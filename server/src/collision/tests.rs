@@ -1,0 +1,231 @@
+use super::*;
+use crate::protocol::{NPC_COLLISION_RADIUS, RUN_SPEED, WALK_SPEED};
+use serde_json::Value;
+
+const GOLDEN: &str = include_str!("../../../protocol/terrain/collision_golden.json");
+
+fn obb(id: &str, x: f64, z: f64, hw: f64, hd: f64, yaw: f64) -> ColliderDef {
+    ColliderDef {
+        id: id.into(),
+        kind: "obb".into(),
+        x,
+        z,
+        r: None,
+        half_w: Some(hw),
+        half_d: Some(hd),
+        yaw_deg: Some(yaw),
+        y_min: -0.5,
+        y_max: 2.0,
+        world_object_id: None,
+        source: None,
+    }
+}
+
+fn circle(id: &str, x: f64, z: f64, r: f64) -> ColliderDef {
+    ColliderDef {
+        kind: "circle".into(),
+        r: Some(r),
+        half_w: None,
+        half_d: None,
+        yaw_deg: None,
+        ..obb(id, x, z, 1.0, 1.0, 0.0)
+    }
+}
+
+fn nums(v: &Value) -> Vec<f64> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_f64().unwrap())
+        .collect()
+}
+
+#[test]
+fn golden_cases_match() {
+    let g: Value = serde_json::from_str(GOLDEN).unwrap();
+    let k = &g["constants"];
+    let c = |name: &str| k[name].as_f64().unwrap();
+    assert_eq!(c("PLAYER_COLLISION_RADIUS"), PLAYER_COLLISION_RADIUS);
+    assert_eq!(c("PLAYER_COLLISION_HEIGHT"), PLAYER_COLLISION_HEIGHT);
+    assert_eq!(c("NPC_COLLISION_RADIUS"), NPC_COLLISION_RADIUS);
+    assert_eq!(c("player_radius"), PLAYER_COLLISION_RADIUS);
+    assert_eq!(c("player_height"), PLAYER_COLLISION_HEIGHT);
+    assert_eq!(c("MAX_SUBSTEP"), MAX_SUBSTEP);
+    assert_eq!(c("MAX_SLIDE_ITERATIONS"), MAX_SLIDE_ITERATIONS as f64);
+    assert_eq!(c("CONTACT_EPS"), CONTACT_EPS);
+    assert_eq!(c("PUSH_OUT_EPS"), PUSH_OUT_EPS);
+    let tol = g["tolerance"].as_f64().unwrap();
+    assert!(tol <= 0.001);
+    let cases = g["cases"].as_array().unwrap();
+    assert!(cases.len() >= 20);
+    let mut failures = Vec::new();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let mut world = if let Some(z) = case["zone"].as_u64() {
+            CollisionWorld::for_zone(z as u32).unwrap()
+        } else {
+            let defs: Vec<ColliderDef> = serde_json::from_value(case["colliders"].clone()).unwrap();
+            CollisionWorld::from_defs(&defs).unwrap()
+        };
+        if let Some(open) = case["open_doors"].as_array() {
+            for id in open {
+                world.set_object_active(id.as_u64().unwrap(), false);
+            }
+        }
+        let s = nums(&case["start"]);
+        let m = nums(&case["move"]);
+        let e = nums(&case["expected"]);
+        let speed = if case["run"].as_bool().unwrap() {
+            RUN_SPEED
+        } else {
+            WALK_SPEED
+        };
+        let want = speed as f64 * case["dt"].as_f64().unwrap();
+        assert!(
+            (m[0].hypot(m[1]) - want).abs() < 1e-4,
+            "{name}: move length"
+        );
+        let out = world.resolve((s[0], s[2]), s[1], (m[0], m[1]), Body::PLAYER);
+        if (out.0 - e[0]).hypot(out.1 - e[2]) > tol || e[1] != s[1] {
+            failures.push(format!(
+                "{name}: got ({:.6}, {:.6}), want ({}, {})",
+                out.0, out.1, e[0], e[2]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn loader_rejects_bad_data() {
+    assert!(CollisionWorld::from_zone_json(r#"{"zone_id": 9}"#)
+        .unwrap()
+        .is_empty());
+    let wrap =
+        |v: u32, body: &str| format!(r#"{{"colliders_version": {v}, "colliders": [{body}]}}"#);
+    let ok = r#"{"id":"a","type":"circle","x":0,"z":0,"r":1,"y_min":0,"y_max":1}"#;
+    assert_eq!(
+        CollisionWorld::from_zone_json(&wrap(1, ok))
+            .unwrap()
+            .colliders()
+            .len(),
+        1
+    );
+    assert!(CollisionWorld::from_zone_json(&wrap(2, ok)).is_err());
+    assert!(CollisionWorld::from_zone_json(r#"{"colliders": []}"#).is_err());
+    assert!(CollisionWorld::from_zone_json(&wrap(1, &format!("{ok},{ok}"))).is_err());
+    for (from, to) in [
+        (r#""r":1"#, r#""r":0"#),
+        (r#""r":1"#, r#""r":1,"extra":2"#),
+        (r#""r":1"#, r#""r":1,"half_w":1"#),
+        (r#""circle""#, r#""obb""#),
+        (r#""circle""#, r#""cone""#),
+        (r#""y_max":1"#, r#""y_max":0"#),
+    ] {
+        let bad = ok.replace(from, to);
+        assert!(
+            CollisionWorld::from_zone_json(&wrap(1, &bad)).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn yaw_follows_wire_convention() {
+    // +90 degrees turns local +X onto world -Z.
+    let c = Collider::from_def(&obb("a", 0.0, 0.0, 2.0, 0.1, 90.0)).unwrap();
+    assert!(c.gap((0.0, -1.5), 0.1).0 < 0.0);
+    assert!(c.gap((1.5, 0.0), 0.1).0 > 0.0);
+    let c = Collider::from_def(&obb("a", 0.0, 0.0, 2.0, 0.1, 45.0)).unwrap();
+    assert!(c.gap((1.0, -1.0), 0.1).0 < 0.0);
+}
+
+#[test]
+fn sweeps_never_tunnel() {
+    for yaw in [0.0, 17.0, 45.0, 80.0] {
+        let w = CollisionWorld::from_defs(&[obb("thin", 0.0, 0.0, 5.0, 0.01, yaw)]).unwrap();
+        let (s, c) = yaw.to_radians().sin_cos();
+        let n = (s, c);
+        for dist in [0.35, 1.05, 10.0, 100.0] {
+            let p = (n.0 * 0.5, n.1 * 0.5);
+            let out = w.resolve(p, 0.0, (-n.0 * dist, -n.1 * dist), Body::PLAYER);
+            assert!(out.0 * n.0 + out.1 * n.1 > 0.4, "yaw {yaw} dist {dist}");
+        }
+    }
+}
+
+#[test]
+fn grid_matches_linear_scan() {
+    let defs: Vec<ColliderDef> = (0..100)
+        .map(|i| {
+            circle(
+                &format!("c{i}"),
+                (i % 10) as f64 * 3.0 - 15.0,
+                (i / 10) as f64 * 3.0 - 15.0,
+                0.5,
+            )
+        })
+        .collect();
+    let w = CollisionWorld::from_defs(&defs).unwrap();
+    for i in 0..200 {
+        let p = (
+            (i as f64 * 0.37) % 34.0 - 17.0,
+            (i as f64 * 1.91) % 34.0 - 17.0,
+        );
+        let linear = w
+            .colliders()
+            .iter()
+            .find(|c| c.gap(p, 0.4).0 < -PUSH_OUT_EPS)
+            .map(|c| &c.id);
+        assert_eq!(w.overlapping(p, 0.0, Body::PLAYER).map(|c| &c.id), linear);
+    }
+    // More than MAX_CANDIDATES in range exercises the fallback path.
+    let out = w.resolve((-15.0, 20.0), 0.0, (0.0, -40.0), Body::PLAYER);
+    assert!((out.1 - 12.9).abs() < 1e-6, "{out:?}");
+}
+
+#[test]
+fn random_walks_stay_outside_zone_colliders() {
+    for zone in [1, 2] {
+        let w = CollisionWorld::for_zone(zone).unwrap();
+        assert!(!w.is_empty());
+        let mut seed = 12345u64;
+        let mut rnd = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        for c in w.colliders() {
+            for _ in 0..40 {
+                let a = rnd() * std::f64::consts::TAU;
+                let mut p = (c.x + 3.0 * a.cos(), c.z + 3.0 * a.sin());
+                p = w.push_out(p, 0.0, Body::PLAYER);
+                let b = a + std::f64::consts::PI + (rnd() - 0.5);
+                for _ in 0..20 {
+                    p = w.resolve(p, 0.0, (0.35 * b.cos(), 0.35 * b.sin()), Body::PLAYER);
+                    // Round-trip through f32 like the live simulation.
+                    p = (p.0 as f32 as f64, p.1 as f32 as f64);
+                    assert!(w.overlapping(p, 0.0, Body::PLAYER).is_none(), "{p:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn segment_checks() {
+    let w = CollisionWorld::from_defs(&[obb("a", 0.0, 0.0, 1.0, 0.1, 0.0)]).unwrap();
+    assert!(w
+        .segment_hit([0.0, 0.0, -5.0], [0.0, 0.0, 5.0], Body::NPC)
+        .is_some());
+    assert!(w
+        .segment_hit([1.3, 0.0, -5.0], [1.3, 0.0, 5.0], Body::NPC)
+        .is_some());
+    assert!(w
+        .segment_hit([1.5, 0.0, -5.0], [1.5, 0.0, 5.0], Body::NPC)
+        .is_none());
+    assert!(w
+        .segment_hit([0.0, 5.0, -5.0], [0.0, 5.0, 5.0], Body::NPC)
+        .is_none());
+}

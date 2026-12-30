@@ -187,6 +187,12 @@ pub const WALK_SPEED: f32 = 2.5;
 pub const BACKPEDAL_SPEED: f32 = 4.5;
 pub const TURN_RATE: f32 = PI;
 
+/// Prop collision body (meters, ADR-0022, `protocol/collision.md`).
+pub const PLAYER_COLLISION_RADIUS: f64 = 0.4;
+/// Body height above the feet (`position.y`) for height-band tests.
+pub const PLAYER_COLLISION_HEIGHT: f64 = 1.8;
+pub const NPC_COLLISION_RADIUS: f64 = 0.4;
+
 /// Starter zone playable bounds (meters).
 pub const ZONE_MIN_X: f32 = -100.0;
 pub const ZONE_MAX_X: f32 = 100.0;

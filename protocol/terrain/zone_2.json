@@ -196,5 +196,132 @@
       "z": -9.8,
       "y": -1.68985
     }
+  ],
+  "colliders_version": 1,
+  "colliders": [
+    {
+      "id": "z2_outpost_bench",
+      "type": "obb",
+      "x": -3.5,
+      "z": -7.5,
+      "half_w": 0.85,
+      "half_d": 0.26,
+      "yaw_deg": 0.0,
+      "y_min": -0.5,
+      "y_max": 0.93,
+      "world_object_id": 3000101,
+      "source": "outpost_bench"
+    },
+    {
+      "id": "z2_campfire_stool",
+      "type": "circle",
+      "x": 3.5,
+      "z": -7.5,
+      "r": 0.28,
+      "y_min": -0.5,
+      "y_max": 0.4,
+      "world_object_id": 3000102,
+      "source": "campfire_stool"
+    },
+    {
+      "id": "z2_outpost_gate_leaf",
+      "type": "obb",
+      "x": 0.0,
+      "z": -13.5,
+      "half_w": 0.96,
+      "half_d": 0.09,
+      "yaw_deg": 0.0,
+      "y_min": -0.5,
+      "y_max": 2.16,
+      "world_object_id": 3000103,
+      "source": "outpost_gate"
+    },
+    {
+      "id": "z2_outpost_gate_post_left",
+      "type": "obb",
+      "x": -1.1,
+      "z": -13.5,
+      "half_w": 0.23,
+      "half_d": 0.23,
+      "yaw_deg": 0.0,
+      "y_min": -0.5,
+      "y_max": 2.54,
+      "source": "outpost_gate"
+    },
+    {
+      "id": "z2_outpost_gate_post_right",
+      "type": "obb",
+      "x": 1.1,
+      "z": -13.5,
+      "half_w": 0.23,
+      "half_d": 0.23,
+      "yaw_deg": 0.0,
+      "y_min": -0.5,
+      "y_max": 2.54,
+      "source": "outpost_gate"
+    },
+    {
+      "id": "z2_outpost_gate_fence_left",
+      "type": "obb",
+      "x": -1.945,
+      "z": -13.5,
+      "half_w": 0.615,
+      "half_d": 0.11,
+      "yaw_deg": 0.0,
+      "y_min": -0.5,
+      "y_max": 1.72,
+      "source": "outpost_gate"
+    },
+    {
+      "id": "z2_outpost_gate_fence_right",
+      "type": "obb",
+      "x": 1.945,
+      "z": -13.5,
+      "half_w": 0.615,
+      "half_d": 0.11,
+      "yaw_deg": 0.0,
+      "y_min": -0.5,
+      "y_max": 1.72,
+      "source": "outpost_gate"
+    },
+    {
+      "id": "z2_station_alchemy",
+      "type": "obb",
+      "x": -8.0,
+      "z": -7.0,
+      "half_w": 0.775,
+      "half_d": 0.41,
+      "yaw_deg": 17.1887,
+      "y_min": -0.5,
+      "y_max": 0.805,
+      "world_object_id": 3000108,
+      "source": "station_alchemy"
+    },
+    {
+      "id": "z2_station_forge_hearth",
+      "type": "obb",
+      "x": 7.7293,
+      "z": -6.9372,
+      "half_w": 0.625,
+      "half_d": 0.57,
+      "yaw_deg": -17.1887,
+      "y_min": -0.5,
+      "y_max": 2.65,
+      "world_object_id": 3000109,
+      "source": "station_forge"
+    },
+    {
+      "id": "z2_station_forge_anvil",
+      "type": "obb",
+      "x": 8.8652,
+      "z": -6.9208,
+      "half_w": 0.45,
+      "half_d": 0.23,
+      "yaw_deg": -17.1887,
+      "y_min": -0.5,
+      "y_max": 0.79,
+      "world_object_id": 3000109,
+      "source": "station_forge"
+    }
   ]
 }
