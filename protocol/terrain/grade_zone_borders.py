@@ -13,7 +13,7 @@ City roads (z1_z3, z2_z3): grading starts at local Z = -70 in Zone 1 / 2 and
 runs 70 m to Kingsmarket's edge. The road profile interpolates linearly from
 the starting centerline height to 0 m. Inside the core the road blends to the
 original terrain over lateral offsets 4..8 m, and over the first 10 m of the
-approach. Both blends are linear (the ADR does not name a curve).
+approach. Both blends use smoothstep.
 East road (z1_z2): the corridor interpolates linearly along X between the two
 edge heights at the same lateral offset, within the 8 m corridor width.
 """
@@ -80,13 +80,14 @@ def links() -> dict:
     return json.loads((HERE / "zone_links.json").read_text(encoding="utf-8"))
 
 
+def smoothstep(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
 def lateral_weight(lat: float) -> float:
     a = abs(lat)
-    if a <= ROAD_HALF:
-        return 1.0
-    if a >= BLEND_OUTER:
-        return 0.0
-    return (BLEND_OUTER - a) / (BLEND_OUTER - ROAD_HALF)
+    return 1.0 - smoothstep((a - ROAD_HALF) / (BLEND_OUTER - ROAD_HALF))
 
 
 def grade(grids: dict[int, list[int]]) -> None:
@@ -119,7 +120,7 @@ def grade(grids: dict[int, list[int]]) -> None:
             if s <= 0.0:
                 continue
             profile = h0 + (0.0 - h0) * min(1.0, s / CITY_GRADE_LEN)
-            w_long = min(1.0, s / CITY_INNER_BLEND)
+            w_long = smoothstep(s / CITY_INNER_BLEND)
             for lat in range(-8, 9):
                 wx = cx + lat
                 for zone in (za, zb):
