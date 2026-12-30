@@ -321,6 +321,7 @@ async fn login_rejects_keep_connection_open_for_retry() {
         Some(ServerMessage::CharacterActionReject {
             action: CharacterAction::Create,
             reason: CharacterActionRejectReason::NameInvalid,
+            retry_after_ms: None,
         })
     );
 
@@ -368,6 +369,7 @@ async fn login_rejects_keep_connection_open_for_retry() {
         Some(ServerMessage::CharacterActionReject {
             action: CharacterAction::Create,
             reason: CharacterActionRejectReason::NameTaken,
+            retry_after_ms: None,
         })
     );
 
@@ -390,6 +392,7 @@ async fn login_rejects_keep_connection_open_for_retry() {
         Some(ServerMessage::CharacterActionReject {
             action: CharacterAction::EnterWorld,
             reason: CharacterActionRejectReason::ZoneFull,
+            retry_after_ms: None,
         })
     );
 
@@ -729,6 +732,7 @@ async fn starter_npcs_spawn_and_combat_rules_enforced() {
         Some(ServerMessage::CharacterActionReject {
             action: CharacterAction::Create,
             reason: CharacterActionRejectReason::InvalidClass,
+            retry_after_ms: None,
         })
     );
 
@@ -1268,6 +1272,7 @@ async fn five_character_cap_delete_frees_slot_and_cross_account_idor() {
         Some(ServerMessage::CharacterActionReject {
             action: CharacterAction::Create,
             reason: CharacterActionRejectReason::MaxCharactersReached,
+            retry_after_ms: None,
         })
     );
 
@@ -1293,6 +1298,7 @@ async fn five_character_cap_delete_frees_slot_and_cross_account_idor() {
         Some(ServerMessage::CharacterActionReject {
             action: CharacterAction::Delete,
             reason: CharacterActionRejectReason::NotFound,
+            retry_after_ms: None,
         })
     );
 
@@ -1305,6 +1311,7 @@ async fn five_character_cap_delete_frees_slot_and_cross_account_idor() {
         Some(ServerMessage::CharacterActionReject {
             action: CharacterAction::EnterWorld,
             reason: CharacterActionRejectReason::NotFound,
+            retry_after_ms: None,
         })
     );
 
