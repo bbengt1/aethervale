@@ -29,6 +29,7 @@
 #include "AethervaleCombatVfxActor.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervalePlayerController.h"
+#include "Engine/World.h"
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
@@ -66,6 +67,7 @@
 #include "ProtocolV5.h"
 #include "CombatState.h"
 #include "RemoteInterpolator.h"
+#include "NpcInteraction.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -4139,7 +4141,7 @@ bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
 		AlchemyActor->InitWorldObject(AlchEntry);
 		TestNearlyEqual(TEXT("Crafting station interact range is 4.0m"), AlchemyActor->GetInteractRangeMeters(), 4.0, 0.001);
 		TestTrue(TEXT("Crafting station is interactable"), AlchemyActor->IsInteractable(1));
-		TestEqual(TEXT("Alchemy prompt text"), AlchemyActor->GetInteractPromptText(1), FString(TEXT("[F] Craft (Alchemy)")));
+		TestEqual(TEXT("Alchemy prompt text"), AlchemyActor->GetInteractPromptText(1), FString(TEXT("[E] Craft (Alchemy)")));
 
 		AAethervaleWorldObjectActor* ForgeActor = TestWorld->SpawnActor<AAethervaleWorldObjectActor>();
 		FAethervaleWorldObjectEntry ForgeEntry = AlchEntry;
@@ -4148,7 +4150,7 @@ bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
 		ForgeEntry.Name = TEXT("Sanctuary Forge");
 		ForgeEntry.StationKind = TEXT("blacksmithing");
 		ForgeActor->InitWorldObject(ForgeEntry);
-		TestEqual(TEXT("Blacksmithing prompt text"), ForgeActor->GetInteractPromptText(1), FString(TEXT("[F] Craft (Blacksmithing)")));
+		TestEqual(TEXT("Blacksmithing prompt text"), ForgeActor->GetInteractPromptText(1), FString(TEXT("[E] Craft (Blacksmithing)")));
 
 		TestWorld->DestroyWorld(false);
 	}
@@ -4203,6 +4205,164 @@ bool FAethervalePhase18CraftingWindowStaysOpenTest::RunTest(const FString& Param
 	TestTrue(TEXT("Crafting closes when combined X/Z distance is 5 m"),
 		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleSelectedInteractionPromptTest,
+	"Aethervale.Interaction.SelectedPromptM191",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleSelectedInteractionPromptTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::interaction;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World))
+	{
+		return false;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervalePlayerController* PC = World->SpawnActor<AAethervalePlayerController>(
+		AAethervalePlayerController::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	AAethervaleWorldObjectActor* Seat = World->SpawnActor<AAethervaleWorldObjectActor>(
+		AAethervaleWorldObjectActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	AAethervaleWorldObjectActor* Gate = World->SpawnActor<AAethervaleWorldObjectActor>(
+		AAethervaleWorldObjectActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	AAethervaleLootActor* Loot = World->SpawnActor<AAethervaleLootActor>(
+		AAethervaleLootActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+
+	if (TestNotNull(TEXT("Controller"), PC) && TestNotNull(TEXT("Seat"), Seat)
+		&& TestNotNull(TEXT("Gate"), Gate) && TestNotNull(TEXT("Loot"), Loot))
+	{
+		FAethervaleWorldObjectEntry SeatEntry;
+		SeatEntry.ObjectId = 3000001;
+		SeatEntry.Kind = TEXT("seat");
+		SeatEntry.TemplateId = TEXT("sanctuary_bench");
+		SeatEntry.Name = TEXT("Sanctuary Bench");
+		SeatEntry.State = TEXT("ready");
+		Seat->InitWorldObject(SeatEntry);
+		PC->WorldObjectActors.Add(SeatEntry.ObjectId, Seat);
+
+		FAethervaleWorldObjectEntry GateEntry;
+		GateEntry.ObjectId = 3000004;
+		GateEntry.Kind = TEXT("door");
+		GateEntry.TemplateId = TEXT("sanctuary_gate");
+		GateEntry.Name = TEXT("Sanctuary Gate");
+		GateEntry.State = TEXT("open");
+		Gate->InitWorldObject(GateEntry);
+		PC->WorldObjectActors.Add(GateEntry.ObjectId, Gate);
+
+		TestTrue(TEXT("No prompt for nearby untargeted objects"), PC->BuildCurrentInteractionPrompt().IsEmpty());
+
+		PC->SelectWorldObjectTarget(SeatEntry.ObjectId);
+		TestEqual(TEXT("Selected seat shows [E] prompt"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Sit on Sanctuary Bench")));
+		TestTrue(TEXT("Selected seat keeps its world-label highlight"), Seat->IsTargeted());
+
+		PC->SelectWorldObjectTarget(GateEntry.ObjectId);
+		TestEqual(TEXT("Prompt follows the newly selected gate"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Close Sanctuary Gate")));
+		TestFalse(TEXT("Previously selected seat is no longer highlighted"), Seat->IsTargeted());
+
+		// A gate that the server keeps open (someone is in the doorway) keeps showing Close.
+		Gate->ApplyUpdate(GateEntry);
+		TestEqual(TEXT("Gate still open on the server shows Close"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Close Sanctuary Gate")));
+		GateEntry.State = TEXT("closed");
+		Gate->ApplyUpdate(GateEntry);
+		TestEqual(TEXT("Gate closed by the server shows Open"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Open Sanctuary Gate")));
+
+		FAethervaleLootDropData Drop;
+		Drop.LootId = 77;
+		Drop.Gold = 5;
+		Loot->InitLootDrop(Drop);
+		PC->LootActors.Add(Drop.LootId, Loot);
+		PC->ClearWorldObjectTarget();
+		TestTrue(TEXT("Clearing the selection hides the prompt despite nearby loot"), PC->BuildCurrentInteractionPrompt().IsEmpty());
+
+		PC->SelectLootTarget(Drop.LootId);
+		TestEqual(TEXT("Selected loot shows [E] prompt"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Loot #77: 5g, 0 item(s)")));
+
+		PC->bPortalTargeted = false;
+		PC->ClearLootTarget();
+		PC->bPortalTargeted = true;
+		PC->ActiveZoneId = 2;
+		TestEqual(TEXT("Selected portal shows [E] prompt"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Enter Runestone Portal -> Aethervale Meadow")));
+		PC->bPortalTargeted = false;
+
+		PC->SelectWorldObjectTarget(SeatEntry.ObjectId);
+		SeatEntry.OccupiedBy = 99;
+		Seat->ApplyUpdate(SeatEntry);
+		TestTrue(TEXT("Selected object that became unusable shows no prompt"), PC->BuildCurrentInteractionPrompt().IsEmpty());
+
+		TestEqual(TEXT("Seat range matches server"), Seat->GetInteractRangeMeters(), 2.5);
+		TestEqual(TEXT("Gate range matches server"), Gate->GetInteractRangeMeters(), 3.0);
+	}
+	TestTrue(TEXT("No prompt for an untargeted NPC"), BuildSelectedPrompt(false, true, "Talk to Captain Aldric").empty());
+	TestEqual(TEXT("Selected NPC shows [E] prompt"),
+		FString(UTF8_TO_TCHAR(BuildSelectedPrompt(true, true, "Talk to Captain Aldric").c_str())),
+		FString(TEXT("[E] Talk to Captain Aldric")));
+
+	World->DestroyWorld(false);
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleTargetedNpcInteractionTest,
+	"Aethervale.Interaction.TargetedNpcM191",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleTargetedNpcInteractionTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::interaction;
+	TestTrue(TEXT("E with targeted friendly NPC in range interacts"),
+		DecideKeyInteract(true, true, 2.0) == EInteractDecision::Interact);
+	TestTrue(TEXT("E with targeted friendly NPC at exactly 5 m interacts"),
+		DecideKeyInteract(true, true, kNpcInteractRangeMeters) == EInteractDecision::Interact);
+	TestTrue(TEXT("E with targeted friendly NPC out of range shows too far away"),
+		DecideKeyInteract(true, true, 6.0) == EInteractDecision::TooFarAway);
+	TestTrue(TEXT("E with no target while standing next to an NPC does not interact"),
+		DecideKeyInteract(false, false, 0.5) == EInteractDecision::None);
+	TestTrue(TEXT("E with a non-friendly target does not interact with it"),
+		DecideKeyInteract(true, false, 1.0) == EInteractDecision::None);
+	TestTrue(TEXT("Right-click friendly NPC in range interacts"),
+		DecideRightClickInteract(true, 3.0) == EInteractDecision::Interact);
+	TestTrue(TEXT("Right-click friendly NPC out of range shows too far away"),
+		DecideRightClickInteract(true, 9.0) == EInteractDecision::TooFarAway);
+	TestTrue(TEXT("Right-click not on a friendly NPC is not an interaction"),
+		DecideRightClickInteract(false, 1.0) == EInteractDecision::None);
+	TestTrue(TEXT("Right-click within 8 px counts as a click"), IsRightClickNotDrag(10.0, 10.0, 15.0, 14.0));
+	TestFalse(TEXT("Right-click drag beyond 8 px is camera steering"), IsRightClickNotDrag(10.0, 10.0, 30.0, 10.0));
+	TestFalse(TEXT("No proximity prompt when a friendly NPC is near"), ShouldShowFriendlyNpcProximityPrompt(true));
+	TestTrue(TEXT("Targeted seat in range interacts"),
+		DecideObjectInteract(true, true, 2.0, 2.5) == EInteractDecision::Interact);
+	TestTrue(TEXT("Targeted gate out of range shows too far away"),
+		DecideObjectInteract(true, true, 3.5, 3.0) == EInteractDecision::TooFarAway);
+	TestTrue(TEXT("Unusable world object is not interacted with"),
+		DecideObjectInteract(true, false, 1.0, 2.5) == EInteractDecision::None);
+	TestTrue(TEXT("No targeted object means no object interaction from E"),
+		DecideObjectInteract(false, true, 1.0, 2.5) == EInteractDecision::None);
+	TestEqual(TEXT("Planar distance uses wire X/Z"), PlanarDistanceXZ(0.0, 0.0, 3.0, 4.0), 5.0);
+
+	{
+		FKeyPressInput Untargeted;
+		Untargeted.bUsableWithinFocusRange = true;
+		TestTrue(TEXT("Untargeted E near a usable thing focuses it"), DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest);
+		TestFalse(TEXT("Untargeted E never interacts"), DecideKeyPress(Untargeted) == EKeyPressAction::Interact);
+		TestTrue(TEXT("Untargeted F behaves like E: it only selects"), DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest);
+		TestFalse(TEXT("Untargeted F never interacts"), DecideKeyPress(Untargeted) == EKeyPressAction::Interact);
+		FKeyPressInput NothingNear;
+		TestTrue(TEXT("Untargeted press with nothing usable within 5 m does nothing"), DecideKeyPress(NothingNear) == EKeyPressAction::Nothing);
+
+		FKeyPressInput Second;
+		Second.bHasTarget = true;
+		Second.bTargetUsable = true;
+		Second.TargetDistanceMeters = 3.0;
+		TestTrue(TEXT("Second E interacts with the focused target in range"), DecideKeyPress(Second) == EKeyPressAction::Interact);
+		Second.TargetDistanceMeters = 7.0;
+		TestTrue(TEXT("E with a target out of range shows too far away"), DecideKeyPress(Second) == EKeyPressAction::TooFarAway);
+	}
 	return true;
 }
 
