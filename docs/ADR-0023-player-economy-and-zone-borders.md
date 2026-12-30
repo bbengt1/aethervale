@@ -14,7 +14,7 @@
 
 | Area | Current behavior | Consequence for M20 |
 | --- | --- | --- |
-| Tick | `server/src/protocol/mod.rs`: `TICK_RATE_HZ = 20`, `TICK_INTERVAL_MS = 50`, `TICK_DT = 0.05`. `spawn_zone_manager_with_ai` uses that interval. Client `FMovementSim::TICK_DT` is also `0.05`. | **Contradicts the M20 brief**, which says 25 ms / 40 Hz. See §2. |
+| Tick | `server/src/protocol/mod.rs`: `TICK_RATE_HZ = 20`, `TICK_INTERVAL_MS = 50`, `TICK_DT = 0.05`. `spawn_zone_manager_with_ai` uses that interval. Client `FMovementSim::TICK_DT` is also `0.05`. | The Architect decided to keep 20 Hz / 50 ms. See §2. |
 | Gold | `ZonePlayer.gold` and `CharacterRecord.gold` are `u32`. On `main` there is no 9,999,999 cap; loot, party shares, quest rewards and vendor sales use `saturating_add`. | #202 adds `MAX_GOLD = 9_999_999` and checked vendor sales. Its loot and quest paths still use `saturating_add`. |
 | Saves | On `main`, vendor buy and sell change memory, send `InventorySync`, then call `spawn_save`, which only logs failures. | #202 adds `commit_vendor_trade`, SQLite v6 and `characters.save_seq`. M20 generalizes that commit. |
 | Quantity | `MAX_VENDOR_QUANTITY = 20` on `main`; #202 raises it to 200. | Stacks are 1 or 20, so a 200-item offer must gather items across several bag slots. |
@@ -28,10 +28,18 @@
 - Gold is one `u32` unit, capped at **9,999,999**. Use checked addition, subtraction and multiplication, and `try_from` for conversions. Failure rejects the whole operation.
 - Every transfer of gold or items is one SQLite transaction. Memory changes only after a successful commit, and client notifications follow.
 - One session per character (in practice, one per account).
-- **Tick discrepancy:** M20 leaves the tick unchanged at the verified **50 ms / 20 Hz** and flags this for Brent. Changing to 40 Hz would affect server movement, client prediction and tick-count constants, and needs its own decision. M20 timers are defined in seconds or milliseconds and converted using `TICK_RATE_HZ`.
+- **Tick rate (decided):** the Architect ruled that the simulation tick stays at **20 Hz / 50 ms**. M20 timers are defined in seconds or milliseconds and converted using `TICK_RATE_HZ`.
 - Item quantities are **1–200** per entry. The total units one character offers in a direct trade, sends in one mail, or puts in one auction listing is also at most 200. No items are required for a gold-only trade side or mail.
 - Errors remain `Error { code, message }`, extending the vendor codes in Zone 3 spec §8.3.
 - Nothing merges without QA approval and all five CI checks green.
+
+### Pre-trade hardening
+
+Before direct trade, mail or the Auction House is enabled, Server Dev must complete these prerequisites, and QA must verify them:
+
+- Loot, quest and crafting changes to gold or items commit to SQLite before memory updates.
+- Every gold source enforces `MAX_GOLD` (9,999,999) with checked arithmetic.
+- The fast-reconnect stale-load race is fixed (§3.3): a reconnecting character loads only after the previous session's final state is saved.
 
 ## 3. Shared economy rules
 

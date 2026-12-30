@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Architecture:** [ADR-0023](ADR-0023-player-economy-and-zone-borders.md)
-- **Prerequisites:** Kingsmarket server #202, Kingsmarket client #201, vendor window #200, World map #194, and the M19.1 interaction and collision work
+- **Prerequisites:** Kingsmarket server #202, Kingsmarket client #201, vendor window #200, World map #194, and the M19.1 interaction and collision work; Pre-trade hardening (below) before enabling the player economy
 - **Protocol / DB:** protocol 11 → 12; SQLite 6 → 7
 - **Estimate:** about 3–4 working weeks for the four roles, delivered as small PRs
 
@@ -10,14 +10,24 @@
 
 Finish Kingsmarket by opening its Auction House, add direct player trade and mail across all three zones, and connect Aethervale Meadow, Ashenwood Hollow and Kingsmarket with walkable road corridors. The corridors are 8 m wide; each adjacent zone owns 20 m of each 40 m gap. Runestone Portals remain fast travel.
 
-The code currently runs at **50 ms / 20 Hz**, not the 25 ms / 40 Hz stated in the M20 brief. Brent should resolve this discrepancy in Phase 20.0. Unless he chooses a separate tick change, M20 preserves the existing tick.
+The Architect decided that the simulation tick stays at **20 Hz / 50 ms**, matching the current server and client.
+
+## Pre-trade hardening
+
+**Prerequisite for enabling direct trade, mail and the Auction House.** Owner: Server Dev, verified by QA.
+
+- Loot, quest and crafting changes to gold or items commit to SQLite before memory updates.
+- Every gold source enforces `MAX_GOLD` (9,999,999) with checked arithmetic.
+- Fix the fast-reconnect stale-load race: a reconnecting character loads only after the previous session's final state is saved (ADR-0023 §3.3).
+
+**F0.** Before enabling the player economy, verify Pre-trade hardening: a failed commit during loot, quest turn-in or crafting leaves memory and SQLite unchanged; every gold source respects `MAX_GOLD`; disconnecting and immediately reconnecting loads the previous session's final saved gold, items and position.
 
 ## Phases and owners
 
 | Phase | Owner | Work |
 | --- | --- | --- |
-| 20.0 Decisions and design | Architect | Review this plan and ADR-0023 with Brent; resolve the tick discrepancy; confirm the Kingsmarket dependencies have landed. |
-| 20.1 Shared foundation | Server Dev | SQLite v7 migration, checked gold handling, generalized commit-first transactions, conversion of existing inventory and gold mutations, acknowledged disconnect saves, protocol v12 and new reason codes. Ship the matching protocol update with Client Dev so the main branch remains playable. |
+| 20.0 Decisions and design | Architect | Review this plan and ADR-0023 with Brent; confirm the Kingsmarket dependencies have landed. |
+| 20.1 Shared foundation | Server Dev | SQLite v7 migration, checked gold handling, generalized commit-first transactions, Pre-trade hardening (including conversion of other existing inventory mutations), protocol v12 and new reason codes. Ship the matching protocol update with Client Dev so the main branch remains playable. |
 | 20.2 Direct trade and mail | Server Dev | Trade window state machine and atomic swap; three mailboxes; mail send, claim, return, expiry and limits. |
 | 20.3 Auction House | Server Dev | Replace the placeholder Auctioneer; listings, deposits, bids, buyouts, cancellation and expiry; all deliveries by mail. |
 | 20.4 Economy client | Client Dev | Trade, mail and Auction House windows; mailbox interaction; unread-mail indicator; localized display of server reason codes. Can start against the agreed protocol after 20.1. |
@@ -73,7 +83,7 @@ QA runs these with headless clients in new `--suite m20_economy` and `--suite m2
 ## Order of work
 
 1. Land the current Kingsmarket and M19.1 dependencies; merge this docs PR after QA approval.
-2. 20.1 foundation, with server and client protocol changes coordinated.
+2. 20.1 foundation, including Pre-trade hardening, with server and client protocol changes coordinated.
 3. 20.2 direct trade and mail. In parallel, 20.5 border data and server work may begin.
 4. 20.3 Auction House, which depends on mail; 20.4 client economy UI follows the server protocols.
 5. 20.6 border client and map, after 20.5.
