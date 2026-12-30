@@ -23,6 +23,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_proxy(None).await
+    }
+
+    async fn with_proxy(fail_next_join: Option<Arc<AtomicBool>>) -> Self {
         let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
         let password = crate::auth::hash_password(
             "Password123!".to_string(),
@@ -68,6 +72,10 @@ impl Fixture {
             Arc::clone(&store),
             rx.clone(),
         );
+        let zone = match fail_next_join {
+            Some(flag) => zone.with_join_failure_proxy(flag),
+            None => zone,
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let sessions = Arc::new(InMemorySessionStore::new(16));
@@ -476,4 +484,144 @@ async fn account_claim_distinguishes_live_draining_and_closed_connections() {
         sessions.claim_account(5, 10).await,
         AccountClaim::Stale(_)
     ));
+}
+
+#[tokio::test]
+async fn zone_join_failure_after_save_wait_rejects_and_keeps_character_select_session() {
+    let fail_join = Arc::new(AtomicBool::new(false));
+    let f = Fixture::with_proxy(Some(Arc::clone(&fail_join))).await;
+    let mut stream = f.playing().await;
+
+    f.gate.block(f.first);
+    return_to_select(&mut stream).await;
+    f.wait_until(|g| g.started.load(Ordering::SeqCst) == 1)
+        .await;
+
+    fail_join.store(true, Ordering::SeqCst);
+    send_frame(
+        &mut stream,
+        &ClientMessage::CharacterEnterWorld {
+            character_id: f.first,
+        },
+    )
+    .await;
+    assert_no_message(&mut stream, Duration::from_millis(150)).await;
+    f.gate.open();
+
+    let rejected = wait_enter(&mut stream).await;
+    assert_eq!(
+        rejected,
+        ServerMessage::CharacterActionReject {
+            action: CharacterAction::EnterWorld,
+            reason: CharacterActionRejectReason::ZoneJoinFailed,
+            retry_after_ms: None,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&rejected).unwrap(),
+        serde_json::json!({
+            "type": "CharacterActionReject",
+            "action": "enter_world",
+            "reason": "zone_join_failed"
+        })
+    );
+    assert!(!fail_join.load(Ordering::SeqCst));
+
+    // No automatic retry enters the world.
+    assert_no_message(&mut stream, Duration::from_millis(150)).await;
+    assert_eq!(
+        f.zone.ensure_save_barrier_cleared(f.first).await,
+        Ok(()),
+        "failed join must not leave a live entity"
+    );
+
+    // The same authenticated connection remains at character select.
+    send_frame(&mut stream, &ClientMessage::CharacterList).await;
+    let list = tokio::time::timeout(QUICK, recv_frame(&mut stream))
+        .await
+        .expect("character list response");
+    assert!(
+        matches!(list, ServerMessage::CharacterListOk { .. }),
+        "expected character select session, got {list:?}"
+    );
+    send_frame(
+        &mut stream,
+        &ClientMessage::MoveInput {
+            seq: 1,
+            forward: 1,
+            strafe: 0,
+            turn: 0,
+            yaw: 0.0,
+            run: false,
+        },
+    )
+    .await;
+    let movement = tokio::time::timeout(QUICK, recv_frame(&mut stream))
+        .await
+        .expect("movement response");
+    assert!(
+        matches!(
+            movement,
+            ServerMessage::Error {
+                code: crate::protocol::ErrorCode::NotLoggedIn,
+                ..
+            }
+        ),
+        "expected NotLoggedIn at character select, got {movement:?}"
+    );
+
+    // A manual retry on the same connection succeeds because the world slot
+    // was released.
+    enter(&mut stream, f.first).await;
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn character_load_failure_rejects_and_keeps_character_select_session() {
+    let f = Fixture::new().await;
+    let mut stream = f.logged_in().await;
+
+    f.sqlite
+        .test_sql("ALTER TABLE character_inventory RENAME TO unavailable_character_inventory;");
+    send_frame(
+        &mut stream,
+        &ClientMessage::CharacterEnterWorld {
+            character_id: f.first,
+        },
+    )
+    .await;
+
+    let rejected = wait_enter(&mut stream).await;
+    assert_eq!(
+        rejected,
+        ServerMessage::CharacterActionReject {
+            action: CharacterAction::EnterWorld,
+            reason: CharacterActionRejectReason::CharacterLoadFailed,
+            retry_after_ms: None,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&rejected).unwrap(),
+        serde_json::json!({
+            "type": "CharacterActionReject",
+            "action": "enter_world",
+            "reason": "character_load_failed"
+        })
+    );
+    assert_no_message(&mut stream, Duration::from_millis(150)).await;
+    f.sqlite
+        .test_sql("ALTER TABLE unavailable_character_inventory RENAME TO character_inventory;");
+
+    send_frame(&mut stream, &ClientMessage::CharacterList).await;
+    let list = tokio::time::timeout(QUICK, recv_frame(&mut stream))
+        .await
+        .expect("character list response");
+    assert!(
+        matches!(list, ServerMessage::CharacterListOk { .. }),
+        "expected character select session, got {list:?}"
+    );
+
+    // The player can manually enter with the same authenticated connection.
+    enter(&mut stream, f.first).await;
+    f.finish().await;
 }

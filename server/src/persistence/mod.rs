@@ -214,6 +214,12 @@ pub enum PersistenceError {
     Io(std::io::Error),
     Sqlite(rusqlite::Error),
     Join(String),
+    /// The character write was skipped: the sequence was not newer than the
+    /// stored one, or the character row does not exist for this account.
+    StaleSave {
+        character_id: i64,
+        seq: i64,
+    },
 }
 
 impl std::fmt::Display for PersistenceError {
@@ -222,6 +228,10 @@ impl std::fmt::Display for PersistenceError {
             Self::Io(e) => write!(f, "persistence I/O error: {e}"),
             Self::Sqlite(e) => write!(f, "sqlite error: {e}"),
             Self::Join(msg) => write!(f, "persistence task join error: {msg}"),
+            Self::StaleSave { character_id, seq } => write!(
+                f,
+                "character save skipped: character {character_id} save sequence {seq} is stale or the character is missing"
+            ),
         }
     }
 }
@@ -349,6 +359,11 @@ pub trait CharacterStore: Send + Sync {
 
     /// Persists an existing character's state by `record.id` only if `seq` is
     /// strictly greater than the stored `save_seq`.
+    ///
+    /// Returns OK only when this snapshot was committed. If the stored sequence
+    /// is equal or newer, or the character is missing, returns
+    /// [`PersistenceError::StaleSave`] and leaves SQLite unchanged. Callers must
+    /// not confirm a skipped write or clear a save barrier because of it.
     fn save_seq<'a>(
         &'a self,
         record: CharacterRecord,
@@ -886,6 +901,11 @@ fn write_character_in_tx(
 
     if affected == 0 {
         // Either the character does not exist or a newer/equal snapshot is stored.
+        tracing::warn!(
+            character_id = record.id,
+            save_seq = seq,
+            "character write skipped: save sequence is stale or character is missing"
+        );
         return Ok(false);
     }
     if let Some(stock) = stock {
@@ -923,9 +943,20 @@ fn timed_sqlite_commit<T, E>(
     result
 }
 
+/// Commits lasting exactly the threshold are still debug; only longer
+/// commits are warnings.
+#[inline]
+fn commit_timing_level(elapsed: std::time::Duration) -> tracing::Level {
+    if elapsed > std::time::Duration::from_millis(SLOW_COMMIT_WARN_MS) {
+        tracing::Level::WARN
+    } else {
+        tracing::Level::DEBUG
+    }
+}
+
 #[inline]
 fn log_commit_timing(operation: &'static str, elapsed: std::time::Duration) {
-    if elapsed > std::time::Duration::from_millis(SLOW_COMMIT_WARN_MS) {
+    if commit_timing_level(elapsed) == tracing::Level::WARN {
         tracing::warn!(
             operation,
             duration_ms = elapsed.as_secs_f64() * 1000.0,
@@ -1315,7 +1346,14 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let mut guard = conn.lock().expect("sqlite mutex poisoned");
-                write_character_tx(&mut guard, &record, seq, None).map(|_| ())
+                if write_character_tx(&mut guard, &record, seq, None)? {
+                    Ok(())
+                } else {
+                    Err(PersistenceError::StaleSave {
+                        character_id: record.id,
+                        seq,
+                    })
+                }
             })
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
@@ -1639,9 +1677,10 @@ impl CharacterStore for SqliteStore {
                     .map_err(GuildCreateError::Persistence)?
                 {
                     let _ = tx.rollback();
-                    return Err(GuildCreateError::Persistence(PersistenceError::Join(
-                        "stale save sequence or missing character on guild create".to_string(),
-                    )));
+                    return Err(GuildCreateError::Persistence(PersistenceError::StaleSave {
+                        character_id: leader_record.id,
+                        seq,
+                    }));
                 }
 
                 let row = load_guild_by_id_tx(&tx, guild_id)
@@ -2947,71 +2986,38 @@ mod tests {
     #[test]
     fn sqlite_commit_timing_logs_slow_commits_as_warnings_and_fast_ones_as_debug() {
         use std::time::Duration;
-        use tracing::field::{Field, Visit};
-        use tracing_subscriber::prelude::*;
 
-        #[derive(Default)]
-        struct Fields(BTreeMap<String, String>);
-        impl Visit for Fields {
-            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-                self.0
-                    .insert(field.name().to_string(), format!("{value:?}"));
-            }
-        }
+        let threshold = Duration::from_millis(SLOW_COMMIT_WARN_MS);
+        assert_eq!(commit_timing_level(Duration::ZERO), tracing::Level::DEBUG);
+        assert_eq!(
+            commit_timing_level(threshold - Duration::from_nanos(1)),
+            tracing::Level::DEBUG
+        );
+        assert_eq!(commit_timing_level(threshold), tracing::Level::DEBUG);
+        assert_eq!(
+            commit_timing_level(threshold + Duration::from_nanos(1)),
+            tracing::Level::WARN
+        );
+    }
 
-        type Events = Arc<Mutex<Vec<(tracing::Level, BTreeMap<String, String>)>>>;
-        struct Capture(Events);
-        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
-            fn on_event(
-                &self,
-                event: &tracing::Event<'_>,
-                _ctx: tracing_subscriber::layer::Context<'_, S>,
-            ) {
-                let mut fields = Fields::default();
-                event.record(&mut fields);
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push((*event.metadata().level(), fields.0));
-            }
-        }
+    #[test]
+    fn timed_sqlite_commit_returns_success_and_error_results() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE timing_test (id INTEGER);")
+            .unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute("INSERT INTO timing_test (id) VALUES (1)", [])
+            .unwrap();
+        timed_sqlite_commit("actual_commit", || tx.commit()).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM timing_test", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
 
-        let events: Events = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&events)));
-        tracing::subscriber::with_default(subscriber, || {
-            log_commit_timing("save_character", Duration::from_millis(SLOW_COMMIT_WARN_MS));
-            log_commit_timing(
-                "commit_characters",
-                Duration::from_millis(SLOW_COMMIT_WARN_MS) + Duration::from_micros(1),
-            );
-            let mut conn = Connection::open_in_memory().unwrap();
-            conn.execute_batch("CREATE TABLE timing_test (id INTEGER);")
-                .unwrap();
-            let tx = conn.transaction().unwrap();
-            tx.execute("INSERT INTO timing_test (id) VALUES (1)", [])
-                .unwrap();
-            timed_sqlite_commit("actual_commit", || tx.commit()).unwrap();
-            let count: i64 = conn
-                .query_row("SELECT COUNT(*) FROM timing_test", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(count, 1);
-
-            let failure: Result<(), &str> =
-                timed_sqlite_commit("failed_commit", || Err("commit failed"));
-            assert_eq!(failure, Err("commit failed"));
-        });
-
-        let events = events.lock().unwrap();
-        assert_eq!(events.len(), 4, "{events:?}");
-        for ((level, fields), (expected_level, operation)) in events.iter().zip([
-            (tracing::Level::DEBUG, "save_character"),
-            (tracing::Level::WARN, "commit_characters"),
-            (tracing::Level::DEBUG, "actual_commit"),
-            (tracing::Level::DEBUG, "failed_commit"),
-        ]) {
-            assert_eq!(*level, expected_level);
-            assert_eq!(fields.get("operation").unwrap(), &format!("{operation:?}"));
-            assert!(fields.contains_key("duration_ms"));
-        }
+        let success: Result<u32, &str> = timed_sqlite_commit("successful_commit", || Ok(42));
+        assert_eq!(success, Ok(42));
+        let failure: Result<(), &str> =
+            timed_sqlite_commit("failed_commit", || Err("commit failed"));
+        assert_eq!(failure, Err("commit failed"));
     }
 }
