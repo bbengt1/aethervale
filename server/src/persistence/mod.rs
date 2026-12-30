@@ -749,6 +749,12 @@ pub trait CharacterStore: Send + Sync {
         Ok(MailExpiryResult::default())
     }
 
+    /// Returns the full list of character names blocked by this character, sorted by name.
+    fn list_mail_blocks(&self, character_id: i64) -> Result<Vec<String>, PersistenceError> {
+        let _ = character_id;
+        Ok(Vec::new())
+    }
+
     /// Adds or removes a mail block entry.
     fn set_mail_block(
         &self,
@@ -2947,6 +2953,10 @@ impl CharacterStore for SqliteStore {
         blocked: bool,
     ) -> Result<MailBlockOutcome, PersistenceError> {
         self.set_mail_block_impl(character_id, target_name_lower, blocked)
+    }
+
+    fn list_mail_blocks(&self, character_id: i64) -> Result<Vec<String>, PersistenceError> {
+        self.list_mail_blocks_impl(character_id)
     }
 
     fn purge_expired_economy_records(&self, now_unix: i64) -> Result<PurgeStats, PersistenceError> {

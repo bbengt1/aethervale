@@ -996,6 +996,19 @@ impl WorldState {
         }
         match self.store.set_mail_block(char_id, &target_lower, blocked) {
             Ok(MailBlockOutcome::Updated) => {
+                let blocks = match self.store.list_mail_blocks(char_id) {
+                    Ok(blocks) => blocks,
+                    Err(err) => {
+                        tracing::error!(character_id = char_id, error = %err, "failed to load mail block list");
+                        self.send_mail_error(
+                            entity_id,
+                            ErrorCode::PersistenceFailed,
+                            "mail block list could not be read",
+                            request_id,
+                        );
+                        return;
+                    }
+                };
                 if let Some(req_id) = request_id {
                     if let Some(p) = self.players.get(&entity_id) {
                         let _ = p.outbound.try_send(ServerMessage::EconomyResult {
@@ -1003,6 +1016,11 @@ impl WorldState {
                             status: "ok".to_string(),
                         });
                     }
+                }
+                if let Some(p) = self.players.get(&entity_id) {
+                    let _ = p.outbound.try_send(ServerMessage::MailBlockList {
+                        blocked_characters: blocks,
+                    });
                 }
             }
             Ok(MailBlockOutcome::TargetNotFound) => {

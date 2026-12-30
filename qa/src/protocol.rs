@@ -877,6 +877,9 @@ pub enum ServerMessage {
         unread_count: u32,
         open_count: u32,
     },
+    MailBlockList {
+        blocked_characters: Vec<String>,
+    },
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zone_epoch: Option<u64>,
@@ -1742,5 +1745,30 @@ mod tests {
         let framed = encode_client_message_with_epoch(&mail_block, 2).unwrap();
         let val: serde_json::Value = serde_json::from_slice(&framed[4..]).unwrap();
         assert!(val.get("zone_epoch").is_none());
+    }
+
+    #[test]
+    fn mail_block_list_roundtrips_without_zone_epoch() {
+        for blocked_characters in [
+            vec![],
+            vec!["AmySender".to_string(), "ZedSender".to_string()],
+        ] {
+            let msg = ServerMessage::MailBlockList {
+                blocked_characters: blocked_characters.clone(),
+            };
+            let encoded = serde_json::to_vec(&msg).unwrap();
+            let framed = encode_frame(&encoded).unwrap();
+            let decoded: ServerMessage = serde_json::from_slice(&framed[4..]).unwrap();
+            assert_eq!(decoded, msg);
+            let val: serde_json::Value = serde_json::from_slice(&framed[4..]).unwrap();
+            assert_eq!(
+                val,
+                serde_json::json!({
+                    "type": "MailBlockList",
+                    "blocked_characters": blocked_characters
+                })
+            );
+            assert_eq!(server_transfer_epoch(&decoded), None);
+        }
     }
 }

@@ -1548,6 +1548,10 @@ pub enum ServerMessage {
         unread_count: u32,
         open_count: u32,
     },
+    /// Account-level full mail block list (v12, ADR-0023 §7).
+    MailBlockList {
+        blocked_characters: Vec<String>,
+    },
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zone_epoch: Option<u64>,
@@ -1675,7 +1679,8 @@ impl ServerMessage {
             | Self::EconomyResult { .. }
             | Self::MailPage { .. }
             | Self::MailDetail { .. }
-            | Self::MailNotice { .. } => ServerMessageEpochClass::AccountLevel,
+            | Self::MailNotice { .. }
+            | Self::MailBlockList { .. } => ServerMessageEpochClass::AccountLevel,
         }
     }
 
@@ -1729,7 +1734,8 @@ impl ServerMessage {
             | Self::EconomyResult { .. }
             | Self::MailPage { .. }
             | Self::MailDetail { .. }
-            | Self::MailNotice { .. } => None,
+            | Self::MailNotice { .. }
+            | Self::MailBlockList { .. } => None,
         }
     }
 
@@ -1808,7 +1814,8 @@ impl ServerMessage {
             | Self::EconomyResult { .. }
             | Self::MailPage { .. }
             | Self::MailDetail { .. }
-            | Self::MailNotice { .. } => {}
+            | Self::MailNotice { .. }
+            | Self::MailBlockList { .. } => {}
         }
         msg
     }
