@@ -2061,3 +2061,244 @@ async fn m14_default_realtime_world_clock_over_tcp() {
     let _ = server.shutdown_tx.send(true);
     let _ = server.join_handle.await;
 }
+
+#[tokio::test]
+async fn f0_instant_relog_50x_preserves_gold_items_and_position() {
+    use aethervale_server::auth::hash_password;
+    use aethervale_server::config::Argon2Profile;
+    use aethervale_server::persistence::{
+        AccountStore, CharacterRecord, CharacterStore, SqliteStore,
+    };
+    use aethervale_server::protocol::{AuthRejectReason, CharacterAppearance, CharacterClass};
+
+    let dir = std::env::temp_dir().join(format!(
+        "aethervale_f0_relog_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("relog.db");
+    let db_str = db_path.to_str().unwrap().to_string();
+
+    let start_gold: u32 = 5_000;
+    let char_id: i64;
+    {
+        let store = SqliteStore::open(&db_str).expect("open relog db");
+        let pw = hash_password("Password123!".to_string(), Argon2Profile::Fast)
+            .await
+            .expect("hash");
+        let acc = store
+            .register_account(
+                "relog50@aethervale.test".into(),
+                "relog50@aethervale.test".into(),
+                pw,
+            )
+            .await
+            .expect("register");
+        let ch = store
+            .create_character(
+                acc.id,
+                "RelogHero".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
+            .await
+            .expect("create char");
+        char_id = ch.character_id;
+        let mut rec = CharacterRecord::new_starter(
+            char_id,
+            acc.id,
+            "RelogHero".into(),
+            CharacterClass::Warrior,
+            CharacterAppearance::default(),
+        );
+        // Stand right next to Merchant Mara (1_000_007 at (5.0, -4.0)) in Zone 1.
+        rec.pos_x = 4.5;
+        rec.pos_z = -3.5;
+        rec.gold = start_gold;
+        let seq = store.next_save_seq(rec.id);
+        store.save_seq(rec, seq).await.expect("seed char");
+    }
+
+    let mut cfg = test_config();
+    cfg.db_path = db_str.clone();
+    let server = start_server(cfg).await.expect("start server");
+
+    let mut expected_gold = start_gold;
+    let mut expected_potions: u32 = 0;
+    let mut expected_pos: Option<(f32, f32)> = None;
+    let mut potion_price: Option<u32> = None;
+
+    const ITERATIONS: u32 = 50;
+    for iter in 0..ITERATIONS {
+        // Immediately reconnect with zero delay. If the previous connection's
+        // acknowledged leave + save is still in flight, gateway holds the session
+        // and returns AccountAlreadyLoggedIn until the final save commits.
+        let mut client = loop {
+            let mut c = TestClient::connect(server.local_addr).await;
+            c.hello().await;
+            c.send(&ClientMessage::AuthLogin {
+                email: "relog50@aethervale.test".into(),
+                password: "Password123!".into(),
+            })
+            .await;
+            match c.recv().await {
+                Some(ServerMessage::AuthOk { .. }) => break c,
+                Some(ServerMessage::AuthReject {
+                    reason: AuthRejectReason::AccountAlreadyLoggedIn,
+                }) => {
+                    drop(c);
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                other => panic!("iter {iter}: unexpected auth response: {other:?}"),
+            }
+        };
+
+        client
+            .send(&ClientMessage::CharacterEnterWorld {
+                character_id: char_id,
+            })
+            .await;
+
+        let (my_entity_id, loaded_x, loaded_z) = match client
+            .recv_matching(|m| matches!(m, ServerMessage::LoginOk { .. }))
+            .await
+        {
+            ServerMessage::LoginOk {
+                entity_id,
+                position,
+                ..
+            } => (entity_id, position.x, position.z),
+            other => panic!("iter {iter}: expected LoginOk, got {other:?}"),
+        };
+        let (loaded_gold, loaded_potions) = match client
+            .recv_matching(|m| matches!(m, ServerMessage::InventorySync { .. }))
+            .await
+        {
+            ServerMessage::InventorySync { gold, bag, .. } => {
+                let qty: u32 = bag
+                    .iter()
+                    .filter(|s| s.item_id == "minor_healing_potion")
+                    .map(|s| s.quantity)
+                    .sum();
+                (gold, qty)
+            }
+            other => panic!("iter {iter}: expected InventorySync, got {other:?}"),
+        };
+
+        assert_eq!(
+            loaded_gold, expected_gold,
+            "iter {iter}: stale gold loaded after instant reconnect"
+        );
+        assert_eq!(
+            loaded_potions, expected_potions,
+            "iter {iter}: stale item count loaded after instant reconnect"
+        );
+        if let Some((ex, ez)) = expected_pos {
+            assert!(
+                (loaded_x - ex).abs() < 0.05 && (loaded_z - ez).abs() < 0.05,
+                "iter {iter}: stale position loaded ({loaded_x:.3}, {loaded_z:.3}) != ({ex:.3}, {ez:.3})"
+            );
+        }
+
+        // Buy 1 minor_healing_potion from Merchant Mara (1_000_007).
+        client
+            .send(&ClientMessage::VendorBuy {
+                npc_entity_id: 1_000_007,
+                item_id: "minor_healing_potion".into(),
+                quantity: 1,
+            })
+            .await;
+        let (after_gold, after_potions) = match client
+            .recv_matching(|m| {
+                matches!(
+                    m,
+                    ServerMessage::InventorySync { gold, .. } if *gold < expected_gold
+                )
+            })
+            .await
+        {
+            ServerMessage::InventorySync { gold, bag, .. } => {
+                let qty: u32 = bag
+                    .iter()
+                    .filter(|s| s.item_id == "minor_healing_potion")
+                    .map(|s| s.quantity)
+                    .sum();
+                (gold, qty)
+            }
+            other => panic!("iter {iter}: expected post-buy InventorySync, got {other:?}"),
+        };
+        let price = *potion_price.get_or_insert(expected_gold - after_gold);
+        assert_eq!(after_gold, expected_gold - price);
+        assert_eq!(after_potions, expected_potions + 1);
+        expected_gold = after_gold;
+        expected_potions = after_potions;
+
+        // Also nudge position slightly (alternating forward/back so we stay within Mara's 5 m range)
+        // to prove disconnect-flushed async position state is also never stale on instant relog.
+        let forward: i8 = if iter % 2 == 0 { 1 } else { -1 };
+        client
+            .send(&ClientMessage::MoveInput {
+                seq: 1,
+                forward,
+                strafe: 0,
+                turn: 0,
+                yaw: 0.0,
+                run: false,
+            })
+            .await;
+        let new_pos = match client
+            .recv_matching(|m| {
+                matches!(
+                    m,
+                    ServerMessage::WorldSnapshot {
+                        last_processed_seq: 1,
+                        ..
+                    }
+                )
+            })
+            .await
+        {
+            ServerMessage::WorldSnapshot { entities, .. } => {
+                let me = entities
+                    .iter()
+                    .find(|e| e.entity_id == my_entity_id)
+                    .expect("RelogHero in snapshot");
+                (me.position.x, me.position.z)
+            }
+            other => panic!("iter {iter}: expected WorldSnapshot, got {other:?}"),
+        };
+        expected_pos = Some(new_pos);
+
+        // Drop TCP socket immediately with zero delay!
+        drop(client);
+    }
+
+    let _ = server.shutdown_tx.send(true);
+    let _ = server.join_handle.await;
+
+    // Verify SQLite has the exact final state after 50 instant relogs.
+    let store = SqliteStore::open(&db_str).expect("reopen db");
+    let final_rec = store
+        .load_owned_character(1, char_id)
+        .await
+        .expect("load final")
+        .expect("char exists");
+    assert_eq!(final_rec.gold, expected_gold);
+    let final_potions: u32 = final_rec
+        .bag
+        .iter()
+        .filter(|s| s.item_id == "minor_healing_potion")
+        .map(|s| s.quantity)
+        .sum();
+    assert_eq!(final_potions, ITERATIONS);
+    let (ex, ez) = expected_pos.unwrap();
+    assert!((final_rec.pos_x - ex).abs() < 0.05);
+    assert!((final_rec.pos_z - ez).abs() < 0.05);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}

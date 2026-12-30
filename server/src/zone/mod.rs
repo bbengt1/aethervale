@@ -70,7 +70,13 @@ pub enum ZoneCommand {
         record: Box<CharacterRecord>,
         is_new_character: bool,
         outbound: mpsc::Sender<ServerMessage>,
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<Result<(), &'static str>>,
+    },
+    /// Ensures no live entity or pending failed-save barrier exists for
+    /// `character_id` before the gateway loads the character from SQLite (`#208`, `ADR-0023 §3.3`).
+    EnsureSaveBarrierCleared {
+        character_id: i64,
+        reply: oneshot::Sender<Result<(), &'static str>>,
     },
     MoveInput {
         entity_id: u64,
@@ -225,7 +231,7 @@ pub enum ZoneCommand {
     Leave {
         entity_id: u64,
         reason: DespawnReason,
-        reply: Option<oneshot::Sender<Option<CharacterRecord>>>,
+        reply: Option<oneshot::Sender<Result<(), &'static str>>>,
     },
 }
 
@@ -275,7 +281,21 @@ impl ZoneHandle {
             })
             .await
             .map_err(|_| "zone channel closed")?;
-        reply_rx.await.map_err(|_| "zone join reply dropped")
+        reply_rx.await.map_err(|_| "zone join reply dropped")?
+    }
+
+    /// Blocks until any pending final-save barrier for `character_id` has been
+    /// retried and committed, and confirms no live entity exists for the character.
+    pub async fn ensure_save_barrier_cleared(&self, character_id: i64) -> Result<(), &'static str> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ZoneCommand::EnsureSaveBarrierCleared {
+                character_id,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "zone channel closed")?;
+        reply_rx.await.map_err(|_| "save barrier reply dropped")?
     }
 
     pub async fn send_move_input(&self, entity_id: u64, input: MoveInputData) {
@@ -791,25 +811,14 @@ impl ZoneHandle {
         }
     }
 
-    pub async fn leave(&self, entity_id: u64, reason: DespawnReason) {
-        let _ = self
-            .tx
-            .send(ZoneCommand::Leave {
-                entity_id,
-                reason,
-                reply: None,
-            })
-            .await;
-    }
-
-    /// Removes the player from the zone and returns their final `CharacterRecord`
-    /// so the caller can `await store.save(...)` off the 20 Hz tick loop before
-    /// refreshing the character select roster.
-    pub async fn leave_and_take_record(
+    /// Removes the player from the zone, commits their final `CharacterRecord`
+    /// (recording a save barrier on failure), and waits for acknowledgment before
+    /// returning (`#208`, `ADR-0023 §3.3`).
+    pub async fn leave_and_commit(
         &self,
         entity_id: u64,
         reason: DespawnReason,
-    ) -> Option<CharacterRecord> {
+    ) -> Result<(), &'static str> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ZoneCommand::Leave {
@@ -818,8 +827,12 @@ impl ZoneHandle {
                 reply: Some(reply_tx),
             })
             .await
-            .ok()?;
-        reply_rx.await.ok().flatten()
+            .map_err(|_| "zone channel closed")?;
+        reply_rx.await.map_err(|_| "zone leave reply dropped")?
+    }
+
+    pub async fn leave(&self, entity_id: u64, reason: DespawnReason) {
+        let _ = self.leave_and_commit(entity_id, reason).await;
     }
 }
 
@@ -3677,8 +3690,11 @@ impl WorldState {
             let Some(player) = self.players.get(&entity_id) else {
                 return;
             };
-            match player.simulate_craft_items(&inputs, recipe.output_item_id, recipe.output_quantity)
-            {
+            match player.simulate_craft_items(
+                &inputs,
+                recipe.output_item_id,
+                recipe.output_quantity,
+            ) {
                 Ok(bag) => {
                     let next = TradeState {
                         gold: player.gold,
@@ -3704,7 +3720,10 @@ impl WorldState {
         };
 
         if !self.commit_character_mutation(&record, "craft") {
-            send_fail(ErrorCode::BadMessage, "craft could not be saved".to_string());
+            send_fail(
+                ErrorCode::BadMessage,
+                "craft could not be saved".to_string(),
+            );
             return;
         }
 
@@ -3913,15 +3932,15 @@ impl WorldState {
                     let mut pending_excess: u32 = 0;
                     for &(eid, _) in &eligible {
                         if let Some(member) = self.players.get(&eid) {
-                            let headroom = MAX_GOLD.checked_sub(member.gold).unwrap_or(0);
+                            let headroom = MAX_GOLD.saturating_sub(member.gold);
                             let take = gold_share.min(headroom);
-                            let excess = gold_share.checked_sub(take).unwrap_or(0);
-                            pending_excess = pending_excess.checked_add(excess).unwrap_or(u32::MAX);
+                            let excess = gold_share.checked_sub(take).expect("take <= gold_share");
+                            pending_excess = pending_excess
+                                .checked_add(excess)
+                                .expect("party gold excess fits in u32");
                             if take > 0 {
-                                let new_gold = member
-                                    .gold
-                                    .checked_add(take)
-                                    .expect("bounded by MAX_GOLD");
+                                let new_gold =
+                                    member.gold.checked_add(take).expect("bounded by MAX_GOLD");
                                 let mut rec = member.to_character_record(self.zone_id);
                                 rec.gold = new_gold;
                                 let seq = self.store.next_save_seq(rec.id);
@@ -4632,7 +4651,7 @@ impl WorldState {
             let mut any_transferred = false;
 
             if remaining_gold > 0 {
-                let headroom = MAX_GOLD.checked_sub(next.gold).unwrap_or(0);
+                let headroom = MAX_GOLD.saturating_sub(next.gold);
                 let take_gold = remaining_gold.min(headroom);
                 if take_gold > 0 {
                     next.gold = next
@@ -4660,7 +4679,13 @@ impl WorldState {
             }
 
             let record = next.to_record_like(player, self.zone_id);
-            (next, record, remaining_gold, remaining_items, any_transferred)
+            (
+                next,
+                record,
+                remaining_gold,
+                remaining_items,
+                any_transferred,
+            )
         };
 
         if !any_transferred {
@@ -5355,8 +5380,7 @@ impl WorldState {
             record.level = next_level;
             record.xp = next_xp;
             if leveled_up {
-                let stats =
-                    compute_character_stats(player.class_id, next_level, &player.equipment);
+                let stats = compute_character_stats(player.class_id, next_level, &player.equipment);
                 record.max_hp = stats.max_hp;
                 record.hp = stats.max_hp;
             }
@@ -6518,6 +6542,7 @@ pub fn spawn_zone(
 
     let task = tokio::spawn(async move {
         let mut world = WorldState::new(zone_id, respawn_scale, store, terrain);
+        let mut save_barriers: HashMap<i64, CharacterRecord> = HashMap::new();
         let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -6541,9 +6566,34 @@ pub fn spawn_zone(
                 Some(cmd) = rx.recv() => {
                     match cmd {
                         ZoneCommand::Join { entity_id, name, record, is_new_character, outbound, reply } => {
-                            debug!(zone_id, entity_id, %name, "player joined zone");
-                            world.handle_join(entity_id, name, *record, is_new_character, outbound);
-                            let _ = reply.send(());
+                            if world.players.values().any(|p| p.character_id == record.id) {
+                                let _ = reply.send(Err("character already active in zone"));
+                            } else if save_barriers.contains_key(&record.id) {
+                                let _ = reply.send(Err("character has pending save barrier"));
+                            } else {
+                                debug!(zone_id, entity_id, %name, "player joined zone");
+                                world.handle_join(entity_id, name, *record, is_new_character, outbound);
+                                let _ = reply.send(Ok(()));
+                            }
+                        }
+                        ZoneCommand::EnsureSaveBarrierCleared { character_id, reply } => {
+                            if world.players.values().any(|p| p.character_id == character_id) {
+                                let _ = reply.send(Err("character still active in zone"));
+                            } else if let Some(rec) = save_barriers.get(&character_id).cloned() {
+                                let seq = world.store.next_save_seq(character_id);
+                                match world.store.save_seq(rec, seq).await {
+                                    Ok(()) => {
+                                        save_barriers.remove(&character_id);
+                                        let _ = reply.send(Ok(()));
+                                    }
+                                    Err(err) => {
+                                        tracing::error!(character_id, error = %err, "save barrier retry failed");
+                                        let _ = reply.send(Err("pending final save failed"));
+                                    }
+                                }
+                            } else {
+                                let _ = reply.send(Ok(()));
+                            }
                         }
                         ZoneCommand::MoveInput { entity_id, input } => {
                             world.handle_move_input(entity_id, input);
@@ -6677,10 +6727,29 @@ pub fn spawn_zone(
                             reply,
                         } => {
                             debug!(zone_id, entity_id, ?reason, "player left zone");
-                            let spawn_save = reply.is_none();
-                            let rec = world.handle_leave(entity_id, reason, spawn_save);
+                            let rec = world.handle_leave(entity_id, reason, false);
+                            let outcome = if let Some(record) = rec {
+                                let seq = world.store.next_save_seq(record.id);
+                                match world.store.save_seq(record.clone(), seq).await {
+                                    Ok(()) => {
+                                        save_barriers.remove(&record.id);
+                                        Ok(())
+                                    }
+                                    Err(err) => {
+                                        tracing::error!(
+                                            character_id = record.id,
+                                            error = %err,
+                                            "final save failed on leave; holding save barrier"
+                                        );
+                                        save_barriers.insert(record.id, record);
+                                        Err("final save failed; save barrier held")
+                                    }
+                                }
+                            } else {
+                                Ok(())
+                            };
                             if let Some(tx) = reply {
-                                let _ = tx.send(rec);
+                                let _ = tx.send(outcome);
                             }
                         }
                     }
@@ -6800,6 +6869,7 @@ struct ZoneManager {
     portal_cooldown_until_tick: HashMap<u64, u64>,
     parties: PartyManager,
     store: Arc<dyn CharacterStore>,
+    save_barriers: HashMap<i64, CharacterRecord>,
     pending_guild_invites: HashMap<i64, PendingGuildInvite>,
     tick: u64,
     world_clock: WorldClockConfig,
@@ -6867,6 +6937,7 @@ impl ZoneManager {
             portal_cooldown_until_tick: HashMap::new(),
             parties: PartyManager::new(),
             store,
+            save_barriers: HashMap::new(),
             pending_guild_invites: HashMap::new(),
             tick: 0,
             world_clock,
@@ -7507,9 +7578,8 @@ impl ZoneManager {
     }
 
     async fn handle_guild_create(&mut self, entity_id: u64, name: String) {
-        let Some((zid, caller_cid, current_gold, existing_guild, outbound, base_rec)) = self
-            .find_player_by_entity_id(entity_id)
-            .map(|(z, p)| {
+        let Some((zid, caller_cid, current_gold, existing_guild, outbound, base_rec)) =
+            self.find_player_by_entity_id(entity_id).map(|(z, p)| {
                 (
                     z,
                     p.character_id,
@@ -8078,15 +8148,55 @@ impl ZoneManager {
                 outbound,
                 reply,
             } => {
-                debug!(
-                    zone_id = record.zone_id,
-                    entity_id,
-                    %name,
-                    "player joined zone manager"
-                );
-                self.handle_join(entity_id, name, *record, is_new_character, outbound)
-                    .await;
-                let _ = reply.send(());
+                if self.find_player_by_character_id(record.id).is_some() {
+                    warn!(
+                        character_id = record.id,
+                        entity_id, "rejecting join: character already has a live entity in zone"
+                    );
+                    let _ = reply.send(Err("character already active in zone"));
+                } else if self.save_barriers.contains_key(&record.id) {
+                    warn!(
+                        character_id = record.id,
+                        entity_id, "rejecting join: character has pending save barrier"
+                    );
+                    let _ = reply.send(Err("character has pending save barrier"));
+                } else {
+                    debug!(
+                        zone_id = record.zone_id,
+                        entity_id,
+                        %name,
+                        "player joined zone manager"
+                    );
+                    self.handle_join(entity_id, name, *record, is_new_character, outbound)
+                        .await;
+                    let _ = reply.send(Ok(()));
+                }
+            }
+            ZoneCommand::EnsureSaveBarrierCleared {
+                character_id,
+                reply,
+            } => {
+                if self.find_player_by_character_id(character_id).is_some() {
+                    let _ = reply.send(Err("character still active in zone"));
+                } else if let Some(record) = self.save_barriers.get(&character_id).cloned() {
+                    let seq = self.store.next_save_seq(character_id);
+                    match self.store.save_seq(record, seq).await {
+                        Ok(()) => {
+                            self.save_barriers.remove(&character_id);
+                            let _ = reply.send(Ok(()));
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                character_id,
+                                error = %err,
+                                "save barrier retry failed"
+                            );
+                            let _ = reply.send(Err("pending final save could not be committed"));
+                        }
+                    }
+                } else {
+                    let _ = reply.send(Ok(()));
+                }
             }
             ZoneCommand::PortalUse {
                 entity_id,
@@ -8386,10 +8496,9 @@ impl ZoneManager {
                     .map(|(_, p)| (p.character_id, p.guild_id));
                 let rec = if let Some(zid) = self.entity_zones.remove(&entity_id) {
                     debug!(zone_id = zid, entity_id, ?reason, "player left zone");
-                    let spawn_save = reply.is_none();
                     self.zones
                         .get_mut(&zid)
-                        .and_then(|z| z.handle_leave(entity_id, reason, spawn_save))
+                        .and_then(|z| z.handle_leave(entity_id, reason, false))
                 } else {
                     None
                 };
@@ -8404,8 +8513,28 @@ impl ZoneManager {
                     }
                     self.notify_reverse_friends(cid).await;
                 }
+                let save_outcome = if let Some(record) = rec {
+                    let seq = self.store.next_save_seq(record.id);
+                    match self.store.save_seq(record.clone(), seq).await {
+                        Ok(()) => {
+                            self.save_barriers.remove(&record.id);
+                            Ok(())
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                character_id = record.id,
+                                error = %err,
+                                "final save failed on leave; holding save barrier"
+                            );
+                            self.save_barriers.insert(record.id, record);
+                            Err("final save failed; save barrier held")
+                        }
+                    }
+                } else {
+                    Ok(())
+                };
                 if let Some(tx) = reply {
-                    let _ = tx.send(rec);
+                    let _ = tx.send(save_outcome);
                 }
             }
         }
@@ -8468,6 +8597,17 @@ impl ZoneManager {
     async fn flush_all_on_shutdown(&mut self) {
         for zone in self.zones.values_mut() {
             zone.flush_all_on_shutdown().await;
+        }
+        let pending: Vec<(i64, CharacterRecord)> = self.save_barriers.drain().collect();
+        for (cid, rec) in pending {
+            let seq = self.store.next_save_seq(cid);
+            if let Err(err) = self.store.save_seq(rec, seq).await {
+                tracing::error!(
+                    character_id = cid,
+                    error = %err,
+                    "failed to flush save barrier on shutdown"
+                );
+            }
         }
     }
 }
@@ -13489,14 +13629,16 @@ mod tests {
             fn find_character_by_name<'a>(
                 &'a self,
                 name: String,
-            ) -> PersistFuture<'a, Result<Option<CharacterSocialProfile>, PersistenceError>> {
+            ) -> PersistFuture<'a, Result<Option<CharacterSocialProfile>, PersistenceError>>
+            {
                 self.inner.find_character_by_name(name)
             }
 
             fn list_friends<'a>(
                 &'a self,
                 character_id: i64,
-            ) -> PersistFuture<'a, Result<Vec<CharacterSocialProfile>, PersistenceError>> {
+            ) -> PersistFuture<'a, Result<Vec<CharacterSocialProfile>, PersistenceError>>
+            {
                 self.inner.list_friends(character_id)
             }
 
@@ -13550,14 +13692,16 @@ mod tests {
             fn load_guild_for_character<'a>(
                 &'a self,
                 character_id: i64,
-            ) -> PersistFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>> {
+            ) -> PersistFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>>
+            {
                 self.inner.load_guild_for_character(character_id)
             }
 
             fn load_guild_by_id<'a>(
                 &'a self,
                 guild_id: i64,
-            ) -> PersistFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>> {
+            ) -> PersistFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>>
+            {
                 self.inner.load_guild_by_id(guild_id)
             }
 
@@ -13703,7 +13847,10 @@ mod tests {
                     saw_gold_cap = true;
                 }
             }
-            assert!(saw_gold_cap, "expected GoldCap notice when overflow stays in drop");
+            assert!(
+                saw_gold_cap,
+                "expected GoldCap notice when overflow stays in drop"
+            );
 
             let db = sqlite
                 .load_owned_character(rec.account_id, rec.id)
@@ -13760,8 +13907,12 @@ mod tests {
             world.handle_join(2, "PartyPoor".into(), r2.clone(), false, tx2);
 
             let mut parties = PartyManager::new();
-            let inv = parties.create_invite(r1.id, "PartyRich".into(), r2.id, 0).unwrap();
-            parties.respond_invite(r2.id, inv.invite_id, true, true, 0).unwrap();
+            let inv = parties
+                .create_invite(r1.id, "PartyRich".into(), r2.id, 0)
+                .unwrap();
+            parties
+                .respond_invite(r2.id, inv.invite_id, true, true, 0)
+                .unwrap();
 
             // 1. Injected commit failure on party kill leaves both members' gold unchanged.
             fail_flag.store(true, Ordering::SeqCst);
@@ -13824,7 +13975,10 @@ mod tests {
             assert_eq!(db2.gold, world.players[&2].gold);
             // PartyRich had headroom 1 while wolf gold_share >= 2, so excess > 0 is preserved in loot drop.
             let drop_gold: u32 = world.loot_drops.values().map(|d| d.gold).sum();
-            assert!(drop_gold > 0, "excess party gold above MAX_GOLD must be preserved");
+            assert!(
+                drop_gold > 0,
+                "excess party gold above MAX_GOLD must be preserved"
+            );
         }
 
         #[tokio::test]
@@ -13988,7 +14142,10 @@ mod tests {
                 }
             }
             assert!(saw_craft_fail);
-            assert_eq!(world.players[&1].bag[0].as_ref().unwrap().item_id, "silverleaf_herb");
+            assert_eq!(
+                world.players[&1].bag[0].as_ref().unwrap().item_id,
+                "silverleaf_herb"
+            );
             assert_eq!(world.players[&1].bag[0].as_ref().unwrap().quantity, 2);
             let db = sqlite
                 .load_owned_character(rec.account_id, rec.id)
@@ -14141,6 +14298,187 @@ mod tests {
                     .gold,
                 250 - GUILD_CREATE_COST_GOLD
             );
+        }
+
+        #[tokio::test]
+        async fn f0_save_barrier_blocks_load_until_final_save_commits() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "barrier@test.invalid",
+                "BarrierHero",
+                CharacterClass::Warrior,
+            )
+            .await;
+            rec.pos_x = 1.0;
+            rec.pos_z = 2.0;
+            rec.gold = 50;
+            persist_seed(&sqlite, &rec).await;
+
+            let (failing, fail_flag) = FailingCommitStore::new(Arc::clone(&sqlite));
+            let mut mgr = ZoneManager::new(
+                1.0,
+                WorldClockConfig::Synthetic {
+                    day_length_secs: 1200.0,
+                    start_time_hours: 12.0,
+                },
+                Arc::new(failing),
+                Arc::new(FlatTerrain),
+                Arc::new(FlatTerrain),
+            );
+            let (tx, _rx) = mpsc::channel(64);
+            let (join_tx, join_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 1,
+                name: "BarrierHero".into(),
+                record: Box::new(rec.clone()),
+                is_new_character: false,
+                outbound: tx,
+                reply: join_tx,
+            })
+            .await;
+            join_rx.await.unwrap().unwrap();
+
+            // Mutate live position in memory (simulating movement before disconnect).
+            let p = mgr
+                .zones
+                .get_mut(&STARTER_ZONE_ID)
+                .unwrap()
+                .players
+                .get_mut(&1)
+                .unwrap();
+            p.position.x = 14.5;
+            p.position.z = -9.25;
+
+            // Inject final-save failure during disconnect -> barrier is held.
+            fail_flag.store(true, Ordering::SeqCst);
+            let (leave_tx, leave_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Leave {
+                entity_id: 1,
+                reason: DespawnReason::Disconnected,
+                reply: Some(leave_tx),
+            })
+            .await;
+            assert!(
+                leave_rx.await.unwrap().is_err(),
+                "leave must report save failure when final save fails"
+            );
+            assert!(mgr.save_barriers.contains_key(&rec.id));
+
+            // While failure persists, EnsureSaveBarrierCleared rejects loading stale SQLite state.
+            let (bar_tx, bar_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::EnsureSaveBarrierCleared {
+                character_id: rec.id,
+                reply: bar_tx,
+            })
+            .await;
+            assert!(bar_rx.await.unwrap().is_err());
+
+            // A direct Join while the barrier is held is also rejected.
+            let (tx2, _rx2) = mpsc::channel(64);
+            let (join2_tx, join2_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 2,
+                name: "BarrierHero".into(),
+                record: Box::new(rec.clone()),
+                is_new_character: false,
+                outbound: tx2,
+                reply: join2_tx,
+            })
+            .await;
+            assert!(join2_rx.await.unwrap().is_err());
+
+            // Clear injected failure -> EnsureSaveBarrierCleared retries and commits final state!
+            fail_flag.store(false, Ordering::SeqCst);
+            let (bar2_tx, bar2_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::EnsureSaveBarrierCleared {
+                character_id: rec.id,
+                reply: bar2_tx,
+            })
+            .await;
+            bar2_rx.await.unwrap().unwrap();
+            assert!(!mgr.save_barriers.contains_key(&rec.id));
+
+            let loaded = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!((loaded.pos_x - 14.5).abs() < 1e-4);
+            assert!((loaded.pos_z - (-9.25)).abs() < 1e-4);
+
+            // Now Join succeeds with the fresh record.
+            let (tx3, _rx3) = mpsc::channel(64);
+            let (join3_tx, join3_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 3,
+                name: "BarrierHero".into(),
+                record: Box::new(loaded),
+                is_new_character: false,
+                outbound: tx3,
+                reply: join3_tx,
+            })
+            .await;
+            join3_rx.await.unwrap().unwrap();
+        }
+
+        #[tokio::test]
+        async fn f0_duplicate_live_entity_join_is_rejected() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let rec = create_test_persisted_character(
+                &sqlite,
+                "dupjoin@test.invalid",
+                "DupHero",
+                CharacterClass::Warrior,
+            )
+            .await;
+
+            let mut mgr = ZoneManager::new(
+                1.0,
+                WorldClockConfig::Synthetic {
+                    day_length_secs: 1200.0,
+                    start_time_hours: 12.0,
+                },
+                sqlite,
+                Arc::new(FlatTerrain),
+                Arc::new(FlatTerrain),
+            );
+            let (tx1, _rx1) = mpsc::channel(64);
+            let (j1_tx, j1_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 1,
+                name: "DupHero".into(),
+                record: Box::new(rec.clone()),
+                is_new_character: false,
+                outbound: tx1,
+                reply: j1_tx,
+            })
+            .await;
+            j1_rx.await.unwrap().unwrap();
+
+            // Barrier check fails while character has a live entity.
+            let (b_tx, b_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::EnsureSaveBarrierCleared {
+                character_id: rec.id,
+                reply: b_tx,
+            })
+            .await;
+            assert!(b_rx.await.unwrap().is_err());
+
+            // Second Join for the same character_id is rejected.
+            let (tx2, _rx2) = mpsc::channel(64);
+            let (j2_tx, j2_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 2,
+                name: "DupHero".into(),
+                record: Box::new(rec),
+                is_new_character: false,
+                outbound: tx2,
+                reply: j2_tx,
+            })
+            .await;
+            assert!(j2_rx.await.unwrap().is_err());
+            assert_eq!(mgr.zones[&STARTER_ZONE_ID].players.len(), 1);
         }
     }
 }

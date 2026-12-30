@@ -2672,7 +2672,11 @@ mod tests {
         }
 
         let acc = store
-            .register_account("seq@test.invalid".into(), "seq@test.invalid".into(), "hash".into())
+            .register_account(
+                "seq@test.invalid".into(),
+                "seq@test.invalid".into(),
+                "hash".into(),
+            )
             .await
             .unwrap();
         let ch = store
@@ -2716,11 +2720,19 @@ mod tests {
     async fn commit_characters_is_atomic_on_stale_or_missing_member() {
         let store = SqliteStore::open(":memory:").expect("open in-memory store");
         let acc1 = store
-            .register_account("p1@test.invalid".into(), "p1@test.invalid".into(), "hash".into())
+            .register_account(
+                "p1@test.invalid".into(),
+                "p1@test.invalid".into(),
+                "hash".into(),
+            )
             .await
             .unwrap();
         let acc2 = store
-            .register_account("p2@test.invalid".into(), "p2@test.invalid".into(), "hash".into())
+            .register_account(
+                "p2@test.invalid".into(),
+                "p2@test.invalid".into(),
+                "hash".into(),
+            )
             .await
             .unwrap();
         let c1 = store
@@ -2776,7 +2788,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(db1.gold, 0, "first character must roll back when second fails");
+        assert_eq!(
+            db1.gold, 0,
+            "first character must roll back when second fails"
+        );
         assert_eq!(db2.gold, 10);
 
         // Now with fresh sequences for both, both commit atomically.
@@ -2809,7 +2824,11 @@ mod tests {
     async fn commit_guild_create_is_atomic_with_gold_deduction() {
         let store = SqliteStore::open(":memory:").expect("open in-memory store");
         let acc = store
-            .register_account("g@test.invalid".into(), "g@test.invalid".into(), "hash".into())
+            .register_account(
+                "g@test.invalid".into(),
+                "g@test.invalid".into(),
+                "hash".into(),
+            )
             .await
             .unwrap();
         let ch = store

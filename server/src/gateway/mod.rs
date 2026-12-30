@@ -770,6 +770,23 @@ async fn handle_connection<S: SessionStore>(
                     }
 
                     ClientMessage::CharacterEnterWorld { character_id } => {
+                        if let Err(reason) = zone.ensure_save_barrier_cleared(character_id).await {
+                            warn!(
+                                session_id,
+                                account_id,
+                                character_id,
+                                reason,
+                                "blocking CharacterEnterWorld until final save barrier clears"
+                            );
+                            let _ = outbound_tx
+                                .send(ServerMessage::error(
+                                    ErrorCode::BadMessage,
+                                    "character final save is still pending; please retry",
+                                ))
+                                .await;
+                            continue;
+                        }
+
                         let char_record = match characters
                             .load_owned_character(account_id, character_id)
                             .await
@@ -1136,23 +1153,17 @@ async fn handle_connection<S: SessionStore>(
                         }
                     }
                     ClientMessage::ReturnToCharacterSelect => {
-                        if let Some(rec) = zone
-                            .leave_and_take_record(
-                                entity_id,
-                                DespawnReason::ReturnedToCharacterSelect,
-                            )
+                        if let Err(reason) = zone
+                            .leave_and_commit(entity_id, DespawnReason::ReturnedToCharacterSelect)
                             .await
                         {
-                            let seq = characters.next_save_seq(rec.id);
-                            if let Err(err) = characters.save_seq(rec, seq).await {
-                                warn!(
-                                    session_id,
-                                    account_id,
-                                    entity_id,
-                                    %err,
-                                    "failed to save character on ReturnToCharacterSelect"
-                                );
-                            }
+                            warn!(
+                                session_id,
+                                account_id,
+                                entity_id,
+                                reason,
+                                "final save failed on ReturnToCharacterSelect; save barrier held"
+                            );
                         }
                         sessions.leave_world(session_id).await;
                         let roster = match characters.list_characters(account_id).await {
@@ -1195,7 +1206,16 @@ async fn handle_connection<S: SessionStore>(
         ConnectionState::InWorld {
             account_id, world, ..
         } => {
-            zone.leave(world.entity_id, despawn_reason).await;
+            if let Err(reason) = zone.leave_and_commit(world.entity_id, despawn_reason).await {
+                warn!(
+                    session_id,
+                    account_id,
+                    character_id = world.character_id,
+                    entity_id = world.entity_id,
+                    reason,
+                    "final save failed on disconnect; save barrier held"
+                );
+            }
             sessions.remove_session(session_id).await;
             info!(
                 session_id,
