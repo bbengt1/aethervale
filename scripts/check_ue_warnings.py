@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Fail when a UE build log has compiler or UnrealHeaderTool diagnostics attributable to client-ue/Source.
 
+GitHub Actions log prefixes (an ISO timestamp, optionally preceded by
+`gh run view --log` job/step columns) and ANSI color codes are stripped first.
+A line counts as ours only when its location path (`path:line:col:` or
+MSVC/UHT `path(line):`) contains client-ue/Source/, not when the message text
+merely mentions it.
+
 Usage: python3 scripts/check_ue_warnings.py <build-log> [--source-prefix client-ue/Source/]
 
 A warning is attributable to our code when the warning line itself, or any line
@@ -31,7 +37,13 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+# GitHub Actions log prefixes: optional "job\tstep\t" columns (as in
+# `gh run view --log`), then an ISO-8601 UTC timestamp such as
+# "2026-12-30T00:34:23.2522596Z ".
+GH_PREFIX_RE = re.compile(
+    r"^(?:[^\t\n]*\t[^\t\n]*\t)?(?:\ufeff)?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?"
+)
 
 # clang/GCC: "path:line:col: warning: msg" (column optional)
 CLANG_WARN_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+)(?::(?P<col>\d+))?:\s+warning:\s")
@@ -55,6 +67,32 @@ def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
 
 
+def normalize_line(line: str) -> str:
+    """Drop ANSI escapes and any GitHub Actions log prefix from one line."""
+    line = strip_ansi(line).rstrip("\r")
+    line = GH_PREFIX_RE.sub("", line, count=1)
+    # Color codes can also sit right after the timestamp.
+    return strip_ansi(line)
+
+
+def diagnostic_location(line: str) -> str | None:
+    """The location path of a diagnostic or note line, or None if it has none.
+
+    Only the leading `path:line[:col]:` (clang/GCC) or `path(line[,col]):` (MSVC,
+    UHT) counts. Text after the severity label is never treated as a location.
+    """
+    m = MSVC_LOC_RE.match(line)
+    if m:
+        return m.group("path")
+    m = CLANG_LOC_RE.match(line)
+    if m:
+        return m.group("path")
+    m = INCLUDED_FROM_LOC_RE.match(line)
+    if m:
+        return m.group("path")
+    return None
+
+
 def is_warning(line: str) -> bool:
     return bool(CLANG_WARN_RE.match(line) or MSVC_WARN_RE.match(line))
 
@@ -62,6 +100,14 @@ def is_warning(line: str) -> bool:
 CLANG_DIAG_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+)(?::(?P<col>\d+))?:\s+(?:warning|error|fatal error):\s")
 MSVC_DIAG_RE = re.compile(
     r"^(?P<path>.+?)\((?P<line>\d+)(?:,\s*(?P<col>\d+))?\)\s*:\s+(?:warning|error|fatal error)(?:\s+[A-Z]+\d+)?\s*:"
+)
+
+
+# Location prefixes. A Windows drive letter ("C:\...") contains a colon, so allow it.
+CLANG_LOC_RE = re.compile(r"^(?P<path>(?:[A-Za-z]:)?[^:\n]+?):\d+(?::\d+)?:(?:\s|$)")
+MSVC_LOC_RE = re.compile(r"^(?P<path>[^\n]+?)\(\d+(?:,\s*\d+)?\)\s*:")
+INCLUDED_FROM_LOC_RE = re.compile(
+    r"^\s*(?:In file included from|from)\s+(?P<path>(?:[A-Za-z]:)?[^:\n]+?):\d+(?::\d+)?[:,]?"
 )
 
 
@@ -94,7 +140,8 @@ class Warning:
     def our_lines(self, needle: str) -> list[str]:
         hits = []
         for entry in [self.text, *self.block]:
-            if needle in entry.replace("\\", "/"):
+            location = diagnostic_location(entry)
+            if location is not None and needle in location.replace("\\", "/"):
                 hits.append(entry)
         return hits
 
@@ -125,7 +172,7 @@ def find_warnings(lines: list[str]) -> list[Warning]:
 
 def check(text: str, source_prefix: str = "client-ue/Source/") -> tuple[list[Warning], list[Warning]]:
     needle = source_prefix.replace("\\", "/")
-    lines = [strip_ansi(l).rstrip("\r") for l in text.split("\n")]
+    lines = [normalize_line(l) for l in text.split("\n")]
     warnings = find_warnings(lines)
     ours = [w for w in warnings if w.our_lines(needle)]
     return warnings, ours

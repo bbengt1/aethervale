@@ -57,6 +57,9 @@ jobs:
         run: python3 scripts/check_ue_warnings.py "$GITHUB_WORKSPACE/ue-build.log"
 
       - name: Run headless UE 5.9 Automation Tests
+        # Still run and report the tests when the warnings gate (or the compile) fails;
+        # a failed earlier step still fails the job.
+        if: always()
         run: |
           "$UE_ROOT/Engine/Binaries/Linux/UnrealEditor-Cmd" \
             "$GITHUB_WORKSPACE/client-ue/Aethervale.uproject" \
