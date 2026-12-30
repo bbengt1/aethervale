@@ -689,7 +689,9 @@ void AAethervalePlayerController::RefreshInWorldHud()
 	{
 		if (const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 		{
-			TargetDistanceMeters = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), ActiveTarget->GetLatestWirePosition());
+			const FVector PlayerWire = LocalChar->GetPredictedWirePosition();
+			const FVector TargetWire = ActiveTarget->GetLatestWirePosition();
+			TargetDistanceMeters = aethervale::lyra::PlanarDistanceXZ(PlayerWire.X, PlayerWire.Z, TargetWire.X, TargetWire.Z);
 		}
 	}
 
@@ -2129,13 +2131,19 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 		bInteractionDialogSeen = true;
 	}
 
-	// Wire positions are meters; release when the player moves beyond 5.0 m.
-	const double DistMeters = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), Npc->GetLatestWirePosition());
+	// Wire positions are Y-up meters; release when the player moves beyond 5.0 m on the X/Z ground plane.
+	const FVector PlayerWire = LocalChar->GetPredictedWirePosition();
+	const FVector NpcWire = Npc->GetLatestWirePosition();
+	const double DistMeters = aethervale::lyra::PlanarDistanceXZ(PlayerWire.X, PlayerWire.Z, NpcWire.X, NpcWire.Z);
 	const bool bDialogClosed = bInteractionDialogSeen && !bDialogOpen;
 	// Vendor catalog arrives asynchronously; if no dialog ever opens, release after a short grace period.
 	const bool bNeverOpened = !bInteractionDialogSeen && InteractionElapsedSec > 8.0f;
 	if (DistMeters > 5.0 || bDialogClosed || bNeverOpened || !Npc->IsAlive())
 	{
+		if (DistMeters > 5.0 && ZoneChatWidget.IsValid() && ZoneChatWidget->IsVendorPanelOpen())
+		{
+			ZoneChatWidget->CloseVendorPanel();
+		}
 		EndNpcInteraction();
 		return;
 	}

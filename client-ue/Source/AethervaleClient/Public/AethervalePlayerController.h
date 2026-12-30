@@ -227,4 +227,6 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAethervaleLyraClient> LyraClient;
+
+	friend struct FAethervalePlanarDistanceTestAccess;
 };

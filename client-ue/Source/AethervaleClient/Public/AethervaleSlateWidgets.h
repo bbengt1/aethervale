@@ -362,6 +362,9 @@ private:
 	FAethervaleCraftSubmitAction OnCraftClicked;
 	TSharedPtr<SAethervaleCastBar> SpellCastBar;
 	TSharedPtr<SAethervaleActionBar> ActionBarWidget;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervalePlanarDistanceTestAccess;
+#endif
 	TMap<FString, FVector2D> SavedLayoutOffsets;
 	TSharedPtr<SBorder> LootPromptContainer;
 	TSharedPtr<STextBlock> LootPromptBlock;

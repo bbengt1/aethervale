@@ -53,6 +53,9 @@ public:
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervalePlanarDistanceTestAccess;
+#endif
 	int32 SlotIndex = 0;
 	FAethervaleActionSlotClicked OnSlotClicked;
 	FAethervaleActionSlotView View;
@@ -84,4 +87,7 @@ public:
 
 private:
 	TArray<TSharedPtr<SAethervaleActionSlot>> Slots;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervalePlanarDistanceTestAccess;
+#endif
 };
