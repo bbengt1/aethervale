@@ -479,6 +479,25 @@ async fn visit_mailbox(addr: String, index: usize, zones: Zones) -> Result<(), S
         return Err(format!("{label}: player at {p:?} is {d:.2} m away"));
     }
 
+    // The final approach must cross open ground, with no collider between
+    // the player and the mailbox other than the mailbox itself.
+    let own_collider = format!("z{}_mailbox", m.zone);
+    for i in 0..=20 {
+        let t = f64::from(i) / 20.0;
+        let x = p.0 + (m.position.0 - p.0) * t;
+        let z = p.1 + (m.position.1 - p.1) * t;
+        if let Some(c) = zone
+            .cols
+            .iter()
+            .find(|c| c.id != own_collider && c.gap(x, z, 0.0) <= 0.0)
+        {
+            return Err(format!(
+                "{label}: approach from {p:?} is blocked by collider {}",
+                c.id
+            ));
+        }
+    }
+
     // Confirm the specific mailbox object exists before listing mail.
     bot.client.world_object_interact(m.id).await?;
     bot.client
@@ -510,6 +529,49 @@ async fn visit_mailbox(addr: String, index: usize, zones: Zones) -> Result<(), S
     Ok(())
 }
 
+// Wren is within 5 m when viewed from behind the Bowyer's north wall,
+// but the wall must prevent interaction (#260).
+async fn through_wall(addr: String, zones: Zones) -> Result<(), String> {
+    let v = &VISITS[6];
+    let z1 = zones.get(1);
+    let z3 = zones.get(3);
+    let name = format!("KmWalln{}", unique_suffix());
+    let mut bot = login(&addr, &name, "through-wall interaction").await?;
+    travel(&mut bot, &z1, ZONE_1_TO_Z3_PORTAL, 3.0).await?;
+    transfer_to_zone_3(&mut bot).await?;
+    bot.refresh(&z3).await?;
+    travel(&mut bot, &z3, (-38.0, -50.6), 0.0).await?;
+    bot.refresh(&z3).await?;
+    let p = xz(bot.me.pos);
+    let d = dist(p, v.npc);
+    if p.1 >= -50.0 || d > 5.0 {
+        return Err(format!(
+            "through-wall check: expected to stand north of the Bowyer within 5 m, got {p:?} ({d:.2} m)"
+        ));
+    }
+    let reply = interact(&mut bot, v, false).await?;
+    match &reply {
+        Reply::Error(code, _) if code == "out_of_range" => {}
+        _ => {
+            return Err(format!(
+                "{}: expected out_of_range through the north wall, got {reply:?}",
+                v.name
+            ))
+        }
+    }
+    println!(
+        "    {}: through-wall check at ({:.2}, {:.2}), {d:.2} m away; {reply:?}",
+        v.name, p.0, p.1
+    );
+    if !bot.violations.is_empty() {
+        return Err(format!(
+            "through-wall check: collision violations: {:?}",
+            bot.violations
+        ));
+    }
+    Ok(())
+}
+
 pub async fn run(addr: &str) -> Result<(), String> {
     let zones = Zones([
         Arc::new(Zone::load(1)?),
@@ -534,6 +596,10 @@ pub async fn run(addr: &str) -> Result<(), String> {
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    tasks.push((
+        "through-wall interaction",
+        tokio::spawn(through_wall(addr.to_string(), zones.clone())),
+    ));
     let mut errors = Vec::new();
     for (name, task) in tasks {
         match task.await {
