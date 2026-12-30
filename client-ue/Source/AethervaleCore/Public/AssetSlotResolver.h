@@ -42,6 +42,37 @@ struct AETHERVALECORE_API FLocalFabBinding {
 	std::string anim_run;
 	std::string anim_attack;
 	std::string anim_death;
+
+	// Kingsmarket architecture fit settings written by scripts/bind_fab_assets.py (#240).
+	// The shared zone footprints stay authoritative; these only describe how a kit piece is fitted.
+	std::string footprint_fit;
+	double target_width_cm = 0.0;
+	double target_depth_cm = 0.0;
+	double yaw_offset_deg = 0.0;
+	/// Door position in mesh-local cm ([x, y]); absent means the center of the mesh's +X front face.
+	bool has_door_local_offset = false;
+	double door_local_offset_x_cm = 0.0;
+	double door_local_offset_y_cm = 0.0;
+	/// Gate inner opening: fraction of the longer horizontal mesh span, or width in unscaled mesh cm.
+	/// opening_fraction wins when both are present; when neither is present the runtime uses its default.
+	bool has_opening_fraction = false;
+	double opening_fraction = 0.0;
+	bool has_opening_width_cm = false;
+	double opening_width_cm = 0.0;
+	/// Offset of the inner opening center from the mesh bounds center, along the longer horizontal axis.
+	double opening_center_offset_cm = 0.0;
+	/// "measured" or "override"; empty when the binder did not record a source.
+	std::string opening_source;
+	/// Optional uniform-scale cap for this slot (0 = uncapped).
+	double max_uniform_scale = 0.0;
+	/// Full mesh bounds measured by the binder inside UE (absent in offline bindings).
+	bool has_measured_bounds = false;
+	/// Sides of the kit piece that are open (no wall): any of north, south, east, west (wire -z, +z, +x, -x).
+	/// has_kit_open_sides is false when the binding does not say, which is treated as unknown.
+	bool has_kit_open_sides = false;
+	std::vector<std::string> kit_open_sides;
+	double measured_bounds_min_cm[3] = {0.0, 0.0, 0.0};
+	double measured_bounds_max_cm[3] = {0.0, 0.0, 0.0};
 };
 
 struct AETHERVALECORE_API FResolvedAssetSlot {

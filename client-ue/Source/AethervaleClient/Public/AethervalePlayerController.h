@@ -41,6 +41,15 @@ enum class EAethervaleFocusKind : uint8
 	Portal,
 };
 
+/** Result of the client-side /sit check, mirroring the server's EmoteSit (#264). */
+enum class EAethervaleEmoteSitCheck : uint8
+{
+	Seat,
+	Ground,
+	Blocked,
+	StandUp
+};
+
 UCLASS()
 class AETHERVALECLIENT_API AAethervalePlayerController : public APlayerController
 {
@@ -76,6 +85,7 @@ private:
 	friend class FAethervaleSelectedInteractionPromptTest;
 	friend struct FAethervaleVendorCatalogTestFixture;
 	friend struct FAethervaleKingsmarketInteractionTestAccess;
+	friend struct FAethervaleLosParityTestAccess;
 #endif
 	/** Prompt for the current target only; empty when nothing usable is targeted. */
 	FString BuildCurrentInteractionPrompt() const;
@@ -108,6 +118,16 @@ private:
 	void ClearWorldObjectTarget();
 	/** Nearest usable friendly NPC or world object within MaxRangeMeters (planar X/Z). */
 	bool FindNearestUsableWithin(double MaxRangeMeters, EAethervaleFocusKind& OutKind, int64& OutId) const;
+	/**
+	 * Line of sight for vendor, auctioneer, mailbox and NPC-talk interactions (#240): clear 2D segment
+	 * from the local player to the wire position against the shared wall and building colliders.
+	 */
+	bool HasInteractionLineOfSight(double TargetWireX, double TargetWireZ) const;
+	bool HasInteractionLineOfSight(double TargetWireX, double TargetWireZ, int64 IgnoreObjectId) const;
+	bool HasWorldObjectLineOfSight(const AAethervaleWorldObjectActor* Obj) const;
+	static bool WorldObjectNeedsLineOfSight(const FString& Kind);
+	/** Player to each unoccupied seat within 2.5 m; reports the nearest seat with line of sight. */
+	EAethervaleEmoteSitCheck CheckEmoteSit(int64* OutSeatId = nullptr) const;
 	/** Focuses the nearest usable thing within 5 m (NPC, world object, loot drop or portal). Never interacts. */
 	void FocusNearestUsable();
 	AAethervaleLootActor* GetTargetedLoot() const;

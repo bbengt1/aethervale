@@ -51,10 +51,6 @@ namespace AethervaleKitDetail
 		return Size.X > 1.0 && Size.Y > 1.0 && Size.Z > 1.0;
 	}
 
-	const FAethervaleTownCollider* FindCollider(const FAethervaleTownLayout& L, const FString& Id)
-	{
-		return L.Colliders.FindByPredicate([&Id](const FAethervaleTownCollider& C) { return C.Id == Id; });
-	}
 
 	bool IsBuildingWallCollider(const FString& ColliderId)
 	{
@@ -89,6 +85,48 @@ namespace AethervaleKitDetail
 	{
 		return FMath::Abs(P.X - D.X) <= 0.5 * D.Width + 0.6 && FMath::Abs(P.Z - D.Z) <= 0.5 * D.Width + 0.6;
 	}
+	/** Side name (north, south, east, west) of a building wall collider id, or empty. */
+	FString WallSide(const FString& ColliderId)
+	{
+		const int32 At = ColliderId.Find(TEXT("_wall_"), ESearchCase::CaseSensitive);
+		if (At == INDEX_NONE)
+		{
+			return FString();
+		}
+		FString Side = ColliderId.Mid(At + 6);
+		Side.RemoveFromEnd(TEXT("_a"));
+		Side.RemoveFromEnd(TEXT("_b"));
+		return Side.ToLower();
+	}
+
+	/** Side of the building the door gap sits on. Wire +X is east, +Z is south. */
+	FString DoorSide(const FAethervaleTownBuilding& B)
+	{
+		if (!B.bHasDoor)
+		{
+			return FString();
+		}
+		const double CX = 0.5 * (B.MinX + B.MaxX);
+		const double CZ = 0.5 * (B.MinZ + B.MaxZ);
+		if (B.Door.bAlongX)
+		{
+			return B.Door.Z < CZ ? TEXT("north") : TEXT("south");
+		}
+		return B.Door.X < CX ? TEXT("west") : TEXT("east");
+	}
+
+	bool ListsSide(const TArray<FString>& Sides, const FString& Side)
+	{
+		for (const FString& S : Sides)
+		{
+			if (S.TrimStartAndEnd().ToLower() == Side)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 }
 
 int32 FAethervaleKitPlan::NumHidden() const
@@ -174,6 +212,7 @@ bool FAethervaleKingsmarketKit::FitToFootprint(
 	}
 	const FVector Rot = RotatedSize(Bounds, YawDeg);
 	// Rotated size is Unreal X (wire depth) and Unreal Y (wire width).
+	// One uniform scale for every axis: the mesh keeps its authored shape.
 	const double Scale = FMath::Min(FootD * CmPerMeter / Rot.X, FootW * CmPerMeter / Rot.Y);
 	if (!(Scale > FitEpsilon) || !FMath::IsFinite(Scale))
 	{
@@ -192,6 +231,8 @@ bool FAethervaleKingsmarketKit::FitToFootprint(
 	OutPlacement.Scale = Scale;
 	OutPlacement.YawDeg = FRotator::NormalizeAxis(YawDeg);
 	OutPlacement.Transform = FTransform(Rotation, Location, FVector(Scale));
+	OutPlacement.PlacedHeightM = Bounds.Size().Z * Scale / CmPerMeter;
+	OutPlacement.ShapeRatio = ShapeRatioForFootprint(Bounds, YawDeg, Footprint);
 
 	const double PlacedD = Rot.X * Scale / CmPerMeter;
 	const double PlacedW = Rot.Y * Scale / CmPerMeter;
@@ -204,6 +245,179 @@ bool FAethervaleKingsmarketKit::FitToFootprint(
 	return true;
 }
 
+double FAethervaleKingsmarketKit::ShapeRatioForFootprint(
+	const FAethervaleKitMeshBounds& Bounds,
+	double YawDeg,
+	const FAethervaleKitFootprint& Footprint)
+{
+	using namespace AethervaleKitDetail;
+	if (!Usable(Bounds))
+	{
+		return 1.0;
+	}
+	const double FootW = Footprint.MaxX - Footprint.MinX;
+	const double FootD = Footprint.MaxZ - Footprint.MinZ;
+	const FVector Rot = RotatedSize(Bounds, YawDeg);
+	if (FootW <= FitEpsilon || FootD <= FitEpsilon || Rot.X <= FitEpsilon || Rot.Y <= FitEpsilon)
+	{
+		return 1.0;
+	}
+	const double ScaleAlongZ = FootD * CmPerMeter / Rot.X;
+	const double ScaleAlongX = FootW * CmPerMeter / Rot.Y;
+	return FMath::Max(ScaleAlongZ, ScaleAlongX) / FMath::Min(ScaleAlongZ, ScaleAlongX);
+}
+
+double FAethervaleKingsmarketKit::GateOpeningLocalCm(const FAethervaleKitSlot& Slot)
+{
+	const FVector Size = Slot.Bounds.Size();
+	const double SpanCm = FMath::Max(Size.X, Size.Y);
+	double Inner = 0.0;
+	// A source other than measured or override (for example an old guessed default) is not trusted.
+	if (!Slot.OpeningSource.IsEmpty() && Slot.OpeningSource != TEXT("measured") && Slot.OpeningSource != TEXT("override"))
+	{
+		return 0.0;
+	}
+	if (Slot.bHasOpeningFraction)
+	{
+		if (!FMath::IsFinite(Slot.OpeningFraction) || Slot.OpeningFraction <= 0.0 || Slot.OpeningFraction > 1.0)
+		{
+			return 0.0;
+		}
+		Inner = SpanCm * Slot.OpeningFraction;
+	}
+	else if (Slot.bHasOpeningWidth)
+	{
+		Inner = Slot.OpeningWidthCm;
+	}
+	if (!FMath::IsFinite(Inner) || Inner <= 0.0 || Inner > SpanCm + 0.5)
+	{
+		return 0.0;
+	}
+	return Inner;
+}
+
+FVector2D FAethervaleKingsmarketKit::DoorLocalCm(const FAethervaleKitSlot& Slot)
+{
+	if (Slot.bHasDoorLocalOffset)
+	{
+		return Slot.DoorLocalOffsetCm;
+	}
+	// Default: the middle of the authored front (+X) face.
+	return FVector2D(Slot.Bounds.Max.X, Slot.Bounds.Center().Y);
+}
+
+bool FAethervaleKingsmarketKit::ShouldShowNameplate(bool bBaseVisible, bool bLineOfSightBlocked)
+{
+	return bBaseVisible && !bLineOfSightBlocked;
+}
+
+bool FAethervaleKingsmarketKit::ShouldRecheckOcclusion(double NowSeconds, double LastCheckSeconds, double IntervalSeconds)
+{
+	return LastCheckSeconds < 0.0 || NowSeconds < LastCheckSeconds || NowSeconds - LastCheckSeconds >= IntervalSeconds;
+}
+
+namespace AethervaleKitDetail
+{
+	void UeToWire(const FVector& Ue, double& OutX, double& OutZ)
+	{
+		// UE.x = -wire.z, UE.y = wire.x (cm).
+		OutX = Ue.Y / CmPerMeter;
+		OutZ = -Ue.X / CmPerMeter;
+	}
+
+	/** Moves a placement horizontally by a wire-space delta and updates its placed bounds. */
+	void ShiftPlacement(FAethervaleKitPlacement& Place, double DX, double DZ)
+	{
+		FVector Loc = Place.Transform.GetLocation();
+		Loc.X += -DZ * CmPerMeter;
+		Loc.Y += DX * CmPerMeter;
+		Place.Transform.SetLocation(Loc);
+		Place.PlacedMinX += DX;
+		Place.PlacedMaxX += DX;
+		Place.PlacedMinZ += DZ;
+		Place.PlacedMaxZ += DZ;
+	}
+
+	void Reject(FAethervaleKitPlan& Plan, const FString& SlotId, const FString& OwnerId, const FString& Reason)
+	{
+		FAethervaleKitRejection R;
+		R.SlotId = SlotId;
+		R.OwnerId = OwnerId;
+		R.Reason = Reason;
+		Plan.Rejections.Add(R);
+	}
+
+	bool ShapeOk(double Ratio)
+	{
+		return Ratio <= FAethervaleKingsmarketKit::MaxShapeRatio + 1e-6;
+	}
+
+	double CapScale(double Scale, double Cap)
+	{
+		return Cap > 0.0 ? FMath::Min(Scale, Cap) : Scale;
+	}
+
+	/** Rescales a placement uniformly about its footprint center and ground, e.g. for a per-slot cap. */
+	void RescalePlacement(FAethervaleKitPlacement& Place, const FAethervaleKitMeshBounds& Bounds, double NewScale, double GroundY)
+	{
+		if (FMath::IsNearlyEqual(NewScale, Place.Scale) || !(Place.Scale > 0.0))
+		{
+			return;
+		}
+		const double Factor = NewScale / Place.Scale;
+		const FRotator Rotation = Place.Transform.Rotator();
+		const FVector Center = Bounds.Center();
+		const double CX = 0.5 * (Place.PlacedMinX + Place.PlacedMaxX);
+		const double CZ = 0.5 * (Place.PlacedMinZ + Place.PlacedMaxZ);
+		const FVector Target = WireToUe(CX, GroundY, CZ);
+		const FVector ScaledCenter = Rotation.RotateVector(FVector(Center.X, Center.Y, 0.0)) * NewScale;
+		Place.Transform = FTransform(Rotation,
+			FVector(Target.X - ScaledCenter.X, Target.Y - ScaledCenter.Y, GroundY * CmPerMeter - Bounds.Min.Z * NewScale),
+			FVector(NewScale));
+		Place.PlacedMinX = CX - 0.5 * (Place.PlacedMaxX - Place.PlacedMinX) * Factor;
+		Place.PlacedMaxX = CX + 0.5 * (Place.PlacedMaxX - Place.PlacedMinX) * Factor;
+		Place.PlacedMinZ = CZ - 0.5 * (Place.PlacedMaxZ - Place.PlacedMinZ) * Factor;
+		Place.PlacedMaxZ = CZ + 0.5 * (Place.PlacedMaxZ - Place.PlacedMinZ) * Factor;
+		Place.Scale = NewScale;
+		Place.PlacedHeightM *= Factor;
+	}
+
+	/** Collider ids whose fallback visuals belong to a building (its walls, and props standing inside it). */
+	bool ColliderInsideBuilding(const FAethervaleTownCollider& C, const FAethervaleTownBuilding& B)
+	{
+		return C.X >= B.MinX - 0.01 && C.X <= B.MaxX + 0.01 && C.Z >= B.MinZ - 0.01 && C.Z <= B.MaxZ + 0.01;
+	}
+
+	/**
+	 * Whether the kit mesh visibly covers one side of a swapped building. The door side is covered only
+	 * when the kit entrance was aligned onto the server door gap. Any other side is covered only when the
+	 * binding lists the kit's open sides and does not list this one. Unknown means keep the wall visible.
+	 */
+	bool KitCoversSide(
+		const FAethervaleTownBuilding& B,
+		const FString& Side,
+		const TMap<FString, const FAethervaleKitSlot*>& SlotsByBuilding,
+		const TSet<FString>& AlignedDoors,
+		const TSet<FString>& ShortSides)
+	{
+		if (Side.IsEmpty() || ShortSides.Contains(B.Id + TEXT(":") + Side))
+		{
+			return false;
+		}
+		if (Side == DoorSide(B))
+		{
+			return AlignedDoors.Contains(B.Id);
+		}
+		const FAethervaleKitSlot* const* Slot = SlotsByBuilding.Find(B.Id);
+		if (!Slot || !*Slot || !(*Slot)->bHasOpenSides)
+		{
+			return false;
+		}
+		return !ListsSide((*Slot)->OpenSides, Side);
+	}
+
+}
+
 FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLayout& Layout, const TArray<FAethervaleKitSlot>& Slots)
 {
 	using namespace AethervaleKitDetail;
@@ -212,6 +426,9 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 
 	TSet<FString> SwappedBuildings;
 	TSet<FString> BuildingsKeepingFallbackRoof;
+	TMap<FString, const FAethervaleKitSlot*> SwappedBuildingSlots;
+	TSet<FString> BuildingsWithAlignedDoor;
+	TSet<FString> ShortBuildingSides;
 
 	for (const FAethervaleTownBuilding& B : Layout.Buildings)
 	{
@@ -229,12 +446,66 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		FAethervaleKitPlacement Place;
 		if (!FitToFootprint(Slot->Bounds, Yaw, Foot, Place))
 		{
+			Reject(Plan, Slot->SlotId, B.Id, TEXT("mesh bounds unusable"));
 			continue;
+		}
+		if (!ShapeOk(Place.ShapeRatio))
+		{
+			Reject(Plan, Slot->SlotId, B.Id, FString::Printf(
+				TEXT("would need a %.0f%% shape change to fit its footprint (limit %.0f%%); keeping the CC0 fallback"),
+				(Place.ShapeRatio - 1.0) * 100.0, (MaxShapeRatio - 1.0) * 100.0));
+			continue;
+		}
+		RescalePlacement(Place, Slot->Bounds, CapScale(Place.Scale, Slot->MaxUniformScale), Foot.GroundY);
+
+		// Door alignment: move the fitted mesh so its kit door lands on the collider door-gap center,
+		// and its front face sits on the gap's wall line. Footprints and colliders are not modified.
+		if (B.bHasDoor)
+		{
+			const FVector2D DoorLocal = DoorLocalCm(*Slot);
+			const FVector DoorUe = Place.Transform.TransformPosition(FVector(DoorLocal.X, DoorLocal.Y, 0.0));
+			double DoorX = 0.0;
+			double DoorZ = 0.0;
+			UeToWire(DoorUe, DoorX, DoorZ);
+			const double DX = B.Door.X - DoorX;
+			const double DZ = B.Door.Z - DoorZ;
+			Place.DoorShiftM = FMath::Sqrt(FMath::Square(DX) + FMath::Square(DZ));
+			ShiftPlacement(Place, DX, DZ);
+			const FVector DoorUe2 = Place.Transform.TransformPosition(FVector(DoorLocal.X, DoorLocal.Y, 0.0));
+			UeToWire(DoorUe2, Place.DoorWireX, Place.DoorWireZ);
+			Place.bHasDoor = true;
+			Place.DoorAlignErrorM = FMath::Sqrt(FMath::Square(B.Door.X - Place.DoorWireX) + FMath::Square(B.Door.Z - Place.DoorWireZ));
 		}
 		Place.SlotId = Slot->SlotId;
 		Place.OwnerId = B.Id;
+		// Fit is uniform and the mesh may slide to meet the door, so a kit side can stop short of the server wall.
+		Place.GapWestM = FMath::Max(0.0, Place.PlacedMinX - B.MinX);
+		Place.GapEastM = FMath::Max(0.0, B.MaxX - Place.PlacedMaxX);
+		Place.GapNorthM = FMath::Max(0.0, Place.PlacedMinZ - B.MinZ);
+		Place.GapSouthM = FMath::Max(0.0, B.MaxZ - Place.PlacedMaxZ);
+		{
+			const TCHAR* SideNames[4] = { TEXT("north"), TEXT("south"), TEXT("east"), TEXT("west") };
+			const double SideGaps[4] = { Place.GapNorthM, Place.GapSouthM, Place.GapEastM, Place.GapWestM };
+			for (int32 SideIndex = 0; SideIndex < 4; ++SideIndex)
+			{
+				if (SideGaps[SideIndex] > MaxCoveredSideGapM + FitEpsilon)
+				{
+					FAethervaleKitSideGap Gap;
+					Gap.BuildingId = B.Id;
+					Gap.Side = SideNames[SideIndex];
+					Gap.GapM = SideGaps[SideIndex];
+					Plan.SideGaps.Add(Gap);
+					ShortBuildingSides.Add(B.Id + TEXT(":") + Gap.Side);
+				}
+			}
+		}
 		Plan.Placements.Add(Place);
 		SwappedBuildings.Add(B.Id);
+		SwappedBuildingSlots.Add(B.Id, Slot);
+		if (B.bHasDoor && Place.DoorAlignErrorM <= 0.5 * B.Door.Width)
+		{
+			BuildingsWithAlignedDoor.Add(B.Id);
+		}
 
 		bool bRoofCovered = Slot->bIncludesRoof;
 		const FString RoofSlotId = BuildingRoofSlotId(B.Id);
@@ -242,10 +513,10 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		{
 			if (const FAethervaleKitSlot* Roof = FindSlot(Slots, RoofSlotId))
 			{
-				FAethervaleKitPlacement RoofPlace;
 				// The roof shares the structure's authored pivot, so reuse the structure transform.
-				RoofPlace = Place;
+				FAethervaleKitPlacement RoofPlace = Place;
 				RoofPlace.SlotId = Roof->SlotId;
+				RoofPlace.bHasDoor = false;
 				Plan.Placements.Add(RoofPlace);
 				bRoofCovered = true;
 			}
@@ -290,22 +561,30 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			Yaw += WallSlot->YawOffsetDeg;
 			const double MeshLen = (bMeshLongX ? Size.X : Size.Y) / CmPerMeter;
 			const double MeshThick = (bMeshLongX ? Size.Y : Size.X) / CmPerMeter;
-			const double ScaleThick = Thick / MeshThick;
-			const int32 Count = FMath::Max(1, FMath::RoundToInt(Length / FMath::Max(MeshLen * ScaleThick, 0.01)));
-			const double ScaleLen = Length / (Count * MeshLen);
-			const double Scale = FMath::Min(ScaleThick, ScaleLen);
-			if (!(Scale > FitEpsilon))
+			// Uniform scale from the wall thickness. Segments are repeated (never stretched) along the run.
+			const double Scale = CapScale(Thick / MeshThick, WallSlot->MaxUniformScale);
+			if (!(Scale > FitEpsilon) || !(MeshLen > FitEpsilon))
 			{
 				continue;
 			}
 			const double TileLen = MeshLen * Scale;
-			const double Start = -0.5 * Count * TileLen + 0.5 * TileLen;
+			// Space segments by their measured length minus a small overlap, and cover the whole run
+			// (plus an overlap at both ends, where the run meets a tower, the gate or a corner).
+			const double CoverLen = Length + 2.0 * WallSegmentOverlap * TileLen;
+			const double Step = TileLen * (1.0 - WallSegmentOverlap);
+			int32 Count = 1;
+			if (CoverLen > TileLen)
+			{
+				Count = 1 + FMath::CeilToInt((CoverLen - TileLen) / FMath::Max(Step, 0.01) - 1e-6);
+			}
+			const double UsedStep = Count > 1 ? FMath::Min(Step, (CoverLen - TileLen) / (Count - 1)) : 0.0;
+			const double Start = -0.5 * ((Count - 1) * UsedStep);
 			const FRotator Rotation(0.0, Yaw, 0.0);
 			const FVector Center = WallSlot->Bounds.Center();
 			const FVector ScaledCenter = Rotation.RotateVector(FVector(Center.X, Center.Y, 0.0)) * Scale;
 			for (int32 i = 0; i < Count; ++i)
 			{
-				const double Along = Start + i * TileLen;
+				const double Along = Start + i * UsedStep;
 				const double WX = C.X + (bAlongX ? Along : 0.0);
 				const double WZ = C.Z + (bAlongX ? 0.0 : Along);
 				const FVector Target = WireToUe(WX, C.YMin, WZ);
@@ -317,6 +596,13 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 				Place.Transform = FTransform(Rotation,
 					FVector(Target.X - ScaledCenter.X, Target.Y - ScaledCenter.Y, C.YMin * CmPerMeter - WallSlot->Bounds.Min.Z * Scale),
 					FVector(Scale));
+				Place.PlacedHeightM = Size.Z * Scale / CmPerMeter;
+				const double HalfLen = 0.5 * TileLen;
+				const double HalfThick = 0.5 * MeshThick * Scale;
+				Place.PlacedMinX = WX - (bAlongX ? HalfLen : HalfThick);
+				Place.PlacedMaxX = WX + (bAlongX ? HalfLen : HalfThick);
+				Place.PlacedMinZ = WZ - (bAlongX ? HalfThick : HalfLen);
+				Place.PlacedMaxZ = WZ + (bAlongX ? HalfThick : HalfLen);
 				Plan.Placements.Add(Place);
 			}
 			SwappedCityWalls.Add(C.Id);
@@ -341,8 +627,17 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			FAethervaleKitPlacement Place;
 			if (!FitToFootprint(TowerSlotResolved->Bounds, TowerSlotResolved->YawOffsetDeg, Foot, Place))
 			{
+				Reject(Plan, TowerSlotResolved->SlotId, C.Id, TEXT("mesh bounds unusable"));
 				continue;
 			}
+			if (!ShapeOk(Place.ShapeRatio))
+			{
+				Reject(Plan, TowerSlotResolved->SlotId, C.Id, FString::Printf(
+					TEXT("would need a %.0f%% shape change to fit its footprint (limit %.0f%%); keeping the CC0 fallback"),
+					(Place.ShapeRatio - 1.0) * 100.0, (MaxShapeRatio - 1.0) * 100.0));
+				continue;
+			}
+			RescalePlacement(Place, TowerSlotResolved->Bounds, CapScale(Place.Scale, TowerSlotResolved->MaxUniformScale), Foot.GroundY);
 			Place.SlotId = TowerSlotResolved->SlotId;
 			Place.OwnerId = C.Id;
 			Plan.Placements.Add(Place);
@@ -356,44 +651,93 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		if (const FAethervaleKitSlot* Gate = FindSlot(Slots, GateSlot))
 		{
 			const FAethervaleTownDoor& G = Layout.Gate;
-			FAethervaleKitFootprint Foot;
-			if (G.bAlongX)
+			if (!Usable(Gate->Bounds))
 			{
-				Foot.MinX = G.X - 0.5 * G.Width;
-				Foot.MaxX = G.X + 0.5 * G.Width;
-				Foot.MinZ = G.Z - G.HalfThickness;
-				Foot.MaxZ = G.Z + G.HalfThickness;
+				Reject(Plan, Gate->SlotId, TEXT("gate"), TEXT("mesh bounds unusable"));
 			}
 			else
 			{
-				Foot.MinX = G.X - G.HalfThickness;
-				Foot.MaxX = G.X + G.HalfThickness;
-				Foot.MinZ = G.Z - 0.5 * G.Width;
-				Foot.MaxZ = G.Z + 0.5 * G.Width;
-			}
-			// Arch opening faces through the gate, along the passage (perpendicular to the wall run).
-			double Yaw = G.bAlongX ? 0.0 : 90.0;
-			Yaw += Gate->YawOffsetDeg;
-			FAethervaleKitPlacement Place;
-			if (FitToFootprint(Gate->Bounds, Yaw, Foot, Place))
-			{
-				// The gate opening is only as deep as the wall; let the arch span the opening width
-				// without being squeezed by the thin wall depth.
-				const FVector Rot = RotatedSize(Gate->Bounds, Yaw);
-				const double WidthM = G.Width;
-				const double AcrossCm = G.bAlongX ? Rot.Y : Rot.X;
-				const double Scale = WidthM * CmPerMeter / FMath::Max(AcrossCm, 1.0);
-				if (Scale > FitEpsilon)
+				const FVector Size = Gate->Bounds.Size();
+				const bool bMeshLongX = Size.X >= Size.Y;
+				// The arch spans the opening along the wall run. A wall run along wire X runs along Unreal Y.
+				double Yaw = G.bAlongX ? 90.0 : 0.0;
+				if (!bMeshLongX)
+				{
+					Yaw += 90.0;
+				}
+				Yaw += Gate->YawOffsetDeg;
+				const double SpanCm = bMeshLongX ? Size.X : Size.Y;
+				// Uniform scale from the inner arch opening, not the whole span, which can include piers or towers.
+				const double InnerCm = GateOpeningLocalCm(*Gate);
+				const double Scale = InnerCm > FitEpsilon ? G.Width * CmPerMeter / InnerCm : 0.0;
+				double WallHeight = 8.0;
+				for (const FAethervaleTownCollider& C : Layout.Colliders)
+				{
+					if (C.Source == TEXT("city_wall"))
+					{
+						WallHeight = C.YMax - C.YMin;
+						break;
+					}
+				}
+				const double Height = Size.Z * Scale / CmPerMeter;
+				FVector OpeningCenter = Gate->Bounds.Center();
+				if (bMeshLongX)
+				{
+					OpeningCenter.X += Gate->OpeningCenterOffsetCm;
+				}
+				else
+				{
+					OpeningCenter.Y += Gate->OpeningCenterOffsetCm;
+				}
+				if ((!Gate->bHasOpeningFraction && !Gate->bHasOpeningWidth)
+					|| (!Gate->OpeningSource.IsEmpty() && Gate->OpeningSource != TEXT("measured") && Gate->OpeningSource != TEXT("override")))
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), TEXT("opening unknown; keeping the CC0 fallback"));
+				}
+				else if (!(Scale > FitEpsilon) || !FMath::IsFinite(Scale))
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), TEXT("invalid gate opening or scale; keeping the CC0 fallback"));
+				}
+				else if (!FMath::IsFinite(Gate->OpeningCenterOffsetCm)
+					|| FMath::Abs(Gate->OpeningCenterOffsetCm) + 0.5 * InnerCm > 0.5 * SpanCm + 0.5)
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), TEXT("gate opening center lies outside the mesh; keeping the CC0 fallback"));
+				}
+				else if (Gate->MaxUniformScale > 0.0 && Scale > Gate->MaxUniformScale + 1e-9)
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), FString::Printf(
+						TEXT("needs uniform scale %.3f for a %.2f m inner opening, above max_uniform_scale %.3f; keeping the CC0 fallback"),
+						Scale, G.Width, Gate->MaxUniformScale));
+				}
+				else if (!(Height <= MaxGateHeightToWall * WallHeight + 1e-6))
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), FString::Printf(
+						TEXT("needs height %.2f m for a %.2f m inner opening, above %.0fx the city wall height (%.2f m); keeping the CC0 fallback"),
+						Height, G.Width, MaxGateHeightToWall, WallHeight));
+				}
+				else
 				{
 					const FRotator Rotation(0.0, Yaw, 0.0);
 					const FVector Center = Gate->Bounds.Center();
-					const FVector ScaledCenter = Rotation.RotateVector(FVector(Center.X, Center.Y, 0.0)) * Scale;
+					const FVector ScaledOpening = Rotation.RotateVector(FVector(OpeningCenter.X, OpeningCenter.Y, 0.0)) * Scale;
 					const FVector Target = WireToUe(G.X, 0.0, G.Z);
+					FAethervaleKitPlacement Place;
 					Place.Scale = Scale;
 					Place.YawDeg = FRotator::NormalizeAxis(Yaw);
+					Place.GateOpeningM = InnerCm * Scale / CmPerMeter;
 					Place.Transform = FTransform(Rotation,
-						FVector(Target.X - ScaledCenter.X, Target.Y - ScaledCenter.Y, -Gate->Bounds.Min.Z * Scale),
+						FVector(Target.X - ScaledOpening.X, Target.Y - ScaledOpening.Y, -Gate->Bounds.Min.Z * Scale),
 						FVector(Scale));
+					Place.PlacedHeightM = Height;
+					double MeshX = G.X;
+					double MeshZ = G.Z;
+					UeToWire(Place.Transform.TransformPosition(FVector(Center.X, Center.Y, Gate->Bounds.Min.Z)), MeshX, MeshZ);
+					const double HalfSpan = 0.5 * SpanCm * Scale / CmPerMeter;
+					const double HalfDepth = 0.5 * (bMeshLongX ? Size.Y : Size.X) * Scale / CmPerMeter;
+					Place.PlacedMinX = MeshX - (G.bAlongX ? HalfSpan : HalfDepth);
+					Place.PlacedMaxX = MeshX + (G.bAlongX ? HalfSpan : HalfDepth);
+					Place.PlacedMinZ = MeshZ - (G.bAlongX ? HalfDepth : HalfSpan);
+					Place.PlacedMaxZ = MeshZ + (G.bAlongX ? HalfDepth : HalfSpan);
 					Place.SlotId = Gate->SlotId;
 					Place.OwnerId = TEXT("gate");
 					Plan.Placements.Add(Place);
@@ -440,6 +784,14 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			{
 				continue;
 			}
+			if (!ShapeOk(Place.ShapeRatio))
+			{
+				Reject(Plan, Slot->SlotId, C.Id, FString::Printf(
+					TEXT("would need a %.0f%% shape change to fit its footprint (limit %.0f%%); keeping the CC0 fallback"),
+					(Place.ShapeRatio - 1.0) * 100.0, (MaxShapeRatio - 1.0) * 100.0));
+				continue;
+			}
+			RescalePlacement(Place, Slot->Bounds, CapScale(Place.Scale, Slot->MaxUniformScale), Foot.GroundY);
 			Place.SlotId = Slot->SlotId;
 			Place.OwnerId = C.Id;
 			Plan.Placements.Add(Place);
@@ -450,6 +802,24 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 	if (SwappedBuildings.Num() == 0 && SwappedCityWalls.Num() == 0 && SwappedTowers.Num() == 0 && !bGateSwapped && SwappedDressing.Num() == 0)
 	{
 		return Plan;
+	}
+
+	// Colliders that stand inside a swapped building (counters, forge, tables, racks, benches...).
+	TMap<FString, FString> InteriorColliderBuilding;
+	for (const FAethervaleTownCollider& C : Layout.Colliders)
+	{
+		if (C.Source == TEXT("city_wall") || C.Source == TEXT("gate_tower") || IsBuildingWallCollider(C.Id))
+		{
+			continue;
+		}
+		for (const FAethervaleTownBuilding& B : Layout.Buildings)
+		{
+			if (SwappedBuildings.Contains(B.Id) && ColliderInsideBuilding(C, B))
+			{
+				InteriorColliderBuilding.Add(C.Id, B.Id);
+				break;
+			}
+		}
 	}
 
 	for (int32 i = 0; i < Layout.Parts.Num(); ++i)
@@ -465,44 +835,66 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 				bHide = SwappedBuildings.Contains(Id) && !BuildingsKeepingFallbackRoof.Contains(Id);
 			}
 		}
+		else if (P.WallOf != INDEX_NONE && Layout.Buildings.IsValidIndex(P.WallOf))
+		{
+			// Building walls and door lintels. A fallback wall stays visible unless the kit covers that side.
+			const FAethervaleTownBuilding& B = Layout.Buildings[P.WallOf];
+			if (SwappedBuildings.Contains(B.Id))
+			{
+				FString Side = WallSide(P.ColliderId);
+				if (Side.IsEmpty())
+				{
+					Side = DoorSide(B); // door lintel
+				}
+				bHide = KitCoversSide(B, Side, SwappedBuildingSlots, BuildingsWithAlignedDoor, ShortBuildingSides);
+			}
+		}
 		else if (!P.ColliderId.IsEmpty())
 		{
 			if (IsBuildingWallCollider(P.ColliderId))
 			{
-				bHide = SwappedBuildings.Contains(BuildingOfWall(P.ColliderId));
+				const FString BuildingId = BuildingOfWall(P.ColliderId);
+				const FAethervaleTownBuilding* B = Layout.Buildings.FindByPredicate([&BuildingId](const FAethervaleTownBuilding& O) { return O.Id == BuildingId; });
+				bHide = B && SwappedBuildings.Contains(BuildingId)
+					&& KitCoversSide(*B, WallSide(P.ColliderId), SwappedBuildingSlots, BuildingsWithAlignedDoor, ShortBuildingSides);
 			}
 			else if (SwappedCityWalls.Contains(P.ColliderId) || SwappedTowers.Contains(P.ColliderId) || SwappedDressing.Contains(P.ColliderId))
 			{
 				bHide = true;
 			}
+			else if (const FString* Owner = InteriorColliderBuilding.Find(P.ColliderId))
+			{
+				// Interior fallback props of a swapped building (forge and its chimney, counters, ...).
+				bHide = SwappedBuildings.Contains(*Owner);
+			}
 		}
 		else
 		{
-			// Untagged decor: building floors, door lintels, wall battlements, tower flags, gate lintel, dressing tops.
+			// Untagged decor: building floors, ceilings, awnings, canopies, porch slabs, chimneys, columns,
+			// wall battlements, tower flags, gate lintel, dressing tops.
 			for (const FAethervaleTownBuilding& B : Layout.Buildings)
 			{
-				if (!SwappedBuildings.Contains(B.Id))
+				if (!SwappedBuildings.Contains(B.Id) || P.CeilingOf != INDEX_NONE || IsCeilingPart(P, B))
 				{
 					continue;
 				}
-				if (IsCeilingPart(P, B))
-				{
-					continue;
-				}
-				const bool bInside = P.X >= B.MinX - 0.6 && P.X <= B.MaxX + 0.6 && P.Z >= B.MinZ - 0.6 && P.Z <= B.MaxZ + 0.6;
-				if (!bInside)
+				// Include pieces that stick out past the facade (awnings, porches, chimneys).
+				constexpr double Margin = 2.5;
+				const bool bNear = P.X >= B.MinX - Margin && P.X <= B.MaxX + Margin && P.Z >= B.MinZ - Margin && P.Z <= B.MaxZ + Margin;
+				if (!bNear)
 				{
 					continue;
 				}
 				const bool bFloor = P.YMax <= FAethervaleKingsmarket::MaxFloorHeight + 0.001;
-				if (bFloor)
+				if (bFloor && P.X >= B.MinX - 0.6 && P.X <= B.MaxX + 0.6 && P.Z >= B.MinZ - 0.6 && P.Z <= B.MaxZ + 0.6)
 				{
 					continue; // interior floor stays, it is flat and keeps the doorway readable
 				}
-				if (B.bHasDoor && NearDoor(P, B.Door) && P.YMin >= 2.0)
+				if (P.Paint == EAethervaleTownPaint::Paving || P.Paint == EAethervaleTownPaint::PortalGlow)
 				{
-					bHide = true; // lintel
+					continue;
 				}
+				bHide = true;
 			}
 			for (const FAethervaleTownCollider& C : Layout.Colliders)
 			{
