@@ -10,11 +10,11 @@ use crate::auth;
 use crate::config::ServerConfig;
 use crate::persistence::{AccountCreateError, AccountStore, CharacterCreateError, CharacterStore};
 use crate::protocol::{
-    decode_client_payload, encode_frame, extract_client_zone_epoch, normalize_and_validate_email,
-    validate_chat, validate_chat_text, validate_client_version, validate_display_name,
-    validate_frame_length, validate_move_input, validate_password, AuthRejectReason,
-    CharacterAction, CharacterActionRejectReason, CharacterClass, ClientMessage, DespawnReason,
-    ErrorCode, FrameError, HelloRejectReason, MoveInputData, ServerMessage,
+    decode_client_payload, encode_frame, extract_client_zone_epoch, is_client_gameplay_command,
+    normalize_and_validate_email, validate_chat, validate_chat_text, validate_client_version,
+    validate_display_name, validate_frame_length, validate_move_input, validate_password,
+    AuthRejectReason, CharacterAction, CharacterActionRejectReason, CharacterClass, ClientMessage,
+    DespawnReason, ErrorCode, FrameError, HelloRejectReason, MoveInputData, ServerMessage,
     AUTH_RATE_LIMIT_WINDOW_SECS, CHAT_RATE_LIMIT_MAX, CHAT_RATE_LIMIT_WINDOW_SECS,
     MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION, TICK_RATE_HZ,
 };
@@ -1129,11 +1129,21 @@ async fn handle_connection<S: SessionStore>(
                         scoped_zone = zone.with_client_epoch(entity_id, ep);
                         &scoped_zone
                     } else {
-                        &zone
+                        if !matches!(msg, ClientMessage::MoveInput { .. }) {
+                            let _ = outbound_tx
+                                .send(ServerMessage::error(
+                                    ErrorCode::BadMessage,
+                                    "gameplay command requires zone_epoch",
+                                ))
+                                .await;
+                        }
+                        continue;
                     }
                 } else {
                     &zone
                 };
+                // The check above rejects every gameplay command that lacks an epoch.
+                let ep = client_zone_epoch.unwrap_or_default();
                 match msg {
                     ClientMessage::MoveInput {
                         seq,
@@ -1163,51 +1173,38 @@ async fn handle_connection<S: SessionStore>(
                         }
                     }
                     ClientMessage::TargetSelect { target_id } => {
-                        if let Some(ep) = client_zone_epoch {
-                            zone.send_with_epoch(
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::TargetSelect {
                                 entity_id,
-                                ep,
-                                ZoneCommand::TargetSelect {
-                                    entity_id,
-                                    target_id,
-                                },
-                            )
-                            .await;
-                        } else {
-                            zone.send_target_select(entity_id, target_id).await;
-                        }
+                                target_id,
+                            },
+                        )
+                        .await;
                     }
                     ClientMessage::AbilityUse {
                         ability_id,
                         target_id,
                     } => {
-                        if let Some(ep) = client_zone_epoch {
-                            zone.send_with_epoch(
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::AbilityUse {
                                 entity_id,
-                                ep,
-                                ZoneCommand::AbilityUse {
-                                    entity_id,
-                                    ability_id,
-                                    target_id,
-                                },
-                            )
-                            .await;
-                        } else {
-                            zone.send_ability_use(entity_id, ability_id, target_id)
-                                .await;
-                        }
+                                ability_id,
+                                target_id,
+                            },
+                        )
+                        .await;
                     }
                     ClientMessage::LootPickup { loot_id } => {
-                        if let Some(ep) = client_zone_epoch {
-                            zone.send_with_epoch(
-                                entity_id,
-                                ep,
-                                ZoneCommand::LootPickup { entity_id, loot_id },
-                            )
-                            .await;
-                        } else {
-                            zone.send_loot_pickup(entity_id, loot_id).await;
-                        }
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::LootPickup { entity_id, loot_id },
+                        )
+                        .await;
                     }
                     ClientMessage::ItemEquip { bag_slot } => {
                         zone.send_item_equip(entity_id, bag_slot).await;
@@ -1248,29 +1245,18 @@ async fn handle_connection<S: SessionStore>(
                         quantity,
                         request_id,
                     } => {
-                        if let Some(ep) = client_zone_epoch {
-                            zone.send_with_epoch(
-                                entity_id,
-                                ep,
-                                ZoneCommand::VendorBuy {
-                                    entity_id,
-                                    npc_entity_id,
-                                    item_id,
-                                    quantity,
-                                    request_id,
-                                },
-                            )
-                            .await;
-                        } else {
-                            zone.send_vendor_buy(
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::VendorBuy {
                                 entity_id,
                                 npc_entity_id,
                                 item_id,
                                 quantity,
                                 request_id,
-                            )
-                            .await;
-                        }
+                            },
+                        )
+                        .await;
                     }
                     ClientMessage::VendorSell {
                         npc_entity_id,
@@ -1278,44 +1264,29 @@ async fn handle_connection<S: SessionStore>(
                         quantity,
                         request_id,
                     } => {
-                        if let Some(ep) = client_zone_epoch {
-                            zone.send_with_epoch(
-                                entity_id,
-                                ep,
-                                ZoneCommand::VendorSell {
-                                    entity_id,
-                                    npc_entity_id,
-                                    bag_slot,
-                                    quantity,
-                                    request_id,
-                                },
-                            )
-                            .await;
-                        } else {
-                            zone.send_vendor_sell(
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::VendorSell {
                                 entity_id,
                                 npc_entity_id,
                                 bag_slot,
                                 quantity,
                                 request_id,
-                            )
-                            .await;
-                        }
+                            },
+                        )
+                        .await;
                     }
                     ClientMessage::PortalUse { portal_id } => {
-                        if let Some(ep) = client_zone_epoch {
-                            zone.send_with_epoch(
+                        zone.send_with_epoch(
+                            entity_id,
+                            ep,
+                            ZoneCommand::PortalUse {
                                 entity_id,
-                                ep,
-                                ZoneCommand::PortalUse {
-                                    entity_id,
-                                    portal_id,
-                                },
-                            )
-                            .await;
-                        } else {
-                            zone.send_portal_use(entity_id, portal_id).await;
-                        }
+                                portal_id,
+                            },
+                        )
+                        .await;
                     }
                     ClientMessage::ZoneTransferReady { transfer_epoch } => {
                         zone.send_zone_transfer_ready(entity_id, transfer_epoch)
@@ -1532,32 +1503,6 @@ async fn handle_connection<S: SessionStore>(
     drop(voice);
     drop(outbound_tx);
     let _ = writer_handle.await;
-}
-
-/// Gameplay commands checked against the client's top-level `zone_epoch`.
-fn is_client_gameplay_command(msg: &ClientMessage) -> bool {
-    match msg {
-        ClientMessage::MoveInput { .. }
-        | ClientMessage::TargetSelect { .. }
-        | ClientMessage::AbilityUse { .. }
-        | ClientMessage::LootPickup { .. }
-        | ClientMessage::ItemEquip { .. }
-        | ClientMessage::ItemUnequip { .. }
-        | ClientMessage::ItemUse { .. }
-        | ClientMessage::ItemDrop { .. }
-        | ClientMessage::QuestAccept { .. }
-        | ClientMessage::QuestAbandon { .. }
-        | ClientMessage::QuestTurnIn { .. }
-        | ClientMessage::VendorCatalogRequest { .. }
-        | ClientMessage::VendorBuy { .. }
-        | ClientMessage::VendorSell { .. }
-        | ClientMessage::PortalUse { .. }
-        | ClientMessage::WorldObjectInteract { .. }
-        | ClientMessage::EmoteSit
-        | ClientMessage::CraftRequest { .. } => true,
-        ClientMessage::ChatSend { channel, .. } => channel != "party" && channel != "guild",
-        _ => false,
-    }
 }
 
 #[cfg(test)]

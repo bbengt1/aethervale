@@ -815,7 +815,7 @@ Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
 ### `VendorSell` — C -> S
 Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
 ```json
-{ "type": "VendorSell", "npc_entity_id": 1000007, "bag_slot": 0, "quantity": 2 }
+{ "type": "VendorSell", "zone_epoch": 0, "npc_entity_id": 1000007, "bag_slot": 0, "quantity": 2 }
 ```
 - **Validation:** `caster_dead` → `invalid_target` (not `vendor`) → `out_of_range` (`> 5.0 m`) →
   `bad_message` (`bag_slot >= 16`, `quantity == 0` or `> 200`) → `empty_slot` → `bad_message`
@@ -1459,10 +1459,10 @@ The only exception is a portal position and that portal's own pillars. Arrival p
 
 - **`VendorBuy`** and **`VendorSell`** add a required `request_id: String` (1–64 non-control ASCII characters, unique per character):
   ```json
-  { "type": "VendorBuy",  "npc_entity_id": 1000007, "item_id": "minor_healing_potion", "quantity": 1, "request_id": "req-1" }
+  { "type": "VendorBuy",  "zone_epoch": 0, "npc_entity_id": 1000007, "item_id": "minor_healing_potion", "quantity": 1, "request_id": "req-1" }
   { "type": "VendorSell", "npc_entity_id": 1000007, "bag_slot": 0, "quantity": 1, "request_id": "req-2" }
   ```
-  Retrying the same `request_id` with the identical payload returns the stored `EconomyResult` followed by the current `InventorySync`, without applying the mutation again. Reusing a `request_id` with a different payload returns `Error { "code": "bad_message" }`. Committed request records are retained for 30 days.
+  Retrying the same `request_id` with the identical payload returns the stored `EconomyResult` followed by the current `InventorySync`, without applying the mutation again. Reusing a `request_id` with a different payload returns `Error { "code": "bad_message" }`. A `request_id` is unique per character. The server stores committed requests across logouts, reconnections, zone transfers, and server restarts for 30 days after the commit. Within that window, retrying the same request after a relog or in another zone, using the current `zone_epoch`, returns the stored result without applying the mutation again, and reusing the id with a different payload is rejected. Different characters may use the same `request_id` independently.
 - **`ZoneTransferReady`** (new `C -> S`):
   ```json
   { "type": "ZoneTransferReady", "transfer_epoch": 1 }
@@ -1470,21 +1470,21 @@ The only exception is a portal position and that portal's own pillars. Arrival p
   Sent by the client after loading the destination zone. (The blocking `zone_loading` gate and 30 s timeout are enforced with walkable borders in `#221`.)
 #### Client gameplay `zone_epoch` and `stale_state`
 
-v12 clients include a top-level `"zone_epoch": <u64>` on every gameplay command sent while in the world. Its value is the current epoch from the latest `LoginOk.transfer_epoch` or `ZoneTransfer.transfer_epoch`. The server checks it for:
+v12 clients must include a top-level `"zone_epoch": <u64>` on every gameplay command sent while in the world. Its value is the current epoch from the latest `LoginOk.transfer_epoch` or `ZoneTransfer.transfer_epoch`. The server checks it for:
 
 - `MoveInput`, `TargetSelect`, `AbilityUse`, `LootPickup`, `EmoteSit`
 - `ItemEquip`, `ItemUnequip`, `ItemUse`, `ItemDrop`
 - `QuestAccept`, `QuestAbandon`, `QuestTurnIn`
 - `VendorCatalogRequest`, `VendorBuy`, `VendorSell`
 - `PortalUse`, `WorldObjectInteract`, `CraftRequest`
-- `ChatSend` on zone-scoped channels (`zone`, and any channel other than `party` or `guild`)
+- `ChatSend` on zone-scoped channels (`say`, `yell`, `zone`)
 
 ```json
 { "type": "VendorBuy", "zone_epoch": 1, "npc_entity_id": 1000007, "item_id": "minor_healing_potion", "quantity": 1, "request_id": "req-1" }
 ```
 
 - The field is a non-negative 64-bit integer (`0` is valid on login). If it is present but is not such an integer (including `null`), the server discards the command and returns `Error { "code": "bad_message" }`.
-- For compatibility with the existing QA harness, the server still accepts a gameplay command that omits `zone_epoch` and applies it to the current zone. Current clients must still send the field.
+- `zone_epoch` is required on every listed gameplay command. If it is missing, the server discards the command without changing state and returns `Error { "code": "bad_message" }`. The only exception is `MoveInput`: a movement input without `zone_epoch` is dropped silently.
 - Account-level client messages (handshake, authentication, character management, `Ping`, party, guild, friends, whispers, and `party`/`guild` chat) are not checked against `zone_epoch`. `ZoneTransferReady` uses its own `transfer_epoch`.
 - If the supplied epoch differs from the server's current epoch, the server discards the command without changing anything. This check happens before a vendor `request_id` replay. Stale `MoveInput` is discarded silently. Any other stale gameplay command returns:
 

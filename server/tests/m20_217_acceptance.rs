@@ -9,9 +9,9 @@ use aethervale_server::persistence::{
     EconomyCommitOutcome, SqliteStore,
 };
 use aethervale_server::protocol::{
-    decode_server_payload, encode_frame, BagSlotEntry, CharacterActionRejectReason,
-    CharacterAppearance, CharacterClass, ClientMessage, ErrorCode, HelloRejectReason,
-    ServerMessage, ServerMessageEpochClass, MAX_FRAME_LEN, MAX_GOLD, PROTOCOL_VERSION,
+    decode_server_payload, BagSlotEntry, CharacterActionRejectReason, CharacterAppearance,
+    CharacterClass, ClientMessage, ErrorCode, HelloRejectReason, ServerMessage,
+    ServerMessageEpochClass, MAX_FRAME_LEN, MAX_GOLD, PROTOCOL_VERSION,
 };
 use aethervale_server::{start_server, RunningServer};
 use rusqlite::{params, Connection};
@@ -136,17 +136,21 @@ fn create_v5_db(path: &Path) {
 
 struct TestClient {
     stream: TcpStream,
+    zone_epoch: u64,
 }
 
 impl TestClient {
     async fn connect(addr: SocketAddr) -> Self {
         Self {
             stream: TcpStream::connect(addr).await.unwrap(),
+            zone_epoch: 0,
         }
     }
 
     async fn send(&mut self, msg: ClientMessage) {
-        let frame = encode_frame(&msg).unwrap();
+        let frame =
+            aethervale_server::protocol::encode_client_frame_with_epoch(&msg, self.zone_epoch)
+                .unwrap();
         self.stream.write_all(&frame).await.unwrap();
     }
 
@@ -158,7 +162,7 @@ impl TestClient {
     }
 
     async fn recv(&mut self) -> ServerMessage {
-        timeout(Duration::from_secs(5), async {
+        let msg = timeout(Duration::from_secs(5), async {
             let mut len_buf = [0u8; 4];
             self.stream.read_exact(&mut len_buf).await.unwrap();
             let len = u32::from_be_bytes(len_buf) as usize;
@@ -168,7 +172,9 @@ impl TestClient {
             decode_server_payload(&payload).unwrap()
         })
         .await
-        .expect("timed out waiting for ServerMessage")
+        .expect("timed out waiting for ServerMessage");
+        aethervale_server::protocol::update_client_zone_epoch(&msg, &mut self.zone_epoch);
+        msg
     }
 
     async fn recv_until<F>(&mut self, mut pred: F) -> Vec<ServerMessage>
@@ -1359,5 +1365,353 @@ async fn b8_n19_n21_n22_protocol_v12_epoch_classes_portal_and_stale_epoch_reject
     )));
 
     stop_server(srv2).await;
+    cleanup_db(&path);
+}
+
+async fn epoch_test_player(
+    label: &str,
+    x: f64,
+    z: f64,
+) -> (PathBuf, RunningServer, TestClient, u64, i64) {
+    let path = temp_db_path(label);
+    let srv = start_test_server(&path).await;
+    let mut c = TestClient::connect(srv.local_addr).await;
+    let (_, char_id, _) = c
+        .hello_and_register("epoch@test.invalid", "StrongPass123!", "EpochHero")
+        .await;
+    drop(c);
+    stop_server(srv).await;
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE characters SET gold = 100, pos_x = ?2, pos_z = ?3 WHERE id = ?1",
+            params![char_id, x, z],
+        )
+        .unwrap();
+    }
+    let srv = start_test_server(&path).await;
+    let mut c = TestClient::connect(srv.local_addr).await;
+    let (eid, _) = c
+        .hello_and_login("epoch@test.invalid", "StrongPass123!", char_id)
+        .await;
+    (path, srv, c, eid, char_id)
+}
+
+fn epoch_test_buy() -> ClientMessage {
+    ClientMessage::VendorBuy {
+        npc_entity_id: 1_000_007,
+        item_id: "minor_healing_potion".into(),
+        quantity: 2,
+        request_id: "required-epoch-buy".into(),
+    }
+}
+
+fn epoch_test_assets(path: &Path, char_id: i64) -> (i64, String, i64) {
+    let conn = Connection::open(path).unwrap();
+    conn.query_row(
+        "SELECT gold,
+                (SELECT COALESCE(group_concat(slot || ':' || item_id || ':' || quantity, ','), '')
+                   FROM (SELECT slot, item_id, quantity FROM character_inventory
+                         WHERE character_id = ?1 ORDER BY slot)),
+                (SELECT COUNT(*) FROM economy_operations WHERE request_id = 'required-epoch-buy')
+         FROM characters WHERE id = ?1",
+        params![char_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap()
+}
+
+async fn epoch_test_collect(c: &mut TestClient, duration: Duration) -> Vec<ServerMessage> {
+    let deadline = tokio::time::Instant::now() + duration;
+    let mut seen = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return seen;
+        }
+        // Read frames locally so a timeout between frames ends collection.
+        let frame = timeout(remaining, async {
+            let len = c.stream.read_u32().await.unwrap() as usize;
+            let mut payload = vec![0u8; len];
+            c.stream.read_exact(&mut payload).await.unwrap();
+            decode_server_payload(&payload).unwrap()
+        })
+        .await;
+        match frame {
+            Ok(m) => {
+                aethervale_server::protocol::update_client_zone_epoch(&m, &mut c.zone_epoch);
+                seen.push(m);
+            }
+            Err(_) => return seen,
+        }
+    }
+}
+
+async fn epoch_test_reenter(c: &mut TestClient, char_id: i64) -> (u32, Vec<BagSlotEntry>) {
+    c.send(ClientMessage::ReturnToCharacterSelect).await;
+    c.recv_until(|m| matches!(m, ServerMessage::ReturnedToCharacterSelect { .. }))
+        .await;
+    c.send(ClientMessage::CharacterEnterWorld {
+        character_id: char_id,
+    })
+    .await;
+    let msgs = c
+        .recv_until(|m| matches!(m, ServerMessage::InventorySync { .. }))
+        .await;
+    msgs.iter()
+        .find_map(|m| match m {
+            ServerMessage::InventorySync { gold, bag, .. } => Some((*gold, bag.clone())),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn vendor_buy_without_zone_epoch_is_bad_message_and_changes_nothing() {
+    let (path, srv, mut c, _, char_id) = epoch_test_player("missing-epoch-buy", 4.5, -3.5).await;
+    let initial = c
+        .recv_until(|m| matches!(m, ServerMessage::InventorySync { .. }))
+        .await;
+    let initial_bag = initial
+        .iter()
+        .find_map(|m| match m {
+            ServerMessage::InventorySync { gold, bag, .. } => {
+                assert_eq!(*gold, 100);
+                Some(bag.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let before = epoch_test_assets(&path, char_id);
+    assert_eq!(before.0, 100);
+    assert_eq!(before.2, 0);
+
+    c.send_raw_json(&serde_json::to_string(&epoch_test_buy()).unwrap())
+        .await;
+    let mut seen = c
+        .recv_until(|m| {
+            matches!(
+                m,
+                ServerMessage::Error { .. } | ServerMessage::EconomyResult { .. }
+            )
+        })
+        .await;
+    assert!(
+        matches!(
+            seen.last().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::BadMessage,
+                ..
+            }
+        ),
+        "{:?}",
+        seen.last()
+    );
+    seen.extend(epoch_test_collect(&mut c, Duration::from_millis(200)).await);
+    assert!(!seen.iter().any(|m| matches!(
+        m,
+        ServerMessage::EconomyResult { .. } | ServerMessage::InventorySync { .. }
+    )));
+    assert_eq!(epoch_test_assets(&path, char_id), before);
+
+    // Returning to character select saves live state; the next login shows it.
+    let (gold, bag) = epoch_test_reenter(&mut c, char_id).await;
+    assert_eq!(gold, 100);
+    assert_eq!(bag, initial_bag);
+    assert_eq!(epoch_test_assets(&path, char_id), before);
+
+    // The rejected request was not recorded, so the same purchase succeeds with an epoch.
+    c.send(epoch_test_buy()).await;
+    let ok = c
+        .recv_until(|m| matches!(m, ServerMessage::EconomyResult { .. }))
+        .await;
+    assert!(matches!(
+        ok.last().unwrap(),
+        ServerMessage::EconomyResult { status, .. } if status == "ok"
+    ));
+    let after = epoch_test_assets(&path, char_id);
+    assert_eq!(after.0, 84);
+    assert_ne!(after.1, before.1);
+    assert_eq!(after.2, 1);
+
+    stop_server(srv).await;
+    cleanup_db(&path);
+}
+
+#[tokio::test]
+async fn move_input_without_zone_epoch_is_dropped_silently() {
+    let (path, srv, mut c, eid, _) = epoch_test_player("missing-epoch-move", 4.5, -3.5).await;
+    let initial = c
+        .recv_until(|m| match m {
+            ServerMessage::WorldSnapshot { entities, .. } => {
+                entities.iter().any(|e| e.entity_id == eid)
+            }
+            _ => false,
+        })
+        .await;
+    let start = match initial.last().unwrap() {
+        ServerMessage::WorldSnapshot { entities, .. } => {
+            entities
+                .iter()
+                .find(|e| e.entity_id == eid)
+                .unwrap()
+                .position
+        }
+        _ => unreachable!(),
+    };
+
+    let movement = |seq| ClientMessage::MoveInput {
+        seq,
+        forward: 1,
+        strafe: 0,
+        turn: 0,
+        yaw: 0.0,
+        run: true,
+    };
+    for seq in 10..15 {
+        c.send_raw_json(&serde_json::to_string(&movement(seq)).unwrap())
+            .await;
+    }
+    let dropped = epoch_test_collect(&mut c, Duration::from_millis(400)).await;
+    let mut snapshots = 0;
+    for m in &dropped {
+        assert!(
+            !matches!(m, ServerMessage::Error { .. }),
+            "unexpected error: {m:?}"
+        );
+        if let ServerMessage::WorldSnapshot {
+            last_processed_seq,
+            entities,
+            ..
+        } = m
+        {
+            snapshots += 1;
+            assert_eq!(*last_processed_seq, 0);
+            if let Some(e) = entities.iter().find(|e| e.entity_id == eid) {
+                assert_eq!(e.position, start);
+            }
+        }
+    }
+    assert!(snapshots > 0, "expected world snapshots");
+
+    // A lower sequence number with the current epoch is accepted, proving the
+    // dropped inputs did not advance the movement sequence.
+    c.send(movement(1)).await;
+    let moved = c
+        .recv_until(|m| match m {
+            ServerMessage::Error { .. } => panic!("unexpected error: {m:?}"),
+            ServerMessage::WorldSnapshot {
+                last_processed_seq,
+                entities,
+                ..
+            } => {
+                *last_processed_seq == 1
+                    && entities
+                        .iter()
+                        .any(|e| e.entity_id == eid && e.position != start)
+            }
+            _ => false,
+        })
+        .await;
+    assert!(!moved.is_empty());
+
+    stop_server(srv).await;
+    cleanup_db(&path);
+}
+
+#[tokio::test]
+async fn d3_vendor_request_id_dedup_survives_relog_and_zone_transfer() {
+    let (path, srv, mut c, _, char_id) = epoch_test_player("dedup-relog", 4.5, -3.5).await;
+    c.send(epoch_test_buy()).await;
+    c.recv_until(|m| {
+        matches!(m, ServerMessage::EconomyResult { request_id, status }
+            if request_id == "required-epoch-buy" && status == "ok")
+    })
+    .await;
+    c.recv_until(|m| matches!(m, ServerMessage::InventorySync { .. }))
+        .await;
+    let purchased = epoch_test_assets(&path, char_id);
+    assert_eq!(purchased.0, 84);
+    assert_eq!(purchased.2, 1);
+
+    let (gold, bag) = epoch_test_reenter(&mut c, char_id).await;
+    assert_eq!(gold, 84);
+    c.send(epoch_test_buy()).await;
+    let replay = c
+        .recv_until(|m| matches!(m, ServerMessage::InventorySync { .. }))
+        .await;
+    assert!(replay.iter().any(|m| matches!(
+        m,
+        ServerMessage::EconomyResult { request_id, status }
+            if request_id == "required-epoch-buy" && status == "ok"
+    )));
+    assert!(matches!(
+        replay.last().unwrap(),
+        ServerMessage::InventorySync { gold: 84, bag: b, .. } if *b == bag
+    ));
+    assert_eq!(epoch_test_assets(&path, char_id), purchased);
+
+    // Reconnect on a new TCP connection without restarting the server.
+    c.send(ClientMessage::ReturnToCharacterSelect).await;
+    c.recv_until(|m| matches!(m, ServerMessage::ReturnedToCharacterSelect { .. }))
+        .await;
+    drop(c);
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE characters SET pos_x = 58.0, pos_z = -52.0 WHERE id = ?1",
+            params![char_id],
+        )
+        .unwrap();
+    }
+    let mut c = TestClient::connect(srv.local_addr).await;
+    c.hello_and_login("epoch@test.invalid", "StrongPass123!", char_id)
+        .await;
+    c.send(ClientMessage::PortalUse {
+        portal_id: "portal_z1_to_z2".into(),
+    })
+    .await;
+    c.recv_until(|m| matches!(m, ServerMessage::ZoneTransfer { .. }))
+        .await;
+    assert_eq!(c.zone_epoch, 1);
+
+    c.send(epoch_test_buy()).await;
+    let replay = c
+        .recv_until(|m| {
+            matches!(
+                m,
+                ServerMessage::EconomyResult { .. } | ServerMessage::Error { .. }
+            )
+        })
+        .await;
+    assert!(
+        matches!(
+            replay.last().unwrap(),
+            ServerMessage::EconomyResult { request_id, status }
+                if request_id == "required-epoch-buy" && status == "ok"
+        ),
+        "{:?}",
+        replay.last()
+    );
+    assert_eq!(epoch_test_assets(&path, char_id), purchased);
+
+    let mut conflict = epoch_test_buy();
+    if let ClientMessage::VendorBuy { quantity, .. } = &mut conflict {
+        *quantity = 1;
+    }
+    c.send(conflict).await;
+    let conflict = c
+        .recv_until(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        conflict.last().unwrap(),
+        ServerMessage::Error {
+            code: ErrorCode::BadMessage,
+            ..
+        }
+    ));
+    assert_eq!(epoch_test_assets(&path, char_id), purchased);
+
+    stop_server(srv).await;
     cleanup_db(&path);
 }

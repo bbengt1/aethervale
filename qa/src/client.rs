@@ -9,10 +9,10 @@ fn next_qa_request_id(prefix: &str) -> String {
     format!("qa-{prefix}-{n}")
 }
 use crate::protocol::{
-    encode_client_message, encode_frame, BagSlot, CharacterAppearance, CharacterSummary,
-    ClientMessage, CraftRecipeDef, DerivedStats, EntitySnapshot, EquipmentSlots, FriendEntry,
-    GuildInfo, QuestEntry, ServerMessage, Vec3, VendorCatalogItem, MAX_FRAME_LEN, MIN_FRAME_LEN,
-    PROTOCOL_VERSION, SERVER_TICK_RATE,
+    encode_frame, BagSlot, CharacterAppearance, CharacterSummary, ClientMessage, CraftRecipeDef,
+    DerivedStats, EntitySnapshot, EquipmentSlots, FriendEntry, GuildInfo, QuestEntry,
+    ServerMessage, Vec3, VendorCatalogItem, MAX_FRAME_LEN, MIN_FRAME_LEN, PROTOCOL_VERSION,
+    SERVER_TICK_RATE,
 };
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -113,6 +113,7 @@ pub struct HeadlessClient {
     stream: TcpStream,
     next_seq: u32,
     background: Option<BackgroundReader>,
+    zone_epoch: std::sync::Arc<AtomicU64>,
 }
 
 impl HeadlessClient {
@@ -128,6 +129,7 @@ impl HeadlessClient {
             stream,
             next_seq: 1,
             background: None,
+            zone_epoch: std::sync::Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -155,6 +157,7 @@ impl HeadlessClient {
             .map_err(|e| format!("failed to start background reader: {e}"))?;
         let inbox = std::sync::Arc::new(std::sync::Mutex::new(InboxState::default()));
         let shared = std::sync::Arc::clone(&inbox);
+        let epoch = std::sync::Arc::clone(&self.zone_epoch);
         let task = tokio::spawn(async move {
             loop {
                 let result: Result<ServerMessage, Option<String>> = async {
@@ -183,7 +186,12 @@ impl HeadlessClient {
                 }
                 .await;
                 match &result {
-                    Ok(msg) => observer(Some(msg)),
+                    Ok(msg) => {
+                        if let Some(e) = crate::protocol::server_transfer_epoch(msg) {
+                            epoch.store(e, Ordering::SeqCst);
+                        }
+                        observer(Some(msg))
+                    }
                     Err(_) => observer(None),
                 }
                 let mut state = shared.lock().unwrap();
@@ -240,9 +248,12 @@ impl HeadlessClient {
         self.send_raw_bytes(&frame).await
     }
 
-    /// Send a typed `ClientMessage`.
+    /// Send a typed `ClientMessage`, adding the current epoch to gameplay commands.
     pub async fn send(&mut self, msg: &ClientMessage) -> Result<(), String> {
-        let frame = encode_client_message(msg)?;
+        let frame = crate::protocol::encode_client_message_with_epoch(
+            msg,
+            self.zone_epoch.load(Ordering::SeqCst),
+        )?;
         self.send_raw_bytes(&frame).await
     }
 
@@ -550,6 +561,9 @@ impl HeadlessClient {
                         String::from_utf8_lossy(&payload)
                     )
                 })?;
+                if let Some(e) = crate::protocol::server_transfer_epoch(&msg) {
+                    self.zone_epoch.store(e, Ordering::SeqCst);
+                }
                 Ok(Some(msg))
             }
         }
@@ -588,6 +602,13 @@ impl HeadlessClient {
                         String::from_utf8_lossy(&payload)
                     )
                 })?;
+                if value.get("type").and_then(|t| t.as_str()) == Some("LoginOk")
+                    || value.get("type").and_then(|t| t.as_str()) == Some("ZoneTransfer")
+                {
+                    if let Some(e) = value.get("transfer_epoch").and_then(|e| e.as_u64()) {
+                        self.zone_epoch.store(e, Ordering::SeqCst);
+                    }
+                }
                 Ok(Some(value))
             }
         }

@@ -2,10 +2,10 @@
 
 use aethervale_server::config::{Argon2Profile, ServerConfig};
 use aethervale_server::protocol::{
-    decode_server_payload, encode_frame, AuthRejectReason, CharacterAction,
-    CharacterActionRejectReason, CharacterAppearance, CharacterClass, ClientMessage, DespawnReason,
-    ErrorCode, HelloRejectReason, ServerMessage, PROTOCOL_VERSION, RUN_SPEED, TICK_DT,
-    TICK_RATE_HZ, ZONE_MAX_X,
+    decode_server_payload, AuthRejectReason, CharacterAction, CharacterActionRejectReason,
+    CharacterAppearance, CharacterClass, ClientMessage, DespawnReason, ErrorCode,
+    HelloRejectReason, ServerMessage, PROTOCOL_VERSION, RUN_SPEED, TICK_DT, TICK_RATE_HZ,
+    ZONE_MAX_X,
 };
 use aethervale_server::start_server;
 use std::net::SocketAddr;
@@ -15,17 +15,23 @@ use tokio::net::TcpStream;
 
 struct TestClient {
     stream: TcpStream,
+    zone_epoch: u64,
 }
 
 impl TestClient {
     async fn connect(addr: SocketAddr) -> Self {
         let stream = TcpStream::connect(addr).await.expect("connect");
         stream.set_nodelay(true).expect("nodelay");
-        Self { stream }
+        Self {
+            stream,
+            zone_epoch: 0,
+        }
     }
 
     async fn send(&mut self, msg: &ClientMessage) {
-        let frame = encode_frame(msg).expect("encode");
+        let frame =
+            aethervale_server::protocol::encode_client_frame_with_epoch(msg, self.zone_epoch)
+                .expect("encode");
         self.stream.write_all(&frame).await.expect("write");
     }
 
@@ -43,7 +49,9 @@ impl TestClient {
         let len = u32::from_be_bytes(hdr) as usize;
         let mut buf = vec![0u8; len];
         self.stream.read_exact(&mut buf).await.expect("read body");
-        Some(decode_server_payload(&buf).expect("decode ServerMessage"))
+        let msg = decode_server_payload(&buf).expect("decode ServerMessage");
+        aethervale_server::protocol::update_client_zone_epoch(&msg, &mut self.zone_epoch);
+        Some(msg)
     }
 
     async fn recv_matching<F>(&mut self, mut pred: F) -> ServerMessage

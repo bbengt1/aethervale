@@ -778,6 +778,60 @@ pub fn encode_client_message(msg: &ClientMessage) -> Result<Vec<u8>, String> {
     encode_frame(&json)
 }
 
+/// Whether a v12 client message must carry the current zone epoch.
+pub fn client_message_requires_zone_epoch(msg: &ClientMessage) -> bool {
+    match msg {
+        ClientMessage::MoveInput { .. }
+        | ClientMessage::TargetSelect { .. }
+        | ClientMessage::AbilityUse { .. }
+        | ClientMessage::LootPickup { .. }
+        | ClientMessage::ItemEquip { .. }
+        | ClientMessage::ItemUnequip { .. }
+        | ClientMessage::ItemUse { .. }
+        | ClientMessage::ItemDrop { .. }
+        | ClientMessage::QuestAccept { .. }
+        | ClientMessage::QuestAbandon { .. }
+        | ClientMessage::QuestTurnIn { .. }
+        | ClientMessage::VendorCatalogRequest { .. }
+        | ClientMessage::VendorBuy { .. }
+        | ClientMessage::VendorSell { .. }
+        | ClientMessage::PortalUse { .. }
+        | ClientMessage::WorldObjectInteract { .. }
+        | ClientMessage::EmoteSit
+        | ClientMessage::CraftRequest { .. } => true,
+        ClientMessage::ChatSend { channel, .. } => {
+            matches!(channel.as_str(), "say" | "yell" | "zone")
+        }
+        _ => false,
+    }
+}
+
+/// Encode a client message, adding the current epoch to gameplay commands.
+pub fn encode_client_message_with_epoch(
+    msg: &ClientMessage,
+    zone_epoch: u64,
+) -> Result<Vec<u8>, String> {
+    if !client_message_requires_zone_epoch(msg) {
+        return encode_client_message(msg);
+    }
+    let mut value = serde_json::to_value(msg).map_err(|e| format!("serialize failed: {e}"))?;
+    value
+        .as_object_mut()
+        .ok_or_else(|| "client message is not a JSON object".to_string())?
+        .insert("zone_epoch".into(), zone_epoch.into());
+    let json = serde_json::to_vec(&value).map_err(|e| format!("serialize failed: {e}"))?;
+    encode_frame(&json)
+}
+
+/// Returns the new epoch carried by a sets-epoch server message.
+pub fn server_transfer_epoch(msg: &ServerMessage) -> Option<u64> {
+    match msg {
+        ServerMessage::LoginOk { transfer_epoch, .. }
+        | ServerMessage::ZoneTransfer { transfer_epoch, .. } => Some(*transfer_epoch),
+        _ => None,
+    }
+}
+
 /// Expected planar displacement per tick per `protocol/messages.md` v0.4.
 pub fn expected_step(forward: i8, strafe: i8, yaw: f32, run: bool) -> (f32, f32, f32) {
     if forward == 0 && strafe == 0 {

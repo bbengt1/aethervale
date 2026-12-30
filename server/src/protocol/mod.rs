@@ -1633,13 +1633,64 @@ pub fn encode_frame<T: Serialize>(msg: &T) -> Result<Vec<u8>, FrameError> {
     Ok(frame)
 }
 
-/// Decodes a raw frame payload into a `ClientMessage`, distinguishing malformed
-/// UTF-8/JSON (fatal, closes connection) from valid JSON with unknown/invalid
-/// message fields (non-fatal `bad_message` in `Handshaked`/`InWorld` states).
-/// Extracts an optional top-level `zone_epoch` field from a raw client JSON payload.
+/// Checks whether a client message is a gameplay command requiring a zone epoch.
+pub fn is_client_gameplay_command(msg: &ClientMessage) -> bool {
+    match msg {
+        ClientMessage::MoveInput { .. }
+        | ClientMessage::TargetSelect { .. }
+        | ClientMessage::AbilityUse { .. }
+        | ClientMessage::LootPickup { .. }
+        | ClientMessage::ItemEquip { .. }
+        | ClientMessage::ItemUnequip { .. }
+        | ClientMessage::ItemUse { .. }
+        | ClientMessage::ItemDrop { .. }
+        | ClientMessage::QuestAccept { .. }
+        | ClientMessage::QuestAbandon { .. }
+        | ClientMessage::QuestTurnIn { .. }
+        | ClientMessage::VendorCatalogRequest { .. }
+        | ClientMessage::VendorBuy { .. }
+        | ClientMessage::VendorSell { .. }
+        | ClientMessage::PortalUse { .. }
+        | ClientMessage::WorldObjectInteract { .. }
+        | ClientMessage::EmoteSit
+        | ClientMessage::CraftRequest { .. } => true,
+        ClientMessage::ChatSend { channel, .. } => {
+            matches!(channel.as_str(), "say" | "yell" | "zone")
+        }
+        _ => false,
+    }
+}
+
+/// Encodes a client message for test clients, adding the epoch to gameplay commands.
+#[doc(hidden)]
+pub fn encode_client_frame_with_epoch(
+    msg: &ClientMessage,
+    zone_epoch: u64,
+) -> Result<Vec<u8>, FrameError> {
+    if !is_client_gameplay_command(msg) {
+        return encode_frame(msg);
+    }
+    let mut value =
+        serde_json::to_value(msg).map_err(|e| FrameError::MalformedJson(e.to_string()))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("zone_epoch".into(), zone_epoch.into());
+    }
+    encode_frame(&value)
+}
+
+/// Tracks the epoch set by `LoginOk` or `ZoneTransfer`.
+pub fn update_client_zone_epoch(msg: &ServerMessage, zone_epoch: &mut u64) {
+    match msg {
+        ServerMessage::LoginOk { transfer_epoch, .. }
+        | ServerMessage::ZoneTransfer { transfer_epoch, .. } => *zone_epoch = *transfer_epoch,
+        _ => {}
+    }
+}
+
+/// Extracts the top-level `zone_epoch` field from a raw client JSON payload.
 ///
 /// Used by the gateway to reject stale-epoch gameplay commands after a zone transfer
-/// without adding a required field to every `ClientMessage` variant (ADR-0023 §8.3).
+/// without adding the field to every `ClientMessage` variant (ADR-0023 §8.3).
 pub fn extract_client_zone_epoch(payload: &[u8]) -> Option<u64> {
     if !payload
         .windows(b"zone_epoch".len())
@@ -1671,6 +1722,9 @@ pub fn client_has_zone_epoch(payload: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+/// Decodes a raw frame payload into a `ClientMessage`, distinguishing malformed
+/// UTF-8/JSON (fatal, closes connection) from valid JSON with unknown/invalid
+/// message fields (non-fatal `bad_message` in `Handshaked`/`InWorld` states).
 pub fn decode_client_payload(payload: &[u8]) -> Result<ClientMessage, FrameError> {
     let text = std::str::from_utf8(payload)
         .map_err(|e| FrameError::MalformedJson(format!("invalid UTF-8: {e}")))?;
