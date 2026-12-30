@@ -3415,6 +3415,7 @@ struct WorldState {
     leash_stuck: BTreeMap<u64, u32>,
     /// Players whose movement entered another zone's corridor half this tick.
     pending_border_crossings: Vec<u64>,
+    deferred_border_snapshot: bool,
 }
 
 impl WorldState {
@@ -3447,6 +3448,7 @@ impl WorldState {
             collision: CollisionWorld::for_zone(zone_id).unwrap_or_else(|e| panic!("{e}")),
             leash_stuck: BTreeMap::new(),
             pending_border_crossings: Vec::new(),
+            deferred_border_snapshot: false,
         }
     }
 
@@ -7353,20 +7355,10 @@ impl WorldState {
                     .is_some()
                 {
                     crossed_border = true;
-                    let in_combat = player.last_combat_tick != 0
-                        && tick < player.last_combat_tick + OUT_OF_COMBAT_DELAY_TICKS;
-                    if in_combat {
-                        player.position = prev_pos;
-                        player.speed = 0.0;
-                        let _ = player.outbound.try_send(ServerMessage::zone_error(
-                            ErrorCode::InCombat,
-                            "cannot cross a zone border in combat",
-                            player.zone_epoch,
-                        ));
-                    } else {
-                        player.border_source_pos = Some(prev_pos);
-                        border_crossings.push(player.entity_id);
-                    }
+                    // The manager decides this crossing at the end of the tick,
+                    // after every combat and damage source has run.
+                    player.border_source_pos = Some(prev_pos);
+                    border_crossings.push(player.entity_id);
                     // Stop consuming this player's queued movement.
                     if let Some(last_input) = player.pending_inputs.back() {
                         player.last_processed_seq = last_input.seq;
@@ -7472,7 +7464,15 @@ impl WorldState {
             let mut to_save = Vec::new();
             for player in self.players.values_mut() {
                 if player.dirty {
-                    to_save.push(player.to_character_record(self.zone_id));
+                    let mut record = player.to_character_record(self.zone_id);
+                    if self.pending_border_crossings.contains(&player.entity_id) {
+                        if let Some(source) = player.border_source_pos {
+                            record.pos_x = source.x;
+                            record.pos_y = source.y;
+                            record.pos_z = source.z;
+                        }
+                    }
+                    to_save.push(record);
                     player.dirty = false;
                 }
             }
@@ -7487,7 +7487,16 @@ impl WorldState {
         if self.players.is_empty() {
             return;
         }
+        if !self.pending_border_crossings.is_empty() {
+            // Publish only the final positions, after the manager decides
+            // this tick's border crossings.
+            self.deferred_border_snapshot = true;
+            return;
+        }
+        self.broadcast_world_snapshot();
+    }
 
+    fn broadcast_world_snapshot(&mut self) {
         let mut entities: Vec<EntitySnapshot> =
             Vec::with_capacity(self.players.len() + self.npcs.len());
         for p in self.players.values() {
@@ -8397,11 +8406,65 @@ impl ZoneManager {
             f64::from(player.position.x),
             f64::from(player.position.z),
         ) else {
+            if let Some(p) = self
+                .zones
+                .get_mut(&from_zone_id)
+                .and_then(|z| z.players.get_mut(&entity_id))
+            {
+                p.border_source_pos = None;
+            }
             return;
         };
         let link_id = link.id.clone();
-        // Dead players cannot cross.
-        if player.state != EntityState::Alive {
+        let in_combat = player.last_combat_tick != 0
+            && source.tick < player.last_combat_tick + OUT_OF_COMBAT_DELAY_TICKS;
+        let refusal = if player.state != EntityState::Alive || player.hp == 0 {
+            Some((ErrorCode::Dead, "cannot cross a zone border while dead"))
+        } else if in_combat {
+            Some((ErrorCode::InCombat, "cannot cross a zone border in combat"))
+        } else if source.store.economy_in_flight(player.character_id) {
+            Some((
+                ErrorCode::EconomyConflict,
+                "cannot cross a zone border while an economy operation is in flight",
+            ))
+        } else {
+            None
+        };
+        if let Some((code, message)) = refusal {
+            let target_u = if link.zones[0] == from_zone_id {
+                crate::zone_links::HANDOFF_U - 0.05
+            } else {
+                crate::zone_links::HANDOFF_U
+            };
+            let (wx, wz) = links.to_world(
+                from_zone_id,
+                f64::from(player.position.x),
+                f64::from(player.position.z),
+            );
+            let (_, lat) = link.project(wx, wz);
+            let (dx, dz) = link.direction();
+            let (fx, fz) = links.to_local(
+                from_zone_id,
+                link.start[0] + dx * target_u - dz * lat,
+                link.start[1] + dz * target_u + dx * lat,
+            );
+            if let Some(source) = self.zones.get_mut(&from_zone_id) {
+                if let Some(p) = source.players.get_mut(&entity_id) {
+                    let previous = p.border_source_pos.take().filter(|prev| {
+                        links
+                            .crossing(from_zone_id, f64::from(prev.x), f64::from(prev.z))
+                            .is_none()
+                    });
+                    p.position = previous.unwrap_or_else(|| {
+                        let (x, z) = (fx as f32, fz as f32);
+                        Vec3::new(x, source.terrain.height_at(x, z), z)
+                    });
+                    p.speed = 0.0;
+                    p.pending_inputs.clear();
+                    p.dirty = true;
+                }
+                source.send_error_to(entity_id, code, message);
+            }
             return;
         }
         let (wx, wz) = links.to_world(
@@ -10382,7 +10445,6 @@ impl ZoneManager {
             zone.ai_talk.world_time_hours = self.world_time_hours;
             zone.step_tick_with_party(Some(&mut self.parties));
         }
-        self.process_border_crossings();
         self.expire_loading_gates();
 
         #[allow(clippy::manual_is_multiple_of)]
@@ -10424,6 +10486,15 @@ impl ZoneManager {
 
         if let Some(z2) = self.zones.get(&ZONE_2_ID) {
             z2.pace_ai_voice();
+        }
+
+        // Final step: all movement, status effects, NPC combat and other
+        // damage sources in every zone have completed.
+        self.process_border_crossings();
+        for zone in self.zones.values_mut() {
+            if std::mem::take(&mut zone.deferred_border_snapshot) {
+                zone.broadcast_world_snapshot();
+            }
         }
     }
 
@@ -17268,6 +17339,10 @@ mod tests {
                 self.inner.peek_restored_memory(character_id)
             }
 
+            fn economy_in_flight(&self, character_id: i64) -> bool {
+                self.inner.economy_in_flight(character_id)
+            }
+
             fn take_restored_memory(
                 &self,
                 character_id: i64,
@@ -19034,6 +19109,15 @@ mod tests {
         let p = mgr.zones[&1].players[&1].position;
         assert!(p.x < 120.0, "kept in source half: {}", p.x);
         let msgs = drain_msgs(&mut rx);
+        assert!(
+            border_transfers(&msgs).is_empty(),
+            "refused crossing must not send ZoneTransfer"
+        );
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::WorldSnapshot { entities, .. }
+                if entities.iter().any(|e| e.entity_id == 1 && e.position.x < 120.0)
+        )));
         assert!(msgs.iter().any(|m| matches!(
             m,
             ServerMessage::Error {
@@ -19150,10 +19234,173 @@ mod tests {
         store.test_sql("DROP TRIGGER fail_border;");
     }
 
+    async fn assert_refused_crossing_at_seam(reason: ErrorCode, mode: &str) {
+        for (zone, start, seam, yaw) in [
+            (1_u32, 119.98_f32, 120.0_f32, YAW_POS_X),
+            (2_u32, -119.98_f32, -120.0_f32, YAW_NEG_X),
+        ] {
+            let (mut mgr, store) = border_mgr().await;
+            let (mut rx, _account, character) =
+                border_join_rec(&mut mgr, &store, 1, "Refused", zone, 0.0, 0.0).await;
+            let initial;
+            {
+                let z = mgr.zones.get_mut(&zone).unwrap();
+                initial = Vec3::new(start, z.terrain.height_at(start, 0.0), 0.0);
+                let p = z.players.get_mut(&1).unwrap();
+                p.position = initial;
+                p.hp = p.max_hp;
+                p.last_combat_tick = 0;
+                if mode == "npc" {
+                    let hostile = z
+                        .npcs
+                        .iter()
+                        .find(|(_, n)| !n.is_friendly() && n.melee_damage > 0)
+                        .map(|(id, _)| *id)
+                        .expect("hostile npc");
+                    z.npcs.retain(|id, _| *id == hostile);
+                    let n = z.npcs.get_mut(&hostile).unwrap();
+                    n.position = initial;
+                    n.home_position = initial;
+                    n.state = EntityState::Alive;
+                    n.hp = n.max_hp;
+                    n.ai = NpcAiState::Chasing;
+                    n.target_id = Some(1);
+                    n.next_attack_tick = 0;
+                    n.melee_damage = if reason == ErrorCode::Dead {
+                        100_000
+                    } else {
+                        30
+                    };
+                    n.effects.clear();
+                } else {
+                    z.npcs.clear();
+                    if mode == "combat" {
+                        z.tick = z.tick.max(1);
+                        z.players.get_mut(&1).unwrap().last_combat_tick = z.tick;
+                    }
+                }
+            }
+            let economy = (reason == ErrorCode::EconomyConflict)
+                .then(|| store.test_economy_in_flight(character));
+            drain_msgs(&mut rx);
+
+            if mode == "dead_pending" {
+                // A dead player no longer moves. Exercise the final decision
+                // for a player who crossed during movement and then died.
+                let z = mgr.zones.get_mut(&zone).unwrap();
+                let p = z.players.get_mut(&1).unwrap();
+                p.border_source_pos = Some(initial);
+                p.position.x = if zone == 1 { seam + 0.1 } else { seam - 0.1 };
+                p.state = EntityState::Dead;
+                p.hp = 0;
+                p.respawn_at_tick = z.tick + 10_000;
+                z.pending_border_crossings.push(1);
+                mgr.step_tick();
+            } else {
+                let mut seq = 0;
+                walk_steps(&mut mgr, 1, &mut seq, yaw, 1, true).await;
+            }
+
+            let msgs = drain_msgs(&mut rx);
+            assert_eq!(mgr.entity_zones[&1], zone, "{mode}: {msgs:?}");
+            let p = &mgr.zones[&zone].players[&1];
+            assert_eq!(
+                p.position, initial,
+                "{mode}: restored to last source position"
+            );
+            if zone == 1 {
+                assert!(p.position.x < seam);
+            } else {
+                assert!(p.position.x >= seam);
+            }
+            assert_eq!(p.zone_epoch, 0);
+            assert!(p.loading_deadline_tick.is_none());
+            assert!(
+                msgs.iter()
+                    .all(|m| !matches!(m, ServerMessage::ZoneTransfer { .. })),
+                "{mode}: refused crossing must not send ZoneTransfer: {msgs:?}"
+            );
+            assert!(
+                msgs.iter()
+                    .any(|m| matches!(m, ServerMessage::Error { code, .. } if *code == reason)),
+                "{mode}: expected {reason:?}: {msgs:?}"
+            );
+            let corrections: Vec<Vec3> = msgs
+                .iter()
+                .filter_map(|m| match m {
+                    ServerMessage::WorldSnapshot { entities, .. } => Some(entities),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|e| e.entity_id == 1)
+                .map(|e| e.position)
+                .collect();
+            assert_eq!(corrections, vec![initial], "{mode}: normal seam correction");
+            if mode == "npc" {
+                assert!(
+                    msgs.iter().any(|m| matches!(
+                        m,
+                        ServerMessage::CombatEvent {
+                            target_id: 1,
+                            kind: CombatEventKind::Damage,
+                            ..
+                        }
+                    )),
+                    "NPC must hit the player on the crossing tick"
+                );
+                assert_eq!(p.last_combat_tick, mgr.zones[&zone].tick);
+            }
+            if reason == ErrorCode::Dead {
+                assert_eq!(p.state, EntityState::Dead);
+                assert_eq!(p.hp, 0);
+            }
+            for (other, z) in &mgr.zones {
+                if *other != zone {
+                    assert!(!z.players.contains_key(&1));
+                }
+            }
+            if economy.is_some() {
+                drop(economy);
+                let mut seq = 1;
+                walk_steps(&mut mgr, 1, &mut seq, yaw, 1, true).await;
+                assert_ne!(
+                    mgr.entity_zones[&1], zone,
+                    "crosses after economy commit ends"
+                );
+                assert_eq!(border_transfers(&drain_msgs(&mut rx)).len(), 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn m20_221_same_tick_npc_hit_refuses_crossing() {
+        assert_refused_crossing_at_seam(ErrorCode::InCombat, "npc").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_same_tick_npc_kill_keeps_corpse_in_source_zone() {
+        assert_refused_crossing_at_seam(ErrorCode::Dead, "npc").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_existing_combat_refuses_crossing_in_both_directions() {
+        assert_refused_crossing_at_seam(ErrorCode::InCombat, "combat").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_dead_pending_crossing_restores_corpse_position() {
+        assert_refused_crossing_at_seam(ErrorCode::Dead, "dead_pending").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_in_flight_economy_refuses_crossing_until_complete() {
+        assert_refused_crossing_at_seam(ErrorCode::EconomyConflict, "economy").await;
+    }
+
     #[tokio::test]
     async fn m20_221_dead_player_and_other_edges_do_not_cross() {
         let (mut mgr, store) = border_mgr().await;
-        let _rx = border_join(&mut mgr, &store, 1, "Dead", 1, 119.0, 0.0).await;
+        let mut rx = border_join(&mut mgr, &store, 1, "Dead", 1, 119.0, 0.0).await;
         {
             let z = mgr.zones.get_mut(&1).unwrap();
             let p = z.players.get_mut(&1).unwrap();
@@ -19164,6 +19411,13 @@ mod tests {
         let mut seq = 0;
         walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 20, true).await;
         assert_eq!(mgr.entity_zones[&1], 1);
+        let msgs = drain_msgs(&mut rx);
+        assert!(border_transfers(&msgs).is_empty());
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::WorldSnapshot { entities, .. }
+                if entities.iter().any(|e| e.entity_id == 1 && e.position.x < 120.0)
+        )));
 
         // Walking north at the east edge, away from the corridor, stays in the core.
         let (mut mgr, store) = border_mgr().await;

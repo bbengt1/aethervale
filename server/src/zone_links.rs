@@ -70,6 +70,10 @@ impl ZoneLink {
         self.length
     }
 
+    pub(crate) fn direction(&self) -> (f64, f64) {
+        (self.dir[0], self.dir[1])
+    }
+
     /// Owner of a point inside this corridor (excluding the mouths, which are
     /// core edges). None when the point is not inside the corridor.
     pub fn owner_at_world(&self, wx: f64, wz: f64) -> Option<u32> {
