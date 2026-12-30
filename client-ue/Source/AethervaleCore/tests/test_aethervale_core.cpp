@@ -1339,7 +1339,7 @@ static void TestProtocolV12Core() {
 		Expect(after_result != id1, "identical buy after EconomyResult gets a new request_id");
 
 		tracker.CompleteInFlightOnError();
-		Expect(tracker.Size() == 1 		Expect(tracker.RetryableRequestId() == different, "final error leaves other unresolved retryable requests");		Expect(tracker.RetryableRequestId() == different, "final error leaves other unresolved retryable requests"); tracker.InFlightRequestId() == different, "final error leaves other unresolved requests");
+		Expect(tracker.Size() == 1 && tracker.InFlightRequestId() == different, "final error leaves other unresolved requests");
 
 		const std::string before_switch = tracker.AcquireRequestId(buy1);
 		tracker.MarkRetryableFailure();
