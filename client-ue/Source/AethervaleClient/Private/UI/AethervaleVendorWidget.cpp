@@ -33,6 +33,7 @@ namespace AethervaleVendorUi
 		{ TEXT("inventory_full"), TEXT("Your bags are full.") },
 		{ TEXT("empty_slot"), TEXT("That bag slot is empty.") },
 		{ TEXT("persistence_failed"), TEXT("Couldn't save that trade. Nothing changed; please try again.") },
+		{ TEXT("economy_conflict"), TEXT("The merchant was busy. Please try again.") },
 	};
 
 	const aethervale::FItemDef* FindDef(const FString& ItemId)

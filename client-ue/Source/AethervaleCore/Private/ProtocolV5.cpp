@@ -105,7 +105,7 @@ void FVendorRequestTracker::OnError(std::string_view request_id, std::string_vie
 	if (request_id.empty()) {
 		return;
 	}
-	if (code == "persistence_failed") {
+	if (code == "persistence_failed" || code == "economy_conflict") {
 		for (FEntry& entry : entries_) {
 			if (entry.request_id == request_id) {
 				entry.retryable = true;

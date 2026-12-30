@@ -1715,6 +1715,13 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 			return true;
 		}
 
+		if (ErrorCode == TEXT("economy_conflict"))
+		{
+			OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
+			OnServerError.Broadcast(TEXT("The merchant was busy. Please try again."));
+			return true;
+		}
+
 		if (Message.IsEmpty())
 		{
 			Message = ErrorCode;

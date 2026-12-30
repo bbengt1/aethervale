@@ -665,4 +665,105 @@ bool FAethervaleProtocolV12VendorErrorCorrelationTest::RunTest(const FString& Pa
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleProtocolV12EconomyConflictTest,
+	"Aethervale.Net.ProtocolV12.EconomyConflict",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleProtocolV12EconomyConflictTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	AethervaleVendorReconnectTest::FLoopback Loop;
+	if (!TestTrue(TEXT("Loopback connection opens"), Loop.Start())) { return false; }
+	UAethervaleNetSubsystem* Net = Loop.Net;
+	Loop.Login(7);
+
+	TArray<FString> Errors;
+	TArray<FString> Codes;
+	const FDelegateHandle ErrorHandle = Net->OnServerError.AddLambda([&Errors](const FString& M) { Errors.Add(M); });
+	const FDelegateHandle CodeHandle = Net->OnServerErrorCode.AddLambda([&Codes](const FString& C, int32) { Codes.Add(C); });
+
+	auto Conflict = [&](const FString& Id)
+	{
+		FString Json = TEXT("{\"type\":\"Error\",\"zone_epoch\":0,\"code\":\"economy_conflict\",\"message\":\"CAS conflict\"");
+		if (!Id.IsEmpty()) { Json += FString::Printf(TEXT(",\"request_id\":\"%s\""), *Id); }
+		Json += TEXT("}");
+		TestTrue(TEXT("economy_conflict parses"), Net->ProcessServerPayload(Json));
+	};
+	auto Utf8 = [](const std::string& Value) { return FString(UTF8_TO_TCHAR(Value.c_str())); };
+	const auto& Tracker = Net->GetVendorRequestTracker();
+
+	TestTrue(TEXT("Buy is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+	const FString BuyId = Net->GetLastVendorRequestId();
+	const std::string BuyKey(TCHAR_TO_UTF8(*BuyId));
+	const std::string BuyPayload = Tracker.Payload(BuyKey);
+	TestEqual(TEXT("Server receives initial buy"), Loop.TakeVendorRequests().Num(), 1);
+
+	Conflict(TEXT("another-request"));
+	Conflict(FString());
+	TestTrue(TEXT("Non-matching economy_conflict keeps the entry"), Tracker.Size() == 1);
+	TestEqual(TEXT("Non-matching economy_conflict leaves the buy in flight"), Utf8(Tracker.InFlightRequestId()), BuyId);
+	TestTrue(TEXT("Non-matching economy_conflict marks nothing retryable"), Tracker.RetryableRequestId().empty());
+	TestTrue(TEXT("Non-matching economy_conflict keeps the payload"), Tracker.Payload(BuyKey) == BuyPayload);
+
+	Errors.Reset();
+	Codes.Reset();
+	Conflict(BuyId);
+	TestTrue(TEXT("Matching economy_conflict keeps the entry"), Tracker.Size() == 1);
+	TestEqual(TEXT("Matching economy_conflict makes the buy retryable"), Utf8(Tracker.RetryableRequestId()), BuyId);
+	TestTrue(TEXT("Matching economy_conflict ends in-flight state"), Tracker.InFlightRequestId().empty());
+	TestTrue(TEXT("Matching economy_conflict keeps the payload"), Tracker.Payload(BuyKey) == BuyPayload);
+	TestTrue(TEXT("economy_conflict does not automatically resend"), Loop.TakeVendorRequests().Num() == 0);
+	if (TestEqual(TEXT("economy_conflict emits one user message"), Errors.Num(), 1))
+	{
+		TestEqual(TEXT("economy_conflict user message"), Errors[0], FString(TEXT("The merchant was busy. Please try again.")));
+	}
+	if (TestEqual(TEXT("economy_conflict emits one error code"), Codes.Num(), 1))
+	{
+		TestEqual(TEXT("economy_conflict remains distinct from persistence_failed"), Codes[0], FString(TEXT("economy_conflict")));
+	}
+
+	FAethervaleVendorCatalogData Cat;
+	Cat.NpcEntityId = 1000200;
+	FAethervaleVendorItem Item;
+	Item.ItemId = TEXT("minor_healing_potion");
+	Item.BuyPrice = 10;
+	Cat.Items.Add(Item);
+	FAethervaleInventoryData Inv;
+	Inv.Gold = 100;
+	FAethervaleVendorWindowState VendorState;
+	VendorState.Open(Cat, Inv);
+	TestTrue(TEXT("Vendor begins buy"), VendorState.BeginBuy(TEXT("minor_healing_potion")));
+	TestTrue(TEXT("Vendor handles economy_conflict"), VendorState.ApplyError(TEXT("economy_conflict"), 0));
+	TestFalse(TEXT("economy_conflict unlocks the vendor window"), VendorState.IsInFlight());
+	TestEqual(TEXT("Vendor shows economy_conflict message"), VendorState.GetStatus(),
+		FString(TEXT("The merchant was busy. Please try again.")));
+
+	TestTrue(TEXT("Identical buy retry is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+	TestEqual(TEXT("Retry after economy_conflict reuses request_id"), Net->GetLastVendorRequestId(), BuyId);
+	const TArray<FString> Sent = Loop.TakeVendorRequests();
+	if (TestEqual(TEXT("Server receives one retried buy"), Sent.Num(), 1))
+	{
+		TestEqual(TEXT("Retried buy has the original payload"), Sent[0], Utf8(BuyPayload));
+	}
+
+	TestTrue(TEXT("Sell is sent"), Net->SendVendorSell(1000200, 0, 1));
+	const FString SellId = Net->GetLastVendorRequestId();
+	Conflict(SellId);
+	TestEqual(TEXT("Matching economy_conflict makes the sell retryable"), Utf8(Tracker.RetryableRequestId()), SellId);
+	TestEqual(TEXT("economy_conflict for the sell leaves the buy in flight"), Utf8(Tracker.InFlightRequestId()), BuyId);
+	TestTrue(TEXT("Explicit resend is sent"), Net->ResendPendingVendorRequest());
+	TestEqual(TEXT("Explicit resend after economy_conflict reuses request_id"), Net->GetLastVendorRequestId(), SellId);
+
+	Net->ProcessServerPayload(FString::Printf(
+		TEXT("{\"type\":\"EconomyResult\",\"request_id\":\"%s\",\"status\":\"ok\"}"), *BuyId));
+	Net->ProcessServerPayload(FString::Printf(
+		TEXT("{\"type\":\"EconomyResult\",\"request_id\":\"%s\",\"status\":\"ok\"}"), *SellId));
+	TestTrue(TEXT("Successful retries complete the entries"), Tracker.Size() == 0);
+
+	Net->OnServerError.Remove(ErrorHandle);
+	Net->OnServerErrorCode.Remove(CodeHandle);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

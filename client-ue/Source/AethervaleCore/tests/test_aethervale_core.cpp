@@ -1351,6 +1351,25 @@ static void TestProtocolV12Core() {
 		Expect(tracker.Size() == 0, "different character clears unresolved requests");
 		Expect(tracker.AcquireRequestId(buy1) != before_switch, "different character gets a new request_id");
 
+		FVendorRequestTracker conflict;
+		conflict.OnEnterWorld(7);
+		const std::string conflict_buy = conflict.AcquireRequestId(buy1);
+		conflict.SetPayload(conflict_buy, "buy payload");
+		conflict.OnError("unknown-request", "economy_conflict");
+		conflict.OnError("", "economy_conflict");
+		Expect(conflict.Size() == 1 && conflict.InFlightRequestId() == conflict_buy
+			&& conflict.RetryableRequestId().empty() && conflict.Payload(conflict_buy) == "buy payload",
+			"non-matching economy_conflict changes nothing");
+		const FVendorRequestKey conflict_sell{EVendorActionKind::Sell, 1000200, std::string(), 0, 1};
+		const std::string conflict_sell_id = conflict.AcquireRequestId(conflict_sell);
+		conflict.OnError(conflict_buy, "economy_conflict");
+		Expect(conflict.Size() == 2 && conflict.RetryableRequestId() == conflict_buy
+			&& conflict.InFlightRequestId() == conflict_sell_id && conflict.Payload(conflict_buy) == "buy payload",
+			"matching economy_conflict keeps only that request retryable");
+		Expect(conflict.AcquireRequestId(buy1) == conflict_buy, "retry after economy_conflict reuses request_id");
+		Expect(conflict.InFlightRequestId() == conflict_buy && conflict.RetryableRequestId().empty(),
+			"retry after economy_conflict is in flight again");
+
 		FVendorRequestTracker selling;
 		selling.OnEnterWorld(7);
 		const FVendorRequestKey sell{EVendorActionKind::Sell, 1000200, std::string(), 0, 1};

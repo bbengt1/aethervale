@@ -67,7 +67,7 @@ public:
 	/// Returns the most recent unresolved request (for an explicit resend).
 	std::optional<FVendorRequestKey> MostRecentRequest() const;
 
-	/// Marks in-flight requests as retryable (send failure, timeout, persistence_failed, disconnect,
+	/// Marks in-flight requests as retryable (send failure, timeout, persistence_failed, economy_conflict, disconnect,
 	/// or leaving the world). Retains their ids and payloads.
 	void MarkRetryableFailure();
 
@@ -78,7 +78,7 @@ public:
 	void Complete(std::string_view request_id);
 
 	/// Applies a server Error only to the entry with the same request_id. Errors without
-	/// a request_id never change a pending entry. persistence_failed keeps the entry retryable.
+	/// a request_id never change a pending entry. persistence_failed and economy_conflict keep the entry retryable.
 	void OnError(std::string_view request_id, std::string_view code);
 
 	/// Clears in-flight and retryable state. Never resets the UUID generator.
