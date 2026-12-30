@@ -156,4 +156,92 @@ bool FAethervaleChatAutoScrollWrappedPanelTest::RunTest(const FString& Parameter
 	return true;
 }
 
+// Follow-up to #178: trimming at the 200-line cap keeps a scrolled-up reader's text in place.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleChatTrimAnchorTest, "Aethervale.UI.ChatAutoScroll.TrimKeepsScrolledUpAnchor",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleChatTrimAnchorTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleChatAutoScroll;
+	TestEqual(TEXT("Offset moves up by the trimmed height"), OffsetAfterTrim(300.0f, 40.0f), 260.0f);
+	TestEqual(TEXT("Offset never goes above the top"), OffsetAfterTrim(20.0f, 40.0f), 0.0f);
+	TestEqual(TEXT("Nothing trimmed: offset unchanged"), OffsetAfterTrim(120.0f, 0.0f), 120.0f);
+
+	const FVector2D PanelSize(430.0f, 200.0f);
+
+	// Scrolled up: fill the log to the cap, scroll up, then add lines that trim the oldest ones.
+	{
+		TSharedRef<SAethervaleChatPanel> Chat = SNew(SAethervaleChatPanel);
+		for (int32 i = 0; i < 200; ++i)
+		{
+			Chat->AppendMessage(FString::Printf(TEXT("[Zone] Player%d: line %d"), i % 7, i));
+		}
+		Chat->LayoutForTest(PanelSize);
+		Chat->SetScrollOffsetForTest(150.0f);
+		Chat->NotifyUserScrolled(150.0f, 1000.0f);
+		TestFalse(TEXT("Scrolled up: not pinned"), Chat->IsPinnedToBottom());
+
+		Chat->AppendMessage(TEXT("[Zone] Player1: one more"));
+		TestEqual(TEXT("History stays capped at 200"), Chat->GetTotalLineCount(), 200);
+		const float AfterPlain = Chat->GetScrollOffsetForTest();
+		TestTrue(FString::Printf(TEXT("Plain append at the cap moves the offset up (150 -> %.1f)"), AfterPlain), AfterPlain < 150.0f && AfterPlain > 100.0f);
+		TestFalse(TEXT("Still not pinned after the trim"), Chat->IsPinnedToBottom());
+
+		// Lyra's colored lines rebuild the log too.
+		Chat->AppendColoredMessage(TEXT("[NPC] Ranger Lyra says: Hello."), FLinearColor::Yellow);
+		const float AfterColored = Chat->GetScrollOffsetForTest();
+		TestTrue(FString::Printf(TEXT("Colored append at the cap moves the offset up (%.1f -> %.1f)"), AfterPlain, AfterColored),
+			AfterColored < AfterPlain && AfterColored > 50.0f);
+		TestEqual(TEXT("History still capped at 200"), Chat->GetTotalLineCount(), 200);
+	}
+
+	// Pinned: trimming keeps following the bottom (no anchor adjustment, stays pinned).
+	{
+		TSharedRef<SAethervaleChatPanel> Chat = SNew(SAethervaleChatPanel);
+		for (int32 i = 0; i < 205; ++i)
+		{
+			Chat->AppendMessage(FString::Printf(TEXT("[Zone] Player%d: line %d"), i % 7, i));
+		}
+		TestTrue(TEXT("Pinned reader stays pinned across trims"), Chat->IsPinnedToBottom());
+		TestEqual(TEXT("History capped at 200"), Chat->GetTotalLineCount(), 200);
+	}
+	return true;
+}
+
+// Follow-up to #178: a user scroll cancels a scroll-to-end queued on the previous frame.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleChatCancelQueuedScrollTest, "Aethervale.UI.ChatAutoScroll.UserScrollCancelsQueuedScrollToEnd",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleChatCancelQueuedScrollTest::RunTest(const FString& Parameters)
+{
+	TSharedRef<SAethervaleChatPanel> Chat = SNew(SAethervaleChatPanel);
+	for (int32 i = 0; i < 40; ++i)
+	{
+		Chat->AppendMessage(FString::Printf(TEXT("[Zone] Player%d: line %d"), i % 5, i));
+	}
+	Chat->LayoutForTest(FVector2D(430.0f, 200.0f));
+
+	// Queue a scroll-to-end while pinned (as the previous frame's follow would).
+	Chat->JumpToLatest();
+	TestTrue(TEXT("Scroll-to-end queued"), Chat->IsScrollToEndQueued());
+
+	// The user scrolls up before SScrollBox applies it.
+	Chat->SetScrollOffsetForTest(60.0f);
+	Chat->NotifyUserScrolled(60.0f, 400.0f);
+	TestFalse(TEXT("User scroll cancels the queued scroll-to-end"), Chat->IsScrollToEndQueued());
+	TestFalse(TEXT("User scrolled up: unpinned"), Chat->IsPinnedToBottom());
+	TestEqual(TEXT("User's offset kept"), Chat->GetScrollOffsetForTest(), 60.0f);
+
+	// Later frames do not queue another scroll-to-end while unpinned.
+	Chat->AppendMessage(TEXT("[Zone] Player2: after"));
+	Chat->UpdateAutoScroll();
+	TestFalse(TEXT("Unpinned: no scroll-to-end queued later"), Chat->IsScrollToEndQueued());
+	TestEqual(TEXT("Unpinned: offset unchanged"), Chat->GetScrollOffsetForTest(), 60.0f);
+
+	// A user scroll that stays at the bottom also clears the queued flag and keeps tailing.
+	Chat->JumpToLatest();
+	Chat->NotifyUserScrolled(400.0f, 400.0f);
+	TestFalse(TEXT("Queued flag cleared"), Chat->IsScrollToEndQueued());
+	TestTrue(TEXT("At the bottom: still pinned"), Chat->IsPinnedToBottom());
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

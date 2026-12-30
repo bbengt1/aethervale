@@ -863,4 +863,114 @@ bool FAethervaleLyraBubbleWrapTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// Optional follow-up: walk-away distance when the local pawn is not AAethervalePlayerCharacter
+// (fallback converts actor locations with UnrealToWirePos and measures X/Z on the ground plane).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraWalkAwayFallbackPawnTest, "Aethervale.Lyra.WalkAwayFallbackPawnDistance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraWalkAwayFallbackPawnTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World)) { return false; }
+	World->InitializeActorsForPlay(FURL());
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	// A remote character is an ACharacter but not the player character class, so Tick takes the fallback.
+	AAethervaleRemoteCharacter* OtherPawn = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (!TestNotNull(TEXT("Lyra actor"), LyraActor) || !TestNotNull(TEXT("Other pawn"), OtherPawn)) { return false; }
+	TestNull(TEXT("Local pawn is not the player character class"), Cast<AAethervalePlayerCharacter>(OtherPawn));
+
+	TArray<int16> Samples;
+	for (int32 i = 0; i < 480; ++i) { Samples.Add(static_cast<int16>(1000 + i)); }
+
+	auto StartUtterance = [&](uint64 Id) -> UAethervaleLyraClient*
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Stay a while."), true, Id);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(Id, 0, false, Samples));
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(Id, 1, false, Samples));
+		return Lyra;
+	};
+
+	LyraActor->SetActorLocation(FVector::ZeroVector);
+
+	// 2 m away along Unreal Y (wire X): within 5 m, voice plays.
+	{
+		UAethervaleLyraClient* Lyra = StartUtterance(81);
+		OtherPawn->SetActorLocation(FVector(0.0, 200.0, 0.0));
+		Lyra->Tick(0.016f, OtherPawn, LyraActor, 1.0f);
+		TestTrue(TEXT("Fallback pawn 2 m away on the ground: voice plays"), Lyra->IsAudioPlaying());
+
+		// 6 m away along Unreal X (wire Z): out of range, voice stops.
+		OtherPawn->SetActorLocation(FVector(-600.0, 0.0, 0.0));
+		Lyra->Tick(0.016f, OtherPawn, LyraActor, 1.0f);
+		TestFalse(TEXT("Fallback pawn 6 m away along Unreal X: voice stops"), Lyra->IsAudioPlaying());
+		TestFalse(TEXT("Fallback pawn 6 m away frees the utterance audio"), Lyra->GetConversation().AcceptsAudioFor(81));
+	}
+
+	// 6 m straight up (Unreal Z, wire Y) is not ground distance: still in range.
+	{
+		UAethervaleLyraClient* Lyra = StartUtterance(82);
+		OtherPawn->SetActorLocation(FVector(0.0, 0.0, 600.0));
+		Lyra->Tick(0.016f, OtherPawn, LyraActor, 1.0f);
+		TestTrue(TEXT("Fallback pawn 6 m above: height ignored, voice plays"), Lyra->IsAudioPlaying());
+		TestTrue(TEXT("Fallback pawn 6 m above: utterance still active"), Lyra->GetConversation().AcceptsAudioFor(82));
+	}
+
+	// 6 m away along Unreal Y (wire X): out of range.
+	{
+		UAethervaleLyraClient* Lyra = StartUtterance(83);
+		OtherPawn->SetActorLocation(FVector(0.0, 600.0, 0.0));
+		Lyra->Tick(0.016f, OtherPawn, LyraActor, 1.0f);
+		TestFalse(TEXT("Fallback pawn 6 m away along Unreal Y: voice stops"), Lyra->IsAudioPlaying());
+	}
+	World->DestroyWorld(false);
+	return true;
+}
+
+// Optional follow-up: a malformed voice chunk that names another NPC is ignored.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleLyraMalformedOtherNpcTest, "Aethervale.Lyra.MalformedChunkForOtherNpcIgnored",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAethervaleLyraMalformedOtherNpcTest::RunTest(const FString& Parameters)
+{
+	AethervaleLyraTest::FFlagOn On;
+	TArray<int16> Samples;
+	for (int32 i = 0; i < 240; ++i) { Samples.Add(static_cast<int16>(500 + i)); }
+
+	// Malformed (bad base64) and names another NPC, with Lyra's current utterance id.
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Only Lyra speaks."), true, 91);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(91, 0, false, Samples));
+		TestEqual(TEXT("First Lyra chunk decoded"), Lyra->GetDecodedSampleCount(), 240);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::RawChunkJson(91, 1, false, TEXT("pcm16"), 24000, TEXT("!!!!"), 1000101));
+		TestTrue(TEXT("Malformed chunk naming another NPC does not fail Lyra's utterance"), Lyra->GetConversation().AcceptsAudioFor(91));
+		TestEqual(TEXT("Malformed foreign chunk adds no audio"), Lyra->GetDecodedSampleCount(), 240);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(91, 1, true, Samples));
+		TestEqual(TEXT("Lyra chunk after the foreign malformed chunk still decoded"), Lyra->GetDecodedSampleCount(), 480);
+	}
+
+	// Malformed with an unknown codec, naming another NPC.
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Still Lyra."), true, 92);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(92, 0, false, Samples));
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::RawChunkJson(92, 1, false, TEXT("ogg"), 16000, TEXT("AAAA"), 1000101));
+		TestTrue(TEXT("Bad-codec chunk naming another NPC does not fail Lyra's utterance"), Lyra->GetConversation().AcceptsAudioFor(92));
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(92, 1, true, Samples));
+		TestEqual(TEXT("Lyra chunk after the foreign bad-codec chunk still decoded"), Lyra->GetDecodedSampleCount(), 480);
+	}
+
+	// Control: the same malformed chunk naming Lyra still fails the utterance.
+	{
+		UAethervaleLyraClient* Lyra = NewObject<UAethervaleLyraClient>(GetTransientPackage());
+		Lyra->OnChatBroadcast(TEXT("npc"), 1000100, TEXT("Ranger Lyra"), TEXT("Mine."), true, 93);
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::Pcm16ChunkJson(93, 0, false, Samples));
+		Lyra->OnNpcVoicePayload(AethervaleLyraTest::RawChunkJson(93, 1, false, TEXT("pcm16"), 24000, TEXT("!!!!"), 1000100));
+		TestFalse(TEXT("Malformed chunk naming Lyra fails the utterance"), Lyra->GetConversation().AcceptsAudioFor(93));
+	}
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
