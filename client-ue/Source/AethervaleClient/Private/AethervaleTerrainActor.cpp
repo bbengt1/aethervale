@@ -1,5 +1,6 @@
 #include "AethervaleTerrainActor.h"
 #include "AethervaleFabAssetRegistry.h"
+#include "AethervaleKingsmarket.h"
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -166,21 +167,21 @@ TArray<FAethervaleTerrainPath> AAethervaleTerrainActor::LoadZone1Paths(double* O
 
 TArray<FAethervaleTerrainPath> AAethervaleTerrainActor::LoadZonePaths(int32 ZoneId, double* OutWaterLevelMeters)
 {
-	const int32 ClampedZone = (ZoneId == 2) ? 2 : 1;
-	const double DefaultWater = (ClampedZone == 2) ? -0.60 : -0.35;
+	const int32 ClampedZone = FAethervaleZones::Resolve(ZoneId);
+	const double DefaultWater = (ClampedZone >= 2) ? -0.60 : -0.35;
 	if (OutWaterLevelMeters)
 	{
 		*OutWaterLevelMeters = DefaultWater;
 	}
 
-	const FString JsonName = (ClampedZone == 2) ? TEXT("../protocol/terrain/zone_2.json") : TEXT("../protocol/terrain/zone_1_heightmap.json");
+	const FString JsonName = (ClampedZone == FAethervaleZones::Kingsmarket) ? TEXT("../protocol/terrain/zone_3.json") : (ClampedZone == 2) ? TEXT("../protocol/terrain/zone_2.json") : TEXT("../protocol/terrain/zone_1_heightmap.json");
 	const FString RelativeJson = FPaths::Combine(FPaths::ProjectDir(), JsonName);
 	const FString FullJson = FPaths::ConvertRelativePathToFull(RelativeJson);
 
 	FString RawJson;
 	if (!FFileHelper::LoadFileToString(RawJson, *FullJson))
 	{
-		return (ClampedZone == 2) ? BuildFallbackZone2Paths() : BuildFallbackZone1Paths();
+		return (ClampedZone == FAethervaleZones::Kingsmarket) ? TArray<FAethervaleTerrainPath>() : ((ClampedZone == FAethervaleZones::Kingsmarket) ? TArray<FAethervaleTerrainPath>() : ((ClampedZone == FAethervaleZones::Kingsmarket) ? TArray<FAethervaleTerrainPath>() : ((ClampedZone == 2) ? BuildFallbackZone2Paths() : BuildFallbackZone1Paths())));
 	}
 
 	TSharedPtr<FJsonObject> Root;
@@ -199,7 +200,7 @@ TArray<FAethervaleTerrainPath> AAethervaleTerrainActor::LoadZonePaths(int32 Zone
 	const TArray<TSharedPtr<FJsonValue>>* PathsArray = nullptr;
 	if (!Root->TryGetArrayField(TEXT("paths"), PathsArray) || !PathsArray || PathsArray->Num() == 0)
 	{
-		return BuildFallbackZone1Paths();
+		return (ClampedZone == FAethervaleZones::Kingsmarket) ? TArray<FAethervaleTerrainPath>() : BuildFallbackZone1Paths();
 	}
 
 	TArray<FAethervaleTerrainPath> Result;
@@ -367,6 +368,15 @@ FAethervaleTerrainLayerWeights AAethervaleTerrainActor::EvaluateTerrainLayers(
 	FLinearColor FinalDirt = DirtColor;
 	FLinearColor FinalMeadow = MeadowColor;
 	FLinearColor FinalCliff = CliffColor;
+	if (ZoneId == FAethervaleZones::Kingsmarket)
+	{
+		// Kingsmarket streets read as packed stone rather than dirt.
+		FinalDirt = FLinearColor(
+			FMath::Clamp(0.36f + Var * 0.6f, 0.05f, 0.90f),
+			FMath::Clamp(0.33f + Var * 0.6f, 0.05f, 0.90f),
+			FMath::Clamp(0.29f + Var * 0.6f, 0.05f, 0.90f),
+			1.0f);
+	}
 	if (ZoneId == 2)
 	{
 		// Zone 2 (Ashenwood Hollow): cool basalt highlands, dark mossy pine floor, ash-earth roads, mossy creek bed.
@@ -501,7 +511,7 @@ FIntPoint AAethervaleTerrainActor::ComputeStreamingCellCoord(
 
 bool AAethervaleTerrainActor::SetZoneId(int32 NewZoneId)
 {
-	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(NewZoneId);
 	if (ActiveZoneId == ClampedZone && bTerrainBuilt)
 	{
 		return true;
@@ -534,10 +544,7 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 	aethervale::FHeightmapSampler FallbackSampler;
 	if (!bHasTileManifest)
 	{
-		const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), FString::Printf(TEXT("../protocol/terrain/zone_%d_heightmap.r16"), ActiveZoneId));
-		const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
-		const FTCHARToUTF8 PathUtf8(*FullPath);
-		if (!FallbackSampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length())))
+		if (!FAethervaleKingsmarket::LoadHeightmap(ActiveZoneId, FallbackSampler))
 		{
 			return false;
 		}

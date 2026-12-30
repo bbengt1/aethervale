@@ -1,4 +1,5 @@
 #include "UI/AethervaleMinimap.h"
+#include "AethervaleKingsmarket.h"
 
 #include "AethervaleTerrainActor.h"
 #include "Layout/Clipping.h"
@@ -139,11 +140,44 @@ const TArray<FAethervaleMapLandmark>& FAethervaleMapProjection::GetZoneLandmarks
 		};
 		return Zone2Landmarks;
 	}
+	if (ZoneId == FAethervaleZones::Kingsmarket)
+	{
+		// Buildings come from the same colliders as the 3D town.
+		static const TArray<FAethervaleMapLandmark> Zone3Landmarks = []()
+		{
+			TArray<FAethervaleMapLandmark> Out;
+			TArray<FAethervaleTownCollider> Colliders;
+			FAethervaleKingsmarket::LoadColliders(Colliders);
+			const FAethervaleTownLayout Town = FAethervaleKingsmarket::BuildLayout(Colliders);
+			Out.Add({ FVector2D(0.0, 0.0), TEXT("Market Square"), false, 12.0f, false });
+			for (const FAethervaleTownBuilding& Bd : Town.Buildings)
+			{
+				FString Label = Bd.Name.IsEmpty() ? Bd.Id : Bd.Name;
+				Label.RemoveFromStart(TEXT("Kingsmarket "));
+				Out.Add({ FVector2D(0.5 * (Bd.MinX + Bd.MaxX), 0.5 * (Bd.MinZ + Bd.MaxZ)), Label, false,
+					static_cast<float>(0.5 * FMath::Min(Bd.MaxX - Bd.MinX, Bd.MaxZ - Bd.MinZ)), false });
+			}
+			if (Town.bHasGate)
+			{
+				Out.Add({ FVector2D(Town.Gate.X, Town.Gate.Z), TEXT("Main Gate"), false, 4.0f, false });
+			}
+			for (const FAethervaleTownPortal& Portal : FAethervaleKingsmarket::GetPortals())
+			{
+				Out.Add({ Portal.WireXZ, TEXT("Portal"), false, 5.0f, true });
+			}
+			return Out;
+		}();
+		return Zone3Landmarks;
+	}
 	return GetZone1Landmarks();
 }
 
 FString FAethervaleMapProjection::GetZoneDisplayName(int32 ZoneId)
 {
+	if (ZoneId == FAethervaleZones::Kingsmarket)
+	{
+		return TEXT("Kingsmarket");
+	}
 	return (ZoneId == 2) ? TEXT("Ashenwood Hollow") : TEXT("Aethervale Meadow");
 }
 
@@ -160,7 +194,7 @@ public:
 
 	void SetZoneId(int32 InZoneId)
 	{
-		const int32 Clamped = (InZoneId == 2) ? 2 : 1;
+		const int32 Clamped = FAethervaleZones::Resolve(InZoneId);
 		if (ActiveZoneId != Clamped)
 		{
 			ActiveZoneId = Clamped;
@@ -257,7 +291,7 @@ public:
 					ESlateDrawEffect::None,
 					FLinearColor(0.22f, 0.92f, 0.84f, 0.95f));
 			}
-			else if (Lm.Label == TEXT("Starter Camp") || Lm.Label == TEXT("Ashenwood Sanctuary"))
+			else if (Lm.Label == TEXT("Starter Camp") || Lm.Label == TEXT("Ashenwood Sanctuary") || ActiveZoneId == FAethervaleZones::Kingsmarket)
 			{
 				FSlateDrawElement::MakeBox(
 					OutDrawElements,
@@ -528,7 +562,7 @@ void SAethervaleMinimap::ZoomOut()
 
 void SAethervaleMinimap::SetZoneId(int32 InZoneId)
 {
-	const int32 Clamped = (InZoneId == 2) ? 2 : 1;
+	const int32 Clamped = FAethervaleZones::Resolve(InZoneId);
 	ActiveZoneId = Clamped;
 	if (CanvasWidget.IsValid())
 	{

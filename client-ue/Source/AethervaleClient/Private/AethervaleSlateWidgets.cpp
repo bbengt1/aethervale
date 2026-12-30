@@ -8,6 +8,7 @@
 #include "UI/AethervaleSocialWidget.h"
 #include "UI/AethervaleCraftingWidget.h"
 #include "UI/AethervaleMinimap.h"
+#include "AethervaleKingsmarket.h"
 #include "UI/AethervaleWorldMap.h"
 #include "UI/AethervaleZoneBanner.h"
 #include "UI/AethervaleQuestTracker.h"
@@ -1978,7 +1979,7 @@ void SAethervaleZoneChatWidget::SetSettingsPanelOpen(bool bOpen)
 
 void SAethervaleZoneChatWidget::SetZoneId(int32 InZoneId)
 {
-	const int32 ClampedZone = (InZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(InZoneId);
 	if (HudStatusBlock.IsValid())
 	{
 		HudStatusBlock->SetText(FText::FromString(FString::Printf(

@@ -29,6 +29,10 @@ FString SAethervalePartyFrame::GetZoneDisplayName(int32 ZoneId)
 	{
 		return TEXT("Ashenwood Hollow");
 	}
+	if (ZoneId == 3)
+	{
+		return TEXT("Kingsmarket");
+	}
 	return TEXT("Aethervale Meadow");
 }
 

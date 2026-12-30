@@ -7,6 +7,9 @@
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/App.h"
@@ -549,7 +552,7 @@ void AAethervaleZonePropsActor::BuildStarterCamp(
 
 bool AAethervaleZonePropsActor::SetZoneId(int32 NewZoneId)
 {
-	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(NewZoneId);
 	if (ActiveZoneId == ClampedZone && bPropsBuilt)
 	{
 		return true;
@@ -576,16 +579,19 @@ void AAethervaleZonePropsActor::SetWorldTimeOfDay(float TimeOfDayHours)
 
 FVector2D AAethervaleZonePropsActor::GetActivePortalWireLocation() const
 {
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket) { return FAethervaleKingsmarket::GetPortals()[0].WireXZ; }
 	return (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
 }
 
 FString AAethervaleZonePropsActor::GetActivePortalId() const
 {
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket) { return FAethervaleKingsmarket::GetPortals()[0].Id; }
 	return (ActiveZoneId == 2) ? TEXT("portal_z2_to_z1") : TEXT("portal_z1_to_z2");
 }
 
 FString AAethervaleZonePropsActor::GetActivePortalDestinationName() const
 {
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket) { return TEXT("Aethervale Meadow"); }
 	return (ActiveZoneId == 2) ? TEXT("Aethervale Meadow") : TEXT("Ashenwood Hollow");
 }
 
@@ -808,12 +814,8 @@ void AAethervaleZonePropsActor::BuildZone2Landmarks(
 
 bool AAethervaleZonePropsActor::BuildZoneProps()
 {
-	const FString RelativePath = FPaths::Combine(FPaths::ProjectDir(), FString::Printf(TEXT("../protocol/terrain/zone_%d_heightmap.r16"), ActiveZoneId));
-	const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
-	const FTCHARToUTF8 PathUtf8(*FullPath);
-
 	aethervale::FHeightmapSampler Sampler;
-	if (!Sampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length())))
+	if (!FAethervaleKingsmarket::LoadHeightmap(ActiveZoneId, Sampler))
 	{
 		return false;
 	}
@@ -950,8 +952,26 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	CampfireLogsHism = CreateHism(TEXT("CampfireLogsHism"), CampfireLogsMesh, bCampfireLogsOverride, FLinearColor(0.22f, 0.14f, 0.08f, 1.0f), true, CampPropCullStartCm, CampPropCullEndCm);
 
 	PlacedProps.Reset();
+	if (TownMeshes.Num() > 0 || TownLayout.Colliders.Num() > 0)
+	{
+		ClearKingsmarket();
+	}
+	if (CampfireFlameMesh) { CampfireFlameMesh->SetVisibility(true, false); }
+	if (CampfireLight) { CampfireLight->SetVisibility(true, false); }
 
 	// 1. Zone landmarks + Runestone Portal
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket)
+	{
+		// No biome scatter in town: every solid object here comes from a collider.
+		BuildKingsmarketZone(Sampler, CampfireMesh);
+		bPropsBuilt = true;
+		CaptureGraphicsBaseline();
+		if (bHasGfxSpec)
+		{
+			ApplyGraphicsSpec(GfxSpec);
+		}
+		return true;
+	}
 	if (ActiveZoneId == 2)
 	{
 		BuildZone2Landmarks(
@@ -1400,6 +1420,17 @@ void AAethervaleZonePropsActor::Tick(float DeltaSeconds)
 	if (!bPropsBuilt || !FApp::CanEverRender() || IsRunningCommandlet())
 	{
 		return;
+	}
+
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket && GetWorld())
+	{
+		const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+		if (const APawn* Viewer = PC ? PC->GetPawn() : nullptr)
+		{
+			const FVector Loc = Viewer->GetActorLocation();
+			const aethervale::WireVec3 W = aethervale::FAethervaleCoords::UnrealToWirePos({ Loc.X, Loc.Y, Loc.Z });
+			UpdateKingsmarketRoofs(W.x, W.z);
+		}
 	}
 
 	FlickerTime += DeltaSeconds;

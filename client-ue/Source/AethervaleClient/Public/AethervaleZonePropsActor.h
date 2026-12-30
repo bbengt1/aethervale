@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "AethervaleKingsmarket.h"
 #include "GraphicsPresets.h"
 #include "AethervaleZonePropsActor.generated.h"
 
@@ -159,6 +160,16 @@ public:
 	/// Extra vertical embed (UE cm) needed to keep a prop's downhill edge seated into a sloped hillside.
 	static double ComputeSlopeSinkCm(double SlopeDeg, double FootprintRadiusCm);
 
+	/// Replaces the Kingsmarket geometry with a town generated from these colliders.
+	void BuildKingsmarket(const TArray<FAethervaleTownCollider>& Colliders);
+	const FAethervaleTownLayout& GetKingsmarketLayout() const { return TownLayout; }
+	/// World transform of the instance that carries ColliderId's footprint.
+	bool GetKingsmarketBodyTransform(const FString& ColliderId, FTransform& OutTransform) const;
+	int32 GetKingsmarketInstanceCount() const;
+	/// Hides the roof of the building at this point so the camera can see inside.
+	void UpdateKingsmarketRoofs(double WireX, double WireZ);
+	bool IsKingsmarketRoofHidden(int32 BuildingIndex) const;
+
 	const TArray<FAethervalePlacedPropRecord>& GetPlacedProps() const { return PlacedProps; }
 	int32 GetPropCountByKind(EAethervalePropKind Kind) const;
 
@@ -213,6 +224,19 @@ private:
 		UStaticMesh* CampfireMesh,
 		bool bCampfireUsingOverride,
 		bool bCampfireLogsUsingOverride);
+
+	void ClearKingsmarket();
+	void BuildKingsmarketZone(const aethervale::FHeightmapSampler& Sampler, UStaticMesh* CampfireMesh);
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> TownMeshes;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> TownRoofs;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UPointLightComponent>> TownLights;
+	FAethervaleTownLayout TownLayout;
+	TMap<FString, TPair<int32, int32>> TownBodies; // collider id -> (TownMeshes index, instance index)
+	int32 TownOpenRoof = INDEX_NONE;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> PropsRoot;

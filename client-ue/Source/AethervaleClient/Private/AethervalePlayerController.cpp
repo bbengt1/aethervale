@@ -18,6 +18,7 @@
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
 #include "AethervaleZonePropsActor.h"
+#include "AethervaleKingsmarket.h"
 #include "EngineUtils.h"
 #include "AethervaleNetSubsystem.h"
 #include "AethervaleAudioSubsystem.h"
@@ -238,18 +239,21 @@ void AAethervalePlayerController::TryLoadHeightmap()
 
 void AAethervalePlayerController::TryLoadHeightmapForZone(int32 ZoneId)
 {
-	const int32 ClampedZone = (ZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(ZoneId);
 	const FString RelativePath = FPaths::Combine(
 		FPaths::ProjectDir(),
 		FString::Printf(TEXT("../protocol/terrain/zone_%d_heightmap.r16"), ClampedZone));
 	const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePath);
 	const FTCHARToUTF8 PathUtf8(*FullPath);
-	HeightmapSampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length()));
+	if (!HeightmapSampler.LoadFromR16File(std::string(PathUtf8.Get(), PathUtf8.Length())) && ClampedZone == FAethervaleZones::Kingsmarket)
+	{
+		FAethervaleKingsmarket::LoadHeightmap(ClampedZone, HeightmapSampler);
+	}
 }
 
 void AAethervalePlayerController::ApplyZoneSwap(int32 NewZoneId, const FString& ZoneName)
 {
-	const int32 ClampedZone = (NewZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(NewZoneId);
 	ActiveZoneId = ClampedZone;
 	TryLoadHeightmapForZone(ClampedZone);
 	if (UAethervaleAudioSubsystem* Audio = GetAudioSubsystem(this))
@@ -299,6 +303,17 @@ bool AAethervalePlayerController::IsNearActivePortal(FString* OutPortalId, FStri
 	}
 	const FVector Pos = LocalPawn->GetActorLocation();
 	const aethervale::WireVec3 WirePos = aethervale::FAethervaleCoords::UnrealToWirePos({Pos.X, Pos.Y, Pos.Z});
+	if (ActiveZoneId == FAethervaleZones::Kingsmarket)
+	{
+		const FAethervaleTownPortal* TownPortal = FAethervaleKingsmarket::FindPortalNear(FVector2D(WirePos.x, WirePos.z), 4.5);
+		if (!TownPortal)
+		{
+			return false;
+		}
+		if (OutPortalId) { *OutPortalId = TownPortal->Id; }
+		if (OutDestName) { *OutDestName = FAethervaleMapProjection::GetZoneDisplayName(TownPortal->ToZoneId); }
+		return true;
+	}
 	const FVector2D PortalXZ = (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
 	const double DistMeters = FVector2D::Distance(FVector2D(WirePos.x, WirePos.z), PortalXZ);
 	if (DistMeters <= 4.5)
@@ -619,7 +634,7 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 
 FString AAethervalePlayerController::FormatHudStatus(int32 InZoneId, double RttMs, const FVector& WirePos)
 {
-	const int32 ClampedZone = (InZoneId == 2) ? 2 : 1;
+	const int32 ClampedZone = FAethervaleZones::Resolve(InZoneId);
 	return FString::Printf(
 		TEXT("Zone %d: %s | %.0f ms | Pos (%.1f, %.1f, %.1f)"),
 		ClampedZone,
@@ -1882,7 +1897,7 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	ClearLootActors();
 	ClearWorldObjectActors();
 	ShowPhaseWidget(EAethervaleClientPhase::InWorld);
-	const int32 SpawnZoneId = (SelfState.ZoneId == 2) ? 2 : 1;
+	const int32 SpawnZoneId = FAethervaleZones::Resolve(SelfState.ZoneId);
 	ApplyZoneSwap(SpawnZoneId, FAethervaleMapProjection::GetZoneDisplayName(SpawnZoneId));
 
 	// M19.1 item 9: zone entry banner on login (and on reconnect, unless disabled).
@@ -2633,7 +2648,7 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	// ApplyZoneSwap clamps unknown ids the same way, so the banner matches the loaded zone.
 	if (ZoneChatWidget.IsValid())
 	{
-		const int32 BannerZoneId = (Data.ToZoneId == 2) ? 2 : 1;
+		const int32 BannerZoneId = FAethervaleZones::Resolve(Data.ToZoneId);
 		ZoneChatWidget->ShowZoneBanner(BannerZoneId, FAethervaleMapProjection::GetZoneDisplayName(BannerZoneId));
 	}
 
