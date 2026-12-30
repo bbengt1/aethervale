@@ -946,6 +946,57 @@ void TestCharacterEnterRetry() {
 	{
 		FCharacterEnterRetry r;
 		r.Begin(7);
+		r.Begin(7);
+		r.Begin(8);
+		Expect(r.OnReject("enter_world", "character_saving", 100.0, true) == ECharacterRejectDecision::Ignored,
+			"character retry: earlier overlapping saving rejection is ignored");
+		Expect(r.OnReject("create", "name_taken", std::nullopt, true) == ECharacterRejectDecision::Other,
+			"character retry: create rejection does not consume an enter-world response");
+		Expect(r.OutstandingCount() == 2, "character retry: two enter-world responses remain");
+		Expect(r.OnReject("enter_world", "zone_full", std::nullopt, true) == ECharacterRejectDecision::Ignored,
+			"character retry: earlier rejection for the same character is distinguished by sequence");
+		Expect(!r.IsPending() && r.RetryCount() == 0 && r.Character() == 8,
+			"character retry: stale rejections preserve the latest attempt");
+		Expect(r.OnReject("enter_world", "account_already_logged_in", 1000.0, true) == ECharacterRejectDecision::Other,
+			"character retry: account_already_logged_in does not schedule a retry");
+		Expect(!r.IsPending() && !r.Advance(10000.0, true).has_value(),
+			"character retry: account_already_logged_in sends nothing");
+
+		r.Begin(7);
+		r.Begin(8);
+		Expect(r.OnReject("enter_world", "character_saving", 100.0, true) == ECharacterRejectDecision::Ignored,
+			"character retry: old request remains stale");
+		Expect(r.OnReject("enter_world", "character_saving", 400.0, true) == ECharacterRejectDecision::Retry,
+			"character retry: latest request schedules its retry");
+		ExpectNear(r.RemainingMs(), 400.0, 0.001, "character retry: latest request uses its own delay");
+		const auto first = r.Advance(400.0, true);
+		Expect(first.has_value() && *first == 8, "character retry: only latest character is retried");
+		r.Begin(9);
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Ignored,
+			"character retry: rejection of an earlier automatic retry is ignored");
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Retry,
+			"character retry: replacement request can retry");
+
+		r.Begin(10);
+		r.Begin(11);
+		r.Cancel();
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Ignored
+			&& r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Ignored,
+			"character retry: all late saving rejections after cancellation are ignored");
+		Expect(r.OutstandingCount() == 0, "character retry: cancelled responses drain the queue");
+
+		r.Begin(12);
+		r.Begin(13);
+		r.ClearConnection();
+		r.Begin(14);
+		Expect(r.OnReject("enter_world", "character_saving", 1000.0, true) == ECharacterRejectDecision::Retry,
+			"character retry: reconnect discards requests from the old connection");
+		const auto last = r.Advance(1000.0, true);
+		Expect(last.has_value() && *last == 14, "character retry: reconnected request keeps its character");
+	}
+	{
+		FCharacterEnterRetry r;
+		r.Begin(7);
 		Expect(r.OnReject("enter_world", "zone_full", std::nullopt, true) == ECharacterRejectDecision::Other,
 			"character retry: other reasons keep existing behavior");
 		Expect(!r.IsPending(), "character retry: other reason schedules nothing");

@@ -308,6 +308,11 @@ private:
 	aethervale::gfx::FFrameCapture FrameCapture;
 	TSharedPtr<SAethervaleLoginWidget> LoginWidget;
 	TSharedPtr<SAethervaleCharSelectWidget> CharSelectWidget;
+#if WITH_DEV_AUTOMATION_TESTS
+	/** Loopback tests have no initialized game instance to provide the network subsystem. */
+	TWeakObjectPtr<UAethervaleNetSubsystem> EnterRetryTestNet;
+#endif
+	UAethervaleNetSubsystem* GetEnterRetryNet() const;
 	TSharedPtr<SAethervaleZoneChatWidget> ZoneChatWidget;
 
 	UPROPERTY(Transient)
