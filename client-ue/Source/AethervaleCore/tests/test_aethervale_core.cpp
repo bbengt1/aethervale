@@ -21,6 +21,7 @@
 #include "AssetSlotResolver.h"
 #include "BiomeScatter.h"
 #include "GraphicsPresets.h"
+#include "CollisionChecks.h"
 
 namespace {
 
@@ -1118,6 +1119,13 @@ int main(int argc, char** argv) {
 	}
 
 	TestGraphicsPresets();
+
+	for (const auto& c : aethervale::collision_checks::Run()) Expect(c.ok, "collision: " + c.what);
+	{
+		const aethervale::FCollisionGoldenReport golden = aethervale::RunCollisionGoldenFile("protocol/terrain");
+		for (const std::string& f : golden.failures) Expect(false, "collision golden: " + f);
+		std::cout << "collision golden: " << golden.cases_passed << "/" << golden.cases_run << " cases passed\n";
+	}
 
 	if (g_failures > 0) {
 		std::cerr << "FAILED: " << g_failures << " assertion(s) failed.\n";
