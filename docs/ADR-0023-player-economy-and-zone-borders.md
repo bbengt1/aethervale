@@ -1,0 +1,351 @@
+# ADR-0023: Player Economy and Walkable Zone Borders (Milestone 20)
+
+- **Status:** Proposed (awaiting Brent's review and QA approval)
+- **Date:** 2026-12-29
+- **Owner:** Aethervale Architect
+- **Base:** `main` @ `cee76db`; pending Kingsmarket server [PR #202](https://github.com/bbengt1/aethervale/pull/202) @ `240377d`
+- **Extends:** [ADR-0008](ADR-0008-loot-inventory-and-equipment.md), [ADR-0011](ADR-0011-quests-friendly-npcs-vendors-and-economy.md), [ADR-0015](ADR-0015-world-expansion-and-atmosphere.md), [ADR-0019](ADR-0019-guilds-whispers-and-crafting.md), [ADR-0022](ADR-0022-collision-and-interaction.md), [Zone 3 Kingsmarket](ZONE-3-KINGSMARKET.md)
+- **Plan:** [MILESTONE-20.md](MILESTONE-20.md)
+- **Protocol / DB:** `protocol_version` 11 → **12**; SQLite `user_version` 6 → **7**, after the current Kingsmarket work (#202) lands.
+
+## 1. Context
+
+[ROADMAP.md](ROADMAP.md) lists M20 as Player Economy: a two-party trade window with mutual confirmation, asynchronous item and gold mail, cross-zone Auction House listings with buyouts, the city zone, and walkable borders between zones. ADR-0019 and ADR-0022 deferred the same work. No earlier document defines its details. Kingsmarket's seven vendors are being built from the Zone 3 spec; M20 finishes the city by opening its eighth building. Aldous Goldquill (`1000207`, Zone 3 `(-4, -46)`) stops saying "The Auction House opens soon" and runs bids and buyouts.
+
+| Area | Current behavior | Consequence for M20 |
+| --- | --- | --- |
+| Tick | `server/src/protocol/mod.rs`: `TICK_RATE_HZ = 20`, `TICK_INTERVAL_MS = 50`, `TICK_DT = 0.05`. `spawn_zone_manager_with_ai` uses that interval. Client `FMovementSim::TICK_DT` is also `0.05`. | **Contradicts the M20 brief**, which says 25 ms / 40 Hz. See §2. |
+| Gold | `ZonePlayer.gold` and `CharacterRecord.gold` are `u32`. On `main` there is no 9,999,999 cap; loot, party shares, quest rewards and vendor sales use `saturating_add`. | #202 adds `MAX_GOLD = 9_999_999` and checked vendor sales. Its loot and quest paths still use `saturating_add`. |
+| Saves | On `main`, vendor buy and sell change memory, send `InventorySync`, then call `spawn_save`, which only logs failures. | #202 adds `commit_vendor_trade`, SQLite v6 and `characters.save_seq`. M20 generalizes that commit. |
+| Quantity | `MAX_VENDOR_QUANTITY = 20` on `main`; #202 raises it to 200. | Stacks are 1 or 20, so a 200-item offer must gather items across several bag slots. |
+| Sessions | `InMemorySessionStore` allows one session per account and one per character (`AccountAlreadyLoggedIn`, `AlreadyInWorld`). | Compliant for simultaneous sessions. Disconnect still leaves a reconnect race (§3.3). |
+| Zones | One `ZoneManager` actor steps all zones. Transfers use `PORTALS`, `take_player_for_transfer` and `accept_transferred_player`. | Borders reuse this in-process path. |
+| Bounds | Server movement, `step_towards`, push-out, `CharacterRecord::sanitized_with_terrain`, `HeightmapTerrain::height_at_f64` and client `FMovementSim::ClampToZone` clamp to `-100..100`. | All must understand corridors, or a player saved in a corridor is moved back on login. |
+| Items | `character_inventory` has 16 slots (`BAG_CAPACITY = 16`) of `(item_id, quantity)`. `ItemDef` has no binding flag and items have no instance ids. | Escrow stores the same `(item_id, quantity)` pairs. |
+
+## 2. Binding constraints
+
+- Gold is one `u32` unit, capped at **9,999,999**. Use checked addition, subtraction and multiplication, and `try_from` for conversions. Failure rejects the whole operation.
+- Every transfer of gold or items is one SQLite transaction. Memory changes only after a successful commit, and client notifications follow.
+- One session per character (in practice, one per account).
+- **Tick discrepancy:** M20 leaves the tick unchanged at the verified **50 ms / 20 Hz** and flags this for Brent. Changing to 40 Hz would affect server movement, client prediction and tick-count constants, and needs its own decision. M20 timers are defined in seconds or milliseconds and converted using `TICK_RATE_HZ`.
+- Item quantities are **1–200** per entry. The total units one character offers in a direct trade, sends in one mail, or puts in one auction listing is also at most 200. No items are required for a gold-only trade side or mail.
+- Errors remain `Error { code, message }`, extending the vendor codes in Zone 3 spec §8.3.
+- Nothing merges without QA approval and all five CI checks green.
+
+## 3. Shared economy rules
+
+### 3.1 Transactions
+
+Handle trade, mail and auctions in `ZoneManager`, which processes all zones' commands and ticks serially. Generalize #202's `write_character_tx` into `commit_economy`, using the same `SqliteStore` connection:
+
+1. Verify the request comes from the character's current session and zone epoch. Check for a previously completed request with the same id.
+2. Validate live state and compute proposed gold and bags on copies.
+3. `BEGIN IMMEDIATE`; write the operation, affected characters, mail, auctions, ledger and save sequences; commit once.
+4. After commit, update live state, then send the result and `InventorySync`.
+
+On failure, roll back, leave memory unchanged and return `persistence_failed`.
+
+Sale proceeds, refunds and other deliveries are always mail. They never write directly to another character's wallet, so offline recipients need no character-row update. Direct trade writes two characters, both online.
+
+### 3.2 Stale saves and other asset changes
+
+- Every character write uses a new `save_seq`, strictly greater than the stored value. Shutdown flushes and all other production saves must be sequenced. #202 currently lets unsequenced `save` writes win; retire those from production paths.
+- Before enabling player trading, move loot pickup (including party gold), quest rewards, harvesting, crafting, item use, item drop, equip/unequip and guild creation onto commit-first transactions. Today several of these only mark the player dirty or save asynchronously. Movement saves may remain asynchronous and sequenced.
+- Loot gold above the cap stays in the loot drop after the player takes what fits. Excess party gold is mailed to that member as system mail in the same transaction. A quest turn-in that would exceed the cap fails with `gold_cap` and changes nothing.
+- Use `PRAGMA synchronous = FULL` instead of the current `NORMAL`, so acknowledged commits survive power loss in WAL mode.
+
+### 3.3 Disconnect and reconnect
+
+In `server/src/gateway/mod.rs`, disconnect sends `ZoneCommand::Leave` without asking for a reply and then calls `sessions.remove_session`. `CharacterEnterWorld` loads the character directly from SQLite. A fast reconnect can therefore load the character before the queued leave is processed.
+
+Make disconnect wait for an acknowledged leave. `ZoneManager` cancels any open trade, commits the departing character and replies; only then does the gateway release the session. If that save fails, keep a barrier for the character and retry the save before allowing another load. The next join also checks that no live entity exists for the character.
+
+### 3.4 Items and idempotency
+
+- Only bag items can move; equipped items must first be unequipped. Add `tradable` to `ItemDef`, set to `true` for every item in `ITEM_CATALOG` after #202. A future bound item has `false` and returns `item_not_tradable`.
+- An item entry is `{ "item_id": "...", "quantity": 5 }`. The server takes units from bag slots in ascending order. Duplicate item ids in one list, and negative, fractional or out-of-range quantities, return `bad_message`. Too few units returns `insufficient_items`.
+- Receiving items fills partial stacks first, then empty slots. If everything does not fit, fail with `inventory_full`.
+- The acting character always comes from the session.
+- Every mutating economy request carries `request_id` (1–64 ASCII characters, unique per character). Retrying the same id and payload returns the stored result without applying it again. Reusing an id with a different payload returns `bad_message`. Retain committed request records for 30 days. A restarted client reloads its state before sending new requests.
+
+## 4. Direct trade
+
+1. Start from **Trade** in another player's context menu or `/trade <name>`; the `E`/`F` rules of ADR-0022 are unchanged. `TradeRequest { target_entity_id }` requires another player in the same zone. Both players must be alive, out of combat (using `OUT_OF_COMBAT_DELAY_TICKS`), free of other trades, and within 5.0 m (`INTERACT_RANGE`). Invitations expire after 30 s. A character may have one outgoing invitation and one open trade.
+2. `TradeRespond { trade_id, accept }` opens the window.
+3. `TradeSetOffer { trade_id, items, gold }` replaces that side's offer: at most 6 item entries, and gold from 0 to 9,999,999. Offered assets remain in the bag or wallet until settlement.
+4. Each side confirms with `TradeConfirm { trade_id, revision, request_id }`. **Any change to either offer increments `revision` and clears both confirmations.** An external change to either player's bag or gold does the same; if an offered asset is no longer available, cancel the trade.
+5. When both have confirmed the same revision, recheck sessions, zone, distance, life, combat, assets, bag space and gold. Remove both sides' outgoing items, then add incoming items. Final gold is `gold - outgoing + incoming` with checked math. Commit both characters and the ledger together, then send `TradeClosed { result: "completed" }` and `InventorySync` to both.
+6. A failed settlement closes the trade with the error and changes nothing. Two empty offers cannot be confirmed.
+
+`TradeCancel`, disconnect, character switch, death, combat, moving more than 5 m apart, any zone transfer, or 120 s of inactivity cancels the trade without moving assets. Open trades are not persisted across a server restart.
+
+## 5. Mail
+
+### 5.1 Access and contents
+
+Add `WorldObjectKind::Mailbox`, used by right-click or targeted `E`/`F` within 5.0 m:
+
+| Zone | Object id | Local position |
+| --- | --- | --- |
+| 1 Aethervale Meadow | `3000010` | `(0, 5)` |
+| 2 Ashenwood Hollow | `3000110` | `(-3, 3)` |
+| 3 Kingsmarket, inside the Auction House | `3000201` | `(8, -32)` |
+
+Register these in the world-object builders (`build_zone_3_world_objects` is empty in #202), add a small circle collider for each, and run the collider lint. The HUD shows an unread-mail indicator anywhere; sending, reading and claiming require a mailbox.
+
+- Address mail by character name using `characters.name_lower`. Recipients may be offline. Self-mail is rejected; mail to another character on the same account is allowed.
+- Up to **5 attachments**, at most 200 item units in total, plus 0–9,999,999 gold. Subject 1–60 characters; body 0–1,000. Plain text only; reject control characters except body newlines.
+- **No COD in M20.** Mail cannot demand payment. Direct trade and auctions cover paid exchanges, and leaving out COD avoids a common mail scam. Reject requests containing a COD field with `bad_message`.
+- Sending is free and rate-limited. Removing the sender's assets and inserting the mail is one transaction.
+
+### 5.2 Claiming, expiry and return
+
+- A claim takes the whole mail. If the bag lacks space or gold would exceed the cap, return `inventory_full` or `gold_cap` and leave the mail unchanged. Only mail without remaining assets can be deleted.
+- Player mail expires after **30 days** of real time (Unix seconds, independent of the in-game clock).
+- At expiry, unclaimed player-mail assets return to the original sender. Marking the original `returned` and creating the returned mail is one transaction. The recipient may also return an unclaimed player mail manually. A mail returns at most once.
+- Fully claimed and text-only mail closes at expiry.
+- Returned mail and system mail (auction items, proceeds and refunds) never return again. After 30 days they remain claimable as retained mail, so paid-for assets are never destroyed and mail cannot loop.
+- **Caps:** a recipient may hold **50** open player-sent mails; further player sends fail with `mailbox_full`. A sender may have at most **30** open mails among the original player mail they sent and the returned mail that came back to them. Automatic returns and system mail bypass the recipient cap so settlement cannot fail; sending and auction limits still bound them.
+- A sender may send **10** mails per 10 minutes and **30** per 24 hours, counted from persisted data. Players can block a sender with `MailBlock`; blocked sends return `invalid_target`.
+
+## 6. Auction House
+
+One shared market serves all three zones. Browsing, listing, bidding, buying out and canceling require an alive player within 5.0 m of Aldous Goldquill. His archetype becomes `auctioneer`; vendor messages to him still return `invalid_target`.
+
+| Rule | Value |
+| --- | --- |
+| Listing | One item type, 1–200 units, sold as one lot; prices are total gold for the lot |
+| Active listings | 10 per character |
+| Durations | 12, 24 or 48 hours |
+| Deposit | `max(1, ceil(quantity × max(sell_value, 1) × rate / 100))`; rate is 5, 10 or 15 for 12, 24 or 48 hours. Charged at listing; never refunded. |
+| Cut | `floor(final_price × 5 / 100)`, deducted from seller proceeds |
+| Prices | Starting bid 1–9,999,999; optional buyout ≥ starting bid and ≤ 9,999,999 |
+| Bids | First bid ≥ starting bid; each later bid ≥ current bid + `max(1, floor(current bid × 5 / 100))` |
+
+1. **List:** `AuctionCreate` removes the items, charges the deposit and inserts the auction in one transaction.
+2. **Bid:** `AuctionBid { auction_id, amount, expected_version }` deducts the bid into auction escrow. The same transaction mails the previous bidder a full refund. Sellers cannot bid on or buy their own listings. The highest bidder cannot raise their own bid but may buy out.
+3. **Buyout:** a bid above the buyout is `bad_message`. A bid equal to the buyout, or `AuctionBuyout`, completes the sale and refunds any different previous bidder by mail. If the highest bidder buys out, charge only the difference.
+4. **Sale:** mark the auction `sold`, mail the item to the winner and mail `final_price - cut` to the seller, in one transaction.
+5. **Cancel:** only the seller, only before expiry and only with no bids (`auction_has_bids` otherwise). Return the item by mail; the deposit is not refunded.
+6. **Expire:** at `now >= expires_at`, bids, buyouts and cancellations fail with `auction_closed`. With a bid, settle as a sale. Without a bid, mark `expired` and mail the item back to the seller. Late bids do not extend the auction.
+
+Process expirations at startup before accepting players, then once per second: at most 20 auctions and 20 mails per run, ordered by `(expires_at, id)`, each in its own transaction. Before handling a bid, buyout or cancellation on a due auction, settle it first. Tests use an injectable real-time clock.
+
+`AuctionSearch` supports item-name text (up to 60 characters), item kind and `mine`, with stable `(expires_at, id)` ordering and 20 results per page. It shows current bid, buyout and time left, without revealing bidder names.
+
+**Anti-duplication:** listing removes items from the bag. Closing or changing an auction uses `WHERE id = ? AND status = 'active' AND version = ?` and requires exactly one changed row. Each generated mail has a unique `source_key`, such as `auction:42:winner`, `auction:42:seller`, `auction:42:refund:3` or `auction:42:return`. Claiming changes an `open` mail conditionally to `claimed`. Each transaction writes ledger entries.
+
+## 7. Protocol v12
+
+| Area | C → S | S → C |
+| --- | --- | --- |
+| Trade | `TradeRequest`, `TradeRespond`, `TradeSetOffer`, `TradeConfirm`, `TradeCancel` | `TradeInvited`, `TradeState`, `TradeClosed` |
+| Mail | `MailList`, `MailRead`, `MailSend`, `MailClaim`, `MailReturn`, `MailDelete`, `MailBlock`, `MailUnblock` | `MailPage`, `MailDetail`, `MailNotice` |
+| Auction | `AuctionSearch`, `AuctionCreate`, `AuctionBid`, `AuctionBuyout`, `AuctionCancel` | `AuctionPage`, `AuctionUpdated` |
+| Common | Every mutation includes `request_id` | `EconomyResult { request_id, status }`, followed by `InventorySync` if assets changed |
+| Handoff | `ZoneTransferReady { transfer_epoch }` | Extended `ZoneTransfer` |
+
+Update `protocol/messages.md` in the same PR as each code change. Mail pages contain at most 10 messages, keeping responses under the 64 KiB `MAX_FRAME_LEN`.
+
+### Reason codes
+
+Reuse the vendor codes `caster_dead`, `invalid_target`, `out_of_range`, `bad_message`, `unknown_item`, `sold_out`, `insufficient_gold`, `gold_cap`, `inventory_full` and `empty_slot`, plus existing `rate_limited`, `player_not_found`, `not_logged_in`, `dead` and `object_not_found`.
+
+| New code | Meaning |
+| --- | --- |
+| `persistence_failed` | Database transaction failed; nothing changed |
+| `stale_state` | Outdated trade revision, auction version or transfer epoch |
+| `trade_busy` | Participant already has a trade or invitation |
+| `trade_not_found` | Trade missing or caller is not a participant |
+| `in_combat` | Trade or border crossing attempted during combat |
+| `item_not_tradable` | Item cannot be transferred |
+| `insufficient_items` | Not enough items in the bag |
+| `mailbox_full` | Sender or recipient mail cap reached |
+| `mail_not_found` | Mail missing, no longer open, or owned by someone else |
+| `auction_limit` | Seller already has 10 active auctions |
+| `auction_closed` | Auction sold, expired, canceled or missing |
+| `bid_too_low` | Bid below the minimum |
+| `auction_has_bids` | Seller tried to cancel an auction with a bid |
+| `zone_loading` | Action sent before acknowledging a transfer |
+| `character_has_economy` | Character deletion blocked by outstanding assets |
+
+Also add a corresponding `CharacterActionRejectReason` for `CharacterDelete`.
+
+## 8. Walkable zone borders
+
+### 8.1 Decision: road corridors split between adjacent zones
+
+Connect the zones with three **8 m wide road corridors**, the width of Kingsmarket's south gate. Each adjacent zone owns half of the corridor, and handoff occurs at the midpoint.
+
+| Link | Start (world X, Z) | End (world X, Z) | Handoff | Local endpoints |
+| --- | --- | --- | --- | --- |
+| `z1_z2` east road | 1: `(100, 0)` | 2: `(140, 0)` | X = 120 | 1 `(100, 0)` ↔ 2 `(-100, 0)` |
+| `z1_z3` west city road | 1: `(35, -100)` | 3: `(35, -140)` | Z = -120 | 1 `(35, -100)` ↔ 3 `(-85, 100)` |
+| `z2_z3` east city road | 2: `(210, -100)` | 3: `(210, -140)` | Z = -120 | 2 `(-30, -100)` ↔ 3 `(90, 100)` |
+
+Each corridor is straight and 40 m long. Zone 1 overlaps Kingsmarket's X range over world X 20..100, and Zone 2 over 140..220. In Kingsmarket, extend `paths` from both entrances to the gate road at `(0, 80)` and in through the south gate. Add paths from the Zone 1 and 2 hubs to their corridor mouths, routing around existing colliders.
+
+**Why not grow the zones until they touch:**
+
+- Kingsmarket is offset diagonally. Expanding rectangular zones would create much more terrain than the routes need; the three corridors add 960 m² of walkable ground.
+- Existing 200 × 200 m bounds, 256 × 256 heightmaps, tile layouts, world origins and map rectangles remain. Only two narrow approaches need their heights changed.
+- Edge heights differ. The east road joins 15.153 m (Zone 1) to 14.646 m (Zone 2), but Kingsmarket is flat at 0 m, while the northern rims are 16.476 m at Zone 1's exit and 22.478 m at Zone 2's exit.
+- Each corridor gives a short, unambiguous handoff seam. Later zones add links as data, and the later seamless-streaming milestone can build on the same world coordinates.
+
+### 8.2 Data, terrain and collision
+
+Add `protocol/terrain/zone_links.json` with `links_version: 1` and each link's id, two zone ids, two world endpoints and width `8.0`. Server, client, World map and lint read this one file. All zones need `world_origin`: `[0, 0]`, `[240, 0]`, `[120, -240]`; the first two are added by PR #194.
+
+- **Ownership:** for distance `u` from the first endpoint, the first zone owns `0 < u < 20` and the second owns `20 ≤ u < 40`. Core areas, including their edges, belong to their own zone.
+- **1–2 height:** interpolate along X between the two edge heights at the same lateral offset.
+- **City-road heights:** start grading at local Z = -70 in Zones 1 and 2 and continue to Kingsmarket's edge, 70 m in total. Interpolate linearly from the starting centerline height (6.202 m in Zone 1, 3.054 m in Zone 2) to 0 m. Inside the core, blend to the original terrain over lateral offsets from 4 m to 8 m. Blend from original terrain over the first 10 m of the approach so the inner start is continuous, reaching the full road profile before the core edge. Bake these approaches into the heightmaps and update hashes, tile manifests, golden samples and affected collider heights.
+- **Collision:** keep player centers at least 0.4 m inside corridor sides, using ADR-0022 sliding and sub-steps of at most 0.25 m. Other zone edges stay closed. NPCs remain in their core zones.
+- Clear only scenery blocking the approaches and mouths, updating both `generate_zone_colliders.py` output and client scenery. Extend `scripts/qa/lint_zone_colliders.py` to check matching halves, nonoverlapping corridors, continuous heights and reachable roads. Invalid link data prevents server startup.
+
+### 8.3 Handoff protocol
+
+Only the server initiates a border handoff.
+
+1. `LoginOk` adds `transfer_epoch: 0`. Every v12 client gameplay message includes top-level `zone_epoch`, read by the gateway and checked by `ZoneManager`. A mismatch is discarded with `stale_state`.
+2. When a movement sub-step enters the other owner's area, stop consuming that player's queued movement. If the player is dead or in combat, keep them at the last valid source position and send `dead` or `in_combat`.
+3. Preserve world position and yaw: `destination_local = source_local + source.world_origin - destination.world_origin`. Set Y from destination terrain.
+4. Commit destination zone and position in one SQLite transaction with a new `save_seq`. If this fails, keep the player at the last valid source position and send `persistence_failed`; the next snapshot restores their predicted position.
+5. Cancel any open trade. Use `take_player_for_transfer` and a border mode of `accept_transferred_player`, then update `entity_zones`, without yielding between these steps. The player is in exactly one zone.
+6. Send the existing `ZoneTransfer`, adding:
+   ```json
+   {
+     "transfer_reason": "border",
+     "link_id": "z1_z2",
+     "transfer_epoch": 1,
+     "last_processed_seq": 418
+   }
+   ```
+   Follow it with `WorldTimeSync`, destination spawns, `InventorySync`, `QuestSync` and `WorldObjectSync`.
+7. The client clears old-zone actors, shows the M20 loading transition, loads the destination, resets prediction and sends `ZoneTransferReady { transfer_epoch }`. Until a matching acknowledgement, ignore movement and reject interactions with `zone_loading`. After 30 s without acknowledgement, disconnect; reconnecting restores the saved destination.
+8. Show the existing zone banner (`SAethervaleZoneBanner`) once for that transfer, using the destination name. Logging in or reconnecting in a corridor restores the saved corridor position and shows the banner.
+
+Walking back is a normal handoff in the other direction; borders have no cooldown. A disconnect before the handoff commit leaves the player in the source zone; afterward, in the destination.
+
+Runestone Portals remain fast travel, including all six directed portals in the Zone 3 spec and their existing 4.5 m range and 2 s cooldown. In v12, portals send `transfer_reason: "portal"` and use the same epoch, acknowledgement and commit-before-transfer rules; today they use `spawn_save`.
+
+### 8.4 World map
+
+The World view of `SAethervaleWorldMap` draws the three links from `zone_links.json` and names the destination on hover. Zone views and the minimap mark corridor entrances. The player marker stays correct inside corridors.
+
+## 9. Persistence schema and migration
+
+Back up the database with SQLite's backup API first. Apply v6 → v7 and set `PRAGMA user_version = 7` in one immediate transaction. If any character gold is not an integer in 0..9,999,999, abort the migration and log the character ids without changing balances. Fresh databases run all migrations; restarting at v7 is a no-op. Refuse to start if the database version is newer than the binary. Rollback restores the backup together with the previous binary.
+
+```sql
+ALTER TABLE characters ADD COLUMN deleted_at INTEGER;
+
+CREATE TABLE economy_operations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_character_id INTEGER REFERENCES characters(id),
+  request_id TEXT,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(actor_character_id, request_id)
+);
+
+CREATE TABLE auctions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  seller_id INTEGER NOT NULL REFERENCES characters(id),
+  item_id TEXT NOT NULL,
+  quantity INTEGER NOT NULL CHECK(typeof(quantity)='integer' AND quantity BETWEEN 1 AND 200),
+  start_bid INTEGER NOT NULL CHECK(typeof(start_bid)='integer' AND start_bid BETWEEN 1 AND 9999999),
+  buyout INTEGER CHECK(buyout IS NULL OR (typeof(buyout)='integer' AND buyout BETWEEN start_bid AND 9999999)),
+  deposit INTEGER NOT NULL CHECK(typeof(deposit)='integer' AND deposit BETWEEN 1 AND 9999999),
+  current_bid INTEGER CHECK(current_bid IS NULL OR (typeof(current_bid)='integer' AND current_bid BETWEEN 1 AND 9999999)),
+  highest_bidder_id INTEGER REFERENCES characters(id),
+  version INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL CHECK(status IN ('active','sold','expired','cancelled')),
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  CHECK((current_bid IS NULL) = (highest_bidder_id IS NULL))
+);
+CREATE INDEX idx_auctions_active_expiry ON auctions(status, expires_at, id);
+CREATE INDEX idx_auctions_seller ON auctions(seller_id, status);
+
+CREATE TABLE mail (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  recipient_id INTEGER NOT NULL REFERENCES characters(id),
+  sender_id INTEGER REFERENCES characters(id),
+  kind TEXT NOT NULL CHECK(kind IN ('player','returned','system')),
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  gold INTEGER NOT NULL DEFAULT 0 CHECK(typeof(gold)='integer' AND gold BETWEEN 0 AND 9999999),
+  source_key TEXT NOT NULL UNIQUE,
+  auction_id INTEGER REFERENCES auctions(id),
+  returned_from_id INTEGER UNIQUE REFERENCES mail(id),
+  status TEXT NOT NULL CHECK(status IN ('open','claimed','returned','closed')),
+  is_read INTEGER NOT NULL DEFAULT 0 CHECK(is_read IN (0,1)),
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX idx_mail_recipient ON mail(recipient_id, status, id);
+CREATE INDEX idx_mail_sender ON mail(sender_id, status);
+CREATE INDEX idx_mail_expiry ON mail(status, expires_at);
+
+CREATE TABLE mail_attachments (
+  mail_id INTEGER NOT NULL REFERENCES mail(id),
+  attachment_index INTEGER NOT NULL CHECK(attachment_index BETWEEN 0 AND 4),
+  item_id TEXT NOT NULL,
+  quantity INTEGER NOT NULL CHECK(typeof(quantity)='integer' AND quantity BETWEEN 1 AND 200),
+  PRIMARY KEY(mail_id, attachment_index)
+);
+
+CREATE TABLE mail_blocks (
+  character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  blocked_character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  PRIMARY KEY(character_id, blocked_character_id),
+  CHECK(character_id <> blocked_character_id)
+);
+
+CREATE TABLE economy_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  operation_id INTEGER NOT NULL REFERENCES economy_operations(id),
+  from_location TEXT NOT NULL,
+  to_location TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  quantity INTEGER NOT NULL CHECK(typeof(quantity)='integer' AND quantity > 0)
+);
+CREATE INDEX idx_economy_ledger_operation ON economy_ledger(operation_id);
+
+CREATE TRIGGER characters_gold_insert_check BEFORE INSERT ON characters
+WHEN typeof(NEW.gold) <> 'integer' OR NEW.gold < 0 OR NEW.gold > 9999999
+BEGIN SELECT RAISE(ABORT, 'gold_cap'); END;
+
+CREATE TRIGGER characters_gold_update_check BEFORE UPDATE OF gold ON characters
+WHEN typeof(NEW.gold) <> 'integer' OR NEW.gold < 0 OR NEW.gold > 9999999
+BEGIN SELECT RAISE(ABORT, 'gold_cap'); END;
+```
+
+Ledger assets are `gold` or `item:<item_id>`. Locations are strings such as `character:12`, `mail:8`, `auction:42`, `sink:deposit`, `sink:auction_cut` and `source:loot`. An active auction row holds its item and current bid; closed rows are history. Only `open` mail holds claimable assets.
+
+The new asset tables do not cascade-delete with characters. Route `CharacterDelete` through `ZoneManager` and reject it with `character_has_economy` if the character is the seller or highest bidder of an active auction, or has any open mail received by or originally sent by that character containing assets. Otherwise, in one transaction, set `deleted_at`, remove the character's inventory, equipment and social memberships, close its remaining mail, and set its gold to zero and its `name_lower` to `#deleted:<id>`. Character lists, counts, world entry and mail lookup exclude tombstones; historical mail shows the sender as "Deleted character". Reject later saves for a tombstoned character.
+
+After 7 days, purge closed mail and attachments, clearing `returned_from_id` references first. Keep ledger entries, operations and closed auctions for 30 days, deleting dependent rows in foreign-key order.
+
+## 10. Threat model
+
+| Threat | Mitigation |
+| --- | --- |
+| Duplicate items or gold | Escrow removes assets from the sender in the creating transaction. Conditional state changes, unique mail source keys and idempotency records move each asset once. Other inventory mutations also commit before changing memory. |
+| Forged requests | The session determines the actor. The server checks ownership, range, quantities and available assets. Another player's trade, mail or auction cannot be used to claim or cancel their assets. |
+| Two sessions racing | A second login is rejected. Reconnect waits for the previous session's acknowledged save. Different players' bids, buyouts and claims are serialized by `ZoneManager` and SQLite; stale versions fail. |
+| Disconnect or crash mid-trade | Before commit, cancel and move nothing; after commit, keep the completed swap for both players. Restart recovers only committed SQLite state and never restores an unconfirmed trade window. |
+| Stale asynchronous save | Sequenced saves discard snapshots older than a committed economy operation or handoff. |
+| Overflow and gold cap | Checked math and SQL constraints reject invalid amounts. Auction value is delivered by mail; claiming fails without changing the mail if the recipient would exceed the cap. |
+| Spam and market flooding | Per-account economy limit: 10 requests/s, burst 20. Searches: 2/s, burst 4. Trade invitations: 5 per minute, with a 10 s cooldown for the same target after a decline. Mail and auction caps as above; auction creation limited to 10 per 10 minutes. Mail-send limits persist across reconnects. Excess requests return `rate_limited` and change no assets. |
+| Character deletion | Block deletion while related assets are outstanding, and keep existing account ownership checks. |
+
+## 11. Consequences
+
+- Kingsmarket becomes the player market, and mailboxes make asynchronous exchange available in every zone.
+- Players can walk or run along three corridors. Loading still occurs at each handoff; seamless streaming remains a later milestone.
+- More synchronous SQLite commits increase tick work. Measure commit time and keep batches bounded. If needed, move database execution to a serialized worker while preserving commit-before-memory ordering.
