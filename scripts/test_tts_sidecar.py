@@ -2,6 +2,7 @@
 """Tests for the TTS sidecar's worker pool, scripted-line cache and loudness."""
 
 import json
+import math
 import os
 import sys
 import tempfile
@@ -197,6 +198,133 @@ class LoudnessTest(unittest.TestCase):
                 sc.parse_target_lufs(bad)
         self.assertEqual(sc.DEFAULT_TARGET_LUFS, -16.0)
         self.assertEqual(sc.DEFAULT_VOICE, "am_michael")
+
+
+def _reference_biquad(x, c):
+    """The original per-sample Direct Form I loop, kept as the reference."""
+    import numpy as np
+
+    b0, b1, b2, a1, a2 = c
+    y = np.empty_like(x)
+    x1 = x2 = y1 = y2 = 0.0
+    for i in range(len(x)):
+        xi = x[i]
+        yi = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        y[i] = yi
+        x2, x1, y2, y1 = x1, xi, y1, yi
+    return y
+
+
+def _reference_integrated_loudness(samples, rate=24000):
+    """BS.1770-4 integrated loudness using the reference per-sample loop."""
+    import numpy as np
+
+    x = np.asarray(samples, dtype=np.float64)
+    block = int(round(0.4 * rate))
+    step = int(round(0.1 * rate))
+    if len(x) < block or not np.any(x):
+        return float("-inf")
+    for c in sc._k_weighting_coeffs(rate):
+        x = _reference_biquad(x, c)
+    cs = np.concatenate(([0.0], np.cumsum(x * x)))
+    starts = range(0, len(x) - block + 1, step)
+    z = np.array([(cs[s + block] - cs[s]) / block for s in starts])
+    with np.errstate(divide="ignore"):
+        loud = -0.691 + 10 * np.log10(z)
+    absolute = z[loud > sc.MIN_LOUDNESS_LUFS]
+    if not len(absolute):
+        return float("-inf")
+    relative = -0.691 + 10 * math.log10(absolute.mean()) - 10
+    gated = z[(loud > sc.MIN_LOUDNESS_LUFS) & (loud > relative)]
+    if not len(gated):
+        return float("-inf")
+    return -0.691 + 10 * math.log10(gated.mean())
+
+
+def _pink_noise(n, rng):
+    import numpy as np
+
+    spectrum = np.fft.rfft(rng.normal(size=n))
+    scale = np.sqrt(np.arange(len(spectrum)))
+    scale[0] = 1.0
+    return np.fft.irfft(spectrum / scale, n)
+
+
+class VectorizedLoudnessTest(unittest.TestCase):
+    """The vectorized K-weighting filter must match the per-sample loop (#177)."""
+
+    rate = 24000
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("numpy not installed")
+
+    def peak(self, x):
+        import numpy as np
+        return float(np.max(np.abs(x))) if len(x) else 0.0
+
+    def clips(self):
+        import numpy as np
+
+        rng = np.random.default_rng(177)
+        for seconds in (0.4, 1.0, 3.0, 20.0):
+            n = int(seconds * self.rate)
+            t = np.arange(n) / self.rate
+            yield f"sine {seconds}s", 0.3 * np.sin(2 * np.pi * 440 * t)
+            yield f"white {seconds}s", 0.1 * rng.normal(size=n)
+            pink = 0.1 * _pink_noise(n, rng)
+            yield f"pink {seconds}s", pink
+            paused = pink.copy()
+            paused[n // 3:n // 3 + n // 4] = 0.0  # exercises the relative gate
+            yield f"pink with pause {seconds}s", paused
+            yield f"float32 pink {seconds}s", pink.astype(np.float32)
+
+    def test_matches_reference_loop_within_001_lu(self):
+        import numpy as np
+
+        for name, x in self.clips():
+            with self.subTest(name):
+                ref = _reference_integrated_loudness(x, self.rate)
+                got = sc.integrated_loudness(x, self.rate)
+                self.assertTrue(math.isfinite(ref))
+                self.assertLessEqual(abs(got - ref), 0.01)
+                out = sc.normalize_loudness(x, -16.0, self.rate)
+                if ref > sc.MIN_LOUDNESS_LUFS:
+                    want = sc._peak_limit(np.asarray(x, dtype=np.float64)
+                                          * 10 ** ((-16.0 - ref) / 20))
+                    self.assertLessEqual(float(np.max(np.abs(out - want))), 1e-6)
+                self.assertLessEqual(self.peak(out), 0.891)
+
+    def test_filtered_samples_match_reference_loop(self):
+        import numpy as np
+
+        rng = np.random.default_rng(3)
+        for n in (1, 2, 255, 256, 257, 1000, 24000):
+            x = rng.normal(size=n)
+            for c in sc._k_weighting_coeffs(self.rate):
+                ref = _reference_biquad(x, c)
+                got = sc._biquad(x, c)
+                self.assertEqual(got.shape, ref.shape)
+                self.assertLessEqual(float(np.max(np.abs(got - ref))), 1e-9)
+
+    def test_twenty_second_clip_normalizes_quickly(self):
+        import numpy as np
+
+        rng = np.random.default_rng(5)
+        x = (0.1 * _pink_noise(20 * self.rate, rng)).astype(np.float32)
+        sc.normalize_loudness(x[:self.rate], -16.0, self.rate)  # warm up
+        best = min(self._timed(x) for _ in range(3))
+        # Generous bound so slow CI runners don't flake; the per-sample loop
+        # took ~450-520 ms here, the vectorized filter well under 50 ms.
+        self.assertLess(best, 0.5)
+
+    def _timed(self, x):
+        start = time.perf_counter()
+        sc.normalize_loudness(x, -16.0, self.rate)
+        return time.perf_counter() - start
 
 
 if __name__ == "__main__":
