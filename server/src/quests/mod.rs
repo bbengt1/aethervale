@@ -266,6 +266,8 @@ pub fn build_vendor_catalog_items_for_zone(zone_id: u32) -> Vec<VendorCatalogIte
             item_id: entry.item_id.to_string(),
             buy_price: entry.buy_price,
             sell_price: entry.sell_price,
+            stock_remaining: None,
+            restock_seconds: None,
         })
         .collect()
 }

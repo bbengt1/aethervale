@@ -7,6 +7,7 @@
 #include "UI/AethervalePartyFrame.h"
 #include "UI/AethervaleSocialWidget.h"
 #include "UI/AethervaleCraftingWidget.h"
+#include "UI/AethervaleVendorWidget.h"
 #include "UI/AethervaleMinimap.h"
 #include "AethervaleKingsmarket.h"
 #include "UI/AethervaleWorldMap.h"
@@ -881,123 +882,16 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 				]
 			]
 		]
-		// Center-left Vendor Buy/Sell Panel (Merchant Mara)
+		// Center-left tabbed Vendor window, inside the HUD DPI scaler so it follows the UI scale.
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Center)
 		.Padding(FMargin(16.0f))
 		[
-			SAssignNew(VendorContainer, SBorder)
-			.Visibility(EVisibility::Collapsed)
-			.BorderImage(FAethervaleUITheme::WhiteBrush())
-			.BorderBackgroundColor(FAethervaleUITheme::GoldTrim())
-			.Padding(FMargin(2.0f))
-			[
-				SNew(SBorder)
-				.BorderImage(FAethervaleUITheme::WhiteBrush())
-				.BorderBackgroundColor(FAethervaleUITheme::ObsidianBg())
-				.Padding(FMargin(0.0f))
-				[
-					SNew(SBox)
-					.WidthOverride(460.0f)
-					[
-						SNew(SVerticalBox)
-						+ SVerticalBox::Slot().AutoHeight()
-						[
-							SNew(SBorder)
-							.BorderImage(FAethervaleUITheme::WhiteBrush())
-							.BorderBackgroundColor(FAethervaleUITheme::HeaderBg())
-							.Padding(FMargin(14.0f, 10.0f))
-							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
-								[
-									SAssignNew(VendorHeaderBlock, STextBlock)
-									.Text(FText::FromString(TEXT("Merchant Mara  •  Your Gold: 0g")))
-									.Font(FAethervaleUITheme::MakeFont(12, true))
-									.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
-								]
-								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-								[
-									SNew(SButton)
-									.ButtonColorAndOpacity(FLinearColor(0.14f, 0.16f, 0.22f, 0.96f))
-									.ContentPadding(FMargin(7.0f, 2.0f))
-									.OnClicked_Lambda([this]() { CloseVendorPanel(); return FReply::Handled(); })
-									[
-										SNew(STextBlock)
-										.Text(FText::FromString(TEXT("X")))
-										.Font(FAethervaleUITheme::MakeFont(9, true))
-										.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextPrimary()))
-									]
-								]
-							]
-						]
-						+ SVerticalBox::Slot().AutoHeight()
-						[
-							SNew(SBox).HeightOverride(1.0f)
-							[
-								SNew(SBorder)
-								.BorderImage(FAethervaleUITheme::WhiteBrush())
-								.BorderBackgroundColor(FAethervaleUITheme::GoldTrimMuted())
-							]
-						]
-						+ SVerticalBox::Slot().AutoHeight().Padding(12.0f)
-						[
-							SNew(SVerticalBox)
-							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
-							[
-								SNew(STextBlock)
-								.Text(FText::FromString(TEXT("BUY STOCK")))
-								.Font(FAethervaleUITheme::MakeFont(9, true))
-								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
-							]
-							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 10.0f)
-							[
-								SNew(SBorder)
-								.BorderImage(FAethervaleUITheme::WhiteBrush())
-								.BorderBackgroundColor(FAethervaleUITheme::ObsidianInner())
-								.Padding(FMargin(8.0f))
-								[
-									SNew(SBox)
-									.MaxDesiredHeight(180.0f)
-									[
-										SNew(SScrollBox)
-										+ SScrollBox::Slot()
-										[
-											SAssignNew(VendorStockListBox, SVerticalBox)
-										]
-									]
-								]
-							]
-							+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f, 0.0f, 4.0f)
-							[
-								SNew(STextBlock)
-								.Text(FText::FromString(TEXT("SELL FROM BAG")))
-								.Font(FAethervaleUITheme::MakeFont(9, true))
-								.ColorAndOpacity(FSlateColor(FAethervaleUITheme::TextGold()))
-							]
-							+ SVerticalBox::Slot().AutoHeight()
-							[
-								SNew(SBorder)
-								.BorderImage(FAethervaleUITheme::WhiteBrush())
-								.BorderBackgroundColor(FAethervaleUITheme::ObsidianInner())
-								.Padding(FMargin(8.0f))
-								[
-									SNew(SBox)
-									.MaxDesiredHeight(140.0f)
-									[
-										SNew(SScrollBox)
-										+ SScrollBox::Slot()
-										[
-											SAssignNew(VendorSellListBox, SVerticalBox)
-										]
-									]
-								]
-							]
-						]
-					]
-				]
-			]
+			SAssignNew(VendorWindow, SAethervaleVendorWidget)
+			.OnBuy_Lambda([this](int64 NpcId, const FString& ItemId, int32 Quantity) { OnVendorBuyClicked.ExecuteIfBound(NpcId, ItemId, Quantity); })
+			.OnSell_Lambda([this](int64 NpcId, int32 BagSlot, int32 Quantity) { OnVendorSellClicked.ExecuteIfBound(NpcId, BagSlot, Quantity); })
+			.OnCloseRequested_Lambda([this]() { CloseVendorPanel(); })
 		]
 		// Right-side Toggleable Inventory & Equipment Drawer
 		+ SOverlay::Slot()
@@ -1144,7 +1038,7 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 				.OnEquipSlot_Lambda([this](int32 SlotIdx) { OnItemEquipClicked.ExecuteIfBound(SlotIdx); })
 				.OnUseSlot_Lambda([this](int32 SlotIdx) { OnItemUseClicked.ExecuteIfBound(SlotIdx); })
 				.OnDropSlot_Lambda([this](int32 SlotIdx) { OnItemDropClicked.ExecuteIfBound(SlotIdx); })
-				.OnSellSlot_Lambda([this](int32 SlotIdx) { OnVendorSellClicked.ExecuteIfBound(CachedVendorCatalog.NpcEntityId, SlotIdx, 1); })
+				.OnSellSlot_Lambda([this](int32 SlotIdx) { if (VendorWindow.IsValid()) { VendorWindow->RequestSell(SlotIdx, 1); } })
 			]
 		]
 	   ]
@@ -1472,9 +1366,9 @@ void SAethervaleZoneChatWidget::SetInventory(const FAethervaleInventoryData& Inv
 		BagGridWidget->UpdateInventory(Inventory);
 	}
 	RebuildInventoryRows();
-	if (bVendorPanelOpen)
+	if (VendorWindow.IsValid())
 	{
-		RebuildVendorRows();
+		VendorWindow->ApplyInventory(Inventory);
 	}
 }
 
@@ -1663,24 +1557,28 @@ void SAethervaleZoneChatWidget::CloseQuestDialog()
 
 void SAethervaleZoneChatWidget::OpenVendorPanel(const FAethervaleVendorCatalogData& Catalog)
 {
+	// Ruling: the Auctioneer only says his line until the Auction House opens; no vendor window.
+	if (FAethervaleVendorWindowState::IsPlaceholderVendor(Catalog.NpcEntityId))
+	{
+		AppendChatMessage(TEXT("[Vendor] ") + FAethervaleVendorWindowState::PlaceholderLine(Catalog.NpcEntityId, Catalog.NpcName));
+		return;
+	}
 	CloseQuestDialog();
-	CachedVendorCatalog = Catalog;
 	bVendorPanelOpen = true;
 	if (BagGridWidget.IsValid()) { BagGridWidget->SetVendorOpen(true); }
-	if (VendorContainer.IsValid())
+	if (VendorWindow.IsValid())
 	{
-		VendorContainer->SetVisibility(EVisibility::Visible);
+		VendorWindow->Open(Catalog, CachedInventory);
 	}
-	RebuildVendorRows();
 }
 
 void SAethervaleZoneChatWidget::CloseVendorPanel()
 {
 	bVendorPanelOpen = false;
 	if (BagGridWidget.IsValid()) { BagGridWidget->SetVendorOpen(false); }
-	if (VendorContainer.IsValid())
+	if (VendorWindow.IsValid())
 	{
-		VendorContainer->SetVisibility(EVisibility::Collapsed);
+		VendorWindow->Close();
 	}
 }
 
@@ -1833,109 +1731,6 @@ void SAethervaleZoneChatWidget::RebuildQuestDialogRows()
 				]
 			]
 		];
-	}
-}
-
-void SAethervaleZoneChatWidget::RebuildVendorRows()
-{
-	if (VendorHeaderBlock.IsValid())
-	{
-		const FString VendorTitle = CachedVendorCatalog.NpcName.IsEmpty()
-			? TEXT("Merchant Mara")
-			: CachedVendorCatalog.NpcName;
-		VendorHeaderBlock->SetText(FText::FromString(FString::Printf(
-			TEXT("%s | Your Gold: %dg"),
-			*VendorTitle,
-			CachedInventory.Gold
-		)));
-	}
-
-	if (VendorStockListBox.IsValid())
-	{
-		VendorStockListBox->ClearChildren();
-		const int64 NpcIdCopy = CachedVendorCatalog.NpcEntityId;
-		for (const FAethervaleVendorItem& Stock : CachedVendorCatalog.Items)
-		{
-			const FString ItemIdCopy = Stock.ItemId;
-			const aethervale::FItemDef* Def = aethervale::FItemCatalog::Lookup(TCHAR_TO_UTF8(*Stock.ItemId));
-			const FString ItemLabel = Def ? UTF8_TO_TCHAR(std::string(Def->name).c_str()) : Stock.ItemId;
-
-			VendorStockListBox->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
-				[
-					SNew(STextBlock).Text(FText::FromString(FString::Printf(
-						TEXT("%s — %dg"),
-						*ItemLabel,
-						Stock.BuyPrice
-					)))
-				]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(4.0f, 0.0f)
-				[
-					SNew(SButton)
-					.OnClicked_Lambda([this, NpcIdCopy, ItemIdCopy]()
-					{
-						OnVendorBuyClicked.ExecuteIfBound(NpcIdCopy, ItemIdCopy, 1);
-						return FReply::Handled();
-					})
-					[ SNew(STextBlock).Text(FText::FromString(TEXT("Buy"))) ]
-				]
-			];
-		}
-	}
-
-	if (VendorSellListBox.IsValid())
-	{
-		VendorSellListBox->ClearChildren();
-		const int64 NpcIdCopy = CachedVendorCatalog.NpcEntityId;
-		int32 OccupiedCount = 0;
-		for (const FAethervaleBagSlot& SlotData : CachedInventory.Bag)
-		{
-			if (SlotData.ItemId.IsEmpty() || SlotData.Quantity <= 0)
-			{
-				continue;
-			}
-			++OccupiedCount;
-			const int32 BagSlotIdx = SlotData.Slot;
-			const int32 QtyCopy = SlotData.Quantity;
-			const aethervale::FItemDef* Def = aethervale::FItemCatalog::Lookup(TCHAR_TO_UTF8(*SlotData.ItemId));
-			const FString ItemLabel = Def ? UTF8_TO_TCHAR(std::string(Def->name).c_str()) : SlotData.ItemId;
-			const int32 UnitSell = Def ? static_cast<int32>(Def->sell_value) : 0;
-
-			VendorSellListBox->AddSlot().AutoHeight().Padding(0.0f, 2.0f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
-				[
-					SNew(STextBlock).Text(FText::FromString(FString::Printf(
-						TEXT("[%d] %s x%d (%dg ea)"),
-						BagSlotIdx,
-						*ItemLabel,
-						QtyCopy,
-						UnitSell
-					)))
-				]
-				+ SHorizontalBox::Slot().AutoWidth().Padding(4.0f, 0.0f)
-				[
-					SNew(SButton)
-					.OnClicked_Lambda([this, NpcIdCopy, BagSlotIdx, QtyCopy]()
-					{
-						OnVendorSellClicked.ExecuteIfBound(NpcIdCopy, BagSlotIdx, QtyCopy);
-						return FReply::Handled();
-					})
-					[ SNew(STextBlock).Text(FText::FromString(QtyCopy > 1 ? TEXT("Sell All") : TEXT("Sell"))) ]
-				]
-			];
-		}
-
-		if (OccupiedCount == 0)
-		{
-			VendorSellListBox->AddSlot().AutoHeight()
-			[
-				SNew(STextBlock).Text(FText::FromString(TEXT("(No items in bag to sell)")))
-			];
-		}
 	}
 }
 

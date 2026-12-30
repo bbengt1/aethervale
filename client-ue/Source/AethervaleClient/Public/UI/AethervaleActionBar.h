@@ -55,6 +55,9 @@ public:
 private:
 	int32 SlotIndex = 0;
 	FAethervaleActionSlotClicked OnSlotClicked;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervaleTalkPlanarDistanceTestAccess;
+#endif
 	FAethervaleActionSlotView View;
 
 	TSharedPtr<STextBlock> KeybindBlock;
@@ -83,5 +86,8 @@ public:
 	int32 GetSlotCount() const { return Slots.Num(); }
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervaleTalkPlanarDistanceTestAccess;
+#endif
 	TArray<TSharedPtr<SAethervaleActionSlot>> Slots;
 };

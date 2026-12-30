@@ -110,18 +110,18 @@ FString AAethervaleWorldObjectActor::GetInteractPromptText(int64 LocalEntityId) 
 	{
 		if (LocalEntityId > 0 && Entry.OccupiedBy == LocalEntityId)
 		{
-			return FString::Printf(TEXT("[F] Stand Up (%s)"), *Entry.Name);
+			return FString::Printf(TEXT("[E] Stand Up (%s)"), *Entry.Name);
 		}
 		if (Entry.OccupiedBy != 0)
 		{
 			return FString::Printf(TEXT("%s (Occupied)"), *Entry.Name);
 		}
-		return FString::Printf(TEXT("[F] Sit on %s"), *Entry.Name);
+		return FString::Printf(TEXT("[E] Sit on %s"), *Entry.Name);
 	}
 	if (Entry.Kind == TEXT("door"))
 	{
 		const TCHAR* Verb = (Entry.State == TEXT("open")) ? TEXT("Close") : TEXT("Open");
-		return FString::Printf(TEXT("[F] %s %s"), Verb, *Entry.Name);
+		return FString::Printf(TEXT("[E] %s %s"), Verb, *Entry.Name);
 	}
 	if (Entry.Kind == TEXT("harvest_node"))
 	{
@@ -129,21 +129,21 @@ FString AAethervaleWorldObjectActor::GetInteractPromptText(int64 LocalEntityId) 
 		{
 			return FString();
 		}
-		return FString::Printf(TEXT("[F] Gather %s"), *Entry.Name);
+		return FString::Printf(TEXT("[E] Gather %s"), *Entry.Name);
 	}
 	if (Entry.Kind == TEXT("crafting_station"))
 	{
 		if (Entry.StationKind == TEXT("alchemy"))
 		{
-			return TEXT("[F] Craft (Alchemy)");
+			return TEXT("[E] Craft (Alchemy)");
 		}
 		if (Entry.StationKind == TEXT("blacksmithing"))
 		{
-			return TEXT("[F] Craft (Blacksmithing)");
+			return TEXT("[E] Craft (Blacksmithing)");
 		}
-		return FString::Printf(TEXT("[F] Craft (%s)"), *Entry.Name);
+		return FString::Printf(TEXT("[E] Craft (%s)"), *Entry.Name);
 	}
-	return FString::Printf(TEXT("[F] Interact: %s"), *Entry.Name);
+	return FString::Printf(TEXT("[E] Interact: %s"), *Entry.Name);
 }
 
 bool AAethervaleWorldObjectActor::IsHarvestNodeVisible() const
@@ -430,12 +430,24 @@ void AAethervaleWorldObjectActor::SetWorldObjectLabelColor(const FColor& Color)
 	ApplyWorldObjectLabel();
 }
 
+void AAethervaleWorldObjectActor::SetTargeted(bool bInTargeted)
+{
+	if (bTargeted == bInTargeted)
+	{
+		return;
+	}
+	bTargeted = bInTargeted;
+	ApplyWorldObjectLabel();
+}
+
 void AAethervaleWorldObjectActor::ApplyWorldObjectLabel()
 {
 	if (LabelText)
 	{
 		const float UiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
-		LabelText->SetLabel(LabelString, LabelColor, FMath::Max(11, FMath::RoundToInt(13.0f * UiScale)));
+		const FString Shown = bTargeted ? FString::Printf(TEXT("> %s <"), *LabelString) : LabelString;
+		const FColor ShownColor = bTargeted ? FColor(255, 236, 120) : LabelColor;
+		LabelText->SetLabel(Shown, ShownColor, FMath::Max(11, FMath::RoundToInt(13.0f * UiScale)));
 	}
 }
 

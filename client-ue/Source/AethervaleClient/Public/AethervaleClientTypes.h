@@ -434,6 +434,16 @@ struct AETHERVALECLIENT_API FAethervaleVendorItem
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int32 SellPrice = 0;
+
+	// Protocol v0.11 (Kingsmarket spec 8.1): present only on limited items, per player.
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bLimitedStock = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 StockRemaining = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 RestockSeconds = 0;
 };
 
 USTRUCT(BlueprintType)

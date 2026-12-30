@@ -27,6 +27,7 @@ class SAethervalePartyInviteModal;
 class SAethervaleSocialWidget;
 class SAethervaleGuildInviteModal;
 class SAethervaleCraftingWidget;
+class SAethervaleVendorWidget;
 class SAethervaleMinimap;
 class SAethervaleWorldMap;
 class SAethervaleZoneBanner;
@@ -280,6 +281,7 @@ public:
 	void OpenVendorPanel(const FAethervaleVendorCatalogData& Catalog);
 	void CloseVendorPanel();
 	bool IsVendorPanelOpen() const { return bVendorPanelOpen; }
+	TSharedPtr<SAethervaleVendorWidget> GetVendorWindow() const { return VendorWindow; }
 	bool IsChatInputFocused() const;
 
 private:
@@ -287,7 +289,6 @@ private:
 	void RebuildInventoryRows();
 	void RebuildQuestTracker();
 	void RebuildQuestDialogRows();
-	void RebuildVendorRows();
 
 	FAethervaleChatSubmit OnChatSubmitted;
 	FAethervaleSimpleAction OnReturnToCharSelect;
@@ -363,6 +364,9 @@ private:
 	TSharedPtr<SAethervaleCastBar> SpellCastBar;
 	TSharedPtr<SAethervaleActionBar> ActionBarWidget;
 	TMap<FString, FVector2D> SavedLayoutOffsets;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervaleTalkPlanarDistanceTestAccess;
+#endif
 	TSharedPtr<SBorder> LootPromptContainer;
 	TSharedPtr<STextBlock> LootPromptBlock;
 	TSharedPtr<SBorder> InventoryContainer;
@@ -378,13 +382,9 @@ private:
 	TSharedPtr<SBorder> QuestDialogContainer;
 	TSharedPtr<STextBlock> QuestDialogHeaderBlock;
 	TSharedPtr<SVerticalBox> QuestDialogListBox;
-	TSharedPtr<SBorder> VendorContainer;
-	TSharedPtr<STextBlock> VendorHeaderBlock;
-	TSharedPtr<SVerticalBox> VendorStockListBox;
-	TSharedPtr<SVerticalBox> VendorSellListBox;
+	TSharedPtr<SAethervaleVendorWidget> VendorWindow;
 
 	TArray<FAethervaleQuestEntry> CachedQuests;
-	FAethervaleVendorCatalogData CachedVendorCatalog;
 	int64 ActiveQuestNpcId = 0;
 	FString ActiveQuestNpcName;
 	bool bQuestDialogOpen = false;

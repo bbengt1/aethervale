@@ -9,9 +9,11 @@
 #include "CombatState.h"
 #include "GraphicsPresets.h"
 #include "HeightmapSampler.h"
+#include "NpcInteraction.h"
 #include "AethervalePlayerController.generated.h"
 
 class AAethervaleLootActor;
+class AAethervaleZonePropsActor;
 class AAethervaleWorldObjectActor;
 class AAethervaleRemoteCharacter;
 class SAethervaleCharSelectWidget;
@@ -27,6 +29,16 @@ class UAethervaleLyraClient;
  * polls UAethervaleNetSubsystem, spawns/updates remote entities & loot drops,
  * handles combat/hotbar/inventory hotkeys, and hosts Slate UI.
  */
+/** Kind of usable thing that can be the current target (M19.1). */
+enum class EAethervaleFocusKind : uint8
+{
+	None,
+	Npc,
+	WorldObject,
+	Loot,
+	Portal,
+};
+
 UCLASS()
 class AETHERVALECLIENT_API AAethervalePlayerController : public APlayerController
 {
@@ -58,6 +70,13 @@ public:
 	static void DisconnectForLogout(UAethervaleNetSubsystem* Net);
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAethervaleSelectedInteractionPromptTest;
+	friend struct FAethervaleVendorCatalogTestFixture;
+#endif
+	/** Prompt for the current target only; empty when nothing usable is targeted. */
+	FString BuildCurrentInteractionPrompt() const;
+
 	void BindNetEvents(UAethervaleNetSubsystem* Net);
 	void ShowPhaseWidget(EAethervaleClientPhase NewPhase);
 	void ClearActiveWidget();
@@ -73,7 +92,42 @@ private:
 	int64 FindNearestLootDropId(double MaxRangeMeters) const;
 	AAethervaleWorldObjectActor* FindNearestWorldObject() const;
 	void HandleInteractWorldObject();
-	AAethervaleRemoteCharacter* FindNearestFriendlyNpc(double MaxRangeMeters) const;
+	/** Planar wire distance (meters) from the local player to Npc; a large value if either is missing. */
+	double DistanceToNpcMeters(const AAethervaleRemoteCharacter* Npc) const;
+	/** Entity under the mouse cursor using the same ray pick as left-click targeting, or 0. */
+	/**
+	 * Nearest entity or world object under the cursor along the left-click targeting ray.
+	 * Sets OutEntityId or OutObjectId (0 when none). Returns false when nothing is under the cursor.
+	 */
+	bool PickUnderCursor(int64& OutEntityId, int64& OutObjectId, int64* OutLootId = nullptr, bool* bOutPortal = nullptr) const;
+	/** Left-click landed on a world object: make it the current target (clears any entity target). */
+	void SelectWorldObjectTarget(int64 ObjectId);
+	void ClearWorldObjectTarget();
+	/** Nearest usable friendly NPC or world object within MaxRangeMeters (planar X/Z). */
+	bool FindNearestUsableWithin(double MaxRangeMeters, EAethervaleFocusKind& OutKind, int64& OutId) const;
+	/** Focuses the nearest usable thing within 5 m (NPC, world object, loot drop or portal). Never interacts. */
+	void FocusNearestUsable();
+	AAethervaleLootActor* GetTargetedLoot() const;
+	void SelectLootTarget(int64 LootId);
+	void ClearLootTarget();
+	void SelectPortalTarget();
+	void ClearPortalTarget();
+	AAethervaleZonePropsActor* FindZoneProps() const;
+	double DistanceToLootMeters(const AAethervaleLootActor* Loot) const;
+	double DistanceToPortalMeters() const;
+	void InteractTargetedLoot();
+	void InteractTargetedPortal();
+	AAethervaleWorldObjectActor* GetTargetedWorldObject() const;
+	/** Planar wire distance (meters, X/Z ground plane) from the local player to a world object. */
+	double DistanceToWorldObjectMeters(const AAethervaleWorldObjectActor* Obj) const;
+	/** Interacts with one specific world object (same request and side effects as F on the nearest one). */
+	void InteractWorldObject(AAethervaleWorldObjectActor* TargetObj);
+	/** Right-click / targeted-E decision for a world object: interact, or show "too far away". */
+	void ApplyWorldObjectInteractDecision(AAethervaleWorldObjectActor* Obj, aethervale::interaction::EInteractDecision Decision);
+	/** Right-click released without dragging: targets and interacts with a friendly NPC under the cursor. */
+	void HandleRightClickInteract();
+	/** Opens the NPC dialog / requests the vendor catalog, or shows the "too far away" error. */
+	void ApplyNpcInteractDecision(AAethervaleRemoteCharacter* Npc, aethervale::interaction::EInteractDecision Decision);
 	void RefreshFriendlyNpcQuestMarkers();
 	FString ResolveEntityDisplayName(int64 EntityId) const;
 
@@ -134,6 +188,8 @@ private:
 	void OnNetLootDespawn(int64 LootId, const FString& Reason);
 	void OnNetQuestSync(const TArray<FAethervaleQuestEntry>& Quests);
 	void OnNetVendorCatalog(const FAethervaleVendorCatalogData& Catalog);
+	void OnNetServerErrorCode(const FString& Code, int32 RestockSeconds);
+	void TickVendorWindow(float DeltaSeconds);
 	void OnNetZoneTransfer(const FAethervaleZoneTransferData& Data);
 	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
 	void OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data);
@@ -167,9 +223,23 @@ private:
 
 	// Phase 12C (ADR-0013 §3.2, §3.4)
 	void PlayEmoteOnEntity(int64 EntityId, EAethervaleEmote Emote);
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAethervaleNpcTalkFacingM191Test;
+#endif
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervaleTalkPlanarDistanceTestAccess;
+#endif
 	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
 	void EndNpcInteraction();
 	void UpdateNpcInteraction();
+	/** Shared interaction, dialog-closing and facing check; network callbacks do not advance time. */
+	void UpdateNpcInteractionState(bool bAdvanceTime);
+	/** M19.1 item 5: talking loop and /talk facing for friendly NPCs engaged with the local player. */
+	void UpdateNpcTalkGestures();
+	/** Vendor whose stock refresh reply is still outstanding. */
+	int64 PendingVendorRefreshNpcId = 0;
+	/** Last NPC asked for a catalog, so an invalid_target reply can be explained. */
+	int64 PendingVendorCatalogNpcId = 0;
 
 	EAethervaleClientPhase CurrentPhase = EAethervaleClientPhase::Login;
 	FVector LastAudioSamplePos = FVector::ZeroVector;
@@ -190,6 +260,14 @@ private:
 	int64 CurrentTargetId = 0;
 	FVector2D LmbPressScreenPos = FVector2D::ZeroVector;
 	bool bLmbTrackingClick = false;
+	FVector2D RmbPressScreenPos = FVector2D::ZeroVector;
+	bool bRmbTrackingClick = false;
+	/** World object selected as the current target by left- or right-click (0 = none). Mutually exclusive with CurrentTargetId. */
+	int64 TargetedWorldObjectId = 0;
+	/** Loot drop selected as the current target (0 = none). */
+	int64 TargetedLootId = 0;
+	/** True while the zone's Runestone Portal is the current target. */
+	bool bPortalTargeted = false;
 	FAethervaleEntityState LocalSelfState;
 	TArray<FAethervaleQuestEntry> CachedQuests;
 	FAethervalePartySyncData CachedPartyState;

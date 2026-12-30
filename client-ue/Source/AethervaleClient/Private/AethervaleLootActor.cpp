@@ -29,15 +29,32 @@ void AAethervaleLootActor::InitLootDrop(const FAethervaleLootDropData& InDropDat
 	);
 	SetActorLocation(FVector(UePos.x, UePos.y, UePos.z));
 
-	FString Summary = FString::Printf(TEXT("[Loot] %dg"), DropData.Gold);
+	LabelString = FString::Printf(TEXT("[Loot] %dg"), DropData.Gold);
 	if (DropData.Items.Num() > 0)
 	{
-		Summary += FString::Printf(TEXT(" + %d item(s)"), DropData.Items.Num());
+		LabelString += FString::Printf(TEXT(" + %d item(s)"), DropData.Items.Num());
 	}
+	ApplyLootLabel();
+}
+
+void AAethervaleLootActor::SetTargeted(bool bInTargeted)
+{
+	if (bTargeted == bInTargeted)
+	{
+		return;
+	}
+	bTargeted = bInTargeted;
+	ApplyLootLabel();
+}
+
+void AAethervaleLootActor::ApplyLootLabel()
+{
 	if (LabelText)
 	{
 		const float UiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
-		LabelText->SetLabel(Summary, FColor(245, 208, 72), FMath::Max(11, FMath::RoundToInt(14.0f * UiScale)));
+		const FString Shown = bTargeted ? FString::Printf(TEXT("> %s <"), *LabelString) : LabelString;
+		const FColor ShownColor = bTargeted ? FColor(255, 236, 120) : FColor(245, 208, 72);
+		LabelText->SetLabel(Shown, ShownColor, FMath::Max(11, FMath::RoundToInt(14.0f * UiScale)));
 	}
 }
 

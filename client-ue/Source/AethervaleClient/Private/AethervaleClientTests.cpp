@@ -29,6 +29,7 @@
 #include "AethervaleCombatVfxActor.h"
 #include "AethervalePlayerCharacter.h"
 #include "AethervalePlayerController.h"
+#include "Engine/World.h"
 #include "AethervaleRemoteCharacter.h"
 #include "AethervaleTerrainActor.h"
 #include "AethervaleWaterActor.h"
@@ -66,6 +67,11 @@
 #include "ProtocolV5.h"
 #include "CombatState.h"
 #include "RemoteInterpolator.h"
+#include "NpcInteraction.h"
+#include "NpcTalkGesture.h"
+#include "AethervaleLyraClient.h"
+#include "LyraNpc.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -86,7 +92,7 @@ bool FAethervaleCoreBridgeTest::RunTest(const FString& Parameters)
 	TestNearlyEqual(TEXT("Wire X roundtrip"), RoundTrip.x, WirePos.x, 1e-6);
 	TestNearlyEqual(TEXT("Wire Y roundtrip"), RoundTrip.y, WirePos.y, 1e-6);
 	TestNearlyEqual(TEXT("Wire Z roundtrip"), RoundTrip.z, WirePos.z, 1e-6);
-	TestEqual(TEXT("Protocol v0.10 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(10));
+	TestEqual(TEXT("Protocol v0.11 version"), FProtocolV5::PROTOCOL_VERSION, static_cast<uint32_t>(11));
 	TestEqual(TEXT("Catalog item count"), static_cast<int32>(FItemCatalog::AllItems().size()), 33);
 
 	return true;
@@ -1949,18 +1955,18 @@ bool FAethervaleSkeletalClipPathTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Interact does not loop"), bLoop);
 
 	TestEqual(
-		TEXT("Friendly NPC idle loops Idle_Talking_Loop"),
+		TEXT("Friendly NPC idle is the normal idle loop when nobody is talking to it"),
 		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			EAethervaleVisualArchetype::NpcQuestGiver, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),
-		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop")));
-	TestTrue(TEXT("Friendly NPC talking idle loops"), bLoop);
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop")));
+	TestTrue(TEXT("Friendly NPC idle loops"), bLoop);
 
 	TestEqual(
-		TEXT("Vendor NPC idle loops Idle_Talking_Loop"),
+		TEXT("Vendor NPC idle is the normal idle loop when nobody is talking to it"),
 		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
 			EAethervaleVisualArchetype::NpcVendor, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop),
-		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop")));
-	TestTrue(TEXT("Vendor NPC talking idle loops"), bLoop);
+		FString(TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop")));
+	TestTrue(TEXT("Vendor NPC idle loops"), bLoop);
 
 	TestEqual(
 		TEXT("Training dummy has no skeletal clip"),
@@ -4139,7 +4145,7 @@ bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
 		AlchemyActor->InitWorldObject(AlchEntry);
 		TestNearlyEqual(TEXT("Crafting station interact range is 4.0m"), AlchemyActor->GetInteractRangeMeters(), 4.0, 0.001);
 		TestTrue(TEXT("Crafting station is interactable"), AlchemyActor->IsInteractable(1));
-		TestEqual(TEXT("Alchemy prompt text"), AlchemyActor->GetInteractPromptText(1), FString(TEXT("[F] Craft (Alchemy)")));
+		TestEqual(TEXT("Alchemy prompt text"), AlchemyActor->GetInteractPromptText(1), FString(TEXT("[E] Craft (Alchemy)")));
 
 		AAethervaleWorldObjectActor* ForgeActor = TestWorld->SpawnActor<AAethervaleWorldObjectActor>();
 		FAethervaleWorldObjectEntry ForgeEntry = AlchEntry;
@@ -4148,7 +4154,7 @@ bool FAethervalePhase18SocialAndCraftingTest::RunTest(const FString& Parameters)
 		ForgeEntry.Name = TEXT("Sanctuary Forge");
 		ForgeEntry.StationKind = TEXT("blacksmithing");
 		ForgeActor->InitWorldObject(ForgeEntry);
-		TestEqual(TEXT("Blacksmithing prompt text"), ForgeActor->GetInteractPromptText(1), FString(TEXT("[F] Craft (Blacksmithing)")));
+		TestEqual(TEXT("Blacksmithing prompt text"), ForgeActor->GetInteractPromptText(1), FString(TEXT("[E] Craft (Blacksmithing)")));
 
 		TestWorld->DestroyWorld(false);
 	}
@@ -4203,6 +4209,403 @@ bool FAethervalePhase18CraftingWindowStaysOpenTest::RunTest(const FString& Param
 	TestTrue(TEXT("Crafting closes when combined X/Z distance is 5 m"),
 		AAethervalePlayerController::ShouldAutoCloseCrafting(Station, Player));
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleSelectedInteractionPromptTest,
+	"Aethervale.Interaction.SelectedPromptM191",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleSelectedInteractionPromptTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::interaction;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World))
+	{
+		return false;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervalePlayerController* PC = World->SpawnActor<AAethervalePlayerController>(
+		AAethervalePlayerController::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	AAethervaleWorldObjectActor* Seat = World->SpawnActor<AAethervaleWorldObjectActor>(
+		AAethervaleWorldObjectActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	AAethervaleWorldObjectActor* Gate = World->SpawnActor<AAethervaleWorldObjectActor>(
+		AAethervaleWorldObjectActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	AAethervaleLootActor* Loot = World->SpawnActor<AAethervaleLootActor>(
+		AAethervaleLootActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+
+	if (TestNotNull(TEXT("Controller"), PC) && TestNotNull(TEXT("Seat"), Seat)
+		&& TestNotNull(TEXT("Gate"), Gate) && TestNotNull(TEXT("Loot"), Loot))
+	{
+		FAethervaleWorldObjectEntry SeatEntry;
+		SeatEntry.ObjectId = 3000001;
+		SeatEntry.Kind = TEXT("seat");
+		SeatEntry.TemplateId = TEXT("sanctuary_bench");
+		SeatEntry.Name = TEXT("Sanctuary Bench");
+		SeatEntry.State = TEXT("ready");
+		Seat->InitWorldObject(SeatEntry);
+		PC->WorldObjectActors.Add(SeatEntry.ObjectId, Seat);
+
+		FAethervaleWorldObjectEntry GateEntry;
+		GateEntry.ObjectId = 3000004;
+		GateEntry.Kind = TEXT("door");
+		GateEntry.TemplateId = TEXT("sanctuary_gate");
+		GateEntry.Name = TEXT("Sanctuary Gate");
+		GateEntry.State = TEXT("open");
+		Gate->InitWorldObject(GateEntry);
+		PC->WorldObjectActors.Add(GateEntry.ObjectId, Gate);
+
+		TestTrue(TEXT("No prompt for nearby untargeted objects"), PC->BuildCurrentInteractionPrompt().IsEmpty());
+
+		PC->SelectWorldObjectTarget(SeatEntry.ObjectId);
+		TestEqual(TEXT("Selected seat shows [E] prompt"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Sit on Sanctuary Bench")));
+		TestTrue(TEXT("Selected seat keeps its world-label highlight"), Seat->IsTargeted());
+
+		PC->SelectWorldObjectTarget(GateEntry.ObjectId);
+		TestEqual(TEXT("Prompt follows the newly selected gate"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Close Sanctuary Gate")));
+		TestFalse(TEXT("Previously selected seat is no longer highlighted"), Seat->IsTargeted());
+
+		// A gate that the server keeps open (someone is in the doorway) keeps showing Close.
+		Gate->ApplyUpdate(GateEntry);
+		TestEqual(TEXT("Gate still open on the server shows Close"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Close Sanctuary Gate")));
+		GateEntry.State = TEXT("closed");
+		Gate->ApplyUpdate(GateEntry);
+		TestEqual(TEXT("Gate closed by the server shows Open"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Open Sanctuary Gate")));
+
+		FAethervaleLootDropData Drop;
+		Drop.LootId = 77;
+		Drop.Gold = 5;
+		Loot->InitLootDrop(Drop);
+		PC->LootActors.Add(Drop.LootId, Loot);
+		PC->ClearWorldObjectTarget();
+		TestTrue(TEXT("Clearing the selection hides the prompt despite nearby loot"), PC->BuildCurrentInteractionPrompt().IsEmpty());
+
+		PC->SelectLootTarget(Drop.LootId);
+		TestEqual(TEXT("Selected loot shows [E] prompt"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Loot #77: 5g, 0 item(s)")));
+
+		PC->bPortalTargeted = false;
+		PC->ClearLootTarget();
+		PC->bPortalTargeted = true;
+		PC->ActiveZoneId = 2;
+		TestEqual(TEXT("Selected portal shows [E] prompt"), PC->BuildCurrentInteractionPrompt(), FString(TEXT("[E] Enter Runestone Portal -> Aethervale Meadow")));
+		PC->bPortalTargeted = false;
+
+		PC->SelectWorldObjectTarget(SeatEntry.ObjectId);
+		SeatEntry.OccupiedBy = 99;
+		Seat->ApplyUpdate(SeatEntry);
+		TestTrue(TEXT("Selected object that became unusable shows no prompt"), PC->BuildCurrentInteractionPrompt().IsEmpty());
+
+		TestEqual(TEXT("Seat range matches server"), Seat->GetInteractRangeMeters(), 2.5);
+		TestEqual(TEXT("Gate range matches server"), Gate->GetInteractRangeMeters(), 3.0);
+	}
+	TestTrue(TEXT("No prompt for an untargeted NPC"), BuildSelectedPrompt(false, true, "Talk to Captain Aldric").empty());
+	TestEqual(TEXT("Selected NPC shows [E] prompt"),
+		FString(UTF8_TO_TCHAR(BuildSelectedPrompt(true, true, "Talk to Captain Aldric").c_str())),
+		FString(TEXT("[E] Talk to Captain Aldric")));
+
+	World->DestroyWorld(false);
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleTargetedNpcInteractionTest,
+	"Aethervale.Interaction.TargetedNpcM191",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleTargetedNpcInteractionTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::interaction;
+	TestTrue(TEXT("E with targeted friendly NPC in range interacts"),
+		DecideKeyInteract(true, true, 2.0) == EInteractDecision::Interact);
+	TestTrue(TEXT("E with targeted friendly NPC at exactly 5 m interacts"),
+		DecideKeyInteract(true, true, kNpcInteractRangeMeters) == EInteractDecision::Interact);
+	TestTrue(TEXT("E with targeted friendly NPC out of range shows too far away"),
+		DecideKeyInteract(true, true, 6.0) == EInteractDecision::TooFarAway);
+	TestTrue(TEXT("E with no target while standing next to an NPC does not interact"),
+		DecideKeyInteract(false, false, 0.5) == EInteractDecision::None);
+	TestTrue(TEXT("E with a non-friendly target does not interact with it"),
+		DecideKeyInteract(true, false, 1.0) == EInteractDecision::None);
+	TestTrue(TEXT("Right-click friendly NPC in range interacts"),
+		DecideRightClickInteract(true, 3.0) == EInteractDecision::Interact);
+	TestTrue(TEXT("Right-click friendly NPC out of range shows too far away"),
+		DecideRightClickInteract(true, 9.0) == EInteractDecision::TooFarAway);
+	TestTrue(TEXT("Right-click not on a friendly NPC is not an interaction"),
+		DecideRightClickInteract(false, 1.0) == EInteractDecision::None);
+	TestTrue(TEXT("Right-click within 8 px counts as a click"), IsRightClickNotDrag(10.0, 10.0, 15.0, 14.0));
+	TestFalse(TEXT("Right-click drag beyond 8 px is camera steering"), IsRightClickNotDrag(10.0, 10.0, 30.0, 10.0));
+	TestFalse(TEXT("No proximity prompt when a friendly NPC is near"), ShouldShowFriendlyNpcProximityPrompt(true));
+	TestTrue(TEXT("Targeted seat in range interacts"),
+		DecideObjectInteract(true, true, 2.0, 2.5) == EInteractDecision::Interact);
+	TestTrue(TEXT("Targeted gate out of range shows too far away"),
+		DecideObjectInteract(true, true, 3.5, 3.0) == EInteractDecision::TooFarAway);
+	TestTrue(TEXT("Unusable world object is not interacted with"),
+		DecideObjectInteract(true, false, 1.0, 2.5) == EInteractDecision::None);
+	TestTrue(TEXT("No targeted object means no object interaction from E"),
+		DecideObjectInteract(false, true, 1.0, 2.5) == EInteractDecision::None);
+	TestEqual(TEXT("Planar distance uses wire X/Z"), PlanarDistanceXZ(0.0, 0.0, 3.0, 4.0), 5.0);
+
+	{
+		FKeyPressInput Untargeted;
+		Untargeted.bUsableWithinFocusRange = true;
+		TestTrue(TEXT("Untargeted E near a usable thing focuses it"), DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest);
+		TestFalse(TEXT("Untargeted E never interacts"), DecideKeyPress(Untargeted) == EKeyPressAction::Interact);
+		TestTrue(TEXT("Untargeted F behaves like E: it only selects"), DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest);
+		TestFalse(TEXT("Untargeted F never interacts"), DecideKeyPress(Untargeted) == EKeyPressAction::Interact);
+		FKeyPressInput NothingNear;
+		TestTrue(TEXT("Untargeted press with nothing usable within 5 m does nothing"), DecideKeyPress(NothingNear) == EKeyPressAction::Nothing);
+
+		FKeyPressInput Second;
+		Second.bHasTarget = true;
+		Second.bTargetUsable = true;
+		Second.TargetDistanceMeters = 3.0;
+		TestTrue(TEXT("Second E interacts with the focused target in range"), DecideKeyPress(Second) == EKeyPressAction::Interact);
+		Second.TargetDistanceMeters = 7.0;
+		TestTrue(TEXT("E with a target out of range shows too far away"), DecideKeyPress(Second) == EKeyPressAction::TooFarAway);
+	}
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleNpcTalkFacingM191Test,
+	"Aethervale.Npc.TalkFacingM191",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleNpcTalkFacingM191Test::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::npctalk;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World))
+	{
+		return false;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAethervalePlayerController* PC = World->SpawnActor<AAethervalePlayerController>(
+		AAethervalePlayerController::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	AAethervalePlayerCharacter* Player = World->SpawnActor<AAethervalePlayerCharacter>(
+		AAethervalePlayerCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (!TestNotNull(TEXT("Controller"), PC) || !TestNotNull(TEXT("Player"), Player))
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+	PC->SetPawn(Player);
+
+	struct FNpcCase
+	{
+		const TCHAR* Name;
+		const TCHAR* Archetype;
+		int64 Id;
+	};
+	const FNpcCase Cases[] = {
+		{ TEXT("Captain Aldric"), TEXT("quest_giver"), 1000201 },
+		{ TEXT("Merchant Mara"), TEXT("vendor"), 1000202 },
+		{ TEXT("Quartermaster Bram"), TEXT("vendor"), 1000203 },
+		{ TEXT("Ranger Lyra"), TEXT("quest_giver"), aethervale::lyra::kLyraEntityId },
+	};
+
+	auto SpawnNpc = [&](const FAethervaleEntityState& State) -> AAethervaleRemoteCharacter*
+	{
+		AAethervaleRemoteCharacter* Npc = World->SpawnActor<AAethervaleRemoteCharacter>(
+			AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+		if (Npc)
+		{
+			if (UAethervaleCharacterRigComponent* Rig = Npc->GetCharacterRig())
+			{
+				Rig->SetForceProceduralRig(true);
+			}
+			Npc->InitEntity(State);
+			Npc->SetActorRotation(FRotator::ZeroRotator);
+			PC->RemoteEntities.Add(State.EntityId, Npc);
+		}
+		return Npc;
+	};
+
+	const FVector PlayerWire = Player->GetPredictedWirePosition();
+	TArray<AAethervaleRemoteCharacter*> Npcs;
+	for (const FNpcCase& C : Cases)
+	{
+		FAethervaleEntityState State;
+		State.EntityId = C.Id;
+		State.Name = C.Name;
+		State.EntityKind = TEXT("npc");
+		State.Archetype = C.Archetype;
+		State.WirePosition = PlayerWire;
+		State.Hp = 100;
+		State.MaxHp = 100;
+		AAethervaleRemoteCharacter* Npc = SpawnNpc(State);
+		if (!TestNotNull(C.Name, Npc) || !TestNotNull(TEXT("NPC rig"), Npc->GetCharacterRig()))
+		{
+			PC->SetPawn(nullptr);
+			World->DestroyWorld(false);
+			return false;
+		}
+		Npcs.Add(Npc);
+	}
+
+	auto Advance = [&]()
+	{
+		for (int32 Step = 0; Step < 40; ++Step)
+		{
+			for (AAethervaleRemoteCharacter* Npc : Npcs)
+			{
+				Npc->GetCharacterRig()->UpdateAnimation(0.1f, 0.0f);
+			}
+		}
+	};
+
+	// Standing beside the NPCs without talking to them leaves everyone at home facing.
+	for (AAethervaleRemoteCharacter* Npc : Npcs)
+	{
+		PC->UpdateNpcTalkGestures();
+		TestFalse(TEXT("Idle NPC does not turn toward a nearby player"), Npc->GetCharacterRig()->IsFacingTarget());
+	}
+
+	for (int32 Index = 0; Index < Npcs.Num(); ++Index)
+	{
+		AAethervaleRemoteCharacter* Npc = Npcs[Index];
+		UAethervaleCharacterRigComponent* Rig = Npc->GetCharacterRig();
+		const FString Name = Cases[Index].Name;
+		Player->SetActorLocation(Npc->GetActorLocation() + FVector(0.0, 200.0, 0.0));
+
+		PC->BeginNpcInteraction(Npc);
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestTrue(Name + TEXT(" faces the local player while its dialog is open"), Rig->IsFacingTarget());
+		TestNearlyEqual(Name + TEXT(" turns 90 degrees toward the player"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), 90.0, 1.0);
+		for (int32 Other = 0; Other < Npcs.Num(); ++Other)
+		{
+			if (Other != Index)
+			{
+				TestFalse(Name + TEXT(": other NPCs stay idle"), Npcs[Other]->GetCharacterRig()->IsFacingTarget());
+			}
+		}
+
+		// The player moves to the other side; the NPC follows.
+		Player->SetActorLocation(Npc->GetActorLocation() + FVector(0.0, -200.0, 0.0));
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestNearlyEqual(Name + TEXT(" follows the moving player"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), -90.0, 1.0);
+
+		PC->EndNpcInteraction();
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestFalse(Name + TEXT(" releases facing when the dialog closes"), Rig->IsFacingTarget());
+		TestNearlyEqual(Name + TEXT(" turns back to its home facing"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), 0.0, 0.1);
+	}
+
+	// Captain Aldric: engagement driven only by the per-frame update also starts and stops facing.
+	{
+		AAethervaleRemoteCharacter* Aldric = Npcs[0];
+		UAethervaleCharacterRigComponent* Rig = Aldric->GetCharacterRig();
+		Player->SetActorLocation(Aldric->GetActorLocation() + FVector(0.0, 200.0, 0.0));
+		PC->InteractingNpcId = Aldric->GetEntityId();
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestTrue(TEXT("Captain Aldric starts facing without a prior BeginNpcInteraction"), Rig->IsFacingTarget());
+		TestNearlyEqual(TEXT("Captain Aldric faces the player"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), 90.0, 1.0);
+		PC->InteractingNpcId = 0;
+		PC->UpdateNpcTalkGestures();
+		Advance();
+		TestFalse(TEXT("Captain Aldric stops facing when the conversation ends"), Rig->IsFacingTarget());
+		TestNearlyEqual(TEXT("Captain Aldric returns home"), static_cast<double>(Rig->GetFacingYawOffsetDeg()), 0.0, 0.1);
+	}
+
+	// Lyra /talk range is measured on the wire X/Z ground plane.
+	{
+		FAethervaleLyraFeature::SetOverrideForTests(1);
+		AAethervaleRemoteCharacter* Lyra = Npcs[3];
+		UAethervaleLyraClient* LyraClient = PC->GetLyraClient();
+		TArray<FString> Lines;
+		LyraClient->OnChatSubmitted(TEXT("/talk hello"), true, 2.0, Lines);
+
+		FAethervaleEntityState State;
+		State.EntityId = aethervale::lyra::kLyraEntityId;
+		State.Name = TEXT("Ranger Lyra");
+		State.EntityKind = TEXT("npc");
+		State.Archetype = TEXT("quest_giver");
+		State.Hp = 100;
+		State.MaxHp = 100;
+
+		// Same X and height, 6 m away along Z only.
+		State.WirePosition = PlayerWire + FVector(0.0, 0.0, 6.0);
+		Lyra->InitEntity(State);
+		Lyra->SetActorRotation(FRotator::ZeroRotator);
+		if (UAethervaleCharacterRigComponent* Rig = Lyra->GetCharacterRig())
+		{
+			PC->UpdateNpcTalkGestures();
+			TestFalse(TEXT("Lyra stays idle while waiting for /talk when the player is 6 m away along Z"), Rig->IsTalkingEngaged());
+			TestFalse(TEXT("Lyra does not turn for an out-of-range /talk"), Rig->IsFacingTarget());
+
+			// Same X and Z, 6 m of height difference: still in range on the ground plane.
+			State.WirePosition = PlayerWire + FVector(0.0, 6.0, 0.0);
+			Lyra->InitEntity(State);
+			Lyra->SetActorRotation(FRotator::ZeroRotator);
+			Player->SetActorLocation(Lyra->GetActorLocation() + FVector(0.0, 200.0, 0.0));
+			PC->UpdateNpcTalkGestures();
+			TestTrue(TEXT("Lyra talks when the player is in range on X/Z, regardless of height"), Rig->IsTalkingEngaged());
+			TestTrue(TEXT("Lyra turns toward the player for /talk"), Rig->IsFacingTarget());
+		}
+		TestFalse(TEXT("dx=0, dz=6 is out of talk range"), IsWithinTalkRange(0.0, 6.0, 0.0, 0.0));
+		FAethervaleLyraFeature::SetOverrideForTests(-1);
+	}
+
+	PC->SetPawn(nullptr);
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleNpcTalkGestureTest,
+	"Aethervale.Npc.TalkGestureM191",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+bool FAethervaleNpcTalkGestureTest::RunTest(const FString& Parameters)
+{
+	using namespace aethervale::npctalk;
+	FNpcTalkInputs In;
+	TestTrue(TEXT("Friendly NPC with nobody talking to it is idle"), EvaluateTalkState(In) == ENpcTalkState::Idle);
+	In.bDialogInteraction = true;
+	TestTrue(TEXT("Quest/vendor dialog open -> talking"), EvaluateTalkState(In) == ENpcTalkState::Talking);
+	In.bDialogInteraction = false;
+	TestTrue(TEXT("Dialog closed -> idle again"), EvaluateTalkState(In) == ENpcTalkState::Idle);
+	In.bLyraBubbleVisible = true;
+	TestTrue(TEXT("Lyra reply bubble -> talking"), EvaluateTalkState(In) == ENpcTalkState::Talking);
+	In.bLyraBubbleVisible = false;
+	In.bLyraVoicePlaying = true;
+	TestTrue(TEXT("Lyra voice -> talking"), EvaluateTalkState(In) == ENpcTalkState::Talking);
+	In.bLyraVoicePlaying = false;
+	In.bLyraAwaitingReply = true;
+	TestTrue(TEXT("Lyra awaiting reply -> talking"), EvaluateTalkState(In) == ENpcTalkState::Talking);
+
+	bool bLoop = false;
+	const FString Idle = TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Loop.UAL1_StandardIdle_Loop");
+	const FString Talking = TEXT("/Game/QuaterniusTrial/UAL1/UAL1_Standard/SkeletalMeshes/UAL1_StandardIdle_Talking_Loop.UAL1_StandardIdle_Talking_Loop");
+	TestEqual(TEXT("Quest giver engaged plays Idle_Talking_Loop"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::NpcQuestGiver, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::None, true),
+		Talking);
+	TestEqual(TEXT("Vendor engaged plays Idle_Talking_Loop"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::NpcVendor, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::None, true),
+		Talking);
+	TestEqual(TEXT("Engaged flag does not change player idle"),
+		UAethervaleCharacterRigComponent::GetSkeletalClipAssetPath(
+			EAethervaleVisualArchetype::PlayerWarrior, EAethervaleAnimState::Idle, false, false, EAethervaleGesture::None, bLoop, EAethervaleEmote::None, true),
+		Idle);
+
+	const FTalkFacingTransition Start = ComputeFacingTransition(false, true, false);
+	TestTrue(TEXT("Lyra /talk start faces the local player"), Start.bBeginFacing);
+	const FTalkFacingTransition End = ComputeFacingTransition(true, false, false);
+	TestTrue(TEXT("Lyra /talk end returns to home facing"), End.bEndFacing);
 	return true;
 }
 

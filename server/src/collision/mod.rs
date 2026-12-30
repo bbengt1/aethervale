@@ -30,6 +30,7 @@ const MAX_CANDIDATES: usize = 64;
 
 const ZONE_1_JSON: &str = include_str!("../../../protocol/terrain/zone_1.json");
 const ZONE_2_JSON: &str = include_str!("../../../protocol/terrain/zone_2.json");
+const ZONE_3_JSON: &str = include_str!("../../../protocol/terrain/zone_3.json");
 
 /// One entry of the `colliders` array as stored in JSON.
 #[derive(Debug, Clone, Deserialize)]
@@ -380,6 +381,7 @@ impl CollisionWorld {
         match zone_id {
             1 => Self::from_zone_json(ZONE_1_JSON),
             2 => Self::from_zone_json(ZONE_2_JSON),
+            3 => Self::from_zone_json(ZONE_3_JSON),
             _ => Ok(Self::default()),
         }
         .map_err(|e| format!("zone {zone_id}: {e}"))

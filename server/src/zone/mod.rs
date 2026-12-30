@@ -38,19 +38,19 @@ use crate::protocol::{
     GCD_MS, GCD_TICKS, GUILD_CREATE_COST_GOLD, GUILD_INVITE_TIMEOUT_SECS,
     GUILD_INVITE_TIMEOUT_TICKS, HARVEST_INTERACT_RANGE, HARVEST_RESPAWN_TICKS, INTERACT_RANGE,
     LOOT_DESPAWN_TICKS, LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_FRIENDS,
-    MAX_GUILD_MEMBERS, MAX_RESOURCE, MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE,
-    NPC_LEASH_RADIUS, NPC_LEASH_SPEED, NPC_MELEE_RANGE, NPC_PATROL_SPEED,
+    MAX_GOLD, MAX_GUILD_MEMBERS, MAX_RESOURCE, MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS,
+    NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED, NPC_MELEE_RANGE, NPC_PATROL_SPEED,
     OUT_OF_COMBAT_DELAY_TICKS, PARTY_SHARE_RANGE, PARTY_SYNC_INTERVAL_TICKS,
     PARTY_XP_BONUS_PER_MEMBER_PCT, PLAYER_RESPAWN_TICKS, PORTAL_COOLDOWN_TICKS,
-    PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z2_TO_Z1, REGEN_INTERVAL_TICKS, RUN_SPEED,
-    SEAT_INTERACT_RANGE, SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, STATION_ALCHEMY,
-    STATION_BLACKSMITHING, TICK_DT, TICK_INTERVAL_MS, TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED,
-    WORLD_OBJECT_ID_BASE, WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID, ZONE_MAX_X, ZONE_MAX_Z,
-    ZONE_MIN_X, ZONE_MIN_Z,
+    PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z1_TO_Z3, PORTAL_Z2_TO_Z1, PORTAL_Z2_TO_Z3,
+    PORTAL_Z3_TO_Z1, PORTAL_Z3_TO_Z2, REGEN_INTERVAL_TICKS, RUN_SPEED, SEAT_INTERACT_RANGE,
+    SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, STATION_ALCHEMY, STATION_BLACKSMITHING, TICK_DT,
+    TICK_INTERVAL_MS, TICK_RATE_HZ, TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED,
+    WORLD_OBJECT_ID_BASE, WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID, ZONE_3_ID, ZONE_MAX_X,
+    ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
 };
 use crate::quests::{
-    build_quest_sync_entries, build_vendor_catalog_items_for_zone, lookup_quest,
-    lookup_vendor_item_for_zone, PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
+    build_quest_sync_entries, lookup_quest, PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
 };
 use crate::terrain::{FlatTerrain, HeightmapTerrain, TerrainSampler};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -982,6 +982,9 @@ struct ZonePlayer {
     bonus_power: u32,
     bonus_armor: u32,
     consumable_ready_at_tick: u64,
+    /// Food heal-over-time still to deliver (HP) and HP per second (Kingsmarket food).
+    food_hot_remaining: u32,
+    food_hot_per_sec: u32,
     last_combat_tick: u64,
     respawn_at_tick: u64,
     guild_id: Option<i64>,
@@ -990,7 +993,81 @@ struct ZonePlayer {
     outbound: mpsc::Sender<ServerMessage>,
 }
 
+/// Gold and bag snapshot used to compute a trade before it is committed.
+struct TradeState {
+    gold: u32,
+    bag: [Option<BagSlot>; BAG_CAPACITY],
+}
+
+impl TradeState {
+    fn try_add_item(&mut self, item_id: &str, mut quantity: u32) -> u32 {
+        let Some(def) = lookup_item(item_id) else {
+            return quantity;
+        };
+        let max_stack = def.max_stack.max(1);
+
+        // 1. Top up existing partial stacks of the same item.
+        if max_stack > 1 {
+            for slot in &mut self.bag {
+                if quantity == 0 {
+                    break;
+                }
+                if let Some(existing) = slot.as_mut() {
+                    if existing.item_id == def.id && existing.quantity < max_stack {
+                        let space = max_stack - existing.quantity;
+                        let add = quantity.min(space);
+                        existing.quantity += add;
+                        quantity -= add;
+                    }
+                }
+            }
+        }
+
+        // 2. Fill lowest empty slots.
+        for slot in &mut self.bag {
+            if quantity == 0 {
+                break;
+            }
+            if slot.is_none() {
+                let add = quantity.min(max_stack);
+                *slot = Some(BagSlot {
+                    item_id: def.id.to_string(),
+                    quantity: add,
+                });
+                quantity -= add;
+            }
+        }
+
+        quantity
+    }
+
+    fn to_record_like(&self, player: &ZonePlayer, zone_id: u32) -> CharacterRecord {
+        let mut rec = player.to_character_record(zone_id);
+        rec.gold = self.gold;
+        rec.bag = self
+            .bag
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| {
+                slot.as_ref().map(|s| BagSlotEntry {
+                    slot: idx as u8,
+                    item_id: s.item_id.clone(),
+                    quantity: s.quantity,
+                })
+            })
+            .collect();
+        rec
+    }
+}
+
 impl ZonePlayer {
+    fn clone_trade_state(&self) -> TradeState {
+        TradeState {
+            gold: self.gold,
+            bag: self.bag.clone(),
+        }
+    }
+
     fn bag_entries(&self) -> Vec<BagSlotEntry> {
         self.bag
             .iter()
@@ -2586,12 +2663,267 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
     specs.into_iter().map(|o| (o.object_id, o)).collect()
 }
 
+/// Kingsmarket (Zone 3) player spawn and respawn point `(x, z)`, just inside the
+/// south gate (the fountain stands at the origin).
+const ZONE_3_PLAYER_SPAWN: (f32, f32) = (0.0, 60.0);
+
+/// Kingsmarket (Zone 3) friendly NPCs: seven vendors and the placeholder Auctioneer.
+/// Positions come from the Zone 3 spec (PR #197).
+fn build_zone_3_npcs(terrain: &dyn TerrainSampler) -> BTreeMap<u64, ZoneNpc> {
+    let at = |x: f32, z: f32| Vec3::new(x, terrain.height_at(x, z), z);
+    let specs = vec![
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 200,
+            archetype: ARCHETYPE_VENDOR,
+            name: "Garrick Ironhand",
+            home_position: at(-42.0, -14.0),
+            position: at(-42.0, -14.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 201,
+            archetype: ARCHETYPE_VENDOR,
+            name: "Brunhild Stoneguard",
+            home_position: at(42.0, -14.0),
+            position: at(42.0, -14.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 202,
+            archetype: ARCHETYPE_VENDOR,
+            name: "Mirelle Threadwhistle",
+            home_position: at(-42.0, 10.0),
+            position: at(-42.0, 10.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 203,
+            archetype: ARCHETYPE_VENDOR,
+            name: "Odette Vialbright",
+            home_position: at(42.0, 10.0),
+            position: at(42.0, 10.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 204,
+            archetype: ARCHETYPE_VENDOR,
+            name: "Tobin Copperkettle",
+            home_position: at(-28.0, 39.0),
+            position: at(-28.0, 39.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 205,
+            archetype: ARCHETYPE_VENDOR,
+            name: "Hobb Barrelwick",
+            home_position: at(28.0, 39.0),
+            position: at(28.0, 39.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
+        },
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 206,
+            archetype: ARCHETYPE_VENDOR,
+            name: "Wren Quickfletch",
+            home_position: at(-38.0, -46.0),
+            position: at(-38.0, -46.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
+        },
+        // The Auctioneer is a passive friendly placeholder until M20. Vendor
+        // messages to him return invalid_target and he says his placeholder line.
+        ZoneNpc {
+            entity_id: NPC_ENTITY_ID_BASE + 207,
+            archetype: ARCHETYPE_GUARD,
+            name: "Aldous Goldquill",
+            home_position: at(-4.0, -46.0),
+            position: at(-4.0, -46.0),
+            yaw: 0.0,
+            speed: 0.0,
+            move_speed: 0.0,
+            hp: 500,
+            max_hp: 500,
+            level: 10,
+            melee_damage: 0,
+            attack_interval_ticks: 0,
+            respawn_ticks: 0,
+            xp_reward: 0,
+            passive: true,
+            state: EntityState::Alive,
+            ai: NpcAiState::Idle,
+            target_id: None,
+            next_attack_tick: 0,
+            last_hit_tick: 0,
+            respawn_at_tick: 0,
+            effects: Vec::new(),
+            patrol_waypoints: Vec::new(),
+            patrol_index: 0,
+            patrol_pause_until_tick: 0,
+            patrol_pause_ticks: 0,
+        },
+    ];
+    specs.into_iter().map(|n| (n.entity_id, n)).collect()
+}
+
+/// Kingsmarket (Zone 3) world objects. Buildings, counters and props are client
+/// scenery with colliders in zone_3.json; the server places no interactive
+/// objects in Kingsmarket yet.
+fn build_zone_3_world_objects(_terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {
+    BTreeMap::new()
+}
+
 fn build_zone_world_objects(
     zone_id: u32,
     terrain: &dyn TerrainSampler,
 ) -> BTreeMap<u64, WorldObject> {
     match zone_id {
         ZONE_2_ID => build_zone_2_world_objects(terrain),
+        ZONE_3_ID => build_zone_3_world_objects(terrain),
         _ => build_zone_1_world_objects(terrain),
     }
 }
@@ -2603,6 +2935,7 @@ fn build_zone_npcs(
 ) -> BTreeMap<u64, ZoneNpc> {
     match zone_id {
         ZONE_2_ID => build_zone_2_npcs(respawn_scale, terrain),
+        ZONE_3_ID => build_zone_3_npcs(terrain),
         _ => build_starter_npcs(respawn_scale, terrain),
     }
 }
@@ -2622,6 +2955,8 @@ struct WorldState {
     store: Arc<dyn CharacterStore>,
     terrain: Arc<dyn TerrainSampler>,
     ai_talk: ai_talk::AiTalkState,
+    /// Test override for the limited-stock clock (unix seconds).
+    vendor_clock_unix: Option<i64>,
     collision: CollisionWorld,
     leash_stuck: BTreeMap<u64, u32>,
 }
@@ -2649,6 +2984,7 @@ impl WorldState {
             store,
             terrain,
             ai_talk: ai_talk::AiTalkState::default(),
+            vendor_clock_unix: None,
             collision: CollisionWorld::for_zone(zone_id).unwrap_or_else(|e| panic!("{e}")),
             leash_stuck: BTreeMap::new(),
         }
@@ -2667,8 +3003,11 @@ impl WorldState {
 
     fn spawn_save(&self, record: CharacterRecord) {
         let store = Arc::clone(&self.store);
+        // Sequence at snapshot time so a save that finishes late cannot
+        // overwrite a newer snapshot or a committed vendor trade.
+        let seq = store.next_save_seq(record.id);
         tokio::spawn(async move {
-            if let Err(err) = store.save(record).await {
+            if let Err(err) = store.save_seq(record, seq).await {
                 warn!("failed to persist character record: {err}");
             }
         });
@@ -2863,6 +3202,8 @@ impl WorldState {
                 bonus_power: stats.bonus_power,
                 bonus_armor: stats.bonus_armor,
                 consumable_ready_at_tick: 0,
+                food_hot_remaining: 0,
+                food_hot_per_sec: 0,
                 last_combat_tick: 0,
                 respawn_at_tick: 0,
                 guild_id: None,
@@ -4482,6 +4823,18 @@ impl WorldState {
                 return;
             }
 
+            let food_hot = crate::items::food_hot_total(def.id);
+            if food_hot.is_some()
+                && player.last_combat_tick != 0
+                && self.tick < player.last_combat_tick + OUT_OF_COMBAT_DELAY_TICKS
+            {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::CannotUseItem,
+                    "you can't eat or drink in combat",
+                ));
+                return;
+            }
+
             if def.requires_mana && player.class_id.resource_type() != ResourceType::Mana {
                 let _ = player.outbound.try_send(ServerMessage::error(
                     ErrorCode::CannotUseItem,
@@ -4509,6 +4862,13 @@ impl WorldState {
                 player.bag[idx] = None;
             }
             player.consumable_ready_at_tick = self.tick + CONSUMABLE_COOLDOWN_TICKS;
+
+            if let Some(total) = food_hot {
+                // Out-of-combat heal over time; a new meal replaces the old one.
+                player.food_hot_remaining = total;
+                player.food_hot_per_sec =
+                    total.div_ceil(crate::items::FOOD_HOT_DURATION_SECS).max(1);
+            }
 
             if def.heal_hp > 0 {
                 player.hp = (player.hp + def.heal_hp).min(player.max_hp);
@@ -4844,25 +5204,156 @@ impl WorldState {
         }
     }
 
-    /// Handles `VendorCatalogRequest` (`protocol/messages.md` v0.6):
-    /// `caster_dead` -> `invalid_target` -> `out_of_range`.
-    fn handle_vendor_catalog_request(&self, entity_id: u64, npc_entity_id: u64) {
-        let Ok(npc_name) =
-            self.validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_VENDOR)
-        else {
-            return;
-        };
+    /// Sends an error to one player.
+    fn send_error_to(&self, entity_id: u64, code: ErrorCode, message: impl Into<String>) {
         if let Some(player) = self.players.get(&entity_id) {
-            let _ = player.outbound.try_send(ServerMessage::VendorCatalog {
-                npc_entity_id,
-                npc_name: npc_name.to_string(),
-                items: build_vendor_catalog_items_for_zone(self.zone_id),
-            });
+            let _ = player
+                .outbound
+                .try_send(ServerMessage::error(code, message));
         }
     }
 
-    /// Handles `VendorBuy` (`protocol/messages.md` v0.6):
-    /// `caster_dead` -> `invalid_target` -> `out_of_range` -> `bad_message` -> `unknown_item` -> `insufficient_gold` -> `inventory_full`.
+    /// Vendor interaction check. The placeholder Auctioneer (Aldous Goldquill)
+    /// is not a vendor: he answers with his placeholder line and the request
+    /// is rejected with invalid_target.
+    fn validate_vendor_interaction(
+        &self,
+        entity_id: u64,
+        npc_entity_id: u64,
+    ) -> Result<&'static str, ()> {
+        let result = self.validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_VENDOR);
+        if result.is_err() && npc_entity_id == crate::vendors::KM_ALDOUS {
+            if let (Some(player), Some(npc)) =
+                (self.players.get(&entity_id), self.npcs.get(&npc_entity_id))
+            {
+                let dx = player.position.x - npc.position.x;
+                let dz = player.position.z - npc.position.z;
+                if player.state == EntityState::Alive
+                    && dx * dx + dz * dz <= INTERACT_RANGE * INTERACT_RANGE
+                {
+                    let _ = player.outbound.try_send(ServerMessage::ChatBroadcast {
+                        channel: "npc".to_string(),
+                        from_entity_id: npc.entity_id,
+                        from_name: npc.name.to_string(),
+                        text: crate::vendors::AUCTIONEER_PLACEHOLDER_LINE.to_string(),
+                        server_tick: self.tick,
+                        utterance_id: None,
+                    });
+                }
+            }
+        }
+        result
+    }
+
+    /// Current unix time in seconds for limited-stock restocks (test clock override).
+    fn vendor_now_unix(&self) -> i64 {
+        if let Some(t) = self.vendor_clock_unix {
+            return t;
+        }
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    /// Returns (remaining, restock_seconds) of a limited item for a character.
+    fn limited_stock_state(
+        &self,
+        character_id: i64,
+        npc_entity_id: u64,
+        item_id: &str,
+        per_player: u32,
+        now: i64,
+    ) -> Result<(u32, u32), String> {
+        let row = self
+            .store
+            .load_vendor_stock(character_id, npc_entity_id, item_id)
+            .map_err(|err| {
+                tracing::error!(
+                    character_id,
+                    vendor_npc_id = npc_entity_id,
+                    item_id,
+                    error = %err,
+                    "failed to load vendor stock"
+                );
+                err.to_string()
+            })?;
+        Ok(match row {
+            Some(s) if now < s.restock_at => {
+                let remaining = s.remaining.min(per_player);
+                let secs = if remaining == 0 {
+                    (s.restock_at - now).clamp(0, u32::MAX as i64) as u32
+                } else {
+                    0
+                };
+                (remaining, secs)
+            }
+            _ => (per_player, 0),
+        })
+    }
+
+    /// Commits a trade synchronously as one SQLite transaction. Returns true on success.
+    fn commit_trade(
+        &self,
+        record: &CharacterRecord,
+        npc_entity_id: u64,
+        item_id: &str,
+        stock: Option<&crate::persistence::VendorStockWrite>,
+    ) -> bool {
+        let seq = self.store.next_save_seq(record.id);
+        match self.store.commit_vendor_trade(record, seq, stock) {
+            Ok(true) => true,
+            Ok(false) => {
+                tracing::error!(
+                    character_id = record.id,
+                    vendor_npc_id = npc_entity_id,
+                    item_id,
+                    error = "newer snapshot saved or character missing",
+                    "vendor trade commit failed"
+                );
+                false
+            }
+            Err(err) => {
+                tracing::error!(
+                    character_id = record.id,
+                    vendor_npc_id = npc_entity_id,
+                    item_id,
+                    error = %err,
+                    "vendor trade commit failed"
+                );
+                false
+            }
+        }
+    }
+
+    /// Handles VendorCatalogRequest (protocol/messages.md v0.6, v0.11):
+    /// caster_dead -> invalid_target -> out_of_range.
+    /// The catalog lists the stock of npc_entity_id, not the zone's.
+    fn handle_vendor_catalog_request(&self, entity_id: u64, npc_entity_id: u64) {
+        let Ok(npc_name) = self.validate_vendor_interaction(entity_id, npc_entity_id) else {
+            return;
+        };
+        let Some(player) = self.players.get(&entity_id) else {
+            return;
+        };
+        let stock = crate::vendors::vendor_stock_for_npc(self.zone_id, npc_entity_id);
+        let now = self.vendor_now_unix();
+        let character_id = player.character_id;
+        let items = crate::vendors::build_catalog(&stock, |entry| {
+            let per_player = entry.limited_per_player.unwrap_or(0);
+            self.limited_stock_state(character_id, npc_entity_id, entry.item_id, per_player, now)
+                .unwrap_or((per_player, 0))
+        });
+        let _ = player.outbound.try_send(ServerMessage::VendorCatalog {
+            npc_entity_id,
+            npc_name: npc_name.to_string(),
+            items,
+        });
+    }
+
+    /// Handles VendorBuy (protocol/messages.md v0.11):
+    /// caster_dead -> invalid_target -> out_of_range -> bad_message -> unknown_item -> sold_out -> insufficient_gold -> inventory_full.
+    /// The trade is one SQLite transaction; memory changes only after the commit.
     fn handle_vendor_buy(
         &mut self,
         entity_id: u64,
@@ -4871,79 +5362,144 @@ impl WorldState {
         quantity: u32,
     ) {
         if self
-            .validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_VENDOR)
+            .validate_vendor_interaction(entity_id, npc_entity_id)
             .is_err()
         {
             return;
         }
 
         if quantity == 0 || quantity > MAX_VENDOR_QUANTITY {
-            if let Some(player) = self.players.get(&entity_id) {
-                let _ = player.outbound.try_send(ServerMessage::error(
-                    ErrorCode::BadMessage,
-                    format!("quantity must be 1..={MAX_VENDOR_QUANTITY}"),
-                ));
-            }
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                format!("quantity must be 1..={MAX_VENDOR_QUANTITY}"),
+            );
             return;
         }
 
-        let Some(stock) = lookup_vendor_item_for_zone(self.zone_id, &item_id) else {
-            if let Some(player) = self.players.get(&entity_id) {
-                let _ = player.outbound.try_send(ServerMessage::error(
-                    ErrorCode::UnknownItem,
-                    format!("vendor does not sell '{item_id}'"),
-                ));
-            }
+        let stock = crate::vendors::vendor_stock_for_npc(self.zone_id, npc_entity_id);
+        let Some(entry) = stock.iter().find(|e| e.item_id == item_id).copied() else {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::UnknownItem,
+                format!("vendor does not sell '{item_id}'"),
+            );
             return;
         };
-
-        let Some(item_def) = lookup_item(stock.item_id) else {
-            return;
-        };
-        if quantity > item_def.max_stack {
-            if let Some(player) = self.players.get(&entity_id) {
-                let _ = player.outbound.try_send(ServerMessage::error(
-                    ErrorCode::BadMessage,
-                    format!(
-                        "quantity {quantity} exceeds max stack {} for '{}'",
-                        item_def.max_stack, stock.item_id
-                    ),
-                ));
-            }
+        if lookup_item(entry.item_id).is_none() {
             return;
         }
 
-        let total_cost = (stock.buy_price as u64).saturating_mul(quantity as u64);
-        let mut save_record = None;
+        let Some(player) = self.players.get(&entity_id) else {
+            return;
+        };
+        let character_id = player.character_id;
+
+        // Limited stock (per player, per vendor).
+        let now = self.vendor_now_unix();
+        let mut stock_write = None;
+        if let Some(per_player) = entry.limited_per_player {
+            let (remaining, restock_seconds) = match self.limited_stock_state(
+                character_id,
+                npc_entity_id,
+                entry.item_id,
+                per_player,
+                now,
+            ) {
+                Ok(v) => v,
+                Err(_) => {
+                    self.send_error_to(
+                        entity_id,
+                        ErrorCode::BadMessage,
+                        "trade could not be saved",
+                    );
+                    return;
+                }
+            };
+            if quantity > remaining {
+                if let Some(player) = self.players.get(&entity_id) {
+                    let secs = if restock_seconds == 0 && remaining > 0 {
+                        // Not sold out, but not enough left for this quantity:
+                        // report the time until the stock refills.
+                        self.store
+                            .load_vendor_stock(character_id, npc_entity_id, entry.item_id)
+                            .unwrap_or_else(|err| {
+                                tracing::error!(
+                                    character_id,
+                                    vendor_npc_id = npc_entity_id,
+                                    item_id = entry.item_id,
+                                    error = %err,
+                                    "failed to load vendor stock"
+                                );
+                                None
+                            })
+                            .map(|s| (s.restock_at - now).clamp(0, u32::MAX as i64) as u32)
+                            .unwrap_or(0)
+                    } else {
+                        restock_seconds
+                    };
+                    let _ = player.outbound.try_send(ServerMessage::Error {
+                        code: ErrorCode::SoldOut,
+                        message: "sold out".to_string(),
+                        restock_seconds: Some(secs),
+                    });
+                }
+                return;
+            }
+            stock_write = Some(crate::persistence::VendorStockWrite {
+                character_id,
+                npc_entity_id,
+                item_id: entry.item_id.to_string(),
+                remaining: remaining - quantity,
+                restock_at: now + crate::vendors::LIMITED_STOCK_RESTOCK_SECS,
+            });
+        }
+
+        // Checked math: an overflowing total can never be afforded.
+        let total_cost = crate::vendors::checked_total(entry.price, quantity)
+            .map(u64::from)
+            .unwrap_or(u64::MAX);
+        let Some(player) = self.players.get(&entity_id) else {
+            return;
+        };
+        if (player.gold as u64) < total_cost {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::InsufficientGold,
+                format!("need {total_cost} gold, have {}", player.gold),
+            );
+            return;
+        }
+        if !player.can_fit_items(&[(entry.item_id, quantity)]) {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::InventoryFull,
+                "not enough bag space for vendor purchase",
+            );
+            return;
+        }
+
+        // Build the post-trade state without touching memory, commit, then apply.
+        let mut next = player.clone_trade_state();
+        next.gold -= total_cost as u32;
+        let rem = next.try_add_item(entry.item_id, quantity);
+        debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
+        let record = next.to_record_like(player, self.zone_id);
+        if !self.commit_trade(&record, npc_entity_id, entry.item_id, stock_write.as_ref()) {
+            self.send_error_to(entity_id, ErrorCode::BadMessage, "trade could not be saved");
+            return;
+        }
         if let Some(player) = self.players.get_mut(&entity_id) {
-            if (player.gold as u64) < total_cost {
-                let _ = player.outbound.try_send(ServerMessage::error(
-                    ErrorCode::InsufficientGold,
-                    format!("need {total_cost} gold, have {}", player.gold),
-                ));
-                return;
-            }
-            if !player.can_fit_items(&[(stock.item_id, quantity)]) {
-                let _ = player.outbound.try_send(ServerMessage::error(
-                    ErrorCode::InventoryFull,
-                    "not enough bag space for vendor purchase",
-                ));
-                return;
-            }
-            player.gold -= total_cost as u32;
-            let rem = player.try_add_item(stock.item_id, quantity);
-            debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
+            player.gold = next.gold;
+            player.bag = next.bag;
             player.send_inventory_sync();
-            save_record = Some(player.to_character_record(self.zone_id));
             player.dirty = false;
-        }
-        if let Some(rec) = save_record {
-            self.spawn_save(rec);
         }
     }
 
-    /// Handles `VendorSell` (`protocol/messages.md` v0.6):
-    /// `caster_dead` -> `invalid_target` -> `out_of_range` -> `bad_message` -> `empty_slot` -> `bad_message`.
+    /// Handles VendorSell (protocol/messages.md v0.11):
+    /// caster_dead -> invalid_target -> out_of_range -> bad_message -> empty_slot -> bad_message -> gold_cap.
+    /// Buyback is the item's sell_value. One SQLite transaction; memory changes after commit.
     fn handle_vendor_sell(
         &mut self,
         entity_id: u64,
@@ -4952,7 +5508,7 @@ impl WorldState {
         quantity: u32,
     ) {
         if self
-            .validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_VENDOR)
+            .validate_vendor_interaction(entity_id, npc_entity_id)
             .is_err()
         {
             return;
@@ -4960,49 +5516,69 @@ impl WorldState {
 
         let idx = bag_slot as usize;
         if idx >= BAG_CAPACITY || quantity == 0 || quantity > MAX_VENDOR_QUANTITY {
-            if let Some(player) = self.players.get(&entity_id) {
-                let _ = player.outbound.try_send(ServerMessage::error(
-                    ErrorCode::BadMessage,
-                    "invalid bag_slot or quantity for VendorSell",
-                ));
-            }
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                "invalid bag_slot or quantity for VendorSell",
+            );
             return;
         }
 
-        let mut save_record = None;
-        if let Some(player) = self.players.get_mut(&entity_id) {
-            let Some(slot) = player.bag[idx].as_mut() else {
-                let _ = player.outbound.try_send(ServerMessage::error(
-                    ErrorCode::EmptySlot,
-                    format!("bag slot {bag_slot} is empty"),
-                ));
-                return;
-            };
-            if quantity > slot.quantity {
-                let _ = player.outbound.try_send(ServerMessage::error(
-                    ErrorCode::BadMessage,
-                    format!(
-                        "cannot sell {quantity} from bag slot {bag_slot} (only {} present)",
-                        slot.quantity
-                    ),
-                ));
-                return;
-            }
-            let sell_value = lookup_item(&slot.item_id)
-                .map(|d| d.sell_value)
-                .unwrap_or(0);
-            let credit = sell_value.saturating_mul(quantity);
+        let Some(player) = self.players.get(&entity_id) else {
+            return;
+        };
+        let Some(slot) = player.bag[idx].as_ref() else {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::EmptySlot,
+                format!("bag slot {bag_slot} is empty"),
+            );
+            return;
+        };
+        if quantity > slot.quantity {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                format!(
+                    "cannot sell {quantity} from bag slot {bag_slot} (only {} present)",
+                    slot.quantity
+                ),
+            );
+            return;
+        }
+        let sell_value = crate::vendors::buyback_value(&slot.item_id);
+        let sold_item_id = slot.item_id.clone();
+        // Checked math: an overflowing credit is necessarily above the cap.
+        let new_gold = crate::vendors::checked_total(sell_value, quantity)
+            .and_then(|credit| player.gold.checked_add(credit))
+            .map(u64::from);
+        let Some(new_gold) = new_gold.filter(|g| *g <= MAX_GOLD as u64) else {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::GoldCap,
+                format!("sale would exceed the gold cap of {MAX_GOLD}"),
+            );
+            return;
+        };
+
+        let mut next = player.clone_trade_state();
+        if let Some(slot) = next.bag[idx].as_mut() {
             slot.quantity -= quantity;
             if slot.quantity == 0 {
-                player.bag[idx] = None;
+                next.bag[idx] = None;
             }
-            player.gold = player.gold.saturating_add(credit);
-            player.send_inventory_sync();
-            save_record = Some(player.to_character_record(self.zone_id));
-            player.dirty = false;
         }
-        if let Some(rec) = save_record {
-            self.spawn_save(rec);
+        next.gold = new_gold as u32;
+        let record = next.to_record_like(player, self.zone_id);
+        if !self.commit_trade(&record, npc_entity_id, &sold_item_id, None) {
+            self.send_error_to(entity_id, ErrorCode::BadMessage, "trade could not be saved");
+            return;
+        }
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.gold = next.gold;
+            player.bag = next.bag;
+            player.send_inventory_sync();
+            player.dirty = false;
         }
     }
 
@@ -5324,6 +5900,11 @@ impl WorldState {
                 player.move_input_overflowed = false;
                 if tick >= player.respawn_at_tick {
                     player.position = Vec3::new(0.0, self.terrain.height_at(0.0, 0.0), 0.0);
+                    if self.zone_id == ZONE_3_ID {
+                        // Kingsmarket has a fountain at the origin; respawn inside the gate.
+                        let (x, z) = ZONE_3_PLAYER_SPAWN;
+                        player.position = Vec3::new(x, self.terrain.height_at(x, z), z);
+                    }
                     player.yaw = 0.0;
                     player.hp = player.max_hp;
                     player.resource = player.class_id.starting_resource();
@@ -5410,6 +5991,21 @@ impl WorldState {
             if player.hp < player.max_hp && out_of_combat && regen_due {
                 player.hp = (player.hp + 1).min(player.max_hp);
                 player.dirty = true;
+            }
+
+            // Food heal over time (Kingsmarket): once per second, out of combat only.
+            // Entering combat cancels the rest of the meal.
+            if player.food_hot_remaining > 0 {
+                if !out_of_combat || player.state != EntityState::Alive {
+                    player.food_hot_remaining = 0;
+                } else if tick % TICK_RATE_HZ as u64 == 0 {
+                    let heal = player.food_hot_per_sec.min(player.food_hot_remaining);
+                    player.food_hot_remaining -= heal;
+                    if player.hp < player.max_hp {
+                        player.hp = (player.hp + heal).min(player.max_hp);
+                        player.dirty = true;
+                    }
+                }
             }
 
             // Class resource regen / decay (`ADR-0006`):
@@ -5643,7 +6239,8 @@ impl WorldState {
     async fn flush_all_on_shutdown(&mut self) {
         for player in self.players.values() {
             let rec = player.to_character_record(self.zone_id);
-            if let Err(err) = self.store.save(rec).await {
+            let seq = self.store.next_save_seq(rec.id);
+            if let Err(err) = self.store.save_seq(rec, seq).await {
                 warn!(
                     entity_id = player.entity_id,
                     name = %player.name,
@@ -5887,6 +6484,48 @@ const PORTALS: &[PortalDef] = &[
         arrival_z: -48.0,
         arrival_yaw: 0.0,
     },
+    // Kingsmarket (Zone 3), placement from the Zone 3 spec (PR #197),
+    // adjusted in Zone 1 for collider clearance.
+    PortalDef {
+        portal_id: PORTAL_Z1_TO_Z3,
+        from_zone_id: STARTER_ZONE_ID,
+        portal_x: -61.0,
+        portal_z: -52.0,
+        to_zone_id: ZONE_3_ID,
+        arrival_x: -6.0,
+        arrival_z: 60.0,
+        arrival_yaw: 0.0,
+    },
+    PortalDef {
+        portal_id: PORTAL_Z3_TO_Z1,
+        from_zone_id: ZONE_3_ID,
+        portal_x: -14.0,
+        portal_z: 62.0,
+        to_zone_id: STARTER_ZONE_ID,
+        arrival_x: -57.0,
+        arrival_z: -48.0,
+        arrival_yaw: 0.0,
+    },
+    PortalDef {
+        portal_id: PORTAL_Z2_TO_Z3,
+        from_zone_id: ZONE_2_ID,
+        portal_x: 14.0,
+        portal_z: 12.0,
+        to_zone_id: ZONE_3_ID,
+        arrival_x: 6.0,
+        arrival_z: 60.0,
+        arrival_yaw: 0.0,
+    },
+    PortalDef {
+        portal_id: PORTAL_Z3_TO_Z2,
+        from_zone_id: ZONE_3_ID,
+        portal_x: 14.0,
+        portal_z: 62.0,
+        to_zone_id: ZONE_2_ID,
+        arrival_x: -9.0,
+        arrival_z: 9.0,
+        arrival_yaw: 0.0,
+    },
 ];
 
 fn lookup_portal(from_zone_id: u32, portal_id: &str) -> Option<&'static PortalDef> {
@@ -5930,6 +6569,24 @@ impl ZoneManager {
         zone_1_terrain: Arc<dyn TerrainSampler>,
         zone_2_terrain: Arc<dyn TerrainSampler>,
     ) -> Self {
+        Self::new_with_zone_3(
+            respawn_scale,
+            world_clock,
+            store,
+            zone_1_terrain,
+            zone_2_terrain,
+            Arc::new(HeightmapTerrain::from_zone_3_spec()),
+        )
+    }
+
+    fn new_with_zone_3(
+        respawn_scale: f32,
+        world_clock: WorldClockConfig,
+        store: Arc<dyn CharacterStore>,
+        zone_1_terrain: Arc<dyn TerrainSampler>,
+        zone_2_terrain: Arc<dyn TerrainSampler>,
+        zone_3_terrain: Arc<dyn TerrainSampler>,
+    ) -> Self {
         let mut zones = BTreeMap::new();
         zones.insert(
             STARTER_ZONE_ID,
@@ -5947,6 +6604,15 @@ impl ZoneManager {
                 respawn_scale,
                 Arc::clone(&store) as Arc<dyn CharacterStore>,
                 zone_2_terrain,
+            ),
+        );
+        zones.insert(
+            ZONE_3_ID,
+            WorldState::new(
+                ZONE_3_ID,
+                respawn_scale,
+                Arc::clone(&store) as Arc<dyn CharacterStore>,
+                zone_3_terrain,
             ),
         );
         Self {
@@ -8592,19 +9258,19 @@ mod tests {
 
     #[tokio::test]
     async fn m10_vendor_catalog_buy_sell_and_bounds() {
-        let store: Arc<dyn CharacterStore> =
-            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let sqlite = Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let mut rec = create_test_persisted_character(
+            &sqlite,
+            "merchant@test.invalid",
+            "MerchantTest",
+            CharacterClass::Mage,
+        )
+        .await;
+        let store: Arc<dyn CharacterStore> = sqlite;
         let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
         let mut world = WorldState::new(1, 1.0, store, terrain);
 
         let (tx, mut rx) = mpsc::channel(64);
-        let mut rec = CharacterRecord::new_starter(
-            1,
-            1,
-            "MerchantTest".to_string(),
-            CharacterClass::Mage,
-            CharacterAppearance::default(),
-        );
         rec.pos_x = 4.5;
         rec.pos_z = -3.5; // At Merchant Mara
         rec.gold = 20;
@@ -8694,12 +9360,13 @@ mod tests {
             }
         ));
 
-        // Buy 2 iron_broadsword (max_stack 1) -> bad_message.
+        // Buy 2 iron_broadsword (max_stack 1): v0.11 spreads across slots, so the
+        // quantity is valid and the buy fails on gold (60 > 12).
         world.handle_vendor_buy(1, 1_000_007, "iron_broadsword".to_string(), 2);
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServerMessage::Error {
-                code: ErrorCode::BadMessage,
+                code: ErrorCode::InsufficientGold,
                 ..
             }
         ));
@@ -9695,6 +10362,1203 @@ mod tests {
             ServerMessage::PartySync { party_id: None, .. }
         ));
     }
+    // ---- M19 Kingsmarket vendor tests (spec #197 E-series, server side) ----
+
+    async fn km_world(
+        email: &str,
+        name: &str,
+        x: f32,
+        z: f32,
+        gold: u32,
+        bag: Vec<BagSlotEntry>,
+    ) -> (
+        WorldState,
+        mpsc::Receiver<ServerMessage>,
+        Arc<SqliteCharacterStore>,
+        CharacterRecord,
+    ) {
+        let sqlite = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let mut rec =
+            create_test_persisted_character(&sqlite, email, name, CharacterClass::Warrior).await;
+        rec.zone_id = ZONE_3_ID;
+        rec.pos_x = x;
+        rec.pos_z = z;
+        rec.gold = gold;
+        rec.bag = bag;
+        {
+            use crate::persistence::CharacterStore;
+            sqlite.save(rec.clone()).await.unwrap();
+        }
+        let store: Arc<dyn CharacterStore> = sqlite.clone();
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(ZONE_3_ID, 1.0, store, terrain);
+        let (tx, mut rx) = mpsc::channel(128);
+        world.handle_join(1, name.to_string(), rec.clone(), false, tx);
+        while rx.try_recv().is_ok() {}
+        (world, rx, sqlite, rec)
+    }
+
+    fn drain(rx: &mut mpsc::Receiver<ServerMessage>) -> Vec<ServerMessage> {
+        let mut out = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            out.push(m);
+        }
+        out
+    }
+
+    fn error_code(msgs: &[ServerMessage]) -> Option<(ErrorCode, Option<u32>)> {
+        msgs.iter().find_map(|m| match m {
+            ServerMessage::Error {
+                code,
+                restock_seconds,
+                ..
+            } => Some((*code, *restock_seconds)),
+            _ => None,
+        })
+    }
+
+    async fn reload(store: &Arc<SqliteCharacterStore>, rec: &CharacterRecord) -> CharacterRecord {
+        use crate::persistence::CharacterStore;
+        store
+            .load_owned_character(rec.account_id, rec.id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn km_zone_3_has_eight_npcs_named_kingsmarket() {
+        let store: Arc<dyn CharacterStore> =
+            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let world = WorldState::new(ZONE_3_ID, 1.0, store, terrain);
+        let ids: Vec<u64> = world.npcs.keys().copied().collect();
+        assert_eq!(ids, (1_000_200..=1_000_207).collect::<Vec<u64>>());
+        assert_eq!(zone_name(ZONE_3_ID), Some("Kingsmarket"));
+        assert!(world.npcs.values().all(|n| n.passive));
+        // Four Zone 3 portals: 1<->3 and 2<->3.
+        let km: Vec<_> = PORTALS
+            .iter()
+            .filter(|p| p.from_zone_id == ZONE_3_ID || p.to_zone_id == ZONE_3_ID)
+            .collect();
+        assert_eq!(km.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn km_e2_quantity_bounds_are_bad_message() {
+        let (mut world, mut rx, _s, _r) =
+            km_world("q@test.invalid", "QtyTest", -42.0, -12.0, 100_000, vec![]).await;
+        for q in [0u32, 201] {
+            world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), q);
+            assert_eq!(
+                error_code(&drain(&mut rx)).map(|e| e.0),
+                Some(ErrorCode::BadMessage)
+            );
+        }
+        // 200 loaves (stack 20) spread across 10 slots.
+        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        assert!(error_code(&drain(&mut rx)).is_none());
+    }
+
+    #[tokio::test]
+    async fn km_e17_partial_fit_fails_whole_trade_and_leaves_stock_rows_unchanged() {
+        use crate::persistence::CharacterStore;
+        // After the greatsword below takes slot 8, there is room for exactly 150
+        // loaves: a partial stack of 10 plus 7 empty slots.
+        let mut bag: Vec<BagSlotEntry> = (0..7)
+            .map(|slot| BagSlotEntry {
+                slot,
+                item_id: "wolf_pelt".to_string(),
+                quantity: 1,
+            })
+            .collect();
+        bag.push(BagSlotEntry {
+            slot: 7,
+            item_id: "loaf_of_bread".to_string(),
+            quantity: 10,
+        });
+        let (mut world, mut rx, store, rec) =
+            km_world("fit@test.invalid", "FitTest", -42.0, -12.0, 5_000, bag).await;
+        world.vendor_clock_unix = Some(1_900_000_000);
+        // Part of a limited item already bought from Garrick.
+        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 1);
+        assert!(error_code(&drain(&mut rx)).is_none());
+        let row_before = store
+            .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row_before.remaining, 2);
+        let gold_before = world.players[&1].gold;
+        let bag_before = world.players[&1].bag.clone();
+        let db_before = reload(&store, &rec).await;
+
+        // Walk to Hobb Barrelwick and try 200 loaves.
+        world.players.get_mut(&1).unwrap().position = Vec3::new(28.0, 0.0, 37.0);
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".to_string(), 200);
+        let msgs = drain(&mut rx);
+        assert_eq!(
+            error_code(&msgs).map(|e| e.0),
+            Some(ErrorCode::InventoryFull)
+        );
+        assert!(!msgs
+            .iter()
+            .any(|m| matches!(m, ServerMessage::InventorySync { .. })));
+        assert_eq!(world.players[&1].gold, gold_before);
+        assert_eq!(world.players[&1].bag, bag_before);
+        let db = reload(&store, &rec).await;
+        assert_eq!(db.gold, db_before.gold);
+        assert_eq!(db.bag, db_before.bag);
+        assert_eq!(
+            store
+                .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
+                .unwrap()
+                .unwrap(),
+            row_before
+        );
+
+        // Exactly 150 fits: the partial stack fills first, then empty slots.
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".to_string(), 150);
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert_eq!(world.players[&1].gold, gold_before - 600);
+        let db = reload(&store, &rec).await;
+        assert_eq!(db.gold, gold_before - 600);
+        assert_eq!(db.bag.len(), 16);
+        assert!(db
+            .bag
+            .iter()
+            .filter(|s| s.item_id == "loaf_of_bread")
+            .all(|s| s.quantity == 20));
+    }
+
+    #[tokio::test]
+    async fn km_e3_full_200_buy_spreads_over_ten_slots() {
+        let (mut world, mut rx, store, rec) = km_world(
+            "spread@test.invalid",
+            "SpreadTest",
+            28.0,
+            37.0,
+            5_000,
+            vec![],
+        )
+        .await;
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".to_string(), 200);
+        assert!(error_code(&drain(&mut rx)).is_none());
+        let db = reload(&store, &rec).await;
+        assert_eq!(db.gold, 5_000 - 800);
+        assert_eq!(db.bag.len(), 10);
+        assert!(db
+            .bag
+            .iter()
+            .all(|s| s.item_id == "loaf_of_bread" && s.quantity == 20));
+    }
+
+    #[tokio::test]
+    async fn km_gold_cap_on_sell_and_insufficient_gold_on_buy() {
+        let bag = vec![BagSlotEntry {
+            slot: 0,
+            item_id: "wolf_pelt".to_string(),
+            quantity: 5,
+        }];
+        let (mut world, mut rx, store, rec) =
+            km_world("cap@test.invalid", "CapTest", 42.0, 8.0, MAX_GOLD - 1, bag).await;
+        // Odette buys anything back at its sell_value; 5 pelts would pass the cap.
+        world.handle_vendor_sell(1, 1_000_203, 0, 5);
+        assert_eq!(
+            error_code(&drain(&mut rx)).map(|e| e.0),
+            Some(ErrorCode::GoldCap)
+        );
+        assert_eq!(world.players[&1].gold, MAX_GOLD - 1);
+        assert_eq!(reload(&store, &rec).await.bag[0].quantity, 5);
+        // Buying 200 greater potions costs 4000g; spend down then fail on gold.
+        world.players.get_mut(&1).unwrap().gold = 10;
+        world.handle_vendor_buy(1, 1_000_203, "greater_healing_potion".to_string(), 1);
+        assert_eq!(
+            error_code(&drain(&mut rx)).map(|e| e.0),
+            Some(ErrorCode::InsufficientGold)
+        );
+    }
+
+    #[tokio::test]
+    async fn km_out_of_range_vendor_is_rejected() {
+        let (mut world, mut rx, _s, _r) =
+            km_world("range@test.invalid", "RangeTest", 0.0, 60.0, 1_000, vec![]).await;
+        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        assert_eq!(
+            error_code(&drain(&mut rx)).map(|e| e.0),
+            Some(ErrorCode::OutOfRange)
+        );
+        assert_eq!(world.players[&1].gold, 1_000);
+
+        // Same X as the vendor, only Z differs: just beyond 5 m is out of range.
+        let npc = world.npcs[&1_000_200].position;
+        world.players.get_mut(&1).unwrap().position = Vec3::new(npc.x, npc.y, npc.z + 5.1);
+        world.handle_vendor_catalog_request(1, 1_000_200);
+        assert_eq!(
+            error_code(&drain(&mut rx)).map(|e| e.0),
+            Some(ErrorCode::OutOfRange)
+        );
+        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        assert_eq!(
+            error_code(&drain(&mut rx)).map(|e| e.0),
+            Some(ErrorCode::OutOfRange)
+        );
+        assert_eq!(world.players[&1].gold, 1_000);
+
+        // Within 5 m along Z only, the same vendor trades.
+        world.players.get_mut(&1).unwrap().position = Vec3::new(npc.x, npc.y, npc.z + 4.9);
+        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        assert!(error_code(&drain(&mut rx)).is_none());
+        assert_eq!(world.players[&1].gold, 1_000 - 24);
+    }
+
+    #[tokio::test]
+    async fn km_auctioneer_rejects_trades_and_says_his_line() {
+        let bag = vec![BagSlotEntry {
+            slot: 0,
+            item_id: "wolf_pelt".to_string(),
+            quantity: 1,
+        }];
+        let (mut world, mut rx, _s, _r) = km_world(
+            "auction@test.invalid",
+            "AuctionTest",
+            -4.0,
+            -44.0,
+            1_000,
+            bag,
+        )
+        .await;
+        let says_line = |msgs: &[ServerMessage]| {
+            msgs.iter().any(|m| {
+                matches!(m, ServerMessage::ChatBroadcast { from_entity_id, text, .. }
+                    if *from_entity_id == 1_000_207 && text == "The Auction House opens soon.")
+            })
+        };
+        world.handle_vendor_buy(1, 1_000_207, "copper_dagger".to_string(), 1);
+        let msgs = drain(&mut rx);
+        assert_eq!(
+            error_code(&msgs).map(|e| e.0),
+            Some(ErrorCode::InvalidTarget)
+        );
+        assert!(says_line(&msgs), "{msgs:?}");
+        world.handle_vendor_sell(1, 1_000_207, 0, 1);
+        let msgs = drain(&mut rx);
+        assert_eq!(
+            error_code(&msgs).map(|e| e.0),
+            Some(ErrorCode::InvalidTarget)
+        );
+        assert!(says_line(&msgs), "{msgs:?}");
+        world.handle_vendor_catalog_request(1, 1_000_207);
+        let msgs = drain(&mut rx);
+        assert_eq!(
+            error_code(&msgs).map(|e| e.0),
+            Some(ErrorCode::InvalidTarget)
+        );
+        assert_eq!(world.players[&1].gold, 1_000);
+        assert!(world.players[&1].bag[0].is_some());
+    }
+
+    #[tokio::test]
+    async fn km_limited_stock_survives_relog_and_zone_change_and_restocks_after_15_min() {
+        let (mut world, mut rx, store, rec) = km_world(
+            "ltd@test.invalid",
+            "LimitedTest",
+            -42.0,
+            -12.0,
+            10_000,
+            vec![],
+        )
+        .await;
+        let t0 = 1_900_000_000;
+        world.vendor_clock_unix = Some(t0);
+        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 3);
+        assert!(error_code(&drain(&mut rx)).is_none());
+        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 1);
+        assert_eq!(
+            error_code(&drain(&mut rx)),
+            Some((ErrorCode::SoldOut, Some(900)))
+        );
+        // Unlimited goods from the same vendor still sell.
+        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".to_string(), 1);
+        assert!(error_code(&drain(&mut rx)).is_none());
+
+        // Logout + relog into a fresh zone instance (also covers zone change).
+        world.handle_leave(1, DespawnReason::Disconnected, false);
+        let mut rec2 = reload(&store, &rec).await;
+        assert_eq!(rec2.gold, 10_000 - 3 * 208 - 24);
+        rec2.pos_x = -42.0;
+        rec2.pos_z = -12.0;
+        let st: Arc<dyn CharacterStore> = store.clone();
+        let mut world2 = WorldState::new(ZONE_3_ID, 1.0, st, Arc::new(FlatTerrain));
+        world2.vendor_clock_unix = Some(t0 + 600);
+        let (tx, mut rx2) = mpsc::channel(128);
+        world2.handle_join(1, "LimitedTest".to_string(), rec2, false, tx);
+        drain(&mut rx2);
+        world2.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 1);
+        assert_eq!(
+            error_code(&drain(&mut rx2)),
+            Some((ErrorCode::SoldOut, Some(300)))
+        );
+        // Catalog shows the countdown.
+        world2.handle_vendor_catalog_request(1, 1_000_200);
+        let cat = drain(&mut rx2);
+        let item = cat
+            .iter()
+            .find_map(|m| match m {
+                ServerMessage::VendorCatalog { items, .. } => items
+                    .iter()
+                    .find(|i| i.item_id == "ashen_iron_greatsword")
+                    .cloned(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(item.stock_remaining, Some(0));
+        assert_eq!(item.restock_seconds, Some(300));
+
+        // 15 minutes after the buy it refills to the full per-player count.
+        world2.vendor_clock_unix = Some(t0 + 900);
+        world2.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".to_string(), 3);
+        assert!(error_code(&drain(&mut rx2)).is_none());
+
+        // Another player has their own count.
+        let mut other = create_test_persisted_character(
+            &store,
+            "ltd2@test.invalid",
+            "LimitedOther",
+            CharacterClass::Warrior,
+        )
+        .await;
+        other.pos_x = -42.0;
+        other.pos_z = -12.0;
+        other.gold = 1_000;
+        let (tx, mut rx3) = mpsc::channel(128);
+        world2.handle_join(2, "LimitedOther".to_string(), other, false, tx);
+        drain(&mut rx3);
+        world2.handle_vendor_buy(2, 1_000_200, "ashen_iron_greatsword".to_string(), 1);
+        assert!(error_code(&drain(&mut rx3)).is_none());
+    }
+
+    #[tokio::test]
+    async fn km_food_heals_over_time_only_out_of_combat() {
+        let bag = vec![BagSlotEntry {
+            slot: 0,
+            item_id: "hearty_stew".to_string(),
+            quantity: 2,
+        }];
+        let (mut world, mut rx, _s, _r) =
+            km_world("food@test.invalid", "FoodTest", 0.0, 60.0, 0, bag).await;
+        let max = world.players[&1].max_hp;
+        world.players.get_mut(&1).unwrap().hp = 1;
+        assert!(crate::items::food_hot_total("hearty_stew").is_some());
+        world.handle_item_use(1, 0);
+        drain(&mut rx);
+        for _ in 0..(20 * 30) {
+            world.step_tick();
+        }
+        let hp = world.players[&1].hp;
+        assert!(hp > 1 && hp <= max, "hp {hp}");
+
+        // Entering combat cancels the rest of a meal.
+        world.players.get_mut(&1).unwrap().hp = 1;
+        world.handle_item_use(1, 0);
+        drain(&mut rx);
+        assert!(world.players[&1].food_hot_remaining > 0);
+        let t = world.tick;
+        world.players.get_mut(&1).unwrap().last_combat_tick = t.max(1);
+        world.step_tick();
+        assert_eq!(world.players[&1].food_hot_remaining, 0);
+    }
+
+    fn km_slot(slot: u8, item_id: &str, quantity: u32) -> BagSlotEntry {
+        BagSlotEntry {
+            slot,
+            item_id: item_id.to_string(),
+            quantity,
+        }
+    }
+
+    fn km_move(world: &mut WorldState, npc: u64) {
+        let pos = world.npcs[&npc].position;
+        world.players.get_mut(&1).unwrap().position = pos;
+    }
+
+    fn km_count(world: &WorldState, item: &str) -> u32 {
+        world.players[&1]
+            .bag
+            .iter()
+            .flatten()
+            .filter(|s| s.item_id == item)
+            .map(|s| s.quantity)
+            .sum()
+    }
+
+    fn km_bag_slot(world: &WorldState, item: &str) -> u8 {
+        world.players[&1]
+            .bag
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|s| s.item_id == item))
+            .expect("item in bag") as u8
+    }
+
+    fn km_ok(rx: &mut mpsc::Receiver<ServerMessage>) -> Vec<ServerMessage> {
+        let msgs = drain(rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert!(
+            msgs.iter()
+                .any(|m| matches!(m, ServerMessage::InventorySync { .. })),
+            "{msgs:?}"
+        );
+        msgs
+    }
+
+    #[tokio::test]
+    async fn km_e2_buy_and_sell_back_fifty_times_never_gains_gold() {
+        let (mut world, mut rx, store, rec) =
+            km_world("e2@test.invalid", "E2Test", -42.0, -12.0, 10_000, vec![]).await;
+        let mut previous = 10_000;
+        for _ in 0..50 {
+            world.handle_vendor_buy(1, 1_000_200, "iron_broadsword".into(), 1);
+            km_ok(&mut rx);
+            assert_eq!(world.players[&1].gold, previous - 30);
+            let slot = km_bag_slot(&world, "iron_broadsword");
+            world.handle_vendor_sell(1, 1_000_200, slot, 1);
+            km_ok(&mut rx);
+            let gold = world.players[&1].gold;
+            assert_eq!(gold, previous - 18);
+            assert!(gold <= previous);
+            previous = gold;
+        }
+        let db = reload(&store, &rec).await;
+        assert_eq!(db.gold, 10_000 - 50 * 18);
+        assert!(db.bag.is_empty());
+    }
+
+    #[tokio::test]
+    async fn km_e3_cross_vendor_resale_never_profits() {
+        let (mut world, mut rx, store, rec) =
+            km_world("e3@test.invalid", "E3Test", 42.0, 8.0, 100_000, vec![]).await;
+        let mara_price = crate::vendors::vendor_stock_for_npc(1, crate::vendors::VENDOR_MARA)
+            .into_iter()
+            .find(|e| e.item_id == "minor_healing_potion")
+            .unwrap()
+            .price;
+        assert_eq!(
+            crate::vendors::vendor_stock_for_npc(3, 1_000_203)
+                .into_iter()
+                .find(|e| e.item_id == "minor_healing_potion")
+                .unwrap()
+                .price,
+            mara_price
+        );
+        world.handle_vendor_buy(1, 1_000_203, "minor_healing_potion".into(), 1);
+        km_ok(&mut rx);
+        km_move(&mut world, 1_000_205);
+        world.handle_vendor_sell(1, 1_000_205, 0, 1);
+        km_ok(&mut rx);
+        assert!(world.players[&1].gold < 100_000);
+
+        // Every item from every Kingsmarket vendor, resold to a different vendor.
+        let mut trips = 0;
+        for buyer in crate::vendors::KINGSMARKET_VENDORS {
+            for entry in buyer.stock {
+                for seller in crate::vendors::KINGSMARKET_VENDORS {
+                    if seller.npc_entity_id == buyer.npc_entity_id {
+                        continue;
+                    }
+                    let before = world.players[&1].gold;
+                    km_move(&mut world, buyer.npc_entity_id);
+                    // Clear limited-stock limits between iterations via the test clock.
+                    let clock = world.vendor_clock_unix.unwrap_or(1_900_000_000) + 901;
+                    world.vendor_clock_unix = Some(clock);
+                    world.handle_vendor_buy(1, buyer.npc_entity_id, entry.item_id.into(), 1);
+                    km_ok(&mut rx);
+                    assert_eq!(world.players[&1].gold, before - entry.price);
+                    km_move(&mut world, seller.npc_entity_id);
+                    let slot = km_bag_slot(&world, entry.item_id);
+                    world.handle_vendor_sell(1, seller.npc_entity_id, slot, 1);
+                    km_ok(&mut rx);
+                    assert!(
+                        world.players[&1].gold < before,
+                        "{} resold for a profit",
+                        entry.item_id
+                    );
+                    trips += 1;
+                }
+            }
+        }
+        assert!(trips > 0);
+        assert_eq!(reload(&store, &rec).await.gold, world.players[&1].gold);
+    }
+
+    #[tokio::test]
+    async fn km_e4_wolf_pelt_pays_four_at_every_vendor_including_mara_and_bram() {
+        let (mut world, mut rx, _store, _rec) = km_world(
+            "e4@test.invalid",
+            "E4Test",
+            28.0,
+            37.0,
+            100,
+            vec![km_slot(0, "wolf_pelt", 10)],
+        )
+        .await;
+        for (i, npc) in (1_000_200..=1_000_206).enumerate() {
+            km_move(&mut world, npc);
+            world.handle_vendor_sell(1, npc, 0, 1);
+            km_ok(&mut rx);
+            assert_eq!(world.players[&1].gold, 100 + 4 * (i as u32 + 1));
+        }
+
+        for (zone, npc) in [
+            (STARTER_ZONE_ID, crate::vendors::VENDOR_MARA),
+            (ZONE_2_ID, crate::vendors::VENDOR_BRAM),
+        ] {
+            let sqlite = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "oldvendor@test.invalid",
+                "OldVendor",
+                CharacterClass::Warrior,
+            )
+            .await;
+            let store: Arc<dyn CharacterStore> = sqlite.clone();
+            let mut w = WorldState::new(zone, 1.0, store, Arc::new(FlatTerrain));
+            let pos = w.npcs[&npc].position;
+            rec.zone_id = zone;
+            rec.pos_x = pos.x;
+            rec.pos_z = pos.z;
+            rec.gold = 10;
+            rec.bag = vec![km_slot(0, "wolf_pelt", 1)];
+            let (tx, mut rx) = mpsc::channel(128);
+            w.handle_join(1, "OldVendor".into(), rec.clone(), false, tx);
+            drain(&mut rx);
+            w.handle_vendor_sell(1, npc, 0, 1);
+            km_ok(&mut rx);
+            assert_eq!(w.players[&1].gold, 14, "zone {zone}");
+            assert_eq!(reload(&sqlite, &rec).await.gold, 14);
+        }
+    }
+
+    #[tokio::test]
+    async fn km_e5_disconnect_around_a_purchase_keeps_gold_and_items_consistent() {
+        use crate::persistence::CharacterStore;
+        // Disconnect before processing the purchase: nothing changed.
+        // Disconnect after processing it: the whole purchase is saved.
+        for purchased in [false, true] {
+            let (mut world, mut rx, store, rec) =
+                km_world("e5@test.invalid", "E5Test", -42.0, -12.0, 1_000, vec![]).await;
+            if purchased {
+                world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+                km_ok(&mut rx);
+            }
+            let mut disconnected = world
+                .handle_leave(1, DespawnReason::Disconnected, false)
+                .unwrap();
+            // A disconnect save must agree with the committed database state.
+            store.save(disconnected.clone()).await.unwrap();
+            let db = reload(&store, &rec).await;
+            let swords: u32 = db
+                .bag
+                .iter()
+                .filter(|s| s.item_id == "ashen_iron_greatsword")
+                .map(|s| s.quantity)
+                .sum();
+            let stock = store
+                .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
+                .unwrap();
+            if purchased {
+                assert_eq!((db.gold, swords), (1_000 - 208, 1));
+                assert_eq!(stock.unwrap().remaining, 2);
+            } else {
+                assert_eq!((db.gold, swords), (1_000, 0));
+                assert!(stock.is_none());
+            }
+            disconnected = db;
+            let (tx, mut rx2) = mpsc::channel(128);
+            world.handle_join(1, "E5Test".into(), disconnected, false, tx);
+            drain(&mut rx2);
+            assert_eq!(
+                world.players[&1].gold,
+                if purchased { 1_000 - 208 } else { 1_000 }
+            );
+            assert_eq!(
+                km_count(&world, "ashen_iron_greatsword"),
+                u32::from(purchased)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn km_e6_failed_sqlite_commit_logs_error_and_changes_nothing() {
+        use crate::persistence::CharacterStore;
+        use std::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct LogBuf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for LogBuf {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+            type Writer = LogBuf;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let (mut world, mut rx, store, rec) = km_world(
+            "e6@test.invalid",
+            "E6Test",
+            -42.0,
+            -12.0,
+            1_000,
+            vec![km_slot(0, "wolf_pelt", 2)],
+        )
+        .await;
+        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+        km_ok(&mut rx);
+
+        let gold = world.players[&1].gold;
+        let bag = world.players[&1].bag.clone();
+        let db = reload(&store, &rec).await;
+        let stock = store
+            .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
+            .unwrap();
+        assert!(stock.is_some());
+
+        // A deferred foreign-key violation fails the COMMIT itself, after the
+        // transaction's writes have run.
+        store.test_sql(
+            "CREATE TABLE km_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE km_child (
+                 pid INTEGER REFERENCES km_parent(id) DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER km_fail_commit AFTER UPDATE ON characters
+             BEGIN
+                 INSERT INTO km_child (pid) VALUES (999);
+             END;",
+        );
+
+        let logs = LogBuf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(logs.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+            world.handle_vendor_buy(1, 1_000_200, "copper_dagger".into(), 1);
+            world.handle_vendor_sell(1, 1_000_200, 0, 1);
+        });
+        store.test_sql("ALTER TABLE vendor_limited_stock RENAME TO km_hidden_stock;");
+        tracing::subscriber::with_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(logs.clone())
+                .finish(),
+            || {
+                world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+                world.handle_vendor_catalog_request(1, 1_000_200);
+            },
+        );
+        store.test_sql("ALTER TABLE km_hidden_stock RENAME TO vendor_limited_stock;");
+        let msgs = drain(&mut rx);
+        let errors: Vec<_> = msgs
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::Error { code, .. } => Some(*code),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, vec![ErrorCode::BadMessage; 4], "{msgs:?}");
+        assert!(!msgs
+            .iter()
+            .any(|m| matches!(m, ServerMessage::InventorySync { .. })));
+        assert_eq!(world.players[&1].gold, gold);
+        assert_eq!(world.players[&1].bag, bag);
+        let after = reload(&store, &rec).await;
+        assert_eq!(after.gold, db.gold);
+        assert_eq!(after.bag, db.bag);
+        assert_eq!(
+            store
+                .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
+                .unwrap(),
+            stock
+        );
+
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let failures: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("vendor trade commit failed"))
+            .collect();
+        assert_eq!(failures.len(), 3, "{text}");
+        for (line, item) in
+            failures
+                .iter()
+                .zip(["ashen_iron_greatsword", "copper_dagger", "wolf_pelt"])
+        {
+            assert!(line.contains("ERROR"), "{line}");
+            assert!(line.contains(&format!("character_id={}", rec.id)), "{line}");
+            assert!(line.contains("vendor_npc_id=1000200"), "{line}");
+            assert!(line.contains(&format!("item_id=\"{item}\"")), "{line}");
+            assert!(line.contains("error="), "{line}");
+            assert!(line.to_lowercase().contains("foreign key"), "{line}");
+        }
+
+        let read_failures: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("failed to load vendor stock"))
+            .collect();
+        assert_eq!(read_failures.len(), 2, "{text}");
+        for line in read_failures {
+            assert!(line.contains("ERROR"), "{line}");
+            assert!(line.contains(&format!("character_id={}", rec.id)), "{line}");
+            assert!(line.contains("vendor_npc_id=1000200"), "{line}");
+            assert!(line.contains("item_id=\"ashen_iron_greatsword\""), "{line}");
+            assert!(line.contains("error="), "{line}");
+        }
+
+        // Once the database works again, the same trade succeeds.
+        store.test_sql("DROP TRIGGER km_fail_commit;");
+        world.handle_vendor_sell(1, 1_000_200, 0, 1);
+        km_ok(&mut rx);
+        assert_eq!(world.players[&1].gold, gold + 4);
+    }
+
+    #[tokio::test]
+    async fn km_e7_twenty_alternating_trades_match_sqlite_after_each() {
+        let (mut world, mut rx, store, rec) =
+            km_world("e7@test.invalid", "E7Test", 28.0, 37.0, 1_000, vec![]).await;
+        for i in 0..20 {
+            if i % 2 == 0 {
+                world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 2);
+            } else {
+                world.handle_vendor_sell(1, 1_000_205, 0, 1);
+            }
+            let msgs = km_ok(&mut rx);
+            let (sync_gold, sync_bag) = msgs
+                .iter()
+                .find_map(|m| match m {
+                    ServerMessage::InventorySync { gold, bag, .. } => Some((*gold, bag.clone())),
+                    _ => None,
+                })
+                .unwrap();
+            let db = reload(&store, &rec).await;
+            assert_eq!(db.gold, sync_gold, "trade {i}");
+            assert_eq!(db.bag, sync_bag, "trade {i}");
+            assert_eq!(world.players[&1].gold, sync_gold);
+        }
+    }
+
+    #[tokio::test]
+    async fn km_e9_e10_limited_stock_is_per_player_and_returns_after_fifteen_minutes() {
+        let (mut world, mut rx, store, _rec) =
+            km_world("e9a@test.invalid", "E9PlayerA", -42.0, -12.0, 5_000, vec![]).await;
+        let t0 = 1_900_000_000;
+        world.vendor_clock_unix = Some(t0);
+        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 3);
+        km_ok(&mut rx);
+        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+        let (code, secs) = error_code(&drain(&mut rx)).unwrap();
+        assert_eq!(code, ErrorCode::SoldOut);
+        assert!(secs.unwrap() > 0 && secs.unwrap() <= 900);
+
+        let mut b = create_test_persisted_character(
+            &store,
+            "e9b@test.invalid",
+            "E9PlayerB",
+            CharacterClass::Warrior,
+        )
+        .await;
+        b.zone_id = ZONE_3_ID;
+        b.pos_x = -42.0;
+        b.pos_z = -12.0;
+        b.gold = 5_000;
+        let (tx, mut rx_b) = mpsc::channel(128);
+        world.handle_join(2, "E9PlayerB".into(), b, false, tx);
+        drain(&mut rx_b);
+        world.handle_vendor_buy(2, 1_000_200, "ashen_iron_greatsword".into(), 3);
+        km_ok(&mut rx_b);
+
+        world.vendor_clock_unix = Some(t0 + 899);
+        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+        assert_eq!(
+            error_code(&drain(&mut rx)),
+            Some((ErrorCode::SoldOut, Some(1)))
+        );
+        world.vendor_clock_unix = Some(t0 + 900);
+        world.handle_vendor_catalog_request(1, 1_000_200);
+        let remaining = drain(&mut rx)
+            .into_iter()
+            .find_map(|m| match m {
+                ServerMessage::VendorCatalog { items, .. } => items
+                    .into_iter()
+                    .find(|i| i.item_id == "ashen_iron_greatsword")
+                    .and_then(|i| i.stock_remaining),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(remaining, 3);
+        world.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 3);
+        km_ok(&mut rx);
+        assert_eq!(km_count(&world, "ashen_iron_greatsword"), 6);
+    }
+
+    #[tokio::test]
+    async fn km_e11_unlimited_items_never_sell_out() {
+        let (mut world, mut rx, store, rec) =
+            km_world("e11@test.invalid", "E11Test", 28.0, 37.0, 5_000, vec![]).await;
+        for i in 0..30u8 {
+            world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20);
+            km_ok(&mut rx);
+            assert_eq!(km_count(&world, "loaf_of_bread"), 20, "purchase {i}");
+            world.handle_vendor_sell(1, 1_000_205, 0, 20);
+            km_ok(&mut rx);
+        }
+        // Fill the bag with repeated full stacks, never sold out.
+        for _ in 0..16 {
+            world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20);
+            km_ok(&mut rx);
+        }
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20);
+        assert_eq!(
+            error_code(&drain(&mut rx)).map(|e| e.0),
+            Some(ErrorCode::InventoryFull)
+        );
+        assert_eq!(reload(&store, &rec).await.bag.len(), 16);
+    }
+
+    #[tokio::test]
+    async fn km_e12_buy_and_sell_quantities_zero_and_201_are_bad_message() {
+        let (mut world, mut rx, store, rec) = km_world(
+            "e12@test.invalid",
+            "E12Test",
+            28.0,
+            37.0,
+            5_000,
+            vec![km_slot(0, "loaf_of_bread", 3)],
+        )
+        .await;
+        let bag = world.players[&1].bag.clone();
+        let db = reload(&store, &rec).await;
+        for q in [0u32, 201] {
+            world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), q);
+            let msgs = drain(&mut rx);
+            assert_eq!(
+                error_code(&msgs).map(|e| e.0),
+                Some(ErrorCode::BadMessage),
+                "buy {q}"
+            );
+            world.handle_vendor_sell(1, 1_000_205, 0, q);
+            let msgs = drain(&mut rx);
+            assert_eq!(
+                error_code(&msgs).map(|e| e.0),
+                Some(ErrorCode::BadMessage),
+                "sell {q}"
+            );
+        }
+        assert_eq!(world.players[&1].gold, 5_000);
+        assert_eq!(world.players[&1].bag, bag);
+        let after = reload(&store, &rec).await;
+        assert_eq!(after.gold, db.gold);
+        assert_eq!(after.bag, db.bag);
+
+        // 200 is accepted for a buy and (spread over the purchased stacks) a sell.
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 200);
+        km_ok(&mut rx);
+        assert_eq!(km_count(&world, "loaf_of_bread"), 203);
+
+        // 200 in one slot can be sold; normal stacks are smaller, so set one up.
+        world.players.get_mut(&1).unwrap().bag[0]
+            .as_mut()
+            .unwrap()
+            .quantity = 200;
+        world.handle_vendor_sell(1, 1_000_205, 0, 200);
+        km_ok(&mut rx);
+        assert!(world.players[&1].bag[0].is_none());
+    }
+
+    fn km_bread_bag_with_room(room: u32) -> Vec<BagSlotEntry> {
+        // 14 full filler slots, one partial bread stack, and one empty slot.
+        assert!((20..=40).contains(&room));
+        let mut bag: Vec<BagSlotEntry> = (0..14).map(|s| km_slot(s, "wolf_pelt", 20)).collect();
+        bag.push(km_slot(14, "loaf_of_bread", 40 - room));
+        bag
+    }
+
+    #[tokio::test]
+    async fn km_e12b_buy_25_spreads_across_30_free_units_and_31_fails() {
+        let (mut world, mut rx, store, rec) = km_world(
+            "e12b@test.invalid",
+            "E12bTest",
+            28.0,
+            37.0,
+            5_000,
+            km_bread_bag_with_room(30),
+        )
+        .await;
+        let bag = world.players[&1].bag.clone();
+        let db = reload(&store, &rec).await;
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 31);
+        assert_eq!(
+            error_code(&drain(&mut rx)).map(|e| e.0),
+            Some(ErrorCode::InventoryFull)
+        );
+        assert_eq!(world.players[&1].gold, 5_000);
+        assert_eq!(world.players[&1].bag, bag);
+        let after = reload(&store, &rec).await;
+        assert_eq!(after.gold, db.gold);
+        assert_eq!(after.bag, db.bag);
+
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 25);
+        km_ok(&mut rx);
+        let p = &world.players[&1];
+        assert_eq!(p.bag[14].as_ref().unwrap().quantity, 20);
+        assert_eq!(p.bag[15].as_ref().unwrap().quantity, 15);
+        assert_eq!(p.gold, 5_000 - 100);
+        assert_eq!(reload(&store, &rec).await.bag.len(), 16);
+    }
+
+    #[tokio::test]
+    async fn km_e12c_selling_more_than_the_slot_holds_is_bad_message() {
+        let (mut world, mut rx, store, rec) = km_world(
+            "e12c@test.invalid",
+            "E12cTest",
+            28.0,
+            37.0,
+            100,
+            vec![
+                km_slot(0, "loaf_of_bread", 2),
+                km_slot(1, "loaf_of_bread", 20),
+            ],
+        )
+        .await;
+        let bag = world.players[&1].bag.clone();
+        world.handle_vendor_sell(1, 1_000_205, 0, 3);
+        assert_eq!(
+            error_code(&drain(&mut rx)).map(|e| e.0),
+            Some(ErrorCode::BadMessage)
+        );
+        assert_eq!(world.players[&1].gold, 100);
+        assert_eq!(world.players[&1].bag, bag);
+        assert_eq!(reload(&store, &rec).await.gold, 100);
+    }
+
+    #[tokio::test]
+    async fn km_e13_client_supplied_price_is_ignored() {
+        let (mut world, mut rx, store, rec) =
+            km_world("e13@test.invalid", "E13Test", -42.0, -12.0, 100, vec![]).await;
+        let payload = br#"{"type":"VendorBuy","npc_entity_id":1000200,"item_id":"iron_broadsword","quantity":1,"price":0,"buy_price":0}"#;
+        match crate::protocol::decode_client_payload(payload).expect("unknown fields are ignored") {
+            crate::protocol::ClientMessage::VendorBuy {
+                npc_entity_id,
+                item_id,
+                quantity,
+            } => world.handle_vendor_buy(1, npc_entity_id, item_id, quantity),
+            other => panic!("expected VendorBuy, got {other:?}"),
+        }
+        km_ok(&mut rx);
+        assert_eq!(world.players[&1].gold, 70);
+        assert_eq!(reload(&store, &rec).await.gold, 70);
+    }
+
+    #[tokio::test]
+    async fn km_e14_gold_cap_rejects_overflow_and_allows_exactly_max_gold() {
+        let (mut world, mut rx, store, rec) = km_world(
+            "e14@test.invalid",
+            "E14Test",
+            28.0,
+            37.0,
+            MAX_GOLD - 1,
+            vec![km_slot(0, "wolf_pelt", 1), km_slot(1, "empty_vial", 1)],
+        )
+        .await;
+        assert!(crate::vendors::buyback_value("wolf_pelt") >= 2);
+        assert_eq!(crate::vendors::buyback_value("empty_vial"), 1);
+        let bag = world.players[&1].bag.clone();
+
+        world.handle_vendor_sell(1, 1_000_205, 0, 1);
+        let msgs = drain(&mut rx);
+        assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::GoldCap));
+        assert!(!msgs
+            .iter()
+            .any(|m| matches!(m, ServerMessage::InventorySync { .. })));
+        assert_eq!(world.players[&1].gold, MAX_GOLD - 1);
+        assert_eq!(world.players[&1].bag, bag);
+        assert_eq!(reload(&store, &rec).await.gold, MAX_GOLD - 1);
+
+        world.handle_vendor_sell(1, 1_000_205, 1, 1);
+        km_ok(&mut rx);
+        assert_eq!(world.players[&1].gold, MAX_GOLD);
+        let db = reload(&store, &rec).await;
+        assert_eq!(db.gold, MAX_GOLD);
+        assert_eq!(db.bag, vec![km_slot(0, "wolf_pelt", 1)]);
+    }
+
+    #[tokio::test]
+    async fn km_e15_sale_result_above_max_gold_or_overflowing_u32_is_gold_cap() {
+        for gold in [MAX_GOLD - 3, MAX_GOLD, u32::MAX - 1, u32::MAX] {
+            let (mut world, mut rx, store, rec) = km_world(
+                "e15@test.invalid",
+                "E15Test",
+                28.0,
+                37.0,
+                gold,
+                vec![km_slot(0, "wolf_pelt", 1)],
+            )
+            .await;
+            world.handle_vendor_sell(1, 1_000_205, 0, 1);
+            assert_eq!(
+                error_code(&drain(&mut rx)).map(|e| e.0),
+                Some(ErrorCode::GoldCap),
+                "gold {gold}"
+            );
+            assert_eq!(world.players[&1].gold, gold);
+            assert_eq!(km_count(&world, "wolf_pelt"), 1);
+            assert_eq!(reload(&store, &rec).await.gold, gold);
+        }
+        assert_eq!(crate::vendors::checked_total(u32::MAX, 200), None);
+    }
+
+    #[tokio::test]
+    async fn km_e16_limited_stock_survives_portal_travel_to_zone_1_and_back() {
+        use crate::persistence::CharacterStore;
+        let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let mut rec = create_test_persisted_character(
+            &store,
+            "e16@test.invalid",
+            "E16Test",
+            CharacterClass::Warrior,
+        )
+        .await;
+        rec.zone_id = ZONE_3_ID;
+        rec.pos_x = -42.0;
+        rec.pos_z = -12.0;
+        rec.gold = 5_000;
+        store.save(rec.clone()).await.unwrap();
+
+        let mut mgr = ZoneManager::new(
+            1.0,
+            WorldClockConfig::Synthetic {
+                day_length_secs: 1200.0,
+                start_time_hours: 18.5,
+            },
+            store.clone(),
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        let t0 = 1_900_000_000;
+        mgr.zones.get_mut(&ZONE_3_ID).unwrap().vendor_clock_unix = Some(t0);
+        let (tx, mut rx) = mpsc::channel(256);
+        mgr.handle_join(1, "E16Test".into(), rec.clone(), false, tx)
+            .await;
+        drain(&mut rx);
+
+        let z3 = mgr.zones.get_mut(&ZONE_3_ID).unwrap();
+        z3.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 3);
+        km_ok(&mut rx);
+        let row = store
+            .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
+            .unwrap()
+            .unwrap();
+        assert_eq!((row.remaining, row.restock_at), (0, t0 + 900));
+
+        for (portal_id, dest) in [
+            (PORTAL_Z3_TO_Z1, STARTER_ZONE_ID),
+            (PORTAL_Z1_TO_Z3, ZONE_3_ID),
+            (PORTAL_Z3_TO_Z2, ZONE_2_ID),
+            (PORTAL_Z2_TO_Z3, ZONE_3_ID),
+        ] {
+            let from = mgr.entity_zones[&1];
+            let portal = lookup_portal(from, portal_id).unwrap();
+            let w = mgr.zones.get_mut(&from).unwrap();
+            let y = w.terrain.height_at(portal.portal_x, portal.portal_z);
+            w.players.get_mut(&1).unwrap().position =
+                Vec3::new(portal.portal_x, y, portal.portal_z);
+            mgr.portal_cooldown_until_tick.remove(&1);
+            mgr.handle_portal_use(1, portal_id.to_string()).await;
+            assert_eq!(mgr.entity_zones[&1], dest, "portal {portal_id}");
+            drain(&mut rx);
+            assert_eq!(
+                store
+                    .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
+                    .unwrap()
+                    .unwrap(),
+                row
+            );
+        }
+
+        let z3 = mgr.zones.get_mut(&ZONE_3_ID).unwrap();
+        km_move(z3, 1_000_200);
+        z3.vendor_clock_unix = Some(t0 + 300);
+        z3.handle_vendor_buy(1, 1_000_200, "ashen_iron_greatsword".into(), 1);
+        assert_eq!(
+            error_code(&drain(&mut rx)),
+            Some((ErrorCode::SoldOut, Some(600)))
+        );
+        assert_eq!(
+            z3.limited_stock_state(rec.id, 1_000_200, "ashen_iron_greatsword", 3, t0 + 900)
+                .unwrap(),
+            (3, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn km_e17_limited_fixture_with_200_stock_fails_whole_buy_when_bag_is_too_small() {
+        use crate::persistence::CharacterStore;
+        let mut bag: Vec<BagSlotEntry> = (0..8).map(|s| km_slot(s, "wolf_pelt", 20)).collect();
+        bag.push(km_slot(8, "loaf_of_bread", 10));
+        let (mut world, mut rx, store, rec) = km_world(
+            "e17limited@test.invalid",
+            "E17Limited",
+            28.0,
+            37.0,
+            5_000,
+            bag,
+        )
+        .await;
+        world.vendor_clock_unix = Some(1_900_000_000);
+        crate::vendors::set_test_limited_stock(Some(("loaf_of_bread", 201)));
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 1);
+        km_ok(&mut rx);
+        store.test_sql(&format!(
+            "UPDATE vendor_limited_stock SET remaining = 200 WHERE character_id = {};",
+            rec.id
+        ));
+        let before_row = store
+            .load_vendor_stock(rec.id, 1_000_205, "loaf_of_bread")
+            .unwrap()
+            .unwrap();
+        assert_eq!(before_row.remaining, 200);
+        let gold = world.players[&1].gold;
+        let bag = world.players[&1].bag.clone();
+        let db = reload(&store, &rec).await;
+
+        world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 200);
+        crate::vendors::set_test_limited_stock(None);
+        let msgs = drain(&mut rx);
+        assert_eq!(
+            error_code(&msgs).map(|e| e.0),
+            Some(ErrorCode::InventoryFull)
+        );
+        assert_eq!(world.players[&1].gold, gold);
+        assert_eq!(world.players[&1].bag, bag);
+        let after = reload(&store, &rec).await;
+        assert_eq!(after.gold, db.gold);
+        assert_eq!(after.bag, db.bag);
+        assert_eq!(
+            store
+                .load_vendor_stock(rec.id, 1_000_205, "loaf_of_bread")
+                .unwrap()
+                .unwrap(),
+            before_row
+        );
+    }
+
     async fn create_test_persisted_character(
         store: &Arc<SqliteCharacterStore>,
         email: &str,
