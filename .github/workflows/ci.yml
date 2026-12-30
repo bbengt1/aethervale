@@ -145,6 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m py_compile scripts/*.py protocol/terrain/*.py client-ue/Scripts/*.py
+          python3 -m pip install --quiet --user --break-system-packages numpy
           python3 scripts/test_tts_sidecar.py
           python3 client-ue/Scripts/validate_heightmap_for_ue.py
           python3 client-ue/Scripts/setup_zone1_landscape.py --dry-run
