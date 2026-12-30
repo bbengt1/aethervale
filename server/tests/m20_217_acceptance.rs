@@ -628,13 +628,15 @@ async fn f5_stale_save_seq_rejected_after_commit_economy() {
     let rec = seed_character(&store, acct.id, "SeqHero", CharacterClass::Mage).await;
 
     // Capture an older save_seq before commit_economy advances it.
-    let stale_seq = store.next_save_seq(rec.id);
+    let snapshot = store.current_save_seq(rec.id).unwrap();
 
     let mut newer = rec.clone();
     newer.gold = 777;
     newer.zone_id = 2;
     let newer_seq = store.next_save_seq(rec.id);
-    assert!(newer_seq > stale_seq);
+    // An older snapshot from the same captured version loses to this commit.
+    let stale_seq = store.next_save_seq_from(rec.id, snapshot).unwrap();
+    assert_eq!(newer_seq, stale_seq);
     let outcome = store
         .commit_economy(&EconomyCommit {
             actor_character_id: Some(rec.id),

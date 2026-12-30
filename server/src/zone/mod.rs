@@ -3208,9 +3208,8 @@ impl WorldState {
 
     fn spawn_save(&self, record: CharacterRecord) {
         let store = Arc::clone(&self.store);
-        // Sequence at snapshot time so a save that finishes late cannot
-        // overwrite a newer snapshot or a committed vendor trade.
-        let seq = store.next_save_seq(record.id);
+        // Register at snapshot time so a later write applies this snapshot first.
+        let seq = store.queue_background_save(record.clone());
         tokio::spawn(async move {
             if let Err(err) = store.save_seq(record, seq).await {
                 warn!("failed to persist character record: {err}");
@@ -3277,6 +3276,11 @@ impl WorldState {
         let character_id = record.id;
         let account_id = record.account_id;
         let appearance = record.appearance;
+
+        // A player entering the world starts from the state loaded from storage.
+        if let Err(err) = self.store.reset_save_chain(character_id) {
+            tracing::error!(character_id, error = %err, "failed to reset character save chain");
+        }
 
         // 1. Send LoginOk to the joining player.
         let _ = outbound.try_send(ServerMessage::LoginOk {
@@ -7382,22 +7386,7 @@ pub fn spawn_zone(
                                 }
                                 Ok(())
                             } else if let Some(record) = rec {
-                                let seq = world.store.next_save_seq(record.id);
-                                match world.store.save_seq(record.clone(), seq).await {
-                                    Ok(()) => {
-                                        save_barriers.remove(&record.id);
-                                        Ok(())
-                                    }
-                                    Err(err) => {
-                                        tracing::error!(
-                                            character_id = record.id,
-                                            error = %err,
-                                            "final save failed on leave; holding save barrier"
-                                        );
-                                        save_barriers.insert(record.id, record, &err);
-                                        Err("final save failed; save barrier held")
-                                    }
-                                }
+                                save_barriers.save_on_leave(&world.store, record).await
                             } else {
                                 Ok(())
                             };
@@ -9294,22 +9283,7 @@ impl ZoneManager {
                     // without waiting for SQLite.
                     Ok(())
                 } else if let Some(record) = rec {
-                    let seq = self.store.next_save_seq(record.id);
-                    match self.store.save_seq(record.clone(), seq).await {
-                        Ok(()) => {
-                            self.save_barriers.remove(&record.id);
-                            Ok(())
-                        }
-                        Err(err) => {
-                            tracing::error!(
-                                character_id = record.id,
-                                error = %err,
-                                "final save failed on leave; holding save barrier"
-                            );
-                            self.save_barriers.insert(record.id, record, &err);
-                            Err("final save failed; save barrier held")
-                        }
-                    }
+                    self.save_barriers.save_on_leave(&self.store, record).await
                 } else {
                     Ok(())
                 };
@@ -12342,6 +12316,167 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn back_to_back_vendor_buys_have_no_false_economy_conflict() {
+        use crate::persistence::{
+            CharacterStore, EconomyCharacterWrite, EconomyCommit, EconomyCommitOutcome,
+        };
+        let (mut world, mut rx, store, rec) = km_world(
+            "backbuy@test.invalid",
+            "BackBuy",
+            -42.0,
+            -12.0,
+            1_000,
+            vec![],
+        )
+        .await;
+
+        // An autosave has been snapshotted but has not yet been written.
+        let auto = world.players[&1].to_character_record(ZONE_3_ID);
+        let auto_seq = store.queue_background_save(auto.clone());
+
+        for request in ["buy-first", "buy-second"] {
+            world.handle_vendor_buy(
+                1,
+                1_000_200,
+                "ashen_iron_greatsword".into(),
+                1,
+                request.into(),
+            );
+        }
+        let messages = drain(&mut rx);
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, ServerMessage::Error { .. })),
+            "{messages:?}"
+        );
+        assert_eq!(world.players[&1].gold, 1_000 - 416);
+        store.save_seq(auto, auto_seq).await.unwrap();
+        assert_eq!(reload(&store, &rec).await.gold, 1_000 - 416);
+
+        // Prepare two successive economy commits before either one lands.
+        let mut first = reload(&store, &rec).await;
+        first.gold -= 1;
+        let mut second = first.clone();
+        second.gold -= 1;
+        let make = |record: CharacterRecord, request: &str| {
+            let seq = store.next_save_seq(record.id);
+            EconomyCommit {
+                actor_character_id: Some(record.id),
+                request_id: Some(request.into()),
+                kind: "vendor_buy".into(),
+                payload: request.into(),
+                result_json: "{}".into(),
+                now_unix: 1_700_000_000,
+                characters: vec![EconomyCharacterWrite {
+                    base_seq: store.allocated_save_base(record.id, seq).unwrap(),
+                    record,
+                    seq,
+                    vendor_stock: None,
+                }],
+                ledger: vec![],
+            }
+        };
+        let first_commit = make(first, "queued-buy-1");
+        let second_commit = make(second, "queued-buy-2");
+        let expected = second_commit.characters[0].record.gold;
+        let s2 = Arc::clone(&store);
+        let waiting = std::thread::spawn(move || s2.commit_economy(&second_commit).unwrap());
+        assert!(matches!(
+            store.commit_economy(&first_commit).unwrap(),
+            EconomyCommitOutcome::Committed { .. }
+        ));
+        assert!(matches!(
+            waiting.join().unwrap(),
+            EconomyCommitOutcome::Committed { .. }
+        ));
+        assert_eq!(reload(&store, &rec).await.gold, expected);
+    }
+
+    #[tokio::test]
+    async fn vendor_buy_then_immediate_logout_keeps_purchase() {
+        use crate::persistence::CharacterStore;
+        let (mut world, mut rx, store, rec) = km_world(
+            "buylogout@test.invalid",
+            "BuyLogout",
+            -42.0,
+            -12.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        let auto = world.players[&1].to_character_record(ZONE_3_ID);
+        let auto_seq = store.queue_background_save(auto.clone());
+
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            1,
+            "buy-before-logout".into(),
+        );
+        assert!(!drain(&mut rx)
+            .iter()
+            .any(|m| matches!(m, ServerMessage::Error { .. })));
+
+        let leaving = world
+            .handle_leave(1, DespawnReason::Disconnected, false)
+            .unwrap();
+        let barriers = crate::zone::save_barrier::SaveBarriers::default();
+        let dynamic: Arc<dyn CharacterStore> = store.clone();
+        barriers.start(&dynamic, leaving);
+        barriers.flush(&dynamic).await;
+        assert!(!barriers.contains_key(&rec.id));
+        store.save_seq(auto, auto_seq).await.unwrap();
+
+        let db = reload(&store, &rec).await;
+        assert_eq!(db.gold, 1_000 - 208);
+        assert_eq!(
+            db.bag
+                .iter()
+                .filter(|s| s.item_id == "ashen_iron_greatsword")
+                .map(|s| s.quantity)
+                .sum::<u32>(),
+            1
+        );
+        let (tx, _rx) = mpsc::channel(128);
+        world.handle_join(1, rec.name.clone(), db, false, tx);
+        assert_eq!(world.players[&1].gold, 1_000 - 208);
+    }
+
+    #[tokio::test]
+    async fn autosave_overlapping_logout_persists_latest_state_in_order() {
+        use crate::persistence::CharacterStore;
+        let (mut world, _rx, store, rec) = km_world(
+            "autologout@test.invalid",
+            "AutoLogout",
+            -42.0,
+            -12.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        world.players.get_mut(&1).unwrap().gold = 222;
+        let auto = world.players[&1].to_character_record(ZONE_3_ID);
+        let auto_seq = store.queue_background_save(auto.clone());
+
+        world.players.get_mut(&1).unwrap().gold = 333;
+        let leaving = world
+            .handle_leave(1, DespawnReason::Disconnected, false)
+            .unwrap();
+        let barriers = crate::zone::save_barrier::SaveBarriers::default();
+        let dynamic: Arc<dyn CharacterStore> = store.clone();
+        barriers.start(&dynamic, leaving);
+        barriers.flush(&dynamic).await;
+        assert!(!barriers.contains_key(&rec.id));
+
+        // The delayed autosave task observes that its snapshot was applied first.
+        store.save_seq(auto, auto_seq).await.unwrap();
+        assert_eq!(reload(&store, &rec).await.gold, 333);
+        assert_eq!(store.current_save_seq(rec.id).unwrap(), auto_seq + 1);
+    }
+
+    #[tokio::test]
     async fn km_e5_disconnect_around_a_purchase_keeps_gold_and_items_consistent() {
         use crate::persistence::CharacterStore;
         // Disconnect before processing the purchase: nothing changed.
@@ -14901,6 +15036,25 @@ mod tests {
                 self.inner.next_save_seq(character_id)
             }
 
+            fn queue_background_save(&self, record: crate::persistence::CharacterRecord) -> i64 {
+                self.inner.queue_background_save(record)
+            }
+
+            fn abort_save(&self, character_id: i64, seq: i64) {
+                self.inner.abort_save(character_id, seq);
+            }
+
+            fn retain_failed_save(&self, record: crate::persistence::CharacterRecord, seq: i64) {
+                self.inner.retain_failed_save(record, seq);
+            }
+
+            fn reset_save_chain(
+                &self,
+                character_id: i64,
+            ) -> Result<(), crate::persistence::PersistenceError> {
+                self.inner.reset_save_chain(character_id)
+            }
+
             fn allocated_save_base(&self, character_id: i64, seq: i64) -> Option<i64> {
                 self.inner.allocated_save_base(character_id, seq)
             }
@@ -14911,6 +15065,7 @@ mod tests {
                 seq: i64,
             ) -> PersistFuture<'a, Result<(), PersistenceError>> {
                 if self.fail_commits.load(Ordering::SeqCst) {
+                    self.inner.retain_failed_save(record, seq);
                     return Box::pin(async {
                         Err(PersistenceError::Join("injected save_seq failure".into()))
                     });
@@ -14923,6 +15078,9 @@ mod tests {
                 records: &[(CharacterRecord, i64)],
             ) -> Result<bool, PersistenceError> {
                 if self.fail_commits.load(Ordering::SeqCst) {
+                    for (record, seq) in records {
+                        self.inner.abort_save(record.id, *seq);
+                    }
                     return Err(PersistenceError::Join(
                         "injected commit_characters failure".into(),
                     ));
@@ -14937,6 +15095,11 @@ mod tests {
                 stock: Option<&VendorStockWrite>,
             ) -> Result<bool, PersistenceError> {
                 if self.fail_commits.load(Ordering::SeqCst) {
+                    if stock.is_none() {
+                        self.inner.retain_failed_save(record.clone(), seq);
+                    } else {
+                        self.inner.abort_save(record.id, seq);
+                    }
                     return Err(PersistenceError::Join("injected commit failure".into()));
                 }
                 self.inner.commit_vendor_trade(record, seq, stock)
@@ -14947,6 +15110,9 @@ mod tests {
                 commit: &crate::persistence::EconomyCommit,
             ) -> Result<crate::persistence::EconomyCommitOutcome, PersistenceError> {
                 if self.fail_commits.load(Ordering::SeqCst) {
+                    for cw in &commit.characters {
+                        self.inner.abort_save(cw.record.id, cw.seq);
+                    }
                     return Err(PersistenceError::Join(
                         "injected commit_economy failure".into(),
                     ));
@@ -15018,6 +15184,7 @@ mod tests {
                 seq: i64,
             ) -> PersistFuture<'a, Result<PersistedGuildRow, GuildCreateError>> {
                 if self.fail_commits.load(Ordering::SeqCst) {
+                    self.inner.abort_save(leader_record.id, seq);
                     return Box::pin(async {
                         Err(GuildCreateError::Persistence(PersistenceError::Join(
                             "injected guild commit failure".into(),
@@ -15998,9 +16165,22 @@ mod tests {
             }
         }
 
+        async fn wait_until_barrier_finished(
+            barriers: &crate::zone::save_barrier::SaveBarriers,
+            id: i64,
+        ) {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while barriers.contains_key(&id) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("stale final save must release its barrier");
+        }
+
         #[tokio::test]
-        async fn f0_stale_final_saves_hold_barriers_and_preserve_newer_state() {
-            use crate::zone::save_barrier::SaveBarriers;
+        async fn f0_stale_final_saves_release_barriers_and_preserve_newer_state() {
+            use crate::zone::save_barrier::{final_save_error_level, SaveBarriers};
 
             let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
             let mut original = create_test_persisted_character(
@@ -16011,54 +16191,39 @@ mod tests {
             )
             .await;
             original.gold = 100;
-            let old_seq = sqlite.next_save_seq(original.id);
+            let current_seq = sqlite.next_save_seq(original.id);
             let mut newer = original.clone();
             newer.gold = 250;
-            let current_seq = sqlite.next_save_seq(original.id);
-            sqlite.save_seq(newer, current_seq).await.unwrap();
-
-            for rejected in [old_seq, current_seq] {
-                let result = sqlite.save_seq(original.clone(), rejected).await;
-                assert!(
-                    matches!(
-                        result,
-                        Err(PersistenceError::StaleSave { character_id, seq })
-                            if character_id == original.id && seq == rejected
-                    ),
-                    "{result:?}"
-                );
-            }
-            let mut missing = original.clone();
-            missing.id = 999_999;
-            assert!(matches!(
-                sqlite.save_seq(missing, 1).await,
-                Err(PersistenceError::StaleSave { .. })
-            ));
+            sqlite.save_seq(newer.clone(), current_seq).await.unwrap();
 
             let store: Arc<dyn CharacterStore> = sqlite.clone();
-
-            sqlite.test_sql("UPDATE characters SET save_seq = 1000;");
-
             let barriers = SaveBarriers::default();
-            barriers.start(&store, original.clone());
-            tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                loop {
-                    if barriers.ensure_cleared(&store, original.id).await
-                        == Err("pending final save could not be committed")
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .expect("stale background save must retain its barrier");
-            assert!(barriers.contains_key(&original.id));
-            barriers.flush(&store).await;
-            assert!(barriers.contains_key(&original.id));
 
-            // The synchronous final leave in the zone manager must also hold it.
-            sqlite.test_sql("UPDATE characters SET save_seq = 2;");
+            // Stored sequence advanced beyond the version held in memory.
+            sqlite.test_sql("UPDATE characters SET save_seq = 1000;");
+            let newer_result = {
+                let seq = sqlite.next_save_seq(original.id);
+                let err = sqlite.save_seq(original.clone(), seq).await.unwrap_err();
+                assert!(matches!(
+                    err,
+                    PersistenceError::StaleSave {
+                        base_seq: Some(base),
+                        stored_seq: Some(1000),
+                        ..
+                    } if base == current_seq
+                ));
+                err
+            };
+            assert_eq!(final_save_error_level(&newer_result), tracing::Level::WARN);
+
+            barriers.start(&store, original.clone());
+            wait_until_barrier_finished(&barriers, original.id).await;
+            barriers.flush(&store).await;
+            assert!(!barriers.contains_key(&original.id));
+
+            // Reloading adopts the stored version. A subsequent synchronous
+            // final leave whose storage was rewound must also discard itself.
+            sqlite.test_sql("UPDATE characters SET save_seq = 1000;");
             let mut mgr = ZoneManager::new(
                 1.0,
                 WorldClockConfig::Synthetic {
@@ -16074,14 +16239,20 @@ mod tests {
             mgr.handle_command(ZoneCommand::Join {
                 entity_id: 1,
                 name: "StaleHero".into(),
-                record: Box::new(original.clone()),
+                record: Box::new(newer.clone()),
                 is_new_character: false,
                 outbound: tx,
                 reply: join_tx,
             })
             .await;
             join_rx.await.unwrap().unwrap();
-            sqlite.test_sql("UPDATE characters SET save_seq = 1000;");
+            mgr.zones
+                .values_mut()
+                .find_map(|z| z.players.get_mut(&1))
+                .unwrap()
+                .gold = 100;
+
+            sqlite.test_sql("UPDATE characters SET save_seq = 0;");
             let (leave_tx, leave_rx) = oneshot::channel();
             mgr.handle_command(ZoneCommand::Leave {
                 entity_id: 1,
@@ -16089,23 +16260,10 @@ mod tests {
                 reply: Some(leave_tx),
             })
             .await;
-            assert!(leave_rx.await.unwrap().is_err());
-            assert!(mgr.save_barriers.contains_key(&original.id));
+            leave_rx.await.unwrap().unwrap();
+            assert!(!mgr.save_barriers.contains_key(&original.id));
 
-            // Set storage to the last allocated sequence. A retry with a fresh
-            // sequence could overwrite it; both barriers must reuse their stale
-            // sequences and leave the newer state untouched.
-            let last = sqlite.next_save_seq(original.id);
-            sqlite.test_sql(&format!("UPDATE characters SET save_seq = {last};"));
-            assert!(barriers.ensure_cleared(&store, original.id).await.is_err());
-            assert!(mgr
-                .save_barriers
-                .ensure_cleared(&store, original.id)
-                .await
-                .is_err());
-            barriers.flush(&store).await;
-            assert!(barriers.contains_key(&original.id));
-            assert!(mgr.save_barriers.contains_key(&original.id));
+            mgr.save_barriers.flush(&store).await;
             assert_eq!(
                 sqlite
                     .load_owned_character(original.account_id, original.id)
@@ -16115,25 +16273,53 @@ mod tests {
                     .gold,
                 250
             );
+            let storage = PersistenceError::Io(std::io::Error::other("storage unavailable"));
+            assert_eq!(final_save_error_level(&storage), tracing::Level::ERROR);
+        }
 
-            // Lowering the stored save_seq is not a compare-and-swap match.
-            // These barrier sequences were allocated after storage was moved
-            // ahead of them, so they do not advance their snapshot base and
-            // must not overwrite the newer gold even if save_seq is rewound.
-            sqlite.test_sql("UPDATE characters SET save_seq = 0;");
-            assert!(barriers.ensure_cleared(&store, original.id).await.is_err());
-            assert!(barriers.contains_key(&original.id));
-            sqlite.test_sql("UPDATE characters SET save_seq = 0;");
-            mgr.save_barriers.flush(&store).await;
-            assert!(mgr.save_barriers.contains_key(&original.id));
+        #[tokio::test]
+        async fn f0_storage_failure_keeps_final_save_barrier_until_retry_commits() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "retrybarrier@test.invalid",
+                "RetryHero",
+                CharacterClass::Warrior,
+            )
+            .await;
+            rec.gold = 123;
+            let barriers = crate::zone::save_barrier::SaveBarriers::default();
+            let store: Arc<dyn CharacterStore> = sqlite.clone();
+            sqlite.test_sql(
+                "CREATE TRIGGER fail_final BEFORE UPDATE ON characters
+                 BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;",
+            );
+            barriers.start(&store, rec.clone());
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if barriers.ensure_cleared(&store, rec.id).await
+                        == Err("pending final save could not be committed")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("storage failure must retain its barrier");
+            assert!(barriers.contains_key(&rec.id));
+
+            sqlite.test_sql("DROP TRIGGER fail_final;");
+            barriers.ensure_cleared(&store, rec.id).await.unwrap();
+            assert!(!barriers.contains_key(&rec.id));
             assert_eq!(
                 sqlite
-                    .load_owned_character(original.account_id, original.id)
+                    .load_owned_character(rec.account_id, rec.id)
                     .await
                     .unwrap()
                     .unwrap()
                     .gold,
-                250
+                123
             );
         }
 
@@ -16212,6 +16398,7 @@ mod tests {
             assert_eq!(db.gold, 90);
 
             sqlite.test_sql("UPDATE characters SET save_seq = 0, gold = 40;");
+            sqlite.reset_save_chain(rec.id).unwrap();
             world.handle_loot_pickup(1, loot_id);
             assert_eq!(world.players[&1].gold, 55);
             assert!(world.loot_drops.is_empty());
@@ -16532,6 +16719,7 @@ mod m20_217_transfer_and_competition_tests {
         from: &CharacterRecord,
         to: &CharacterRecord,
         request: &str,
+        snapshot: (i64, i64),
     ) -> EconomyCommit {
         let mut sender = from.clone();
         let mut receiver = to.clone();
@@ -16539,8 +16727,9 @@ mod m20_217_transfer_and_competition_tests {
         sender.bag.clear();
         receiver.gold += from.gold;
         receiver.bag = from.bag.clone();
-        let source_seq = store.next_save_seq(sender.id);
-        let receiver_seq = store.next_save_seq(receiver.id);
+        // Both competing transfers are built from the same in-memory snapshot.
+        let source_seq = store.next_save_seq_from(sender.id, snapshot.0).unwrap();
+        let receiver_seq = store.next_save_seq_from(receiver.id, snapshot.1).unwrap();
         EconomyCommit {
             actor_character_id: Some(from.id),
             request_id: Some(request.to_string()),
@@ -16591,9 +16780,20 @@ mod m20_217_transfer_and_competition_tests {
         let a = create(&store, "ReceiverA", 0, 0).await;
         let b = create(&store, "ReceiverB", 0, 0).await;
 
-        let first = transfer_commit(&store, &source, &a, "transfer-a");
-        let second = transfer_commit(&store, &source, &b, "transfer-b");
-        assert!(first.characters[0].seq < second.characters[0].seq);
+        let snapshot = (
+            store.current_save_seq(source.id).unwrap(),
+            store.current_save_seq(a.id).unwrap(),
+        );
+        let first = transfer_commit(&store, &source, &a, "transfer-a", snapshot);
+        let second = transfer_commit(
+            &store,
+            &source,
+            &b,
+            "transfer-b",
+            (snapshot.0, store.current_save_seq(b.id).unwrap()),
+        );
+        assert_eq!(first.characters[0].seq, first.characters[0].base_seq + 1);
+        assert_eq!(first.characters[0].seq, second.characters[0].seq);
         assert_eq!(first.characters[0].base_seq, second.characters[0].base_seq);
 
         let first_outcome = store.commit_economy(&first).unwrap();
@@ -16654,21 +16854,46 @@ mod m20_217_transfer_and_competition_tests {
             let b = create(&store, "ReceiverB", 0, 0).await;
 
             // Both commits are built from the same pre-transfer snapshot, so the
-            // second receives a higher sequence (N+2) than the first (N+1).
-            let first = transfer_commit(&store, &source, &a, "transfer-a");
-            let second = transfer_commit(&store, &source, &b, "transfer-b");
+            // two commits share the same base.
+            // An earlier snapshot of the source is still pending. Both competing
+            // transfers are built after it and must wait until it has committed.
+            let earlier_seq = store.next_save_seq(source.id);
+            let snapshot = (
+                store.current_save_seq(source.id).unwrap(),
+                store.current_save_seq(a.id).unwrap(),
+            );
+            let first = transfer_commit(&store, &source, &a, "transfer-a", snapshot);
+            let second = transfer_commit(
+                &store,
+                &source,
+                &b,
+                "transfer-b",
+                (snapshot.0, store.current_save_seq(b.id).unwrap()),
+            );
+            for commit in [&first, &second] {
+                assert_eq!(commit.characters[0].base_seq, earlier_seq);
+                assert_eq!(commit.characters[0].seq, earlier_seq + 1);
+            }
             let barrier = Arc::new(std::sync::Barrier::new(2));
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
             let handles: Vec<_> = [first, second]
                 .into_iter()
                 .map(|commit| {
                     let store = Arc::clone(&store);
                     let barrier = Arc::clone(&barrier);
+                    let done_tx = done_tx.clone();
                     std::thread::spawn(move || {
                         barrier.wait();
-                        store.commit_economy(&commit).unwrap()
+                        let outcome = store.commit_economy(&commit).unwrap();
+                        done_tx.send(()).unwrap();
+                        outcome
                     })
                 })
                 .collect();
+            assert!(done_rx
+                .recv_timeout(std::time::Duration::from_millis(2))
+                .is_err());
+            assert!(store.commit_character(&source, earlier_seq).unwrap());
             let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
 
             let winners: Vec<usize> = outcomes

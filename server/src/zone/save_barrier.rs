@@ -1,10 +1,8 @@
 //! Shared per-character barriers for final saves after leaving the world.
 //!
-//! A barrier is cleared only when a final save is actually committed. Transient
-//! database failures are retried with a fresh sequence. A stale or missing-row
-//! skip retains its rejected sequence: later attempts must not renumber the old
-//! snapshot and overwrite newer stored state. Such a barrier stays held until an
-//! actual write succeeds.
+//! A barrier remains only while a final save is pending or being retried after
+//! a storage failure. A final save that loses its compare-and-swap is discarded,
+//! leaving the stored state, and its barrier is released.
 
 use super::{CharacterRecord, CharacterStore};
 use crate::persistence::PersistenceError;
@@ -16,7 +14,6 @@ struct Entry {
     record: CharacterRecord,
     generation: u64,
     done: Option<watch::Receiver<bool>>,
-    stale_seq: Option<i64>,
 }
 
 #[derive(Default)]
@@ -35,8 +32,7 @@ struct Completion {
     character_id: i64,
     generation: u64,
     done: watch::Sender<bool>,
-    success: bool,
-    stale_seq: Option<i64>,
+    finished: bool,
 }
 
 impl Drop for Completion {
@@ -49,11 +45,10 @@ impl Drop for Completion {
                 .expect("save barrier mutex poisoned");
             if let Some(entry) = inner.entries.get_mut(&self.character_id) {
                 if entry.generation == self.generation {
-                    if self.success {
+                    if self.finished {
                         inner.entries.remove(&self.character_id);
                     } else {
                         entry.done = None;
-                        entry.stale_seq = self.stale_seq;
                     }
                 }
             }
@@ -62,10 +57,41 @@ impl Drop for Completion {
     }
 }
 
-fn stale_sequence(err: &PersistenceError) -> Option<i64> {
+pub(super) fn final_save_error_level(err: &PersistenceError) -> tracing::Level {
     match err {
-        PersistenceError::StaleSave { seq, .. } => Some(*seq),
-        _ => None,
+        PersistenceError::StaleSave { .. } => tracing::Level::WARN,
+        _ => tracing::Level::ERROR,
+    }
+}
+
+/// Returns true when the final save is finished: committed, or discarded because
+/// the stored character no longer matches its base.
+pub(super) fn finish_final_save(character_id: i64, result: &Result<(), PersistenceError>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(
+            err @ PersistenceError::StaleSave {
+                base_seq,
+                stored_seq,
+                ..
+            },
+        ) if final_save_error_level(err) == tracing::Level::WARN => {
+            tracing::warn!(
+                character_id,
+                base_seq = ?base_seq,
+                stored_seq = ?stored_seq,
+                "discarding stale final save; stored state wins and save barrier is released"
+            );
+            true
+        }
+        Err(err) => {
+            tracing::error!(
+                character_id,
+                error = %err,
+                "final save failed; holding save barrier"
+            );
+            false
+        }
     }
 }
 
@@ -79,6 +105,10 @@ impl SaveBarriers {
     }
 
     pub(super) fn insert(&mut self, id: i64, record: CharacterRecord, err: &PersistenceError) {
+        if matches!(err, PersistenceError::StaleSave { .. }) {
+            self.remove(&id);
+            return;
+        }
         let mut inner = self.lock();
         inner.generation += 1;
         let generation = inner.generation;
@@ -88,13 +118,42 @@ impl SaveBarriers {
                 record,
                 generation,
                 done: None,
-                stale_seq: stale_sequence(err),
             },
         );
     }
 
     pub(super) fn remove(&mut self, id: &i64) {
         self.lock().entries.remove(id);
+    }
+
+    fn complete(&self, id: i64, generation: u64, finished: bool) {
+        if finished {
+            let mut inner = self.lock();
+            if inner
+                .entries
+                .get(&id)
+                .is_some_and(|e| e.generation == generation)
+            {
+                inner.entries.remove(&id);
+            }
+        }
+    }
+
+    pub(super) async fn save_on_leave(
+        &mut self,
+        store: &Arc<dyn CharacterStore>,
+        record: CharacterRecord,
+    ) -> Result<(), &'static str> {
+        let seq = store.next_save_seq(record.id);
+        let result = store.save_seq(record.clone(), seq).await;
+        if finish_final_save(record.id, &result) {
+            self.remove(&record.id);
+            Ok(())
+        } else {
+            let err = result.expect_err("unfinished final save has an error");
+            self.insert(record.id, record, &err);
+            Err("final save failed; save barrier held")
+        }
     }
 
     /// Registers the barrier before spawning the save, so the caller can
@@ -113,7 +172,6 @@ impl SaveBarriers {
                     record: record.clone(),
                     generation,
                     done: Some(rx),
-                    stale_seq: None,
                 },
             );
             generation
@@ -123,22 +181,12 @@ impl SaveBarriers {
             character_id: id,
             generation,
             done,
-            success: false,
-            stale_seq: None,
+            finished: false,
         };
         let store = Arc::clone(store);
         tokio::spawn(async move {
-            match store.save_seq(record, seq).await {
-                Ok(()) => completion.success = true,
-                Err(err) => {
-                    completion.stale_seq = stale_sequence(&err);
-                    tracing::error!(
-                        character_id = id,
-                        error = %err,
-                        "final save failed on leave; holding save barrier"
-                    );
-                }
-            }
+            let result = store.save_seq(record, seq).await;
+            completion.finished = finish_final_save(id, &result);
             drop(completion);
         });
     }
@@ -152,100 +200,49 @@ impl SaveBarriers {
     ) -> Result<(), &'static str> {
         let state = {
             let inner = self.lock();
-            inner.entries.get(&id).map(|e| {
-                (
-                    e.record.clone(),
-                    e.generation,
-                    e.done.is_some(),
-                    e.stale_seq,
-                )
-            })
+            inner
+                .entries
+                .get(&id)
+                .map(|e| (e.record.clone(), e.generation, e.done.is_some()))
         };
-        let Some((record, generation, in_flight, stale_seq)) = state else {
+        let Some((record, generation, in_flight)) = state else {
             return Ok(());
         };
         if in_flight {
             return Err("character final save in flight");
         }
-        let seq = stale_seq.unwrap_or_else(|| store.next_save_seq(id));
-        match store.save_seq(record, seq).await {
-            Ok(()) => {
-                let mut inner = self.lock();
-                if inner
-                    .entries
-                    .get(&id)
-                    .is_some_and(|e| e.generation == generation)
-                {
-                    inner.entries.remove(&id);
-                }
-                Ok(())
-            }
-            Err(err) => {
-                if let Some(stale) = stale_sequence(&err) {
-                    let mut inner = self.lock();
-                    if let Some(entry) = inner.entries.get_mut(&id) {
-                        if entry.generation == generation {
-                            entry.stale_seq = Some(stale);
-                        }
-                    }
-                }
-                tracing::error!(character_id = id, error = %err, "save barrier retry failed");
-                Err("pending final save could not be committed")
-            }
+        let seq = store.next_save_seq(id);
+        let result = store.save_seq(record, seq).await;
+        let finished = finish_final_save(id, &result);
+        self.complete(id, generation, finished);
+        if finished {
+            Ok(())
+        } else {
+            Err("pending final save could not be committed")
         }
     }
 
     pub(super) async fn flush(&self, store: &Arc<dyn CharacterStore>) {
-        let pending: Vec<(i64, Option<watch::Receiver<bool>>)> = self
+        let pending: Vec<Option<watch::Receiver<bool>>> = self
             .lock()
             .entries
-            .iter()
-            .map(|(&id, e)| (id, e.done.clone()))
+            .values()
+            .map(|e| e.done.clone())
             .collect();
-        for (_, done) in pending {
-            if let Some(mut done) = done {
-                let _ = done.wait_for(|finished| *finished).await;
-            }
+        for done in pending.into_iter().flatten() {
+            let mut done = done;
+            let _ = done.wait_for(|finished| *finished).await;
         }
-        let remaining: Vec<(i64, CharacterRecord, u64, Option<i64>)> = self
+        let remaining: Vec<(i64, CharacterRecord, u64)> = self
             .lock()
             .entries
             .iter()
-            .map(|(&id, e)| (id, e.record.clone(), e.generation, e.stale_seq))
+            .map(|(&id, e)| (id, e.record.clone(), e.generation))
             .collect();
-        for (cid, rec, generation, stale_seq) in remaining {
-            let seq = stale_seq.unwrap_or_else(|| store.next_save_seq(cid));
+        for (cid, rec, generation) in remaining {
+            let seq = store.next_save_seq(cid);
             let result = store.save_seq(rec, seq).await;
-            let mut inner = self.lock();
-            if inner
-                .entries
-                .get(&cid)
-                .is_some_and(|e| e.generation == generation)
-            {
-                match result {
-                    Ok(()) => {
-                        inner.entries.remove(&cid);
-                    }
-                    Err(err) => {
-                        if let Some(entry) = inner.entries.get_mut(&cid) {
-                            if let Some(stale) = stale_sequence(&err) {
-                                entry.stale_seq = Some(stale);
-                            }
-                        }
-                        tracing::error!(
-                            character_id = cid,
-                            error = %err,
-                            "failed to flush save barrier on shutdown"
-                        );
-                    }
-                }
-            } else if let Err(err) = result {
-                tracing::error!(
-                    character_id = cid,
-                    error = %err,
-                    "failed to flush save barrier on shutdown"
-                );
-            }
+            self.complete(cid, generation, finish_final_save(cid, &result));
         }
     }
 }

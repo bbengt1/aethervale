@@ -1682,6 +1682,25 @@ mod tests {
             self.inner.next_save_seq(character_id)
         }
 
+        fn queue_background_save(&self, record: crate::persistence::CharacterRecord) -> i64 {
+            self.inner.queue_background_save(record)
+        }
+
+        fn abort_save(&self, character_id: i64, seq: i64) {
+            self.inner.abort_save(character_id, seq);
+        }
+
+        fn retain_failed_save(&self, record: crate::persistence::CharacterRecord, seq: i64) {
+            self.inner.retain_failed_save(record, seq);
+        }
+
+        fn reset_save_chain(
+            &self,
+            character_id: i64,
+        ) -> Result<(), crate::persistence::PersistenceError> {
+            self.inner.reset_save_chain(character_id)
+        }
+
         fn allocated_save_base(&self, character_id: i64, seq: i64) -> Option<i64> {
             self.inner.allocated_save_base(character_id, seq)
         }
@@ -1706,6 +1725,7 @@ mod tests {
                             .await
                             .expect("save gate sender remains alive");
                         let result = if fail.load(Ordering::SeqCst) {
+                            inner.retain_failed_save(record, seq);
                             Err(crate::persistence::PersistenceError::Join(
                                 "injected save_seq failure".into(),
                             ))
@@ -1720,6 +1740,7 @@ mod tests {
                 }
             }
             if self.fail_saves.load(std::sync::atomic::Ordering::SeqCst) {
+                self.inner.retain_failed_save(record, seq);
                 return Box::pin(async {
                     Err(crate::persistence::PersistenceError::Join(
                         "injected save_seq failure".into(),
