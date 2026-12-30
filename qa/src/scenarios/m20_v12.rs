@@ -26,6 +26,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PASSWORD: &str = "QaPassword123!";
 const WAIT: Duration = Duration::from_secs(3);
+/// Upper bound for a snapshot to acknowledge a movement input.
+const ACK_WAIT: Duration = Duration::from_secs(10);
 const ODETTE: u64 = 1_000_203;
 const KINGSMARKET: u32 = 3;
 const SALVE: &str = "silverleaf_salve";
@@ -442,6 +444,65 @@ async fn collect_snapshots(
     Ok(out)
 }
 
+/// Collect frames until a WorldSnapshot containing `entity` acknowledges
+/// movement input `seq` (`last_processed_seq >= seq`), so every input up to and
+/// including `seq` has been applied (or dropped) before the position is read.
+/// Fails clearly if no such snapshot arrives within ACK_WAIT.
+async fn collect_until_acked(
+    c: &mut HeadlessClient,
+    entity: u64,
+    seq: u32,
+    ctx: &str,
+) -> Res<Vec<serde_json::Value>> {
+    let mut out = Vec::new();
+    let deadline = Instant::now() + ACK_WAIT;
+    let mut best: Option<u64> = None;
+    let mut snapshots = 0;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "{ctx}: timed out after {ACK_WAIT:?} waiting for a snapshot acknowledging movement seq {seq}; highest last_processed_seq seen {best:?} in {snapshots} snapshot(s); errors {:?}",
+                errors(&out)
+            ));
+        }
+        match c.recv_json(remaining).await {
+            Ok(Some(v)) => {
+                let acked = ty(&v) == "WorldSnapshot"
+                    && snapshot_has(&v, entity)
+                    && v.get("last_processed_seq")
+                        .and_then(|s| s.as_u64())
+                        .is_some_and(|s| {
+                            best = Some(best.map_or(s, |b| b.max(s)));
+                            s >= u64::from(seq)
+                        });
+                if ty(&v) == "WorldSnapshot" && snapshot_has(&v, entity) {
+                    snapshots += 1;
+                }
+                out.push(v);
+                if acked {
+                    return Ok(out);
+                }
+            }
+            Ok(None) => return Err(format!("{ctx}: connection closed waiting for movement ack")),
+            Err(e) if e.starts_with("timed out") => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Send a stationary MoveInput carrying `epoch` (forward 0, no turn) and return
+/// its seq. Inputs rejected for a stale or missing epoch never reach the zone,
+/// so they are never acknowledged; this probe is the equivalent ack. It is
+/// queued behind the inputs under test, so once it is acknowledged those inputs
+/// have been handled, and standing still it does not move the player.
+async fn send_ack_probe(c: &mut HeadlessClient, epoch: u64) -> Res<u32> {
+    let seq = c.next_move_seq();
+    c.send_move_with_epoch(seq, 0, 0.0, false, Some(epoch))
+        .await?;
+    Ok(seq)
+}
+
 /// Collect frames until n vendor replies (EconomyResult or Error) arrived, then
 /// run a Ping/Pong barrier.
 async fn collect_vendor_replies(
@@ -685,6 +746,38 @@ async fn handshake_case(addr: &str) -> Res<()> {
             "v11 Hello: expected HelloReject unsupported_protocol_version supported_version 12, got {reply}"
         ));
     }
+    // The rejected v11 connection then tries to log in. It must be refused or
+    // closed, and must not create a session.
+    let wrote = c
+        .send_json_exact(&serde_json::json!({
+            "type": "AuthLogin", "email": who.email, "password": PASSWORD
+        }))
+        .await;
+    match c.recv_json(WAIT).await {
+        Ok(None) => {} // closed
+        Ok(Some(v)) => match ty(&v) {
+            "AuthReject" | "Error" | "HelloReject" => {
+                println!("    rejected v11 connection: login refused with {}", ty(&v))
+            }
+            _ => {
+                return Err(format!(
+                    "rejected v11 connection: expected login refusal or close, got {v}"
+                ));
+            }
+        },
+        Err(e)
+            if e.contains("Connection reset")
+                || e.contains("Broken pipe")
+                || e.contains("unexpected end of file") => {}
+        Err(e) => {
+            return Err(format!(
+                "rejected v11 connection: expected login refusal or close, got {e} (write: {wrote:?})"
+            ));
+        }
+    }
+    // Keep the rejected connection until the fresh v12 login has entered the
+    // world, so closing it here cannot hide a session it left behind.
+    let _rejected_v11 = c;
     // The rejected v11 connection must leave no session: a fresh v12 login for
     // the same account succeeds without account_already_logged_in.
     let mut c = HeadlessClient::connect(addr).await?;
@@ -852,7 +945,10 @@ async fn stale_epoch_body(addr: &str, who: &Who) -> Res<()> {
             c.send_move_with_epoch(seq + i, 1, 0.0, true, Some(old))
                 .await?;
         }
-        let frames = collect_snapshots(&mut c, entity, 3, "after stale MoveInput").await?;
+        // Stale inputs are never acknowledged, so follow them with a stationary
+        // current-epoch probe and wait until a snapshot acknowledges the probe.
+        let probe = send_ack_probe(&mut c, epoch).await?;
+        let frames = collect_until_acked(&mut c, entity, probe, "after stale MoveInput").await?;
         let errs = errors(&frames);
         if !errs.is_empty() {
             return Err(format!(
@@ -877,7 +973,8 @@ async fn stale_epoch_body(addr: &str, who: &Who) -> Res<()> {
         let seq = c.next_move_seq();
         c.send_move_with_epoch(seq, 0, 0.0, true, Some(epoch))
             .await?;
-        let frames = collect_snapshots(&mut c, entity, 3, "control move").await?;
+        // `seq` is the stop input sent last: the control's final seq.
+        let frames = collect_until_acked(&mut c, entity, seq, "control move").await?;
         let p2 = self_pos(&frames, entity)
             .ok_or("control: no snapshot arrived after current-epoch MoveInput")?;
         if dist(p1, p2) < 0.5 {
@@ -1496,7 +1593,11 @@ async fn missing_epoch_body(addr: &str, who: &Who, db: &Path) -> Res<()> {
     for i in 0..10 {
         c.send_move_with_epoch(seq + i, 1, 0.0, true, None).await?;
     }
-    let frames = collect_snapshots(&mut c, entity, 3, "after epoch-less move").await?;
+    // Epoch-less inputs are never acknowledged, so follow them with a
+    // stationary probe carrying the current epoch and wait for its ack.
+    let epoch_now = c.zone_epoch();
+    let probe = send_ack_probe(&mut c, epoch_now).await?;
+    let frames = collect_until_acked(&mut c, entity, probe, "after epoch-less move").await?;
     let errs = errors(&frames);
     if !errs.is_empty() {
         failures.push(format!(
@@ -1521,7 +1622,8 @@ async fn missing_epoch_body(addr: &str, who: &Who, db: &Path) -> Res<()> {
     let seq = c.next_move_seq();
     c.send_move_with_epoch(seq, 0, 0.0, true, Some(c.zone_epoch()))
         .await?;
-    let frames = collect_snapshots(&mut c, entity, 3, "control move with epoch").await?;
+    // `seq` is the stop input sent last: the control's final seq.
+    let frames = collect_until_acked(&mut c, entity, seq, "control move with epoch").await?;
     let p2 = self_pos(&frames, entity)
         .ok_or("control: no snapshot arrived after MoveInput with zone_epoch")?;
     if dist(p1, p2) < 0.5 {
@@ -1808,6 +1910,12 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
             stock_remaining(db, who.character_id)?,
             &mut failures,
         );
+        check_each_result_sync(
+            &frames,
+            &read_assets(db, who.character_id)?,
+            "D1 same connection, same tick",
+            &mut failures,
+        );
         close_and_wait_eof(c, "D1 case 1").await?;
     }
 
@@ -1829,8 +1937,10 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
                 let before = read_assets(db, who.character_id)?;
                 a.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-two-a").await?;
                 b.vendor_buy_with_id(ODETTE, SALVE, 1, "d1-two-b").await?;
-                let mut frames = collect_vendor_reply(&mut a, "D1 two-connection reply a").await?;
-                frames.extend(collect_vendor_reply(&mut b, "D1 two-connection reply b").await?);
+                let frames_a = collect_vendor_reply(&mut a, "D1 two-connection reply a").await?;
+                let frames_b = collect_vendor_reply(&mut b, "D1 two-connection reply b").await?;
+                let mut frames = frames_a.clone();
+                frames.extend(frames_b.iter().cloned());
                 check_one_winner(
                     "two connections, same tick",
                     &frames,
@@ -1840,6 +1950,10 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
                     stock_remaining(db, who.character_id)?,
                     &mut failures,
                 );
+                // "Followed by" only holds within one connection's stream.
+                let after = read_assets(db, who.character_id)?;
+                check_each_result_sync(&frames_a, &after, "D1 two connections, a", &mut failures);
+                check_each_result_sync(&frames_b, &after, "D1 two connections, b", &mut failures);
             }
             Err(e) => {
                 if !e.contains("account_already_logged_in") {
@@ -1919,6 +2033,12 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
                     "two-player race: {label} gold/items inconsistent: bought {bought}, spent {spent}"
                 ));
             }
+            check_each_result_sync(
+                frames,
+                &after,
+                &format!("two-player same-tick buy: {label}"),
+                &mut failures,
+            );
         }
         let _ = close_and_wait_eof(x, "D1 player B").await;
         let _ = close_and_wait_eof(y, "D1 player C").await;
@@ -1928,6 +2048,38 @@ async fn d1_body(addr: &str, whos: &[Who], db: &Path) -> Res<()> {
         Ok(())
     } else {
         Err(failures.join("\n"))
+    }
+}
+
+/// Every EconomyResult in `frames` must be followed by an InventorySync, and
+/// that sync's gold and items must match the character's DB state.
+fn check_each_result_sync(
+    frames: &[serde_json::Value],
+    db_assets: &Assets,
+    ctx: &str,
+    failures: &mut Vec<String>,
+) {
+    let want = assets_contents(db_assets);
+    for (i, f) in frames.iter().enumerate() {
+        if ty(f) != "EconomyResult" {
+            continue;
+        }
+        let id = f.get("request_id").and_then(|r| r.as_str()).unwrap_or("?");
+        match frames[i + 1..].iter().find(|g| ty(g) == "InventorySync") {
+            None => failures.push(format!(
+                "{ctx}: EconomyResult {id} was not followed by InventorySync; frames after it {:?}",
+                frames[i + 1..].iter().map(ty).collect::<Vec<_>>()
+            )),
+            Some(sync) => {
+                let got = sync_contents(sync);
+                if got != want {
+                    failures.push(format!(
+                        "{ctx}: InventorySync after EconomyResult {id} shows gold {} items {:?}, DB has gold {} items {:?}",
+                        got.0, got.1, want.0, want.1
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -2035,6 +2187,77 @@ fn expect_vendor_error(
             "{ctx}: rejected vendor command produced EconomyResult {:?}",
             economy_results(frames)
         ));
+    }
+}
+
+/// Restores a character's stored `save_seq` when dropped, so the temporary
+/// database is cleaned up on every return path, including `?` errors.
+struct RestoreSaveSeq {
+    db: PathBuf,
+    character_id: u64,
+    seq: i64,
+    armed: bool,
+}
+
+impl RestoreSaveSeq {
+    fn restore(&mut self) -> Res<()> {
+        db_exec(&self.db, |conn| {
+            conn.execute(
+                "UPDATE characters SET save_seq = ?1 WHERE id = ?2",
+                params![self.seq, self.character_id as i64],
+            )?;
+            Ok(())
+        })?;
+        self.armed = false;
+        Ok(())
+    }
+}
+
+impl Drop for RestoreSaveSeq {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Err(e) = self.restore() {
+                // Use a write that cannot panic during unwinding.
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!(
+                        "failed to restore save_seq for character {}: {e}\n",
+                        self.character_id
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// Drops the injected `qa_fail_character_write` trigger when dropped, so it is
+/// removed on every return path, including `?` errors.
+struct DropFailTrigger {
+    db: PathBuf,
+    armed: bool,
+}
+
+impl DropFailTrigger {
+    fn remove(&mut self) -> Res<()> {
+        db_exec(&self.db, |conn| {
+            conn.execute_batch("DROP TRIGGER IF EXISTS qa_fail_character_write")?;
+            Ok(())
+        })?;
+        self.armed = false;
+        Ok(())
+    }
+}
+
+impl Drop for DropFailTrigger {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Err(e) = self.remove() {
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!("failed to drop qa_fail_character_write trigger: {e}\n"),
+                );
+            }
+        }
     }
 }
 
@@ -2171,18 +2394,19 @@ async fn economy_errors_body(server: &mut TestServer, whos: &[Who], db: &Path) -
             )?;
             Ok(())
         })?;
+        let mut restore_seq = RestoreSaveSeq {
+            db: db.to_path_buf(),
+            character_id: who.character_id,
+            seq,
+            armed: true,
+        };
         let frames = buy(&mut c, POTION, 1, "cov-conflict").await?;
         let details = error_details(&frames);
         let conflict = details
             .iter()
             .any(|(code, _, _)| code == "economy_conflict");
-        db_exec(db, |conn| {
-            conn.execute(
-                "UPDATE characters SET save_seq = ?1 WHERE id = ?2",
-                params![seq, who.character_id as i64],
-            )?;
-            Ok(())
-        })?;
+        // Restore now, before the retry buy; the guard covers early returns.
+        restore_seq.restore()?;
         if conflict {
             expect_vendor_error(
                 &frames,
@@ -2248,11 +2472,14 @@ async fn economy_errors_body(server: &mut TestServer, whos: &[Who], db: &Path) -
             ))?;
             Ok(())
         })?;
+        let mut drop_trigger = DropFailTrigger {
+            db: db.to_path_buf(),
+            armed: true,
+        };
         let frames = buy(&mut c, POTION, 1, "cov-persist").await?;
-        db_exec(db, |conn| {
-            conn.execute_batch("DROP TRIGGER IF EXISTS qa_fail_character_write")?;
-            Ok(())
-        })?;
+        // Remove the trigger now, before checking the result; the guard covers
+        // early returns.
+        drop_trigger.remove()?;
         let details = error_details(&frames);
         if details
             .iter()

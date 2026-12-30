@@ -71,13 +71,13 @@ pub struct InventoryState {
     pub stats: DerivedStats,
 }
 
-/// Protocol v12 zone epochs only move forward. The background reader records a
-/// LoginOk / ZoneTransfer epoch as soon as the frame arrives, while recv()
-/// may consume that frame (or an older one queued before it) later. Storing
-/// unconditionally in recv() could therefore put back an older epoch than the
-/// reader has already seen, so the tracked epoch is advanced monotonically.
-fn advance_epoch(epoch: &AtomicU64, e: u64) {
-    epoch.fetch_max(e, Ordering::SeqCst);
+/// Protocol v12: `LoginOk` and `ZoneTransfer` set the client's current zone
+/// epoch to their `transfer_epoch` (messages.md, Protocol v12). A `LoginOk`
+/// legitimately resets it (normally to 0) when a player goes back to character
+/// select and re-enters the world on the same connection, so whoever reads a
+/// frame straight off the socket, in arrival order, stores the epoch as given.
+fn set_epoch(epoch: &AtomicU64, e: u64) {
+    epoch.store(e, Ordering::SeqCst);
 }
 
 fn track_epoch_arcs(epoch: &AtomicU64, self_id: &AtomicU64, msg: &ServerMessage) {
@@ -85,7 +85,7 @@ fn track_epoch_arcs(epoch: &AtomicU64, self_id: &AtomicU64, msg: &ServerMessage)
         self_id.store(*entity_id, Ordering::SeqCst);
     }
     if let Some(e) = crate::protocol::server_transfer_epoch(msg) {
-        advance_epoch(epoch, e);
+        set_epoch(epoch, e);
     }
 }
 
@@ -389,7 +389,21 @@ impl HeadlessClient {
     }
 
     fn note_inbound(&mut self, msg: &ServerMessage) {
-        track_epoch_arcs(&self.zone_epoch, &self.self_entity_id, msg);
+        if let ServerMessage::LoginOk { entity_id, .. } = msg {
+            self.self_entity_id.store(*entity_id, Ordering::SeqCst);
+        }
+        // With the background reader running, every frame was already applied
+        // to the epoch by the reader, in arrival order, before it was queued.
+        // A frame recv() hands back from that queue can therefore be older than
+        // what the reader has applied (for example the LoginOk before a
+        // ZoneTransfer, or anything before a re-enter LoginOk that reset the
+        // epoch), so it must not change the epoch again. Only messages that
+        // recv() reads directly from the socket set the epoch here.
+        if self.background.is_none() {
+            if let Some(e) = crate::protocol::server_transfer_epoch(msg) {
+                set_epoch(&self.zone_epoch, e);
+            }
+        }
         if let Ok(value) = serde_json::to_value(msg) {
             let decision = self.epoch_filter.observe(&value);
             if decision != crate::epoch_filter::Decision::Apply {
@@ -788,12 +802,12 @@ impl HeadlessClient {
                             self.self_entity_id.store(id, Ordering::SeqCst);
                         }
                         if let Some(e) = value.get("transfer_epoch").and_then(|v| v.as_u64()) {
-                            advance_epoch(&self.zone_epoch, e);
+                            set_epoch(&self.zone_epoch, e);
                         }
                     }
                     Some("ZoneTransfer") => {
                         if let Some(e) = value.get("transfer_epoch").and_then(|v| v.as_u64()) {
-                            advance_epoch(&self.zone_epoch, e);
+                            set_epoch(&self.zone_epoch, e);
                         }
                     }
                     _ => {}
@@ -1680,14 +1694,212 @@ mod tests {
         server_task.await.expect("server join");
     }
 
-    #[test]
-    fn advance_epoch_is_monotonic() {
-        let epoch = AtomicU64::new(0);
-        advance_epoch(&epoch, 3);
-        advance_epoch(&epoch, 1);
-        advance_epoch(&epoch, 3);
-        assert_eq!(epoch.load(Ordering::SeqCst), 3);
-        advance_epoch(&epoch, 4);
-        assert_eq!(epoch.load(Ordering::SeqCst), 4);
+    fn zone_transfer(epoch: u64) -> serde_json::Value {
+        serde_json::json!({
+            "type": "ZoneTransfer", "from_zone_id": 1, "to_zone_id": 2,
+            "zone_name": "Zone 2", "world_time_hours": 12.0, "day_length_seconds": 1200.0,
+            "transfer_epoch": epoch, "transfer_reason": "portal", "last_processed_seq": 0,
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0}, "yaw": 0.0
+        })
+    }
+
+    fn returned_to_character_select() -> serde_json::Value {
+        serde_json::json!({
+            "type": "ReturnedToCharacterSelect", "max_characters": 5, "characters": []
+        })
+    }
+
+    async fn expect_frame(client: &mut HeadlessClient, what: &str) -> ServerMessage {
+        client
+            .recv(Duration::from_secs(2))
+            .await
+            .unwrap_or_else(|e| panic!("recv {what}: {e}"))
+            .unwrap_or_else(|| panic!("closed waiting for {what}"))
+    }
+
+    /// Mock server that writes `frames` in order, reads whatever the client
+    /// sends (ZoneTransferReady acknowledgements), and holds the connection.
+    async fn serve_frames(frames: Vec<serde_json::Value>) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            for f in frames {
+                sock.write_all(&frame(f)).await.expect("write frame");
+            }
+            let mut buf = [0u8; 1024];
+            let _ = timeout(Duration::from_secs(3), async {
+                loop {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            })
+            .await;
+        });
+        (addr, task)
+    }
+
+    /// Going back to character select and re-entering the world on the same
+    /// connection: the new LoginOk resets the tracked epoch to its
+    /// transfer_epoch (0), even after an earlier session reached a higher one.
+    #[tokio::test]
+    async fn reenter_through_character_select_resets_zone_epoch() {
+        let (addr, server_task) = serve_frames(vec![
+            login_ok(0),
+            returned_to_character_select(),
+            login_ok(0),
+        ])
+        .await;
+        let mut client = HeadlessClient::connect(&addr).await.expect("connect");
+        assert!(matches!(
+            expect_frame(&mut client, "LoginOk").await,
+            ServerMessage::LoginOk { .. }
+        ));
+        assert_eq!(client.zone_epoch(), 0);
+        // Pretend the first session had transferred zones before returning.
+        client.zone_epoch.store(2, Ordering::SeqCst);
+        assert!(matches!(
+            expect_frame(&mut client, "ReturnedToCharacterSelect").await,
+            ServerMessage::ReturnedToCharacterSelect { .. }
+        ));
+        assert!(matches!(
+            expect_frame(&mut client, "second LoginOk").await,
+            ServerMessage::LoginOk { .. }
+        ));
+        assert_eq!(
+            client.zone_epoch(),
+            0,
+            "re-entering through character select must reset the epoch to the new LoginOk value"
+        );
+        server_task.abort();
+    }
+
+    /// Same, through the raw-JSON reader used by the v12 suites.
+    #[tokio::test]
+    async fn reenter_through_character_select_resets_zone_epoch_recv_json() {
+        let (addr, server_task) = serve_frames(vec![
+            login_ok(0),
+            returned_to_character_select(),
+            login_ok(0),
+        ])
+        .await;
+        let mut client = HeadlessClient::connect(&addr).await.expect("connect");
+        for what in ["LoginOk", "ReturnedToCharacterSelect"] {
+            client
+                .recv_json(Duration::from_secs(2))
+                .await
+                .expect("recv_json")
+                .unwrap_or_else(|| panic!("closed waiting for {what}"));
+        }
+        client.zone_epoch.store(2, Ordering::SeqCst);
+        let v = client
+            .recv_json(Duration::from_secs(2))
+            .await
+            .expect("recv_json")
+            .expect("second LoginOk");
+        assert_eq!(v["type"], "LoginOk");
+        assert_eq!(
+            client.zone_epoch(),
+            0,
+            "recv_json: re-entering through character select must reset the epoch"
+        );
+        server_task.abort();
+    }
+
+    /// A ZoneTransfer raises the epoch; returning to character select and
+    /// re-entering on the same connection resets it to the new LoginOk value.
+    /// Repeated once more to show the reset is not a one-off.
+    #[tokio::test]
+    async fn zone_transfer_then_reenter_resets_zone_epoch() {
+        let (addr, server_task) = serve_frames(vec![
+            login_ok(0),
+            zone_transfer(1),
+            returned_to_character_select(),
+            login_ok(0),
+            zone_transfer(1),
+            zone_transfer(2),
+            returned_to_character_select(),
+            login_ok(0),
+        ])
+        .await;
+        let mut client = HeadlessClient::connect(&addr).await.expect("connect");
+        expect_frame(&mut client, "LoginOk").await;
+        assert_eq!(client.zone_epoch(), 0);
+        expect_frame(&mut client, "ZoneTransfer 1").await;
+        assert_eq!(client.zone_epoch(), 1);
+        expect_frame(&mut client, "ReturnedToCharacterSelect").await;
+        expect_frame(&mut client, "LoginOk after re-enter").await;
+        assert_eq!(
+            client.zone_epoch(),
+            0,
+            "LoginOk after a ZoneTransfer and character select must reset the epoch"
+        );
+        expect_frame(&mut client, "ZoneTransfer 1 again").await;
+        assert_eq!(client.zone_epoch(), 1);
+        expect_frame(&mut client, "ZoneTransfer 2").await;
+        assert_eq!(client.zone_epoch(), 2);
+        expect_frame(&mut client, "ReturnedToCharacterSelect again").await;
+        expect_frame(&mut client, "LoginOk after second re-enter").await;
+        assert_eq!(client.zone_epoch(), 0);
+        server_task.abort();
+    }
+
+    /// With the background reader, frames queued before a re-enter LoginOk
+    /// (here a ZoneTransfer with epoch 2) are older than what the reader has
+    /// applied once it saw the new LoginOk; handing them back from the queue
+    /// must not raise the epoch again.
+    #[tokio::test]
+    async fn queued_frames_before_reenter_do_not_restore_old_zone_epoch() {
+        let (addr, server_task) = serve_frames(vec![
+            login_ok(0),
+            zone_transfer(1),
+            zone_transfer(2),
+            returned_to_character_select(),
+            login_ok(0),
+        ])
+        .await;
+        let mut client = HeadlessClient::connect(&addr).await.expect("connect");
+        client
+            .start_background_reader(Box::new(|_| {}))
+            .expect("background reader");
+        // Wait until the reader has queued all five frames.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let queued = client
+                .background
+                .as_ref()
+                .map(|bg| bg.inbox.lock().unwrap().queue.len())
+                .unwrap_or(0);
+            if queued >= 5 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "background reader queued {queued} of 5 frames"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            client.zone_epoch(),
+            0,
+            "reader must apply the re-enter LoginOk"
+        );
+        for what in [
+            "LoginOk",
+            "ZoneTransfer 1",
+            "ZoneTransfer 2",
+            "ReturnedToCharacterSelect",
+            "LoginOk after re-enter",
+        ] {
+            expect_frame(&mut client, what).await;
+            assert_eq!(
+                client.zone_epoch(),
+                0,
+                "queued {what} changed the epoch after the reader applied the re-enter LoginOk"
+            );
+        }
+        server_task.abort();
     }
 }
