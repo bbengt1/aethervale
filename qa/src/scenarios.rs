@@ -18,6 +18,8 @@ use crate::terrain::{HeightmapTerrain, TerrainSampler};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
+mod m19_1;
+
 #[derive(Debug)]
 pub struct ScenarioResult {
     pub name: &'static str,
@@ -6608,6 +6610,26 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = m18_crafting_stations_recipes_and_negative_guards(addr).await;
         results.push(ScenarioResult {
             name: "m18_crafting_stations_recipes_and_negative_guards",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "m19_1_interact" {
+        let t = Instant::now();
+        let outcome = m19_1::m19_1_interact_range_boundary(addr).await;
+        results.push(ScenarioResult {
+            name: "m19_1_interact_range_boundary",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "m19_1_interact" || suite == "negative" {
+        let t = Instant::now();
+        let outcome = m19_1::m19_1_cross_zone_interact_rejected(addr).await;
+        results.push(ScenarioResult {
+            name: "m19_1_cross_zone_interact_rejected",
             outcome,
             elapsed: t.elapsed(),
         });
