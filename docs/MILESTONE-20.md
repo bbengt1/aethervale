@@ -78,8 +78,10 @@ QA runs these with headless clients in new `--suite m20_economy` and `--suite m2
 28. **C3.** Agent or manual playtest: Brent walks from Zone 1 to Zone 2, continues to Kingsmarket, buys and sells through the Auction House, and collects mail in another zone.
 
 29. **B7.** Observers on each side of a crossing see exactly one `Despawn { reason: "zone_transfer" }` in the source zone and one `Spawn` in the destination zone. No observer ever has two live copies of the entity. Players on opposite sides of the seam can't target or trade with each other or hear each other on `zone` chat, but `party`, `guild` and whisper chat still work. A `LootSpawn` arrives for every active drop in the destination zone.
-30. **B8.** Messages from the old zone that are injected after `ZoneTransfer` with the old `zone_epoch` (snapshot, spawn, combat event, loot spawn, zone chat) are dropped by the headless client core and change nothing. Account-level messages such as `InventorySync` and party chat are still applied.
+30. **B8.** After `ZoneTransfer`, inject zone-scoped messages carrying the old `zone_epoch`: a snapshot, a spawn, a combat event, a loot spawn, zone chat, `NpcVoice`, `VendorCatalog`, `CraftRecipesSync`, `TradeState`, `AuctionPage` and `AuctionUpdated`. The headless client core drops each one, changes nothing and opens no window. A vendor, trade or Auction House window that was open before the crossing is closed afterward and stays closed. Account-level messages such as `InventorySync`, `EconomyResult` and party chat are still applied. A Rust test confirms that every `ServerMessage` variant is classified as in ADR-0023 §8.4.
 31. **B9.** Health, resources, active buffs with their remaining time, ability cooldowns and the portal cooldown are the same right after a border crossing as right before it, give or take one tick. Target, open trade, vendor window and Auction House window are cleared.
+
+B7–B9 run for border crossings and for portal transfers.
 
 ### Double-spend and crash safety
 These checks are required, and each one must finish with exactly one outcome. After each run, QA reconciles every character's gold and item counts against the economy ledger and the starting fixture, so nothing is created, duplicated or lost.
