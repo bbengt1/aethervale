@@ -147,6 +147,11 @@ public:
 	UPointLightComponent* GetCampfireLight() const { return CampfireLight; }
 	UPointLightComponent* GetPortalLight() const { return PortalLight; }
 
+	/** M19.1: a targeted portal shows a "> Runestone Portal <" label above it. */
+	void SetPortalTargeted(bool bInTargeted);
+	/** World-space bounds used to pick the portal under the cursor. */
+	FBox GetPortalPickBounds() const;
+
 	/// Pure grounding helper: Z offset (UE cm) that puts a mesh's lowest point EmbedCm below the
 	/// sampled terrain height. Works for center-pivoted primitives (MeshMinZ = -50) and
 	/// bottom-pivoted authored meshes (MeshMinZ ~= 0) alike.
@@ -273,6 +278,9 @@ private:
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UPointLightComponent> PortalLight;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UAethervaleScreenLabelComponent> PortalTargetLabel;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> BaseShapeMat;

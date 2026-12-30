@@ -1,5 +1,7 @@
 #include "AethervaleZonePropsActor.h"
 
+#include "AethervaleScreenLabelComponent.h"
+
 #include "AethervaleTerrainActor.h"
 #include "AethervaleAtmosphereActor.h"
 #include "AethervaleFabAssetRegistry.h"
@@ -577,6 +579,55 @@ void AAethervaleZonePropsActor::SetWorldTimeOfDay(float TimeOfDayHours)
 FVector2D AAethervaleZonePropsActor::GetActivePortalWireLocation() const
 {
 	return (ActiveZoneId == 2) ? FVector2D(-14.0, 12.0) : FVector2D(58.0, -52.0);
+}
+
+void AAethervaleZonePropsActor::SetPortalTargeted(bool bInTargeted)
+{
+	if (!bInTargeted)
+	{
+		if (PortalTargetLabel)
+		{
+			PortalTargetLabel->SetVisibility(false);
+		}
+		return;
+	}
+	if (!PortalTargetLabel)
+	{
+		PortalTargetLabel = NewObject<UAethervaleScreenLabelComponent>(this, TEXT("PortalTargetLabel"));
+		if (!PortalTargetLabel)
+		{
+			return;
+		}
+		PortalTargetLabel->SetupAttachment(GetRootComponent());
+		PortalTargetLabel->RegisterComponent();
+	}
+	const FVector Base = PortalLight ? PortalLight->GetComponentLocation() : GetActorLocation();
+	PortalTargetLabel->SetWorldLocation(Base + FVector(0.0, 0.0, 160.0));
+	const float UiScale = FMath::Clamp(UAethervaleScreenLabelComponent::GetInterfaceUiScale(), 0.75f, 1.5f);
+	PortalTargetLabel->SetLabel(
+		FString::Printf(TEXT("> Runestone Portal -> %s <"), *GetActivePortalDestinationName()),
+		FColor(255, 236, 120),
+		FMath::Max(11, FMath::RoundToInt(14.0f * UiScale)));
+	PortalTargetLabel->SetVisibility(true);
+}
+
+FBox AAethervaleZonePropsActor::GetPortalPickBounds() const
+{
+	FBox Bounds(ForceInit);
+	if (PortalRingMesh)
+	{
+		Bounds += PortalRingMesh->Bounds.GetBox();
+	}
+	if (PortalCoreMesh)
+	{
+		Bounds += PortalCoreMesh->Bounds.GetBox();
+	}
+	if (!Bounds.IsValid && PortalLight)
+	{
+		const FVector C = PortalLight->GetComponentLocation();
+		Bounds = FBox(C - FVector(150.0, 150.0, 200.0), C + FVector(150.0, 150.0, 200.0));
+	}
+	return Bounds;
 }
 
 FString AAethervaleZonePropsActor::GetActivePortalId() const

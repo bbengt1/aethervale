@@ -360,7 +360,7 @@ No new messages. Kingsmarket uses the existing `VendorCatalogRequest`, `VendorCa
   "npc_entity_id": 1000200,
   "npc_name": "Garrick Ironhand",
   "items": [
-    { "item_id": "iron_broadsword", "buy_price": 30, "sell_price": 7 },
+    { "item_id": "iron_broadsword", "buy_price": 30, "sell_price": 12 },
     { "item_id": "ashen_iron_greatsword", "buy_price": 208, "sell_price": 52,
       "stock_remaining": 3, "restock_seconds": 0 }
   ]
