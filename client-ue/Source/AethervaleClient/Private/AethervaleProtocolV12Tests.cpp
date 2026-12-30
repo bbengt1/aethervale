@@ -583,4 +583,86 @@ bool FAethervaleProtocolV12VendorReconnectTest::RunTest(const FString& Parameter
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleProtocolV12VendorErrorCorrelationTest,
+	"Aethervale.Net.ProtocolV12.VendorErrorCorrelation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleProtocolV12VendorErrorCorrelationTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	AethervaleVendorReconnectTest::FLoopback Loop;
+	if (!TestTrue(TEXT("Loopback connection opens"), Loop.Start())) { return false; }
+	UAethervaleNetSubsystem* Net = Loop.Net;
+	Loop.Login(7);
+
+	auto SendError = [&](const TCHAR* Code, const FString& RequestId, bool bZone)
+	{
+		FString Json = FString::Printf(TEXT("{\"type\":\"Error\",\"code\":\"%s\",\"message\":\"test error\""), Code);
+		if (bZone) { Json += TEXT(",\"zone_epoch\":0"); }
+		if (!RequestId.IsEmpty())
+		{
+			Json += FString::Printf(TEXT(",\"request_id\":\"%s\""), *RequestId);
+		}
+		Json += TEXT("}");
+		TestTrue(TEXT("Error parses"), Net->ProcessServerPayload(Json));
+	};
+	auto Has = [&](const FString& Id)
+	{
+		const FTCHARToUTF8 Utf8(*Id);
+		return !Net->GetVendorRequestTracker().Payload(
+			std::string_view(Utf8.Get(), static_cast<size_t>(Utf8.Length()))).empty();
+	};
+
+	TestTrue(TEXT("Buy is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+	const FString BuyId = Net->GetLastVendorRequestId();
+
+	// Unrelated and uncorrelated errors during a buy leave the entry intact.
+	SendError(TEXT("not_in_party"), FString(), false);
+	TestTrue(TEXT("Party error mid-buy keeps the pending entry"), Has(BuyId));
+	SendError(TEXT("sold_out"), TEXT("another-request"), true);
+	TestTrue(TEXT("Vendor error for a different request_id keeps the entry"), Has(BuyId));
+	for (const TCHAR* Code : { TEXT("sold_out"), TEXT("insufficient_gold"), TEXT("bad_message"),
+		TEXT("stale_state"), TEXT("persistence_failed") })
+	{
+		SendError(Code, FString(), true);
+		TestTrue(FString::Printf(TEXT("%s without request_id keeps the entry"), Code), Has(BuyId));
+	}
+	TestEqual(TEXT("Uncorrelated persistence_failed does not change in-flight state"),
+		FString(UTF8_TO_TCHAR(Net->GetVendorRequestTracker().InFlightRequestId().c_str())), BuyId);
+
+	// Errors after reconnect also leave the retained request intact.
+	Net->Disconnect();
+	if (!TestTrue(TEXT("Reconnects"), Loop.Connect())) { return false; }
+	Loop.Login(7);
+	SendError(TEXT("not_in_party"), FString(), false);
+	SendError(TEXT("insufficient_gold"), FString(), true);
+	TestTrue(TEXT("Errors after reconnect keep the pending entry"), Has(BuyId));
+
+	TestTrue(TEXT("Identical buy retry is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+	TestEqual(TEXT("Identical retry reuses the same id"), Net->GetLastVendorRequestId(), BuyId);
+
+	// Matching errors clear only their own request.
+	TestTrue(TEXT("Sell is sent"), Net->SendVendorSell(1000200, 0, 1));
+	const FString SellId = Net->GetLastVendorRequestId();
+	TestTrue(TEXT("Sell has a different id"), SellId != BuyId);
+
+	SendError(TEXT("insufficient_gold"), BuyId, true);
+	TestFalse(TEXT("Vendor error with matching request_id clears that buy"), Has(BuyId));
+	TestTrue(TEXT("Matching buy error leaves the other pending sell"), Has(SellId));
+
+	SendError(TEXT("persistence_failed"), SellId, true);
+	TestTrue(TEXT("Matching persistence_failed keeps the sell retryable"), Has(SellId));
+	TestTrue(TEXT("Identical sell retry is sent"), Net->SendVendorSell(1000200, 0, 1));
+	TestEqual(TEXT("Sell retry reuses its id"), Net->GetLastVendorRequestId(), SellId);
+
+	SendError(TEXT("stale_state"), SellId, true);
+	TestFalse(TEXT("Matching stale_state clears the sell"), Has(SellId));
+	TestTrue(TEXT("No vendor requests remain"), Net->GetVendorRequestTracker().Size() == 0);
+
+	TestTrue(TEXT("New buy after final error is sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 2));
+	TestTrue(TEXT("New buy gets a new id"), Net->GetLastVendorRequestId() != BuyId);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

@@ -77,9 +77,9 @@ public:
 	/// Marks a specific request complete on its EconomyResult. An empty id does nothing.
 	void Complete(std::string_view request_id);
 
-	/// A final error answers the most recent in-flight request. Requests already retained
-	/// for retry after a disconnect are not affected by errors from the new connection.
-	void CompleteInFlightOnError();
+	/// Applies a server Error only to the entry with the same request_id. Errors without
+	/// a request_id never change a pending entry. persistence_failed keeps the entry retryable.
+	void OnError(std::string_view request_id, std::string_view code);
 
 	/// Clears in-flight and retryable state. Never resets the UUID generator.
 	void Clear();

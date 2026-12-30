@@ -1338,7 +1338,11 @@ static void TestProtocolV12Core() {
 		const std::string after_result = tracker.AcquireRequestId(buy1);
 		Expect(after_result != id1, "identical buy after EconomyResult gets a new request_id");
 
-		tracker.CompleteInFlightOnError();
+		tracker.OnError("", "insufficient_gold");
+		tracker.OnError("", "not_in_party");
+		tracker.OnError("different-request", "sold_out");
+		Expect(tracker.Size() == 2, "errors without a matching request_id leave all requests");
+		tracker.OnError(after_result, "sold_out");
 		Expect(tracker.Size() == 1 && tracker.InFlightRequestId() == different, "final error leaves other unresolved requests");
 
 		const std::string before_switch = tracker.AcquireRequestId(buy1);
@@ -1352,11 +1356,16 @@ static void TestProtocolV12Core() {
 		const FVendorRequestKey sell{EVendorActionKind::Sell, 1000200, std::string(), 0, 1};
 		const std::string sell1 = selling.AcquireRequestId(sell);
 		selling.MarkRetryableFailure();
-		selling.CompleteInFlightOnError();
+		selling.OnError("", "not_in_party");
+		selling.OnError("", "empty_slot");
 		Expect(selling.Size() == 1, "error before resending does not clear a request retained across disconnect");
 		selling.OnEnterWorld(7);
 		Expect(selling.AcquireRequestId(sell) == sell1, "identical sell after relog reuses request_id");
-		selling.CompleteInFlightOnError();
+		selling.OnError(sell1, "persistence_failed");
+		Expect(selling.Size() == 1 && selling.RetryableRequestId() == sell1,
+			"matching persistence_failed keeps the request retryable");
+		Expect(selling.AcquireRequestId(sell) == sell1, "retry after persistence_failed reuses request_id");
+		selling.OnError(sell1, "empty_slot");
 		Expect(selling.Size() == 0, "final error for in-flight request clears it");
 		Expect(selling.AcquireRequestId(sell) != sell1, "identical sell after final error gets a new request_id");
 	}

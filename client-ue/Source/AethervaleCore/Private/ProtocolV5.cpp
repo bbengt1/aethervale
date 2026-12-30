@@ -101,13 +101,20 @@ void FVendorRequestTracker::Complete(std::string_view request_id) {
 	}
 }
 
-void FVendorRequestTracker::CompleteInFlightOnError() {
-	for (size_t i = entries_.size(); i > 0; --i) {
-		if (!entries_[i - 1].retryable) {
-			entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i - 1));
-			return;
-		}
+void FVendorRequestTracker::OnError(std::string_view request_id, std::string_view code) {
+	if (request_id.empty()) {
+		return;
 	}
+	if (code == "persistence_failed") {
+		for (FEntry& entry : entries_) {
+			if (entry.request_id == request_id) {
+				entry.retryable = true;
+				return;
+			}
+		}
+		return;
+	}
+	Complete(request_id);
 }
 
 void FVendorRequestTracker::Clear() {

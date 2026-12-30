@@ -1683,6 +1683,21 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetStringField(TEXT("message"), Message);
 		FString ErrorCode;
 		Root->TryGetStringField(TEXT("code"), ErrorCode);
+		// Optional correlation id: echoed only on errors answering VendorBuy / VendorSell.
+		// Never infer the affected vendor request from an error code.
+		FString ErrorRequestId;
+		const TSharedPtr<FJsonValue> RequestIdVal = Root->TryGetField(TEXT("request_id"));
+		if (RequestIdVal.IsValid() && RequestIdVal->Type == EJson::String)
+		{
+			ErrorRequestId = RequestIdVal->AsString();
+		}
+		{
+			const FTCHARToUTF8 ErrorRequestIdUtf8(*ErrorRequestId);
+			const FTCHARToUTF8 ErrorCodeUtf8(*ErrorCode);
+			VendorRequestTracker.OnError(
+				std::string_view(ErrorRequestIdUtf8.Get(), static_cast<size_t>(ErrorRequestIdUtf8.Length())),
+				std::string_view(ErrorCodeUtf8.Get(), static_cast<size_t>(ErrorCodeUtf8.Length())));
+		}
 		double RestockNum = 0.0;
 		Root->TryGetNumberField(TEXT("restock_seconds"), RestockNum);
 		const int32 RestockSecs = static_cast<int32>(FMath::Clamp(RestockNum, 0.0, 1000000.0));
@@ -1690,19 +1705,16 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		if (ErrorCode == TEXT("stale_state"))
 		{
 			// Protocol v12: handle stale_state quietly (clear pending action, no error toast/chat spam).
-			VendorRequestTracker.CompleteInFlightOnError();
 			OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
 			return true;
 		}
 		if (ErrorCode == TEXT("persistence_failed"))
 		{
-			VendorRequestTracker.MarkRetryableFailure();
 			OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
 			OnServerError.Broadcast(TEXT("Couldn't save your change. Nothing was changed; please try again."));
 			return true;
 		}
 
-		VendorRequestTracker.CompleteInFlightOnError();
 		if (Message.IsEmpty())
 		{
 			Message = ErrorCode;
