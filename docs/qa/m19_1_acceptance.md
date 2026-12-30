@@ -18,7 +18,7 @@ There is no single interact message. Quest dialogs open on the client, and the s
 - [ ] 1.5 **Z1+Z2** `ue` Right-click, or `E` with the NPC targeted, interacts in range. Out of range it opens nothing and shows "too far away". `E` with no friendly NPC targeted does not pick a nearby NPC.
 
 ### Manual
-- [ ] 1.6 **Z1+Z2** Walk up to the quest giver and the vendor. No prompt appears, and `E` with nothing targeted does nothing.
+- [ ] 1.6 **Z1+Z2** Walk up to the quest giver and the vendor. No prompt appears. With nothing targeted, the first `E` or `F` press only selects and highlights the nearest usable thing within 5 m (NPC, seat, gate, harvest node, crafting station, loot or portal) and never interacts; the second press, or a right-click, uses it. A press with nothing usable within 5 m does nothing, and walking close never triggers anything. `F` works exactly like `E`.
 - [ ] 1.7 **Z1+Z2** Right-click each NPC in range. Left-click to target, then press `E`. Both open the dialog or vendor panel.
 - [ ] 1.8 **Z1+Z2** Try both from more than 5 m away. Nothing opens.
 - [ ] 1.9 **Z1+Z2** Right-drag still steers the camera, including when the drag starts on an NPC.
@@ -38,8 +38,8 @@ There is no single interact message. Quest dialogs open on the client, and the s
 Player capsule: radius 0.4 m, height 1.8 m, feet at `position.y`. Moves are swept in sub-steps of at most 0.25 m and slide along edges.
 
 ### Automated
-- [ ] 3.1 **Z1+Z2** `harness` Headless clients walk into every shape from several directions and the server stops each one outside the shape.
-- [ ] 3.2 **Z1+Z2** `harness` Repeat 3.1 at run speed and with bursts of queued inputs. Nothing slips through.
+- [ ] 3.1 **Z1+Z2** `harness` **[live]** Headless clients walk into every shape from several directions and the server stops each one outside the shape (`m19_1_collision`).
+- [ ] 3.2 **Z1+Z2** `harness` **[live]** Repeat 3.1 at run speed and with bursts of queued inputs. Nothing slips through (`m19_1_collision`).
 - [ ] 3.3 **Z1+Z2** `server` + `ue` Large time steps aimed through the thinnest shape do not tunnel.
 - [ ] 3.4 **Z1+Z2** `ue` + `harness` A scripted path that hugs a wall produces zero server corrections.
 - [ ] 3.5 **Z1+Z2** `server` + `ue` Both sides pass every case in `protocol/terrain/collision_golden.json` within 1 mm. `lint` agrees with each case: the end point is clear and a move is deflected only when its path crosses a shape.
@@ -58,8 +58,8 @@ Player capsule: radius 0.4 m, height 1.8 m, feet at `position.y`. Moves are swep
 ### Automated
 - [ ] 4.1 **Z1+Z2** `lint` **[live]** No patrol segment, including the closing one, crosses a shape grown by 0.4 m.
 - [ ] 4.2 **Z1+Z2** `server` The server refuses to start if a patrol segment crosses a shape.
-- [ ] 4.3 **Z2** `harness` Over a 10-minute run, Kael never overlaps a shape and keeps completing his loop.
-- [ ] 4.4 **Z1** `harness` The same 10-minute run for Guard Rowan.
+- [ ] 4.3 **Z2** `server` **[live]** Over 10 simulated minutes, Kael never overlaps a shape and keeps completing his loop (`kael_patrol_soak_10_minutes`, `server/src/zone/collision_tests.rs`).
+- [ ] 4.4 **Z1** `server` **[live]** The same 10-minute run for Guard Rowan (`rowan_patrol_soak_10_minutes`).
 
 ### Manual
 - [ ] 4.5 **Z2** Follow Kael for one full loop. He walks around props and never gets stuck.
@@ -135,6 +135,24 @@ Player capsule: radius 0.4 m, height 1.8 m, feet at `position.y`. Moves are swep
 aethervale-qa --addr 127.0.0.1:7777 --suite m19_1_interact   # also part of --suite all
 python3 scripts/qa/lint_zone_colliders.py
 python3 -m unittest scripts/qa/test_lint_zone_colliders.py
+aethervale-qa --addr 127.0.0.1:7777 --suite m19_1_collision   # on demand; not in --suite all while the slope bug below is open
+(cd server && cargo test --lib patrol_soak)
+```
+
+`m19_1_collision` is left out of `--suite all` for now because it fails on a known server bug: on slopes a player can walk into a boulder's footprint from the uphill side, where the feet are above the collider's `y_max`, and then stand inside the grown shape once the terrain drops (for example `z1_boulder_212`, about 0.1 m inside). Run it on demand until that is fixed.
+
+### Rust vs C++ collision comparison
+
+`scripts/qa/compare_collision_rust_cpp.py` generates random cases (fixed seed, default 2000: random circles and OBBs, real zone colliders, starts inside shapes, walk/run/burst and large-dt moves, height-band variants), runs them through `server/examples/collision_fuzz.rs` and `client-ue/Source/AethervaleCore/tools/collision_fuzz.cpp`, and fails if any resolved position differs by more than 1 mm, printing the first failing case. It needs the client `FCollisionWorld` from #196.
+
+```bash
+cargo build --manifest-path server/Cargo.toml --example collision_fuzz
+c++ -std=c++20 -O2 -Iclient-ue/Source/AethervaleCore/Public \
+  client-ue/Source/AethervaleCore/tools/collision_fuzz.cpp \
+  client-ue/Source/AethervaleCore/Private/CollisionWorld.cpp \
+  client-ue/Source/AethervaleCore/Private/MovementSim.cpp \
+  client-ue/Source/AethervaleCore/Private/HeightmapSampler.cpp -o /tmp/collision_fuzz_cpp
+python3 scripts/qa/compare_collision_rust_cpp.py --cpp /tmp/collision_fuzz_cpp
 ```
 
 The lint and its tests run in the `UE Core C++ & Python` CI job. It reads the `colliders` schema in `protocol/collision.md` and takes spawn, NPC, portal and patrol positions from `server/src/zone/mod.rs`. For a zone the server has no placements for, it checks only the schema and warns.

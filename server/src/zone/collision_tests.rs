@@ -201,3 +201,75 @@ fn collision_cost_for_fifty_players() {
     println!("50 players: {before:.4} ms -> {after:.4} ms per tick");
     assert!(after - before < 5.0);
 }
+
+/// QA soak (M19.1 acceptance 4.3 / 4.4): 10 simulated minutes of patrol.
+/// The guard must never stand inside a grown collider, and must keep
+/// reaching waypoints: no waypoint may stay unreached for longer than its
+/// straight-line travel time plus the waypoint pause plus 10 s.
+fn patrol_soak(zone_id: u32, npc_id: u64, label: &str) {
+    let mut w = world(zone_id);
+    let ticks = 10 * 60 * 20; // 10 min at 20 Hz
+    let npc = &w.npcs[&npc_id];
+    assert_eq!(npc.name, label);
+    let waypoints = npc.patrol_waypoints.clone();
+    assert!(waypoints.len() >= 2, "{label} has no patrol loop");
+    let pause_ticks = npc.patrol_pause_ticks;
+    let mut index = npc.patrol_index;
+    let mut since_progress = 0u64;
+    let mut reached = 0u32;
+    let mut worst_stall = 0u64;
+    for t in 0..ticks {
+        w.step_tick();
+        let npc = &w.npcs[&npc_id];
+        assert_eq!(npc.state, EntityState::Alive, "{label} died at tick {t}");
+        let p = npc.position;
+        if let Some(c) = w
+            .collision
+            .overlapping((p.x as f64, p.z as f64), p.y as f64, Body::NPC)
+        {
+            panic!(
+                "{label} entered collider '{}' at tick {t}: pos ({:.3}, {:.3}, {:.3}), patrol_index {}",
+                c.id, p.x, p.y, p.z, npc.patrol_index
+            );
+        }
+        if npc.patrol_index != index {
+            index = npc.patrol_index;
+            since_progress = 0;
+            reached += 1;
+        } else {
+            since_progress += 1;
+            worst_stall = worst_stall.max(since_progress);
+            // Budget: walk the longest leg from a standing start, plus pause, plus 10 s.
+            let leg = waypoints
+                .iter()
+                .enumerate()
+                .map(|(i, a)| a.planar_distance(waypoints[(i + 1) % waypoints.len()]))
+                .fold(0.0f32, f32::max);
+            let budget = (leg / (NPC_PATROL_SPEED * TICK_DT)).ceil() as u64 + pause_ticks + 200;
+            if since_progress > budget {
+                panic!(
+                    "{label} stuck on waypoint {index} {:?} for {since_progress} ticks at tick {t}: pos ({:.3}, {:.3}), reached {reached}",
+                    waypoints[index], p.x, p.z
+                );
+            }
+        }
+    }
+    let laps = reached as usize / waypoints.len();
+    println!(
+        "{label}: {reached} waypoints reached in 10 simulated minutes ({laps} loops), longest wait on one waypoint {worst_stall} ticks"
+    );
+    assert!(
+        laps >= 3,
+        "{label} completed only {laps} loops in 10 minutes"
+    );
+}
+
+#[test]
+fn kael_patrol_soak_10_minutes() {
+    patrol_soak(ZONE_2_ID, NPC_ENTITY_ID_BASE + 108, "Outpost Scout Kael");
+}
+
+#[test]
+fn rowan_patrol_soak_10_minutes() {
+    patrol_soak(1, NPC_ENTITY_ID_BASE + 8, "Sanctuary Guard Rowan");
+}
