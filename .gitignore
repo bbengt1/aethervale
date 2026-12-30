@@ -41,3 +41,6 @@ __pycache__/
 *.gguf
 *.safetensors
 ai-npc-logs/
+
+# ADR-0017: Fab "Medieval English Timber Town & Tavern" kit (#240) is never committed
+client-ue/Content/MedievalEnglishTimberTown/

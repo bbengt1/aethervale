@@ -1,6 +1,8 @@
 #include "AethervaleZonePropsActor.h"
 
 #include "AethervaleKingsmarket.h"
+#include "AethervaleKingsmarketKit.h"
+#include "AethervaleFabAssetRegistry.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -39,6 +41,13 @@ void AAethervaleZonePropsActor::ClearKingsmarket()
 	TownRoofs.Reset();
 	TownLights.Reset();
 	TownBodies.Reset();
+	TownPartInstances.Reset();
+	for (UStaticMeshComponent* Comp : TownKitMeshes)
+	{
+		if (Comp) { Comp->DestroyComponent(); }
+	}
+	TownKitMeshes.Reset();
+	TownKitPlan = FAethervaleKitPlan();
 	TownLayout = FAethervaleTownLayout();
 	TownOpenRoof = INDEX_NONE;
 }
@@ -113,7 +122,8 @@ void AAethervaleZonePropsActor::BuildKingsmarket(const TArray<FAethervaleTownCol
 				});
 				TownRoofs[Part.RoofOf] = MakeComp(Cube, Tinted ? Tinted->Paint : Part.Paint, true);
 			}
-			TownRoofs[Part.RoofOf]->AddInstance(FAethervaleKingsmarket::PartTransform(Part));
+			const int32 RoofInstance = TownRoofs[Part.RoofOf]->AddInstance(FAethervaleKingsmarket::PartTransform(Part));
+			TownPartInstances.Add(TPair<int32, int32>(-(Part.RoofOf + 1), RoofInstance));
 			continue;
 		}
 		const int32 Key = static_cast<int32>(Part.Paint) * 2 + (Part.bCylinder ? 1 : 0);
@@ -130,6 +140,7 @@ void AAethervaleZonePropsActor::BuildKingsmarket(const TArray<FAethervaleTownCol
 			Buckets.Add(Key, Bucket);
 		}
 		const int32 Instance = TownMeshes[Bucket]->AddInstance(FAethervaleKingsmarket::PartTransform(Part));
+		TownPartInstances.Add(TPair<int32, int32>(Bucket, Instance));
 		if (Part.bBody)
 		{
 			TownBodies.Add(Part.ColliderId, TPair<int32, int32>(Bucket, Instance));
@@ -151,6 +162,8 @@ void AAethervaleZonePropsActor::BuildKingsmarket(const TArray<FAethervaleTownCol
 		}
 		TownLights.Add(Light);
 	}
+
+	ApplyKingsmarketKit();
 }
 
 void AAethervaleZonePropsActor::BuildKingsmarketZone(const aethervale::FHeightmapSampler& Sampler, UStaticMesh* CampfireMesh)
@@ -230,4 +243,137 @@ void AAethervaleZonePropsActor::UpdateKingsmarketRoofs(double WireX, double Wire
 bool AAethervaleZonePropsActor::IsKingsmarketRoofHidden(int32 BuildingIndex) const
 {
 	return TownRoofs.IsValidIndex(BuildingIndex) && TownRoofs[BuildingIndex] && !TownRoofs[BuildingIndex]->IsVisible();
+}
+
+namespace AethervaleTownKitDetail
+{
+	const TCHAR* const SlotIds[] = {
+		TEXT("km_arch_blacksmith"), TEXT("km_arch_blacksmith_roof"),
+		TEXT("km_arch_armorer"), TEXT("km_arch_tailor"), TEXT("km_arch_alchemist"),
+		TEXT("km_arch_bowyer"), TEXT("km_arch_general_goods"),
+		TEXT("km_arch_provisioner"), TEXT("km_arch_provisioner_roof"),
+		TEXT("km_arch_auction_house"),
+		TEXT("km_arch_city_wall"), TEXT("km_arch_gate"), TEXT("km_arch_gate_tower"),
+		TEXT("km_arch_market_cross"), TEXT("km_arch_well"), TEXT("km_arch_stall"), TEXT("km_arch_lantern"),
+	};
+
+	bool IncludesRoof(const FString& SlotId)
+	{
+		// Smithy and tavern structures ship without their slate roof.
+		return SlotId != TEXT("km_arch_blacksmith") && SlotId != TEXT("km_arch_provisioner");
+	}
+}
+
+void AAethervaleZonePropsActor::ApplyKingsmarketKit()
+{
+	ApplyKingsmarketKitSlots(ResolveKingsmarketKitSlots());
+}
+
+TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots() const
+{
+	TArray<FAethervaleKitSlot> Slots;
+	const FAethervaleFabAssetRegistry& Registry = FAethervaleFabAssetRegistry::Get();
+	for (const TCHAR* SlotId : AethervaleTownKitDetail::SlotIds)
+	{
+		FAethervaleKitSlot Slot;
+		Slot.SlotId = SlotId;
+		Slot.bIncludesRoof = AethervaleTownKitDetail::IncludesRoof(Slot.SlotId);
+		if (const aethervale::FLocalFabBinding* Binding = Registry.FindBinding(Slot.SlotId))
+		{
+			Slot.YawOffsetDeg = Binding->forward_yaw_offset_deg;
+			if (UStaticMesh* Mesh = Registry.TryLoadLocalFabStaticMesh(Slot.SlotId))
+			{
+				const FBox Box = Mesh->GetBoundingBox();
+				Slot.Bounds.bValid = true;
+				Slot.Bounds.Min = Box.Min;
+				Slot.Bounds.Max = Box.Max;
+				Slot.bBound = true;
+				LoadedKitMeshes.Add(Slot.SlotId, Mesh);
+			}
+		}
+		Slots.Add(Slot);
+	}
+	return Slots;
+}
+
+void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAethervaleKitSlot>& Slots)
+{
+	TownKitPlan = FAethervaleKingsmarketKit::BuildPlan(TownLayout, Slots);
+	if (TownKitPlan.Placements.Num() == 0)
+	{
+		return;
+	}
+
+	// Hide replaced fallback visuals by collapsing their instances. Transforms of the
+	// layout, colliders and recorded body locations stay unchanged; only the scale goes to zero.
+	for (int32 PartIndex = 0; PartIndex < TownKitPlan.HiddenParts.Num(); ++PartIndex)
+	{
+		if (!TownKitPlan.HiddenParts[PartIndex] || !TownPartInstances.IsValidIndex(PartIndex))
+		{
+			continue;
+		}
+		const TPair<int32, int32>& Ref = TownPartInstances[PartIndex];
+		UInstancedStaticMeshComponent* Comp = nullptr;
+		if (Ref.Key < 0)
+		{
+			const int32 Roof = -Ref.Key - 1;
+			Comp = TownRoofs.IsValidIndex(Roof) ? TownRoofs[Roof].Get() : nullptr;
+		}
+		else
+		{
+			Comp = TownMeshes.IsValidIndex(Ref.Key) ? TownMeshes[Ref.Key].Get() : nullptr;
+		}
+		if (!Comp)
+		{
+			continue;
+		}
+		FTransform Xf;
+		if (Comp->GetInstanceTransform(Ref.Value, Xf, false))
+		{
+			Xf.SetScale3D(FVector::ZeroVector);
+			Comp->UpdateInstanceTransform(Ref.Value, Xf, false, true, true);
+		}
+	}
+
+	const FAethervaleFabAssetRegistry& Registry = FAethervaleFabAssetRegistry::Get();
+	for (const FAethervaleKitPlacement& Place : TownKitPlan.Placements)
+	{
+		UStaticMesh* Mesh = nullptr;
+		if (TObjectPtr<UStaticMesh>* Found = LoadedKitMeshes.Find(Place.SlotId))
+		{
+			Mesh = Found->Get();
+		}
+		if (!Mesh)
+		{
+			Mesh = Registry.TryLoadLocalFabStaticMesh(Place.SlotId);
+		}
+		if (!Mesh)
+		{
+			const FAethervaleKitSlot* Slot = Slots.FindByPredicate([&Place](const FAethervaleKitSlot& S) { return S.SlotId == Place.SlotId; });
+			if (Slot && !Slot->bBound)
+			{
+				continue;
+			}
+			continue;
+		}
+		UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(this);
+		Comp->SetupAttachment(PropsRoot);
+		Comp->SetStaticMesh(Mesh);
+		Comp->SetMobility(EComponentMobility::Movable);
+		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Comp->SetGenerateOverlapEvents(false);
+		Comp->SetCanEverAffectNavigation(false);
+		Comp->SetCastShadow(true);
+		if (GetWorld())
+		{
+			Comp->RegisterComponent();
+		}
+		Comp->SetWorldTransform(Place.Transform);
+		TownKitMeshes.Add(Comp);
+	}
+}
+
+bool AAethervaleZonePropsActor::IsKingsmarketFallbackPartHidden(int32 PartIndex) const
+{
+	return TownKitPlan.IsPartHidden(PartIndex);
 }
