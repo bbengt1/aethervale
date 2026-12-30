@@ -134,11 +134,8 @@ void AAethervalePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReas
 
 bool AAethervalePlayerController::ShouldAutoCloseCrafting(const FVector& StationWirePos, const FVector& PlayerWirePos)
 {
-	// Wire coordinates are Y-up meters. The ground plane is X/Z, as in FindNearestWorldObject.
-	// FVector::Dist2D measures X/Y and would ignore the forward Z axis.
-	const FVector Delta = StationWirePos - PlayerWirePos;
-	const double Dist2D = FMath::Sqrt(Delta.X * Delta.X + Delta.Z * Delta.Z);
-	return Dist2D > 4.5;
+	// Wire coordinates are Y-up meters. The ground plane is X/Z.
+	return aethervale::lyra::PlanarDistanceXZ(StationWirePos.X, StationWirePos.Z, PlayerWirePos.X, PlayerWirePos.Z) > 4.5;
 }
 
 void AAethervalePlayerController::PlayerTick(float DeltaTime)
@@ -691,7 +688,9 @@ void AAethervalePlayerController::RefreshInWorldHud()
 	{
 		if (const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 		{
-			TargetDistanceMeters = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), ActiveTarget->GetLatestWirePosition());
+			const FVector PlayerWire = LocalChar->GetPredictedWirePosition();
+			const FVector TargetWire = ActiveTarget->GetLatestWirePosition();
+			TargetDistanceMeters = aethervale::lyra::PlanarDistanceXZ(PlayerWire.X, PlayerWire.Z, TargetWire.X, TargetWire.Z);
 		}
 	}
 
@@ -2131,13 +2130,27 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 		bInteractionDialogSeen = true;
 	}
 
-	// Wire positions are meters; release when the player moves beyond 5.0 m.
-	const double DistMeters = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), Npc->GetLatestWirePosition());
+	// Wire positions are Y-up meters; release when the player moves beyond 5.0 m on the X/Z ground plane.
+	const FVector PlayerWire = LocalChar->GetPredictedWirePosition();
+	const FVector NpcWire = Npc->GetLatestWirePosition();
+	const double DistMeters = aethervale::lyra::PlanarDistanceXZ(PlayerWire.X, PlayerWire.Z, NpcWire.X, NpcWire.Z);
 	const bool bDialogClosed = bInteractionDialogSeen && !bDialogOpen;
 	// Vendor catalog arrives asynchronously; if no dialog ever opens, release after a short grace period.
 	const bool bNeverOpened = !bInteractionDialogSeen && InteractionElapsedSec > 8.0f;
 	if (DistMeters > 5.0 || bDialogClosed || bNeverOpened || !Npc->IsAlive())
 	{
+		// Walking away closes the quest dialog and the vendor window as well as ending the interaction.
+		if (DistMeters > 5.0 && ZoneChatWidget.IsValid())
+		{
+			if (ZoneChatWidget->IsQuestDialogOpen())
+			{
+				ZoneChatWidget->CloseQuestDialog();
+			}
+			if (ZoneChatWidget->IsVendorPanelOpen())
+			{
+				ZoneChatWidget->CloseVendorPanel();
+			}
+		}
 		EndNpcInteraction();
 		return;
 	}

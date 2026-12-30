@@ -170,6 +170,9 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAethervaleNpcTalkFacingM191Test;
 #endif
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervaleTalkPlanarDistanceTestAccess;
+#endif
 	void BeginNpcInteraction(AAethervaleRemoteCharacter* Npc);
 	void EndNpcInteraction();
 	void UpdateNpcInteraction();
