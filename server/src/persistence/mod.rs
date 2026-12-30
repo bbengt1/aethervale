@@ -501,6 +501,14 @@ pub struct SqliteStore {
 /// Backwards-compatible alias for `SqliteStore`.
 pub type SqliteCharacterStore = SqliteStore;
 
+#[cfg(test)]
+impl SqliteStore {
+    /// Runs fixture SQL (for example, to make a trade's commit fail) in tests.
+    pub(crate) fn test_sql(&self, sql: &str) {
+        self.conn.lock().unwrap().execute_batch(sql).unwrap();
+    }
+}
+
 fn is_unique_violation(err: &rusqlite::Error) -> bool {
     matches!(
         err,
@@ -1206,13 +1214,18 @@ impl CharacterStore for SqliteStore {
         let mut seqs = self.save_seqs.lock().expect("save seq mutex poisoned");
         let entry = seqs.entry(character_id).or_insert_with(|| {
             let guard = self.conn.lock().expect("sqlite mutex poisoned");
-            guard
-                .query_row(
-                    "SELECT save_seq FROM characters WHERE id = ?1",
-                    params![character_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .unwrap_or(0)
+            match guard.query_row(
+                "SELECT save_seq FROM characters WHERE id = ?1",
+                params![character_id],
+                |row| row.get::<_, i64>(0),
+            ) {
+                Ok(seq) => seq,
+                Err(rusqlite::Error::QueryReturnedNoRows) => 0,
+                Err(err) => {
+                    tracing::error!(character_id, error = %err, "failed to read save sequence");
+                    0
+                }
+            }
         });
         *entry += 1;
         *entry
@@ -2267,6 +2280,101 @@ mod tests {
             assert_eq!(quest_count, 0);
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn m19_populated_v5_to_v6_migration_preserves_character_and_inventory() {
+        let dir =
+            std::env::temp_dir().join(format!("aethervale_v5_to_v6_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("v5.db");
+        drop(SqliteStore::open(db_path.to_str().unwrap()).unwrap());
+
+        // Revert the additive v6 changes to get a v5 schema, then populate it.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys = ON;
+                 DROP TABLE vendor_limited_stock;
+                 ALTER TABLE characters DROP COLUMN save_seq;
+                 INSERT INTO accounts (id, email, email_lower, password_hash)
+                     VALUES (1, 'a@ex.com', 'a@ex.com', '$argon2id$h1');
+                 INSERT INTO characters (id, account_id, name_lower, name, class_id, level, gold)
+                     VALUES (1, 1, 'alden', 'Alden', 'warrior', 3, 75);
+                 INSERT INTO character_inventory (character_id, slot, item_id, quantity)
+                     VALUES (1, 0, 'wolf_pelt', 2);
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+
+        let store = SqliteStore::open(db_path.to_str().unwrap()).expect("v5 -> v6 migration");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let ver: i32 = conn
+                .query_row("PRAGMA user_version;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 6);
+            let seq: i64 = conn
+                .query_row("SELECT save_seq FROM characters WHERE id = 1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(seq, 0);
+            let rows: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vendor_limited_stock", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0);
+        }
+        let mut rec = store
+            .load_owned_character(1, 1)
+            .await
+            .unwrap()
+            .expect("character preserved");
+        assert_eq!(rec.name, "Alden");
+        assert_eq!(rec.level, 3);
+        assert_eq!(rec.gold, 75);
+        assert_eq!(rec.bag.len(), 1);
+        assert_eq!(rec.bag[0].item_id, "wolf_pelt");
+        assert_eq!(rec.bag[0].quantity, 2);
+
+        // The migrated database accepts a trade with limited stock.
+        rec.gold = 50;
+        let stock = VendorStockWrite {
+            character_id: 1,
+            npc_entity_id: 1_000_200,
+            item_id: "ashen_iron_greatsword".into(),
+            remaining: 2,
+            restock_at: 1_900_000_900,
+        };
+        let seq = store.next_save_seq(1);
+        assert!(store.commit_vendor_trade(&rec, seq, Some(&stock)).unwrap());
+        drop(store);
+
+        let reopened = SqliteStore::open(db_path.to_str().unwrap()).expect("v6 reopen");
+        assert_eq!(
+            reopened
+                .load_vendor_stock(1, 1_000_200, "ashen_iron_greatsword")
+                .unwrap(),
+            Some(VendorStockState {
+                remaining: 2,
+                restock_at: 1_900_000_900
+            })
+        );
+        assert_eq!(
+            reopened
+                .load_owned_character(1, 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .gold,
+            50
+        );
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

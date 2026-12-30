@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Locked v0.10 protocol version (Side Quest 21: AI-voiced NPC, ADR-0021).
+/// Protocol v0.11 (M19: Kingsmarket zone 3, vendors and trading).
 pub const PROTOCOL_VERSION: u32 = 11;
 
 /// Maximum decoded `audio_b64` length of one `NpcVoice` chunk.

@@ -116,10 +116,14 @@ pub(super) fn validate_zone(
     // Drift between the generated colliders and the server's world objects.
     for c in world.colliders() {
         let source = c.source.as_deref().unwrap_or("");
-        // Kingsmarket (Zone 3) has no server world objects yet: its unlinked colliders
-        // (walls, buildings, stalls, fountain) are static city structure, kept as
-        // authored in the spec's zone_3.json.
-        if c.world_object_id.is_none() && (source.starts_with("scenery:") || zone_id == ZONE_3_ID) {
+        if c.world_object_id.is_none() && source.starts_with("scenery:") {
+            continue;
+        }
+        // Temporary exemption for Zone 3 (Kingsmarket) only: it has no server world
+        // objects yet, and protocol/terrain/zone_3.json is kept as specified.
+        // Remove this once Kingsmarket buildings and the gate land:
+        // https://github.com/bbengt1/aethervale/issues/205
+        if zone_id == ZONE_3_ID && c.world_object_id.is_none() {
             continue;
         }
         // Unlinked parts (gate posts and fences) belong to the one object of that template.
@@ -179,6 +183,24 @@ pub(super) fn validate_zone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlinked_world_object_exemption_is_zone_3_only() {
+        let t = HeightmapTerrain::zone_3();
+        let world = CollisionWorld::for_zone(ZONE_3_ID).unwrap();
+        let npcs = BTreeMap::new();
+        let objects = BTreeMap::new();
+        let unknown = |zone| {
+            validate_zone(zone, &world, &npcs, &objects, t)
+                .iter()
+                .filter(|e| e.contains("links unknown world object"))
+                .count()
+        };
+        assert_eq!(unknown(ZONE_3_ID), 0);
+        for zone in [STARTER_ZONE_ID, ZONE_2_ID, 4] {
+            assert_eq!(unknown(zone), world.colliders().len(), "zone {zone}");
+        }
+    }
 
     #[test]
     fn real_zone_data_is_valid() {

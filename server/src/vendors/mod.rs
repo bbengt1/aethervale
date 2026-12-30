@@ -197,7 +197,17 @@ pub fn vendor_stock_for_npc(zone_id: u32, npc_entity_id: u64) -> Vec<VendorItem>
         .iter()
         .find(|v| v.npc_entity_id == npc_entity_id)
     {
-        return v.stock.to_vec();
+        #[allow(unused_mut)]
+        let mut stock = v.stock.to_vec();
+        #[cfg(test)]
+        if let Some((item, limit)) = TEST_LIMITED_STOCK.with(|c| c.get()) {
+            for entry in &mut stock {
+                if entry.item_id == item {
+                    entry.limited_per_player = Some(limit);
+                }
+            }
+        }
+        return stock;
     }
     if npc_entity_id == VENDOR_BRAM {
         return from_zone_stock(crate::quests::ZONE_2_VENDOR_STOCK);
@@ -206,6 +216,18 @@ pub fn vendor_stock_for_npc(zone_id: u32, npc_entity_id: u64) -> Vec<VendorItem>
         return from_zone_stock(crate::quests::VENDOR_STOCK);
     }
     from_zone_stock(vendor_stock_for_zone(zone_id))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LIMITED_STOCK: std::cell::Cell<Option<(&'static str, u32)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Test fixture: makes one Kingsmarket item limited (E17).
+#[cfg(test)]
+pub(crate) fn set_test_limited_stock(v: Option<(&'static str, u32)>) {
+    TEST_LIMITED_STOCK.with(|c| c.set(v));
 }
 
 /// Buyback a vendor pays per unit of item_id: the item's existing sell_value.
