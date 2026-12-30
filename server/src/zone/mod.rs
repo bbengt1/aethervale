@@ -12425,14 +12425,15 @@ mod tests {
         ///
         /// Zone-scoped variants checked here:
         /// - ADR-0023 §8.4: Spawn, Despawn, WorldSnapshot, CombatEvent,
-        ///   AbilityCooldown, LootSpawn, LootDespawn, WorldObjectSync,
+        ///   LootSpawn, LootDespawn, WorldObjectSync,
         ///   NpcVoice, and ChatBroadcast on the `zone` and `npc` channels
         ///   (as well as any unknown chat channel).
         /// - Similar zone-local messages: EquipmentUpdate, WorldObjectUpdate,
         ///   VendorCatalog.
         ///
         /// Not zone-scoped: connection, account and character messages
-        /// (including InventorySync, QuestSync, ProgressionUpdate, PartySync,
+        /// (including AbilityCooldown, which carries over, InventorySync,
+        /// QuestSync, ProgressionUpdate, PartySync,
         /// GuildSync and WorldTimeSync), cross-zone party and guild chat, and
         /// WhisperReceived. ZoneTransfer itself is the boundary.
         ///
@@ -12461,7 +12462,6 @@ mod tests {
                     refs.entities.insert(*source_id);
                     refs.entities.insert(*target_id);
                 }
-                ServerMessage::AbilityCooldown { .. } => {}
                 ServerMessage::LootSpawn {
                     loot_id,
                     owner_entity_id,
@@ -12509,6 +12509,7 @@ mod tests {
                 | ServerMessage::LoginOk { .. }
                 | ServerMessage::ReturnedToCharacterSelect { .. }
                 | ServerMessage::ProgressionUpdate { .. }
+                | ServerMessage::AbilityCooldown { .. }
                 | ServerMessage::InventorySync { .. }
                 | ServerMessage::QuestSync { .. }
                 | ServerMessage::ZoneTransfer { .. }
