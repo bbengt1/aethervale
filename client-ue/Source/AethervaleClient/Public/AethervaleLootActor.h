@@ -27,6 +27,10 @@ public:
 	int64 GetLootId() const { return DropData.LootId; }
 	FVector GetWirePosition() const { return DropData.WirePosition; }
 
+	/** Targeted loot shows "> ... <" on its label, like targeted NPCs. */
+	void SetTargeted(bool bInTargeted);
+	bool IsTargeted() const { return bTargeted; }
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aethervale")
 	TObjectPtr<USceneComponent> Root;
@@ -40,5 +44,9 @@ public:
 protected:
 
 private:
+	void ApplyLootLabel();
+
 	FAethervaleLootDropData DropData;
+	FString LabelString;
+	bool bTargeted = false;
 };
