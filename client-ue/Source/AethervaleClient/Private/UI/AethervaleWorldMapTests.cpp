@@ -37,22 +37,23 @@ bool FAethervaleWorldMapLayoutTest::RunTest(const FString& Parameters)
 {
 	const FVector2D Canvas(600.0, 440.0);
 	TArray<FAethervaleWorldZone> Zones = {
-		MakeZone(1, TEXT("Aethervale Starter Valley"), FVector2D(0.0, 0.0)),
-		MakeZone(2, TEXT("Ashenwood Hollow"), FVector2D(240.0, -240.0)),
+		MakeZone(1, TEXT("Aethervale Meadow"), FVector2D(0.0, 0.0)),
+		MakeZone(2, TEXT("Ashenwood Hollow"), FVector2D(240.0, 0.0)),
 	};
 
-	// World extent: zone 1 [-100,100]^2, zone 2 [140,340] x [-340,-140] => x [-100,340], z [-340,100]. Spans 440 x 440.
+	// Architect layout: Zone 1 at the center [0,0], Ashenwood Hollow to the east [240,0].
+	// World extent: zone 1 [-100,100]^2, zone 2 [140,340] x [-100,100] => x [-100,340], z [-100,100]. Spans 440 x 200.
 	const FAethervaleWorldMapLayout InZone2 = FAethervaleWorldMapData::BuildLayout(Zones, 2, Canvas);
 	TestEqual(TEXT("Two zones laid out"), InZone2.Zones.Num(), 2);
 	if (InZone2.Zones.Num() != 2)
 	{
 		return false;
 	}
-	TestTrue(TEXT("World min"), NearlyPx(InZone2.WorldMin, FVector2D(-100.0, -340.0)));
+	TestTrue(TEXT("World min"), NearlyPx(InZone2.WorldMin, FVector2D(-100.0, -100.0)));
 	TestTrue(TEXT("World max"), NearlyPx(InZone2.WorldMax, FVector2D(340.0, 100.0)));
 
-	// Padding 28 => available 544 x 384, limited by height: scale = 384 / 440.
-	const double Scale = 384.0 / 440.0;
+	// Padding 28 => available 544 x 384, limited by width: scale = 544 / 440.
+	const double Scale = 544.0 / 440.0;
 	TestTrue(TEXT("Uniform scale fits limiting axis"), FMath::IsNearlyEqual(InZone2.PixelsPerMeter, Scale, 1e-6));
 
 	const FAethervaleWorldZoneRect* Z1 = InZone2.FindZoneRect(1);
@@ -71,9 +72,10 @@ bool FAethervaleWorldMapLayoutTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Zone rects share a size"), NearlyPx(S1, S2));
 	TestTrue(TEXT("Rect size is 200 m * scale"), FMath::IsNearlyEqual(S1.X, 200.0 * Scale, 0.01));
 
-	// Zone 2 is north-east of zone 1: further right and higher on screen.
+	// Ashenwood Hollow is east of Zone 1, on the same row.
 	TestTrue(TEXT("Zone 2 is east of Zone 1"), Z2->MinPx.X > Z1->MaxPx.X);
-	TestTrue(TEXT("Zone 2 is north of Zone 1 (smaller screen Y)"), Z2->MaxPx.Y < Z1->MinPx.Y);
+	TestTrue(TEXT("Zone 2 is level with Zone 1"), FMath::IsNearlyEqual(Z2->CenterPx.Y, Z1->CenterPx.Y, 0.01));
+	TestTrue(TEXT("Zone 1 is centered horizontally in the world extent"), Z1->CenterPx.X < Canvas.X * 0.5);
 
 	// Everything stays inside the padded canvas.
 	for (const FAethervaleWorldZoneRect& R : InZone2.Zones)
@@ -82,10 +84,10 @@ bool FAethervaleWorldMapLayoutTest::RunTest(const FString& Parameters)
 			R.MinPx.X >= 28.0 - 0.01 && R.MinPx.Y >= 28.0 - 0.01 && R.MaxPx.X <= 572.0 + 0.01 && R.MaxPx.Y <= 412.0 + 0.01);
 		TestEqual(TEXT("Closed corner loop"), R.CornersPx.Num(), 5);
 	}
-	// Height is the limiting axis, so content touches the vertical padding and is centered horizontally.
-	TestTrue(TEXT("Top touches padding"), FMath::IsNearlyEqual(Z2->MinPx.Y, 28.0, 0.01));
-	TestTrue(TEXT("Bottom touches padding"), FMath::IsNearlyEqual(Z1->MaxPx.Y, 412.0, 0.01));
-	TestTrue(TEXT("Horizontally centered"), FMath::IsNearlyEqual(Z1->MinPx.X - 0.0, Canvas.X - Z2->MaxPx.X, 0.01));
+	// Width is the limiting axis, so content touches the horizontal padding and is centered vertically.
+	TestTrue(TEXT("Left touches padding"), FMath::IsNearlyEqual(Z1->MinPx.X, 28.0, 0.01));
+	TestTrue(TEXT("Right touches padding"), FMath::IsNearlyEqual(Z2->MaxPx.X, 572.0, 0.01));
+	TestTrue(TEXT("Vertically centered"), FMath::IsNearlyEqual(Z1->MinPx.Y, Canvas.Y - Z1->MaxPx.Y, 0.01));
 
 	// Current-zone highlight follows the current zone id.
 	TestFalse(TEXT("Zone 1 not highlighted while in Zone 2"), Z1->bIsCurrentZone);
@@ -199,7 +201,7 @@ bool FAethervaleWorldMapDataDrivenTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(TEXT("Zone 1 has world_origin in data"), R1->bHasWorldOrigin);
 		TestTrue(TEXT("Zone 2 has world_origin in data"), R2->bHasWorldOrigin);
-		TestEqual(TEXT("Zone 1 data name"), R1->Name, FString(TEXT("Aethervale Starter Valley")));
+		TestEqual(TEXT("Zone 1 labeled with the client UI name"), R1->Name, FString(TEXT("Aethervale Meadow")));
 		TestEqual(TEXT("Zone 2 data name"), R2->Name, FString(TEXT("Ashenwood Hollow")));
 		FVector2D A0, A1, B0, B1;
 		R1->GetWorldBounds(A0, A1);
@@ -224,7 +226,7 @@ bool FAethervaleWorldMapDataDrivenTest::RunTest(const FString& Parameters)
 	// Copy a heightmap descriptor too; it must not be mistaken for a zone.
 	FFileHelper::SaveStringToFile(TEXT("{\"zone_id\": 1}"), *FPaths::Combine(TempDir, TEXT("zone_1_heightmap.json")));
 	FFileHelper::SaveStringToFile(
-		TEXT("{\"schema_version\": 2, \"zone_id\": 3, \"name\": \"Test City\", \"world_origin\": [-300.0, 0.0], \"bounds\": {\"min_x\": -150, \"max_x\": 150, \"min_z\": -150, \"max_z\": 150}}"),
+		TEXT("{\"schema_version\": 2, \"zone_id\": 3, \"name\": \"Kingsmarket (test)\", \"world_origin\": [0.0, -300.0], \"bounds\": {\"min_x\": -150, \"max_x\": 150, \"min_z\": -150, \"max_z\": 150}}"),
 		*FPaths::Combine(TempDir, TEXT("zone_3.json")));
 
 	const TArray<FAethervaleWorldZone> WithCity = FAethervaleWorldMapData::LoadZonesFromDirectory(TempDir);
@@ -234,12 +236,13 @@ bool FAethervaleWorldMapDataDrivenTest::RunTest(const FString& Parameters)
 	TestNotNull(TEXT("Third zone appears in the layout"), City);
 	if (City)
 	{
-		TestEqual(TEXT("Third zone labeled from its data"), City->Label, FString(TEXT("Test City")));
+		TestEqual(TEXT("Third zone labeled from its data"), City->Label, FString(TEXT("Kingsmarket (test)")));
 		TestTrue(TEXT("Third zone highlighted when current"), City->bIsCurrentZone);
 		const FAethervaleWorldZoneRect* First = CityLayout.FindZoneRect(1);
 		if (First)
 		{
-			TestTrue(TEXT("City placed west of Zone 1 per its world_origin"), City->MaxPx.X < First->MinPx.X);
+			TestTrue(TEXT("Third zone placed north of Zone 1 per its world_origin"), City->MaxPx.Y < First->MinPx.Y);
+			TestTrue(TEXT("Third zone centered over Zone 1"), FMath::IsNearlyEqual(City->CenterPx.X, First->CenterPx.X, 0.01));
 			const FVector2D CitySize = City->MaxPx - City->MinPx;
 			const FVector2D FirstSize = First->MaxPx - First->MinPx;
 			TestTrue(TEXT("City rect is 1.5x Zone 1 (300 m vs 200 m)"), FMath::IsNearlyEqual(CitySize.X, FirstSize.X * 1.5, 0.01));

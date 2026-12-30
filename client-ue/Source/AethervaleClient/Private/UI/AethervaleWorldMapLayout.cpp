@@ -1,5 +1,7 @@
 #include "UI/AethervaleWorldMapLayout.h"
 
+#include "UI/AethervaleMinimap.h"
+
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "HAL/FileManager.h"
@@ -108,6 +110,12 @@ bool FAethervaleWorldMapData::ParseZoneJson(const FString& Json, int32 FallbackZ
 	if (!Root->TryGetStringField(TEXT("name"), Zone.Name) || Zone.Name.IsEmpty())
 	{
 		Zone.Name = FString::Printf(TEXT("Zone %d"), Zone.ZoneId);
+	}
+	// Labels use the same zone names as the rest of the client UI (Zone 1 is "Aethervale Meadow" there,
+	// while the terrain data says "Aethervale Starter Valley"). Unknown ids keep their data name.
+	if (Zone.ZoneId == 1 || Zone.ZoneId == 2)
+	{
+		Zone.Name = FAethervaleMapProjection::GetZoneDisplayName(Zone.ZoneId);
 	}
 
 	const TSharedPtr<FJsonObject>* Bounds = nullptr;

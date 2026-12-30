@@ -4,7 +4,7 @@
   "name": "Ashenwood Hollow",
   "world_origin": [
     240.0,
-    -240.0
+    0.0
   ],
   "heightmap_file": "zone_2_heightmap.r16",
   "heightmap_sha256": "d936e30eb28ef885758bddfc068edeff321e98948be083ea05413cc6706c2750",
