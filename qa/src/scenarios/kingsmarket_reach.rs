@@ -1,5 +1,6 @@
 //! Kingsmarket NPC reachability: every client enters each building through its
 //! only doorway and interacts with the NPC behind the counter.
+//! Additional clients walk to the mailbox in each zone and list mail.
 use super::*;
 use std::sync::Arc;
 
@@ -222,20 +223,16 @@ async fn straight(
     Ok(())
 }
 
-async fn visit(addr: String, index: usize, zones: Zones) -> Result<(), String> {
-    let v = &VISITS[index];
-    let z1 = zones.get(1);
-    let z3 = zones.get(3);
-    let name = format!("KmReach{index}n{}", unique_suffix());
-    let (client, info) = HeadlessClient::connect_and_login(&addr, &name).await?;
-    let mut bot = Bot {
+async fn login(addr: &str, name: &str, label: &str) -> Result<Bot, String> {
+    let (client, info) = HeadlessClient::connect_and_login(addr, name).await?;
+    let bot = Bot {
         client,
         id: info.entity_id,
         me: Me {
             pos: info.position,
             dead: false,
         },
-        label: v.name.to_string(),
+        label: label.to_string(),
         violations: Vec::new(),
         checks: 0,
         approached: BTreeSet::new(),
@@ -247,6 +244,15 @@ async fn visit(addr: String, index: usize, zones: Zones) -> Result<(), String> {
         fights: 0,
         fought: false,
     };
+    Ok(bot)
+}
+
+async fn visit(addr: String, index: usize, zones: Zones) -> Result<(), String> {
+    let v = &VISITS[index];
+    let z1 = zones.get(1);
+    let z3 = zones.get(3);
+    let name = format!("KmReach{index}n{}", unique_suffix());
+    let mut bot = login(&addr, &name, v.name).await?;
     travel(&mut bot, &z1, ZONE_1_TO_Z3_PORTAL, 3.0).await?;
     transfer_to_zone_3(&mut bot).await?;
     bot.refresh(&z3).await?;
@@ -351,14 +357,159 @@ async fn visit(addr: String, index: usize, zones: Zones) -> Result<(), String> {
     Ok(())
 }
 
-// TODO(#251): Enable mailbox reachability checks once the mail protocol merges.
-// Walk to each mailbox, confirm the player is within 5.0 m, send MailList and
-// assert a successful MailPage response (ADR-0023 §5.1). Enter the Kingsmarket
-// Auction House through its south door at (0, -24).
-// Mailboxes: (zone, world object id, local position)
-//   (1, 3_000_010, (0.0, 5.0))   Aethervale Meadow
-//   (2, 3_000_110, (-3.0, 3.0))  Ashenwood Hollow
-//   (3, 3_000_201, (8.0, -32.0)) Kingsmarket Auction House
+// ADR-0023 §5.1: each zone has one mailbox.
+struct MailboxVisit {
+    id: u64,
+    zone: u32,
+    position: (f64, f64),
+    stand: (f64, f64),
+}
+
+const MAILBOXES: [MailboxVisit; 3] = [
+    MailboxVisit {
+        id: 3_000_010,
+        zone: 1,
+        position: (0.0, 5.0),
+        stand: (0.0, 3.5),
+    },
+    MailboxVisit {
+        id: 3_000_110,
+        zone: 2,
+        position: (-3.0, 3.0),
+        stand: (-3.0, 1.5),
+    },
+    MailboxVisit {
+        id: 3_000_201,
+        zone: 3,
+        position: (8.0, -32.0),
+        stand: (6.5, -32.0),
+    },
+];
+
+async fn request_mail(bot: &mut Bot) -> Result<Result<u32, (String, String)>, String> {
+    bot.client
+        .send(&crate::protocol::ClientMessage::MailList { page: 0 })
+        .await?;
+    bot.client
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::MailPage {
+                page: 0,
+                total_count,
+                ..
+            } => Some(Ok(total_count)),
+            ServerMessage::Error { code, message, .. } => Some(Err((code, message))),
+            _ => None,
+        })
+        .await
+}
+
+async fn visit_mailbox(addr: String, index: usize, zones: Zones) -> Result<(), String> {
+    let m = &MAILBOXES[index];
+    let z1 = zones.get(1);
+    let zone = zones.get(m.zone);
+    let label = format!("mailbox {} (zone {})", m.id, m.zone);
+    let name = format!("KmMail{index}n{}", unique_suffix());
+    let mut bot = login(&addr, &name, &label).await?;
+
+    // First go somewhere away from the mailbox and verify mail listing is refused.
+    let away = match m.zone {
+        1 => {
+            bot.refresh(&z1).await?;
+            (0.0, -3.0)
+        }
+        2 => {
+            travel(&mut bot, &z1, (58.0, -52.0), 3.0).await?;
+            bot.client.use_portal(super::super::PORTAL_Z1_TO_Z2).await?;
+            let mut last_error = None;
+            bot.client
+                .recv_until(Duration::from_secs(3), |msg| match msg {
+                    ServerMessage::ZoneTransfer { to_zone_id: 2, .. } => Some(Ok::<(), String>(())),
+                    ServerMessage::Error { code, message, .. } => {
+                        last_error = Some(format!("{code}: {message}"));
+                        None
+                    }
+                    _ => None,
+                })
+                .await
+                .map_err(|e| format!("ZoneTransfer to zone 2 failed: {e} ({last_error:?})"))??;
+            bot.refresh(&zone).await?;
+            (-9.0, 10.0)
+        }
+        3 => {
+            travel(&mut bot, &z1, ZONE_1_TO_Z3_PORTAL, 3.0).await?;
+            transfer_to_zone_3(&mut bot).await?;
+            bot.refresh(&zone).await?;
+            (0.0, -22.0)
+        }
+        _ => return Err(format!("unknown mailbox zone {}", m.zone)),
+    };
+    travel(&mut bot, &zone, away, 0.0).await?;
+    bot.refresh(&zone).await?;
+    if dist(xz(bot.me.pos), m.position) <= 5.0 {
+        return Err(format!(
+            "{label}: negative check started too close at {:?}",
+            xz(bot.me.pos)
+        ));
+    }
+    match request_mail(&mut bot).await? {
+        Err((code, _)) if code == "out_of_range" => {}
+        other => {
+            return Err(format!(
+                "{label}: expected out_of_range away from mailbox, got {other:?}"
+            ))
+        }
+    }
+
+    if m.zone == 3 {
+        // Enter through the Auction House's centered south door.
+        straight(&mut bot, &zone, (0.0, -22.0), 30, true).await?;
+        for wp in [(0.0, -24.3), (0.0, -26.5), (0.0, -32.0), m.stand] {
+            straight(&mut bot, &zone, wp, 100, true).await?;
+        }
+        if !inside(&VISITS[7], xz(bot.me.pos)) {
+            return Err(format!("{label}: did not enter the Auction House"));
+        }
+    } else {
+        travel(&mut bot, &zone, m.stand, 0.0).await?;
+    }
+    bot.refresh(&zone).await?;
+    let p = xz(bot.me.pos);
+    let d = dist(p, m.position);
+    if d > 5.0 {
+        return Err(format!("{label}: player at {p:?} is {d:.2} m away"));
+    }
+
+    // Confirm the specific mailbox object exists before listing mail.
+    bot.client.world_object_interact(m.id).await?;
+    bot.client
+        .recv_until(Duration::from_secs(3), |msg| match msg {
+            ServerMessage::MailNotice { .. } => Some(Ok(())),
+            ServerMessage::Error { code, message, .. } => Some(Err(format!(
+                "{label}: object interaction failed: {code}: {message}"
+            ))),
+            _ => None,
+        })
+        .await??;
+    match request_mail(&mut bot).await? {
+        Ok(total) => {
+            println!(
+                "    {label}: at ({:.2}, {:.2}), {d:.2} m away; MailPage with {total} mails",
+                p.0, p.1
+            );
+        }
+        Err((code, message)) => {
+            return Err(format!("{label}: MailList failed: {code}: {message}"));
+        }
+    }
+    if !bot.violations.is_empty() {
+        return Err(format!(
+            "{label}: collision violations: {:?}",
+            bot.violations
+        ));
+    }
+    Ok(())
+}
+
 pub async fn run(addr: &str) -> Result<(), String> {
     let zones = Zones([
         Arc::new(Zone::load(1)?),
@@ -370,6 +521,16 @@ pub async fn run(addr: &str) -> Result<(), String> {
         tasks.push((
             v.name,
             tokio::spawn(visit(addr.to_string(), i, zones.clone())),
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    for (i, label) in ["mailbox 3000010", "mailbox 3000110", "mailbox 3000201"]
+        .into_iter()
+        .enumerate()
+    {
+        tasks.push((
+            label,
+            tokio::spawn(visit_mailbox(addr.to_string(), i, zones.clone())),
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
