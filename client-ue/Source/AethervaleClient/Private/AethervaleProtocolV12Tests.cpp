@@ -28,7 +28,7 @@ bool FAethervaleProtocolV12EpochFilterTest::RunTest(const FString& Parameters)
 
 	// 1. LoginOk sets epoch 0 and local entity id 101.
 	TestTrue(TEXT("LoginOk parses"), Net->ProcessServerPayload(
-		TEXT("{"type":"LoginOk","character_id":7,"entity_id":101,"zone_id":1,"server_tick":50,"name":"Aldric","class_id":"warrior","position":{"x":0,"y":0,"z":0},"yaw":0,"hp":120,"max_hp":120,"transfer_epoch":0}")));
+		TEXT("{\"type\":\"LoginOk\",\"character_id\":7,\"entity_id\":101,\"zone_id\":1,\"server_tick\":50,\"name\":\"Aldric\",\"class_id\":\"warrior\",\"position\":{\"x\":0,\"y\":0,\"z\":0},\"yaw\":0,\"hp\":120,\"max_hp\":120,\"transfer_epoch\":0}")));
 	TestEqual(TEXT("LoginOk sets epoch 0"), Net->GetCurrentZoneEpoch(), uint64(0));
 	TestEqual(TEXT("LoginOk sets local entity id"), Net->GetLocalEntityId(), int64(101));
 
@@ -36,7 +36,7 @@ bool FAethervaleProtocolV12EpochFilterTest::RunTest(const FString& Parameters)
 	FAethervaleZoneTransferData GotTransfer;
 	Net->OnZoneTransfer.AddLambda([&GotTransfer](const FAethervaleZoneTransferData& In) { GotTransfer = In; });
 	TestTrue(TEXT("Portal ZoneTransfer parses"), Net->ProcessServerPayload(
-		TEXT("{"type":"ZoneTransfer","from_zone_id":1,"to_zone_id":2,"zone_name":"Ashenwood Hollow","position":{"x":-96.0,"y":14.6,"z":0.0},"yaw":0.0,"world_time_hours":10.5,"day_length_seconds":1200.0,"transfer_reason":"portal","transfer_epoch":1,"last_processed_seq":418}")));
+		TEXT("{\"type\":\"ZoneTransfer\",\"from_zone_id\":1,\"to_zone_id\":2,\"zone_name\":\"Ashenwood Hollow\",\"position\":{\"x\":-96.0,\"y\":14.6,\"z\":0.0},\"yaw\":0.0,\"world_time_hours\":10.5,\"day_length_seconds\":1200.0,\"transfer_reason\":\"portal\",\"transfer_epoch\":1,\"last_processed_seq\":418}")));
 	TestEqual(TEXT("Portal transfer_reason"), GotTransfer.TransferReason, FString(TEXT("portal")));
 	TestFalse(TEXT("Portal transfer has no link_id"), GotTransfer.bHasLinkId);
 	TestEqual(TEXT("Portal transfer_epoch"), GotTransfer.TransferEpoch, int64(1));
@@ -44,7 +44,7 @@ bool FAethervaleProtocolV12EpochFilterTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("CurrentZoneEpoch updated to 1"), Net->GetCurrentZoneEpoch(), uint64(1));
 
 	TestTrue(TEXT("Border ZoneTransfer parses"), Net->ProcessServerPayload(
-		TEXT("{"type":"ZoneTransfer","from_zone_id":2,"to_zone_id":1,"zone_name":"Aethervale Meadow","position":{"x":0.0,"y":0.0,"z":0.0},"yaw":0.0,"world_time_hours":11.0,"day_length_seconds":1200.0,"transfer_reason":"border","link_id":"z1_z2","transfer_epoch":2,"last_processed_seq":500}")));
+		TEXT("{\"type\":\"ZoneTransfer\",\"from_zone_id\":2,\"to_zone_id\":1,\"zone_name\":\"Aethervale Meadow\",\"position\":{\"x\":0.0,\"y\":0.0,\"z\":0.0},\"yaw\":0.0,\"world_time_hours\":11.0,\"day_length_seconds\":1200.0,\"transfer_reason\":\"border\",\"link_id\":\"z1_z2\",\"transfer_epoch\":2,\"last_processed_seq\":500}")));
 	TestEqual(TEXT("Border transfer_reason"), GotTransfer.TransferReason, FString(TEXT("border")));
 	TestTrue(TEXT("Border transfer has link_id"), GotTransfer.bHasLinkId);
 	TestEqual(TEXT("Border link_id"), GotTransfer.LinkId, FString(TEXT("z1_z2")));
@@ -77,38 +77,38 @@ bool FAethervaleProtocolV12EpochFilterTest::RunTest(const FString& Parameters)
 	const uint64 WarnBefore = Net->GetProtocolWarningCount();
 
 	// Stale (epoch 1) -> all dropped
-	Net->ProcessServerPayload(TEXT("{"type":"Spawn","zone_epoch":1,"entity_id":200,"kind":"player"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"Despawn","zone_epoch":1,"entity_id":200,"reason":"left_zone"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"WorldSnapshot","zone_epoch":1,"server_tick":10,"last_processed_seq":1,"entities":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"CombatEvent","zone_epoch":1,"server_tick":10,"source_id":101,"target_id":200,"ability_id":"a","kind":"damage","amount":5,"target_hp":5,"target_max_hp":10}"));
-	Net->ProcessServerPayload(TEXT("{"type":"LootSpawn","zone_epoch":1,"loot_id":1,"owner_entity_id":101,"position":{"x":0,"y":0,"z":0},"gold":1,"items":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"LootDespawn","zone_epoch":1,"loot_id":1,"reason":"looted"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"WorldObjectSync","zone_epoch":1,"zone_id":1,"objects":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"WorldObjectUpdate","zone_epoch":1,"object":{"object_id":1,"kind":"seat","state":"ready"}}"));
-	Net->ProcessServerPayload(TEXT("{"type":"VendorCatalog","zone_epoch":1,"npc_entity_id":1000200,"npc_name":"V","items":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"NpcVoice","zone_epoch":1,"npc_entity_id":1000100,"utterance_id":1,"codec":"pcm16","sample_rate":24000,"seq":0,"final":true,"audio_b64":""}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Spawn\",\"zone_epoch\":1,\"entity_id\":200,\"kind\":\"player\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Despawn\",\"zone_epoch\":1,\"entity_id\":200,\"reason\":\"left_zone\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"WorldSnapshot\",\"zone_epoch\":1,\"server_tick\":10,\"last_processed_seq\":1,\"entities\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"CombatEvent\",\"zone_epoch\":1,\"server_tick\":10,\"source_id\":101,\"target_id\":200,\"ability_id\":\"a\",\"kind\":\"damage\",\"amount\":5,\"target_hp\":5,\"target_max_hp\":10}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"LootSpawn\",\"zone_epoch\":1,\"loot_id\":1,\"owner_entity_id\":101,\"position\":{\"x\":0,\"y\":0,\"z\":0},\"gold\":1,\"items\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"LootDespawn\",\"zone_epoch\":1,\"loot_id\":1,\"reason\":\"looted\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"WorldObjectSync\",\"zone_epoch\":1,\"zone_id\":1,\"objects\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"WorldObjectUpdate\",\"zone_epoch\":1,\"object\":{\"object_id\":1,\"kind\":\"seat\",\"state\":\"ready\"}}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"VendorCatalog\",\"zone_epoch\":1,\"npc_entity_id\":1000200,\"npc_name\":\"V\",\"items\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"NpcVoice\",\"zone_epoch\":1,\"npc_entity_id\":1000100,\"utterance_id\":1,\"codec\":\"pcm16\",\"sample_rate\":24000,\"seq\":0,\"final\":true,\"audio_b64\":\"\"}"));
 	TestEqual(TEXT("All 10 stale zone-scoped messages dropped"), Net->GetStaleEpochDropCount() - StaleBefore, uint64(10));
 
 	// Missing epoch -> all rejected with protocol warning
-	Net->ProcessServerPayload(TEXT("{"type":"Spawn","entity_id":200,"kind":"player"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"VendorCatalog","npc_entity_id":1000200,"npc_name":"V","items":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"NpcVoice","npc_entity_id":1000100,"utterance_id":1,"codec":"pcm16","sample_rate":24000,"seq":0,"final":true,"audio_b64":""}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Spawn\",\"entity_id\":200,\"kind\":\"player\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"VendorCatalog\",\"npc_entity_id\":1000200,\"npc_name\":\"V\",\"items\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":1,\"codec\":\"pcm16\",\"sample_rate\":24000,\"seq\":0,\"final\":true,\"audio_b64\":\"\"}"));
 	TestEqual(TEXT("Missing epoch on zone-scoped logs protocol warnings"), Net->GetProtocolWarningCount() - WarnBefore, uint64(3));
 	TestEqual(TEXT("No stale/missing Spawn applied"), SpawnCount, 0);
 	TestEqual(TEXT("No stale/missing VendorCatalog applied"), VendorCount, 0);
 	TestEqual(TEXT("No stale/missing NpcVoice applied"), VoiceCount, 0);
 
 	// Current epoch 2 -> all accepted
-	Net->ProcessServerPayload(TEXT("{"type":"Spawn","zone_epoch":2,"entity_id":200,"kind":"player"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"Despawn","zone_epoch":2,"entity_id":200,"reason":"left_zone"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"WorldSnapshot","zone_epoch":2,"server_tick":10,"last_processed_seq":1,"entities":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"CombatEvent","zone_epoch":2,"server_tick":10,"source_id":101,"target_id":200,"ability_id":"a","kind":"damage","amount":5,"target_hp":5,"target_max_hp":10}"));
-	Net->ProcessServerPayload(TEXT("{"type":"LootSpawn","zone_epoch":2,"loot_id":1,"owner_entity_id":101,"position":{"x":0,"y":0,"z":0},"gold":1,"items":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"LootDespawn","zone_epoch":2,"loot_id":1,"reason":"looted"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"WorldObjectSync","zone_epoch":2,"zone_id":1,"objects":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"WorldObjectUpdate","zone_epoch":2,"object":{"object_id":1,"kind":"seat","state":"ready"}}"));
-	Net->ProcessServerPayload(TEXT("{"type":"VendorCatalog","zone_epoch":2,"npc_entity_id":1000200,"npc_name":"V","items":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"NpcVoice","zone_epoch":2,"npc_entity_id":1000100,"utterance_id":1,"codec":"pcm16","sample_rate":24000,"seq":0,"final":true,"audio_b64":""}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Spawn\",\"zone_epoch\":2,\"entity_id\":200,\"kind\":\"player\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Despawn\",\"zone_epoch\":2,\"entity_id\":200,\"reason\":\"left_zone\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"WorldSnapshot\",\"zone_epoch\":2,\"server_tick\":10,\"last_processed_seq\":1,\"entities\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"CombatEvent\",\"zone_epoch\":2,\"server_tick\":10,\"source_id\":101,\"target_id\":200,\"ability_id\":\"a\",\"kind\":\"damage\",\"amount\":5,\"target_hp\":5,\"target_max_hp\":10}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"LootSpawn\",\"zone_epoch\":2,\"loot_id\":1,\"owner_entity_id\":101,\"position\":{\"x\":0,\"y\":0,\"z\":0},\"gold\":1,\"items\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"LootDespawn\",\"zone_epoch\":2,\"loot_id\":1,\"reason\":\"looted\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"WorldObjectSync\",\"zone_epoch\":2,\"zone_id\":1,\"objects\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"WorldObjectUpdate\",\"zone_epoch\":2,\"object\":{\"object_id\":1,\"kind\":\"seat\",\"state\":\"ready\"}}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"VendorCatalog\",\"zone_epoch\":2,\"npc_entity_id\":1000200,\"npc_name\":\"V\",\"items\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"NpcVoice\",\"zone_epoch\":2,\"npc_entity_id\":1000100,\"utterance_id\":1,\"codec\":\"pcm16\",\"sample_rate\":24000,\"seq\":0,\"final\":true,\"audio_b64\":\"\"}"));
 	TestEqual(TEXT("Spawn accepted"), SpawnCount, 1);
 	TestEqual(TEXT("Despawn accepted"), DespawnCount, 1);
 	TestEqual(TEXT("WorldSnapshot accepted"), SnapCount, 1);
@@ -131,45 +131,45 @@ bool FAethervaleProtocolV12EpochFilterTest::RunTest(const FString& Parameters)
 	Net->OnServerError.AddLambda([&](const FString&) { ++ErrorCount; });
 
 	// Own EquipmentUpdate without epoch -> accepted
-	Net->ProcessServerPayload(TEXT("{"type":"EquipmentUpdate","entity_id":101,"equipment":{"weapon":"iron_broadsword"},"server_tick":20}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"EquipmentUpdate\",\"entity_id\":101,\"equipment\":{\"weapon\":\"iron_broadsword\"},\"server_tick\":20}"));
 	TestEqual(TEXT("Own EquipmentUpdate without epoch accepted"), EquipCount, 1);
 
 	// Other EquipmentUpdate without epoch -> rejected with protocol warning
 	const uint64 WarnEquip = Net->GetProtocolWarningCount();
-	Net->ProcessServerPayload(TEXT("{"type":"EquipmentUpdate","entity_id":202,"equipment":{"weapon":"iron_broadsword"},"server_tick":21}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"EquipmentUpdate\",\"entity_id\":202,\"equipment\":{\"weapon\":\"iron_broadsword\"},\"server_tick\":21}"));
 	TestEqual(TEXT("Other EquipmentUpdate without epoch rejected"), EquipCount, 1);
 	TestEqual(TEXT("Other EquipmentUpdate missing epoch logs warning"), Net->GetProtocolWarningCount(), WarnEquip + 1);
 
 	// Other EquipmentUpdate with stale epoch -> dropped; with current epoch -> accepted
-	Net->ProcessServerPayload(TEXT("{"type":"EquipmentUpdate","zone_epoch":1,"entity_id":202,"equipment":{"weapon":"iron_broadsword"},"server_tick":22}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"EquipmentUpdate\",\"zone_epoch\":1,\"entity_id\":202,\"equipment\":{\"weapon\":\"iron_broadsword\"},\"server_tick\":22}"));
 	TestEqual(TEXT("Other EquipmentUpdate stale epoch dropped"), EquipCount, 1);
-	Net->ProcessServerPayload(TEXT("{"type":"EquipmentUpdate","zone_epoch":2,"entity_id":202,"equipment":{"weapon":"iron_broadsword"},"server_tick":23}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"EquipmentUpdate\",\"zone_epoch\":2,\"entity_id\":202,\"equipment\":{\"weapon\":\"iron_broadsword\"},\"server_tick\":23}"));
 	TestEqual(TEXT("Other EquipmentUpdate current epoch accepted"), EquipCount, 2);
 
 	// ChatBroadcast: say/yell/zone/npc without epoch -> rejected with warning
 	const uint64 WarnChat = Net->GetProtocolWarningCount();
-	Net->ProcessServerPayload(TEXT("{"type":"ChatBroadcast","channel":"say","from_entity_id":202,"from_name":"B","text":"hi"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"ChatBroadcast","channel":"yell","from_entity_id":202,"from_name":"B","text":"hi"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"ChatBroadcast","channel":"zone","from_entity_id":202,"from_name":"B","text":"hi"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"ChatBroadcast","channel":"npc","from_entity_id":1000100,"from_name":"Lyra","text":"hi"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"say\",\"from_entity_id\":202,\"from_name\":\"B\",\"text\":\"hi\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"yell\",\"from_entity_id\":202,\"from_name\":\"B\",\"text\":\"hi\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"zone\",\"from_entity_id\":202,\"from_name\":\"B\",\"text\":\"hi\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"npc\",\"from_entity_id\":1000100,\"from_name\":\"Lyra\",\"text\":\"hi\"}"));
 	TestEqual(TEXT("Zone-scoped ChatBroadcast without epoch rejected"), ChatCount, 0);
 	TestEqual(TEXT("4 missing-epoch ChatBroadcast warnings logged"), Net->GetProtocolWarningCount() - WarnChat, uint64(4));
 
 	// ChatBroadcast: party/guild/system without epoch -> always accepted
-	Net->ProcessServerPayload(TEXT("{"type":"ChatBroadcast","channel":"party","from_entity_id":202,"from_name":"B","text":"p"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"ChatBroadcast","channel":"guild","from_entity_id":202,"from_name":"B","text":"g"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"ChatBroadcast","channel":"system","from_entity_id":0,"from_name":"System","text":"s"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"party\",\"from_entity_id\":202,\"from_name\":\"B\",\"text\":\"p\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"guild\",\"from_entity_id\":202,\"from_name\":\"B\",\"text\":\"g\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"system\",\"from_entity_id\":0,\"from_name\":\"System\",\"text\":\"s\"}"));
 	TestEqual(TEXT("Account-level ChatBroadcast without epoch accepted"), ChatCount, 3);
 
 	// CraftRecipesSync & Error: without epoch accepted, stale dropped, current accepted
-	Net->ProcessServerPayload(TEXT("{"type":"CraftRecipesSync","recipes":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"CraftRecipesSync","zone_epoch":1,"recipes":[]}"));
-	Net->ProcessServerPayload(TEXT("{"type":"CraftRecipesSync","zone_epoch":2,"recipes":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"CraftRecipesSync\",\"recipes\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"CraftRecipesSync\",\"zone_epoch\":1,\"recipes\":[]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"CraftRecipesSync\",\"zone_epoch\":2,\"recipes\":[]}"));
 	TestEqual(TEXT("CraftRecipesSync accepts account-level + current epoch, drops stale"), RecipeCount, 2);
 
-	Net->ProcessServerPayload(TEXT("{"type":"Error","code":"bad_message","message":"account err"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"Error","zone_epoch":1,"code":"out_of_range","message":"stale err"}"));
-	Net->ProcessServerPayload(TEXT("{"type":"Error","zone_epoch":2,"code":"out_of_range","message":"current err"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"code\":\"bad_message\",\"message\":\"account err\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"zone_epoch\":1,\"code\":\"out_of_range\",\"message\":\"stale err\"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"zone_epoch\":2,\"code\":\"out_of_range\",\"message\":\"current err\"}"));
 	TestEqual(TEXT("Error accepts account-level + current epoch, drops stale"), ErrorCount, 2);
 
 	// 5. Account-level messages always applied regardless of epoch.
@@ -177,8 +177,8 @@ bool FAethervaleProtocolV12EpochFilterTest::RunTest(const FString& Parameters)
 	int32 EconCount = 0;
 	Net->OnInventorySync.AddLambda([&](const FAethervaleInventoryData&) { ++InvCount; });
 	Net->OnEconomyResult.AddLambda([&](const FAethervaleEconomyResultData&) { ++EconCount; });
-	Net->ProcessServerPayload(TEXT("{"type":"InventorySync","gold":10,"bag_capacity":16,"bag":[],"equipment":{},"stats":{}}"));
-	Net->ProcessServerPayload(TEXT("{"type":"EconomyResult","request_id":"req-1","status":"ok"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"InventorySync\",\"gold\":10,\"bag_capacity\":16,\"bag\":[],\"equipment\":{},\"stats\":{}}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"EconomyResult\",\"request_id\":\"req-1\",\"status\":\"ok\"}"));
 	TestEqual(TEXT("Account-level InventorySync always applied"), InvCount, 1);
 	TestEqual(TEXT("Account-level EconomyResult always applied"), EconCount, 1);
 
@@ -198,7 +198,7 @@ bool FAethervaleProtocolV12GameplayEpochAndTransferTest::RunTest(const FString& 
 	// Protocol version is 12.
 	TestEqual(TEXT("PROTOCOL_VERSION == 12"), FProtocolV5::PROTOCOL_VERSION, uint32_t(12));
 	TestTrue(TEXT("Hello carries protocol_version 12"),
-		FProtocolV5::MakeHello().find(""protocol_version":12") != std::string::npos);
+		FProtocolV5::MakeHello().find("\"protocol_version\":12") != std::string::npos);
 
 	// Every gameplay command serializes zone_epoch (including MoveInput and zone-scoped ChatSend).
 	const uint64_t Epoch = 5;
@@ -228,7 +228,7 @@ bool FAethervaleProtocolV12GameplayEpochAndTransferTest::RunTest(const FString& 
 	for (const std::string& Payload : GameplayPayloads)
 	{
 		TestTrue(TEXT("Gameplay command serializes zone_epoch"),
-			Payload.find(""zone_epoch":5") != std::string::npos);
+			Payload.find("\"zone_epoch\":5") != std::string::npos);
 	}
 	TestTrue(TEXT("Party ChatSend omits zone_epoch"),
 		FProtocolV5::MakeChatSend("p", "party", Epoch).find("zone_epoch") == std::string::npos);
@@ -236,7 +236,7 @@ bool FAethervaleProtocolV12GameplayEpochAndTransferTest::RunTest(const FString& 
 		FProtocolV5::MakeChatSend("g", "guild", Epoch).find("zone_epoch") == std::string::npos);
 	TestEqual(TEXT("ZoneTransferReady payload"),
 		FString(UTF8_TO_TCHAR(FProtocolV5::MakeZoneTransferReady(5).c_str())),
-		FString(TEXT("{"type":"ZoneTransferReady","transfer_epoch":5}")));
+		FString(TEXT("{\"type\":\"ZoneTransferReady\",\"transfer_epoch\":5}")));
 
 	// Transfer resets prediction & reconciliation cleanly.
 	aethervale::FMovementPredictor Predictor;
@@ -347,13 +347,13 @@ bool FAethervaleProtocolV12EconomyAndErrorsTest::RunTest(const FString& Paramete
 	Net->OnServerErrorCode.AddLambda([&Codes](const FString& C, int32) { Codes.Add(C); });
 
 	// stale_state: broadcasts OnServerErrorCode quietly, does NOT broadcast OnServerError.
-	Net->ProcessServerPayload(TEXT("{"type":"Error","zone_epoch":0,"code":"stale_state","message":"stale zone_epoch"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"zone_epoch\":0,\"code\":\"stale_state\",\"message\":\"stale zone_epoch\"}"));
 	TestEqual(TEXT("stale_state emits error code"), Codes.Num(), 1);
 	TestEqual(TEXT("stale_state code matches"), Codes[0], FString(TEXT("stale_state")));
 	TestEqual(TEXT("stale_state does not emit noisy OnServerError"), Errors.Num(), 0);
 
 	// persistence_failed: emits both code and user-facing message.
-	Net->ProcessServerPayload(TEXT("{"type":"Error","zone_epoch":0,"code":"persistence_failed","message":"db write failed"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"zone_epoch\":0,\"code\":\"persistence_failed\",\"message\":\"db write failed\"}"));
 	TestEqual(TEXT("persistence_failed emits error code"), Codes.Num(), 2);
 	TestEqual(TEXT("persistence_failed emits user-facing message"), Errors.Num(), 1);
 	TestTrue(TEXT("persistence_failed message explains nothing changed"),
@@ -361,7 +361,7 @@ bool FAethervaleProtocolV12EconomyAndErrorsTest::RunTest(const FString& Paramete
 
 	// character_has_economy: emits user-facing character-delete reject message.
 	Errors.Reset();
-	Net->ProcessServerPayload(TEXT("{"type":"CharacterActionReject","action":"delete","reason":"character_has_economy"}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"delete\",\"reason\":\"character_has_economy\"}"));
 	TestEqual(TEXT("character_has_economy emits message"), Errors.Num(), 1);
 	TestTrue(TEXT("character_has_economy mentions auctions or mail"),
 		Errors[0].Contains(TEXT("auctions")) && Errors[0].Contains(TEXT("mail")));

@@ -73,7 +73,6 @@ struct AETHERVALECLIENT_API FAethervaleVendorWindowState
 	/** Protocol v12 EconomyResult. Returns true when it answered the pending trade. */
 	bool ApplyEconomyResult(const FString& RequestId, const FString& ResultStatus);
 	/** Server error. Returns true when it answered the pending trade. */
-	bool ApplyEconomyResult(const FString& RequestId, const FString& ResultStatus);
 	bool ApplyError(const FString& Code, int32 RestockSeconds);
 	void FailSend();
 	/** Returns true when the displayed state changed. */
@@ -132,6 +131,7 @@ public:
 	bool RequestBuy(const FString& ItemId);
 	bool RequestSell(int32 BagSlot, int32 QuantityOverride = 0);
 	void ApplyInventory(const FAethervaleInventoryData& Inventory);
+	bool ApplyEconomyResult(const FString& RequestId, const FString& ResultStatus);
 	bool ApplyError(const FString& Code, int32 RestockSeconds);
 	void FailSend();
 	void AdvanceTime(float DeltaSeconds);
