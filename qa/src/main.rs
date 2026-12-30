@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 fn print_usage() {
     eprintln!(
-        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|timeout] [--idle-timeout-ms MS]"
+        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|m20_tick_load|timeout] [--idle-timeout-ms MS] [--duration-secs SECS] [--server-log PATH] [--require-server-ticks]"
     );
 }
 
@@ -17,6 +17,10 @@ async fn main() -> ExitCode {
     let mut addr = "127.0.0.1:7777".to_string();
     let mut suite = "all".to_string();
     let mut idle_timeout_ms: u64 = 5_000;
+    let mut explicit_addr = false;
+    let mut duration_secs: Option<u64> = None;
+    let mut server_log: Option<std::path::PathBuf> = None;
+    let mut require_server_ticks = false;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -24,6 +28,7 @@ async fn main() -> ExitCode {
             "--addr" => {
                 if let Some(v) = args.next() {
                     addr = v;
+                    explicit_addr = true;
                 } else {
                     eprintln!("--addr requires a value");
                     print_usage();
@@ -54,6 +59,22 @@ async fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
+            "--duration-secs" => match args.next().and_then(|v| v.parse::<u64>().ok()) {
+                Some(v) if (1..=86_400).contains(&v) => duration_secs = Some(v),
+                _ => {
+                    eprintln!("--duration-secs requires an integer between 1 and 86400");
+                    return ExitCode::from(2);
+                }
+            },
+            "--server-log" => {
+                if let Some(v) = args.next() {
+                    server_log = Some(std::path::PathBuf::from(v));
+                } else {
+                    eprintln!("--server-log requires a path");
+                    return ExitCode::from(2);
+                }
+            }
+            "--require-server-ticks" => require_server_ticks = true,
             "-h" | "--help" => {
                 print_usage();
                 return ExitCode::SUCCESS;
@@ -66,8 +87,45 @@ async fn main() -> ExitCode {
         }
     }
 
+    let load_options = duration_secs.is_some() || server_log.is_some() || require_server_ticks;
+    let load = if suite == "m20_tick_load" {
+        if !explicit_addr {
+            eprintln!(
+                "--suite m20_tick_load requires an explicit --addr for a separate test server"
+            );
+            return ExitCode::from(2);
+        }
+        let Some(server_log) = server_log else {
+            eprintln!("--suite m20_tick_load requires --server-log PATH");
+            return ExitCode::from(2);
+        };
+        Some(scenarios::m20_tick_load::Options {
+            duration_secs: duration_secs.unwrap_or(120),
+            server_log,
+            require_server_ticks,
+        })
+    } else {
+        if load_options {
+            eprintln!(
+                "--duration-secs, --server-log and --require-server-ticks require --suite m20_tick_load"
+            );
+            return ExitCode::from(2);
+        }
+        None
+    };
+
     println!("Running Aethervale QA suite '{suite}' against {addr}...");
-    let results = scenarios::run_suite(&addr, &suite, idle_timeout_ms).await;
+    let results = if let Some(options) = load {
+        let t = std::time::Instant::now();
+        let outcome = scenarios::m20_tick_load::run(&addr, options).await;
+        vec![scenarios::ScenarioResult {
+            name: "m20_tick_load",
+            outcome,
+            elapsed: t.elapsed(),
+        }]
+    } else {
+        scenarios::run_suite(&addr, &suite, idle_timeout_ms).await
+    };
     if results.is_empty() {
         eprintln!("No scenarios matched suite '{suite}'");
         print_usage();

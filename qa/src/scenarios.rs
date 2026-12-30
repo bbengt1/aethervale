@@ -20,6 +20,7 @@ use tokio::time::Instant;
 
 mod m19_1;
 mod m19_1_collision;
+pub mod m20_tick_load;
 
 #[derive(Debug)]
 pub struct ScenarioResult {
