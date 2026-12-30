@@ -1,0 +1,29 @@
+2026-12-30T01:09:01.5717289Z UHT compiled-in object format Default
+2026-12-30T01:09:02.4742722Z /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervaleLyraClient.cpp(1): error: Expected AethervaleLyraClient.h to be first header included.
+2026-12-30T01:09:02.4772834Z /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervalePlayerController.cpp(1): error: Expected AethervalePlayerController.h to be first header included.
+2026-12-30T01:09:02.4786615Z /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/UI/AethervaleSettingsWidget.cpp(1): error: Expected AethervaleSettingsWidget.h to be first header included.
+2026-12-30T01:09:06.7862921Z UHT processed AethervaleEditor in 5.3807422 seconds (39 generated files written)
+2026-12-30T01:10:20.9243868Z In file included from /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Intermediate/Build/Linux/x64/AethervaleEditor/Development/UnrealEd/SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.h:4:
+2026-12-30T01:10:20.9244981Z In file included from /opt/unreal/UE_5.9/Engine/Source/Editor/UnrealEd/Public/UnrealEdSharedPCH.h:6:
+2026-12-30T01:10:20.9245648Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/Engine/Public/EngineSharedPCH.h:6:
+2026-12-30T01:10:20.9246308Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/Slate/Public/SlateSharedPCH.h:6:
+2026-12-30T01:10:20.9247010Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/CoreUObjectSharedPCH.h:13:
+2026-12-30T01:10:20.9248493Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Serialization/ArchiveUObjectFromStructuredArchive.h:14:
+2026-12-30T01:10:20.9249355Z In file included from /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/UObject/LazyObjectPtr.h:19:
+2026-12-30T01:10:20.9250494Z /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Templates/Casts.h:156:6: warning: 'condition' is deprecated: Attempting to use Cast<> on types that are not related [-Wdeprecated-declarations]
+2026-12-30T01:10:20.9255560Z   156 |                     UE_STATIC_ASSERT_WARN((std::is_base_of_v<From, To>), "Attempting to use Cast<> on types that are not related");
+2026-12-30T01:10:20.9256118Z       |                     ^
+2026-12-30T01:10:20.9256772Z /opt/unreal/UE_5.9/Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h:443:100: note: expanded from macro 'UE_STATIC_ASSERT_WARN'
+2026-12-30T01:10:20.9315227Z   443 |     enum class UE_JOIN(EStaticWarningMsg_, __LINE__) { Value = UE_JOIN(FStaticWarningMsg_, __LINE__)::condition(TStaticDeprecateExpression<!(bExpression)>()) }
+2026-12-30T01:10:20.9316963Z       |                                                                                                       ^
+2026-12-30T01:10:20.9320832Z /home/brent/actions-runner/_work/aethervale/aethervale/client-ue/Source/AethervaleClient/Private/AethervaleLyraTests.cpp:882:65: note: in instantiation of function template specialization 'Cast<AAethervalePlayerCharacter, AAethervaleRemoteCharacter>' requested here
+2026-12-30T01:10:20.9322676Z   882 |     TestNull(TEXT("Local pawn is not the player character class"), Cast<AAethervalePlayerCharacter>(OtherPawn));
+2026-12-30T01:10:20.9323245Z       |                                                                    ^
+2026-12-30T01:10:20.9323926Z /opt/unreal/UE_5.9/Engine/Source/Runtime/CoreUObject/Public/Templates/Casts.h:156:6: note: 'condition' has been explicitly marked deprecated here
+2026-12-30T01:10:20.9324831Z   156 |                     UE_STATIC_ASSERT_WARN((std::is_base_of_v<From, To>), "Attempting to use Cast<> on types that are not related");
+2026-12-30T01:10:20.9325353Z       |                     ^
+2026-12-30T01:10:20.9325922Z /opt/unreal/UE_5.9/Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h:439:5: note: expanded from macro 'UE_STATIC_ASSERT_WARN'
+2026-12-30T01:10:20.9326731Z   439 |         [[deprecated(Message)]] \
+2026-12-30T01:10:20.9327473Z       |           ^
+2026-12-30T01:10:20.9327708Z 1 warning generated.
+2026-12-30T01:10:33.4288945Z [21/23] Compile Module.AethervaleClient.3.cpp

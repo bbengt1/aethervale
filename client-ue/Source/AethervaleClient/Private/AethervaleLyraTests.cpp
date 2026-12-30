@@ -878,7 +878,8 @@ bool FAethervaleLyraWalkAwayFallbackPawnTest::RunTest(const FString& Parameters)
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	AAethervaleRemoteCharacter* LyraActor = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
 	// A remote character is an ACharacter but not the player character class, so Tick takes the fallback.
-	AAethervaleRemoteCharacter* OtherPawn = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	// Typed as APawn* so the IsA check below is a real runtime check, not decided by the static type.
+	APawn* OtherPawn = World->SpawnActor<AAethervaleRemoteCharacter>(AAethervaleRemoteCharacter::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
 	if (!TestNotNull(TEXT("Lyra actor"), LyraActor) || !TestNotNull(TEXT("Other pawn"), OtherPawn)) { return false; }
 	TestFalse(TEXT("Local pawn is not the player character class"), OtherPawn->IsA<AAethervalePlayerCharacter>());
 
