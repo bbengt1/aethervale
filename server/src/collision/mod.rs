@@ -678,16 +678,58 @@ impl CollisionWorld {
             return add(p, d, 1.0);
         }
 
-        let start = self.push_out(p, y, body);
         let steps = (dist / MAX_SUBSTEP - 1e-6).ceil().clamp(1.0, MAX_SUBSTEPS);
         let sub = (d.0 / steps, d.1 / steps);
         let sub_len = dist / steps;
-        let mut pos = start;
-        let mut touched = start != p;
+        let mut pos = p;
+        let mut touched = false;
         let mut y0 = y;
         for _ in 0..steps as usize {
+            // Fix both heights before any push-out. Push-out, cancellation
+            // and sliding all use these same heights for this sub-step.
             let destination = add(pos, sub, 1.0);
             let destination_y = ground.map(|g| g(destination.0, destination.1));
+            let blocks = |c: &Collider| {
+                c.active
+                    && (c.overlaps_band(y0, body.height)
+                        || destination_y.is_some_and(|y1| c.overlaps_band(y1, body.height)))
+            };
+
+            // At most one push per sub-step: the first overlapping collider
+            // in file order.
+            let mut cancelled = false;
+            for (i, collider) in self.colliders.iter().enumerate() {
+                if !blocks(collider) {
+                    continue;
+                }
+                let (gap, normal) = collider.gap(pos, body.radius);
+                if gap >= -PUSH_OUT_EPS {
+                    continue;
+                }
+                // `gap` gives the shortest horizontal way out of the grown shape.
+                let pushed = add(pos, normal, -gap);
+                touched = true;
+                for (j, other) in self.colliders.iter().enumerate() {
+                    if j == i || !blocks(other) {
+                        continue;
+                    }
+                    if other.gap(pushed, body.radius).0 < -PUSH_OUT_EPS {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                if !cancelled {
+                    pos = pushed;
+                }
+                break;
+            }
+            if cancelled {
+                // Cancel the whole sub-step; the next sub-step starts here again.
+                if let Some(g) = ground {
+                    y0 = g(pos.0, pos.1);
+                }
+                continue;
+            }
             let cands = self.around_in_substep(pos, sub_len, y0, destination_y, body);
             let mut rem = sub;
             let mut prev: Option<V2> = None;
