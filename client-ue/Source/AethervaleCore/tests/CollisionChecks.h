@@ -88,6 +88,42 @@ inline std::vector<FCheck> Run() {
 	cmd.seq = 6;
 	pred.ApplyLocalInput(cmd);
 	near_(pred.Position().z, 0.65 - 0.35, "no collision world leaves movement unchanged");
+
+	// Standing up from a stool by moving: the first moving step pushes out.
+	w.SetColliders({FCollider::MakeCircle("stool", 0, 0, 0.28, -0.5, 0.4)});
+	pred.SetCollisionWorld(&w);
+	pred.Reset({0, 0, 0}, 0);
+	FMoveInputCmd idle;
+	idle.seq = 1;
+	pred.ApplyLocalInput(idle);
+	near_(pred.Position().z, 0.0, "no movement keeps the player on the stool");
+	cmd.seq = 2;
+	pred.ApplyLocalInput(cmd);
+	near_(pred.Position().z, -(0.28 + R) - 0.35, "moving off a stool pushes out first");
+
+	// A gate closes after the client predicted through it.
+	FCollider leaf = FCollider::MakeObb("leaf", 0, 0, 0.96, 0.09, 0, -0.5, 2);
+	leaf.has_world_object = true;
+	leaf.world_object_id = 7;
+	w.SetColliders({leaf});
+	w.SetObjectActive(7, false);
+	pred.Reset({0, 0, 0.6}, 0);
+	cmd.seq = 1;
+	pred.ApplyLocalInput(cmd);
+	near_(pred.Position().z, 0.25, "open gate lets the player through");
+	w.SetObjectActive(7, true);
+	near_(pred.Reconcile(0, {0, 0, 0.6}, 0).position.z, 0.09 + R, "replay honors the closed gate");
+	pred.Reset({0, 0, 0.05}, 0);
+	pred.ApplyLocalInput(cmd);
+	ok(!w.IsOverlapping({pred.Position().x, pred.Position().z}, 0), "gate closed on a player pushes them out");
+
+	// Scenery colliders have no world object link and always block.
+	ok(w.LoadFromZoneJson(R"({"colliders_version":1,"colliders":[
+		{"id":"tree_1","type":"circle","x":0,"z":0,"r":0.3,"y_min":-0.5,"y_max":4,"source":"tree"}]})", &err),
+		"scenery collider loads");
+	w.SetObjectActive(0, false);
+	near_(w.Resolve({0, 2}, 0, {0, -3}).z, 0.3 + R, "scenery collider blocks");
+	near_(FCollisionConstants::NPC_COLLISION_RADIUS, R, "NPCs share the player radius");
 	return out;
 }
 
