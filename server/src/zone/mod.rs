@@ -12395,4 +12395,724 @@ mod tests {
             4
         );
     }
+
+    mod transfer_order {
+        use super::*;
+        use std::collections::BTreeSet;
+
+        const TRAVELER: u64 = 1;
+
+        fn watcher(zone_id: u32) -> u64 {
+            u64::from(zone_id) + 1
+        }
+
+        fn name(id: u64) -> String {
+            if id == TRAVELER {
+                "Traveler".into()
+            } else {
+                format!("Player{id}")
+            }
+        }
+
+        #[derive(Default)]
+        struct ZoneContents {
+            entities: BTreeSet<u64>,
+            loot: BTreeSet<u64>,
+            objects: BTreeSet<u64>,
+        }
+
+        /// References carried by a zone-scoped server message.
+        ///
+        /// Zone-scoped variants checked here:
+        /// - ADR-0023 §8.4: Spawn, Despawn, WorldSnapshot, CombatEvent,
+        ///   LootSpawn, LootDespawn, WorldObjectSync,
+        ///   NpcVoice, and ChatBroadcast on the `zone` and `npc` channels
+        ///   (as well as any unknown chat channel).
+        /// - Also zone-scoped in the §8.4 table: WorldObjectUpdate, VendorCatalog.
+        /// - §8.4 Mixed class (zone-scoped only when it carries `zone_epoch`):
+        ///   EquipmentUpdate for another entity (the traveler's own gear is
+        ///   account-level), ChatBroadcast on say/yell/zone/npc channels,
+        ///   CraftRecipesSync answering a station interaction, and Error
+        ///   answering a zone-scoped request. Here they are checked by the
+        ///   entity or channel they refer to.
+        ///
+        /// Not zone-scoped: connection, account and character messages
+        /// (including AbilityCooldown, which carries over, InventorySync,
+        /// QuestSync, ProgressionUpdate, PartySync,
+        /// GuildSync and WorldTimeSync), cross-zone party and guild chat, and
+        /// WhisperReceived. ZoneTransfer itself is the boundary.
+        ///
+        /// The AI NPC voice lane (`zone.voice_lane`) sends NPC replies and
+        /// audio asynchronously and is out of scope for these tests; v12
+        /// `zone_epoch` is what lets the client drop such late messages.
+        fn zone_scoped_refs(msg: &ServerMessage) -> Option<ZoneContents> {
+            let mut refs = ZoneContents::default();
+            match msg {
+                ServerMessage::Spawn { entity_id, .. }
+                | ServerMessage::Despawn { entity_id, .. }
+                | ServerMessage::EquipmentUpdate { entity_id, .. } => {
+                    refs.entities.insert(*entity_id);
+                }
+                ServerMessage::WorldSnapshot { entities, .. } => {
+                    for e in entities {
+                        refs.entities.insert(e.entity_id);
+                        refs.entities.extend(e.target_id);
+                    }
+                }
+                ServerMessage::CombatEvent {
+                    source_id,
+                    target_id,
+                    ..
+                } => {
+                    refs.entities.insert(*source_id);
+                    refs.entities.insert(*target_id);
+                }
+                ServerMessage::LootSpawn {
+                    loot_id,
+                    owner_entity_id,
+                    ..
+                } => {
+                    refs.loot.insert(*loot_id);
+                    refs.entities.insert(*owner_entity_id);
+                }
+                ServerMessage::LootDespawn { loot_id, .. } => {
+                    refs.loot.insert(*loot_id);
+                }
+                ServerMessage::WorldObjectSync { objects, .. } => {
+                    for o in objects {
+                        refs.objects.insert(o.object_id);
+                        refs.entities.extend(o.occupied_by);
+                    }
+                }
+                ServerMessage::WorldObjectUpdate { object } => {
+                    refs.objects.insert(object.object_id);
+                    refs.entities.extend(object.occupied_by);
+                }
+                ServerMessage::VendorCatalog { npc_entity_id, .. }
+                | ServerMessage::NpcVoice { npc_entity_id, .. } => {
+                    refs.entities.insert(*npc_entity_id);
+                }
+                ServerMessage::ChatBroadcast {
+                    channel,
+                    from_entity_id,
+                    ..
+                } => {
+                    if channel == "party" || channel == "guild" {
+                        return None;
+                    }
+                    refs.entities.insert(*from_entity_id);
+                }
+                ServerMessage::HelloAck { .. }
+                | ServerMessage::HelloReject { .. }
+                | ServerMessage::AuthOk { .. }
+                | ServerMessage::AuthReject { .. }
+                | ServerMessage::AuthLoggedOut
+                | ServerMessage::CharacterListOk { .. }
+                | ServerMessage::CharacterCreated { .. }
+                | ServerMessage::CharacterDeleted { .. }
+                | ServerMessage::CharacterActionReject { .. }
+                | ServerMessage::LoginOk { .. }
+                | ServerMessage::ReturnedToCharacterSelect { .. }
+                | ServerMessage::ProgressionUpdate { .. }
+                | ServerMessage::AbilityCooldown { .. }
+                | ServerMessage::InventorySync { .. }
+                | ServerMessage::QuestSync { .. }
+                | ServerMessage::ZoneTransfer { .. }
+                | ServerMessage::WorldTimeSync { .. }
+                | ServerMessage::PartyInviteReceived { .. }
+                | ServerMessage::PartySync { .. }
+                | ServerMessage::WhisperReceived { .. }
+                | ServerMessage::FriendListSync { .. }
+                | ServerMessage::GuildInviteReceived { .. }
+                | ServerMessage::GuildSync { .. }
+                | ServerMessage::CraftRecipesSync { .. }
+                | ServerMessage::CraftResult { .. }
+                | ServerMessage::Pong { .. }
+                | ServerMessage::Error { .. } => return None,
+            }
+            Some(refs)
+        }
+
+        fn contains(msg: &[ServerMessage], pred: impl Fn(&ServerMessage) -> bool) -> bool {
+            msg.iter().any(pred)
+        }
+
+        fn is_chat(msg: &ServerMessage, wanted: &str) -> bool {
+            matches!(msg, ServerMessage::ChatBroadcast { channel, text, .. }
+                if channel == "zone" && text == wanted)
+        }
+
+        fn add_loot(world: &mut WorldState, loot_id: u64, owner: u64, expires_in: u64) {
+            let position = world.players[&owner].position;
+            world.loot_drops.insert(
+                loot_id,
+                WorldLoot {
+                    loot_id,
+                    owner_entity_id: owner,
+                    position,
+                    gold: 5,
+                    items: Vec::new(),
+                    exclusive_until_tick: 0,
+                    expires_at_tick: world.tick + expires_in,
+                },
+            );
+        }
+
+        struct Fixture {
+            mgr: ZoneManager,
+            rx: BTreeMap<u64, mpsc::Receiver<ServerMessage>>,
+            seen: BTreeMap<u32, ZoneContents>,
+            seq: u32,
+            next_visitor: u64,
+            next_loot: u64,
+        }
+
+        impl Fixture {
+            async fn new(portal_id: &str) -> Self {
+                let mut mgr = ZoneManager::new(
+                    1.0,
+                    WorldClockConfig::Synthetic {
+                        day_length_secs: 1200.0,
+                        start_time_hours: 18.5,
+                    },
+                    Arc::new(SqliteCharacterStore::open(":memory:").unwrap()),
+                    Arc::new(HeightmapTerrain::from_zone_1_spec()),
+                    Arc::new(HeightmapTerrain::from_zone_2_spec()),
+                );
+                // Keep hostile NPCs from interrupting the crossing.
+                for world in mgr.zones.values_mut() {
+                    for npc in world.npcs.values_mut() {
+                        npc.passive = true;
+                    }
+                }
+                let mut f = Self {
+                    mgr,
+                    rx: BTreeMap::new(),
+                    seen: BTreeMap::new(),
+                    seq: 0,
+                    next_visitor: 10,
+                    next_loot: LOOT_ID_BASE + 100,
+                };
+                let portal = lookup_portal(STARTER_ZONE_ID, portal_id).unwrap();
+                f.join(TRAVELER, STARTER_ZONE_ID, portal.portal_x, portal.portal_z)
+                    .await;
+                let back = PORTALS
+                    .iter()
+                    .find(|p| {
+                        p.from_zone_id == portal.to_zone_id && p.to_zone_id == STARTER_ZONE_ID
+                    })
+                    .unwrap();
+                f.join(
+                    watcher(STARTER_ZONE_ID),
+                    STARTER_ZONE_ID,
+                    portal.portal_x + 1.0,
+                    portal.portal_z,
+                )
+                .await;
+                f.join(
+                    watcher(portal.to_zone_id),
+                    portal.to_zone_id,
+                    back.portal_x + 1.0,
+                    back.portal_z,
+                )
+                .await;
+
+                // Form a party so cross-zone party chat can be checked as well.
+                let w = watcher(STARTER_ZONE_ID);
+                f.mgr
+                    .handle_command(ZoneCommand::PartyInvite {
+                        entity_id: TRAVELER,
+                        target_name: name(w),
+                    })
+                    .await;
+                let invite_id = drain(f.rx.get_mut(&w).unwrap())
+                    .iter()
+                    .find_map(|m| match m {
+                        ServerMessage::PartyInviteReceived { invite_id, .. } => Some(*invite_id),
+                        _ => None,
+                    })
+                    .expect("party invite");
+                f.mgr
+                    .handle_command(ZoneCommand::PartyInviteResponse {
+                        entity_id: w,
+                        invite_id,
+                        accept: true,
+                    })
+                    .await;
+
+                f.record();
+                for (&id, rx) in f.rx.iter_mut() {
+                    if id != TRAVELER {
+                        drain(rx);
+                    }
+                }
+                f
+            }
+
+            async fn join(&mut self, id: u64, zone_id: u32, x: f32, z: f32) {
+                let (tx, rx) = mpsc::channel(2048);
+                let mut rec = CharacterRecord::new_starter(
+                    id as i64,
+                    id as i64,
+                    name(id),
+                    CharacterClass::Mage,
+                    CharacterAppearance::default(),
+                );
+                rec.zone_id = zone_id;
+                rec.pos_x = x;
+                rec.pos_z = z;
+                rec.equipment.weapon = Some("apprentice_ash_staff".into());
+                self.mgr.handle_join(id, name(id), rec, false, tx).await;
+                assert_eq!(self.mgr.entity_zones[&id], zone_id);
+                self.rx.insert(id, rx);
+            }
+
+            async fn leave(&mut self, id: u64) {
+                self.mgr
+                    .handle_command(ZoneCommand::Leave {
+                        entity_id: id,
+                        reason: DespawnReason::Disconnected,
+                        reply: None,
+                    })
+                    .await;
+                self.rx.remove(&id);
+            }
+
+            async fn chat(&mut self, id: u64, channel: &str, text: &str) {
+                self.mgr
+                    .handle_command(ZoneCommand::Chat {
+                        entity_id: id,
+                        channel: channel.into(),
+                        text: text.into(),
+                    })
+                    .await;
+            }
+
+            /// Remember every entity, loot drop and object that existed in each zone.
+            fn record(&mut self) {
+                for (&zone_id, world) in &self.mgr.zones {
+                    let seen = self.seen.entry(zone_id).or_default();
+                    seen.entities.extend(world.players.keys());
+                    seen.entities.extend(world.npcs.keys());
+                    seen.loot.extend(world.loot_drops.keys());
+                    seen.objects.extend(world.world_objects.keys());
+                }
+            }
+
+            fn place_traveler(&mut self, zone_id: u32, x: f32, z: f32) {
+                let world = self.mgr.zones.get_mut(&zone_id).unwrap();
+                let y = world.terrain.height_at(x, z);
+                world.players.get_mut(&TRAVELER).unwrap().position = Vec3::new(x, y, z);
+            }
+
+            /// Put a friendly patrolling NPC next to (x, z).
+            fn start_patrol(&mut self, zone_id: u32, x: f32, z: f32) -> u64 {
+                let world = self.mgr.zones.get_mut(&zone_id).unwrap();
+                let id = *world
+                    .npcs
+                    .iter()
+                    .find(|(_, n)| n.is_friendly())
+                    .map(|(id, _)| id)
+                    .expect("zone has a friendly NPC");
+                let start = Vec3::new(x, world.terrain.height_at(x, z), z + 1.0);
+                let far = Vec3::new(x + 6.0, world.terrain.height_at(x + 6.0, z), z + 1.0);
+                let npc = world.npcs.get_mut(&id).unwrap();
+                npc.home_position = start;
+                npc.position = start;
+                npc.patrol_waypoints = vec![far, start];
+                npc.patrol_index = 0;
+                npc.patrol_pause_until_tick = 0;
+                npc.patrol_pause_ticks = 0;
+                id
+            }
+
+            fn loot_id(&mut self) -> u64 {
+                // Use distinct ids: each zone allocates loot ids independently.
+                self.next_loot += 1;
+                self.next_loot
+            }
+
+            async fn activity(&mut self, phase: &str, zones: &[u32], ticks: u64) {
+                for &zone_id in zones {
+                    let w = watcher(zone_id);
+                    self.chat(w, "zone", &format!("{phase} chat in zone {zone_id}"))
+                        .await;
+
+                    let id = self.next_visitor;
+                    self.next_visitor += 1;
+                    let p = self.mgr.zones[&zone_id].players[&w].position;
+                    self.join(id, zone_id, p.x, p.z).await;
+                    self.record();
+                    self.chat(id, "zone", &format!("{phase} visitor in zone {zone_id}"))
+                        .await;
+
+                    let loot = self.loot_id();
+                    let world = self.mgr.zones.get_mut(&zone_id).unwrap();
+                    world.players.get_mut(&w).unwrap().equipment.weapon =
+                        Some("apprentice_ash_staff".into());
+                    world.handle_item_unequip(w, "weapon".into());
+                    add_loot(world, loot, w, 2);
+                    let msg = world.loot_drops[&loot].to_spawn_message();
+                    world.broadcast(&msg);
+                    self.record();
+                    self.leave(id).await;
+                }
+
+                for t in 0..ticks {
+                    // Walk forward briefly, then walk back.
+                    if t < 4 {
+                        self.seq += 1;
+                        for &zone_id in zones {
+                            self.mgr
+                                .handle_command(ZoneCommand::MoveInput {
+                                    entity_id: watcher(zone_id),
+                                    input: MoveInputData {
+                                        seq: self.seq,
+                                        forward: if t < 2 { 1 } else { -1 },
+                                        strafe: 0,
+                                        turn: 0,
+                                        yaw: 0.0,
+                                        run: false,
+                                    },
+                                })
+                                .await;
+                        }
+                    }
+                    self.mgr.step_tick();
+                    self.record();
+                }
+            }
+
+            fn assert_single_location(&self, zone_id: u32) {
+                assert_eq!(self.mgr.entity_zones[&TRAVELER], zone_id);
+                let copies: Vec<u32> = self
+                    .mgr
+                    .zones
+                    .iter()
+                    .filter(|(_, w)| w.players.contains_key(&TRAVELER))
+                    .map(|(&id, _)| id)
+                    .collect();
+                assert_eq!(
+                    copies,
+                    vec![zone_id],
+                    "traveler must exist in exactly one zone"
+                );
+            }
+
+            fn assert_watcher(&mut self, zone_id: u32, visible_before: bool) {
+                let w = watcher(zone_id);
+                let msgs = drain(self.rx.get_mut(&w).unwrap());
+                let spawns: Vec<_> = msgs
+                    .iter()
+                    .filter(|m| {
+                        matches!(
+                            m,
+                            ServerMessage::Spawn {
+                                entity_id: TRAVELER,
+                                ..
+                            }
+                        )
+                    })
+                    .collect();
+                let despawns: Vec<_> = msgs
+                    .iter()
+                    .filter_map(|m| match m {
+                        ServerMessage::Despawn {
+                            entity_id: TRAVELER,
+                            reason,
+                        } => Some(*reason),
+                        _ => None,
+                    })
+                    .collect();
+                if visible_before {
+                    assert!(
+                        spawns.is_empty(),
+                        "zone {zone_id} watcher saw traveler respawn"
+                    );
+                    assert_eq!(despawns, vec![DespawnReason::ZoneTransfer]);
+                } else {
+                    assert_eq!(spawns.len(), 1, "zone {zone_id} watcher must see one Spawn");
+                    assert!(
+                        despawns.is_empty(),
+                        "zone {zone_id} watcher lost the traveler"
+                    );
+                }
+
+                let mut visible = visible_before;
+                for m in &msgs {
+                    match m {
+                        ServerMessage::Spawn {
+                            entity_id: TRAVELER,
+                            ..
+                        } => {
+                            assert!(
+                                !visible,
+                                "zone {zone_id} watcher saw two copies of traveler"
+                            );
+                            visible = true;
+                        }
+                        ServerMessage::Despawn {
+                            entity_id: TRAVELER,
+                            ..
+                        } => {
+                            assert!(visible, "zone {zone_id} watcher got a duplicate Despawn");
+                            visible = false;
+                        }
+                        ServerMessage::WorldSnapshot { entities, .. } => {
+                            let count = entities.iter().filter(|e| e.entity_id == TRAVELER).count();
+                            assert_eq!(
+                                count,
+                                usize::from(visible),
+                                "zone {zone_id} snapshot disagrees with traveler visibility"
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(visible, !visible_before);
+            }
+
+            /// Runs one crossing and checks the whole ordered stream.
+            async fn cross(&mut self, portal_id: &str) {
+                let from = self.mgr.entity_zones[&TRAVELER];
+                let portal = *lookup_portal(from, portal_id).unwrap();
+                let to = portal.to_zone_id;
+                self.place_traveler(from, portal.portal_x, portal.portal_z);
+                self.seen.clear();
+                let old_patrol = self.start_patrol(from, portal.portal_x, portal.portal_z);
+                let new_patrol = self.start_patrol(to, portal.arrival_x, portal.arrival_z);
+                // Put both watchers near the traveler's portal or arrival point.
+                for (zone_id, x, z) in [
+                    (from, portal.portal_x, portal.portal_z),
+                    (to, portal.arrival_x, portal.arrival_z),
+                ] {
+                    let world = self.mgr.zones.get_mut(&zone_id).unwrap();
+                    let y = world.terrain.height_at(x + 1.0, z);
+                    world.players.get_mut(&watcher(zone_id)).unwrap().position =
+                        Vec3::new(x + 1.0, y, z);
+                }
+
+                let old_patrol_start = self.mgr.zones[&from].npcs[&old_patrol].position;
+                let w = watcher(from);
+
+                // Loot that expires after the crossing.
+                let lingering = self.loot_id();
+                let dest_loot = self.loot_id();
+                {
+                    let world = self.mgr.zones.get_mut(&from).unwrap();
+                    add_loot(world, lingering, w, 12);
+                    let msg = world.loot_drops[&lingering].to_spawn_message();
+                    world.broadcast(&msg);
+                }
+                {
+                    let world = self.mgr.zones.get_mut(&to).unwrap();
+                    add_loot(world, dest_loot, watcher(to), 20);
+                }
+                self.record();
+
+                self.activity(&format!("{portal_id} before"), &[from], 6)
+                    .await;
+                assert_ne!(
+                    self.mgr.zones[&from].npcs[&old_patrol].position, old_patrol_start,
+                    "NPC should patrol before the crossing"
+                );
+
+                self.mgr
+                    .handle_command(ZoneCommand::PortalUse {
+                        entity_id: TRAVELER,
+                        portal_id: portal_id.into(),
+                    })
+                    .await;
+                self.assert_single_location(to);
+
+                // Party chat is cross-zone and must still arrive.
+                self.chat(
+                    watcher(STARTER_ZONE_ID),
+                    "party",
+                    &format!("{portal_id} party"),
+                )
+                .await;
+
+                let new_patrol_start = self.mgr.zones[&to].npcs[&new_patrol].position;
+                self.activity(
+                    &format!("{portal_id} after"),
+                    &[from, to],
+                    PORTAL_COOLDOWN_TICKS + 40,
+                )
+                .await;
+                self.assert_single_location(to);
+                assert!(!self.mgr.zones[&from].loot_drops.contains_key(&lingering));
+
+                let msgs = drain(self.rx.get_mut(&TRAVELER).unwrap());
+                assert!(
+                    msgs.len() < 2048,
+                    "traveler outbound queue must not overflow and drop messages"
+                );
+                assert!(
+                    !msgs
+                        .iter()
+                        .any(|m| matches!(m, ServerMessage::Error { .. })),
+                    "{portal_id}: unexpected error: {:?}",
+                    msgs.iter()
+                        .filter(|m| matches!(m, ServerMessage::Error { .. }))
+                        .collect::<Vec<_>>()
+                );
+                let transfers: Vec<usize> = msgs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, m)| {
+                        matches!(m, ServerMessage::ZoneTransfer { .. }).then_some(i)
+                    })
+                    .collect();
+                assert_eq!(
+                    transfers.len(),
+                    1,
+                    "{portal_id}: expected exactly one ZoneTransfer"
+                );
+                let at = transfers[0];
+                assert!(matches!(
+                    msgs[at],
+                    ServerMessage::ZoneTransfer { from_zone_id, to_zone_id, .. }
+                        if from_zone_id == from && to_zone_id == to
+                ));
+                let (before, after) = (&msgs[..at], &msgs[at + 1..]);
+
+                let old = &self.seen[&from];
+                let new = &self.seen[&to];
+                assert!(old.entities.contains(&old_patrol));
+                assert!(!new.entities.contains(&old_patrol));
+
+                // The pre-crossing stream must actually contain old-zone activity,
+                // otherwise the post-crossing assertions would be vacuous.
+                assert!(contains(before, |m| matches!(m,
+                    ServerMessage::WorldSnapshot { entities, .. }
+                        if entities.iter().any(|e| e.entity_id == old_patrol
+                            && e.position != old_patrol_start))));
+                assert!(contains(before, |m| is_chat(
+                    m,
+                    &format!("{portal_id} before chat in zone {from}")
+                )));
+                assert!(contains(before, |m| matches!(m,
+                    ServerMessage::LootSpawn { loot_id, .. } if *loot_id == lingering)));
+                assert!(contains(before, |m| matches!(m,
+                    ServerMessage::WorldSnapshot { entities, .. }
+                        if entities.iter().any(|e| e.entity_id == w))));
+
+                for msg in after {
+                    if let ServerMessage::WorldObjectSync { zone_id, .. } = msg {
+                        assert_eq!(*zone_id, to, "{portal_id}: stale WorldObjectSync");
+                    }
+                    let Some(refs) = zone_scoped_refs(msg) else {
+                        continue;
+                    };
+                    for (kind, ids, old_ids, new_ids) in [
+                        ("entity", &refs.entities, &old.entities, &new.entities),
+                        ("loot", &refs.loot, &old.loot, &new.loot),
+                        ("world object", &refs.objects, &old.objects, &new.objects),
+                    ] {
+                        for id in ids {
+                            assert!(
+                                !(old_ids.contains(id) && !new_ids.contains(id)),
+                                "{portal_id}: old-zone {kind} {id} after ZoneTransfer: {msg:?}"
+                            );
+                            assert!(
+                                new_ids.contains(id),
+                                "{portal_id}: {kind} {id} not in destination zone: {msg:?}"
+                            );
+                        }
+                    }
+                }
+
+                // Destination activity reaches the traveler.
+                assert!(contains(after, |m| matches!(m,
+                    ServerMessage::Spawn { entity_id, .. } if *entity_id == new_patrol)));
+                assert!(contains(after, |m| matches!(m,
+                    ServerMessage::Spawn { entity_id, .. } if *entity_id == watcher(to))));
+                assert!(contains(after, |m| matches!(m,
+                    ServerMessage::LootSpawn { loot_id, .. } if *loot_id == dest_loot)));
+                assert!(contains(after, |m| matches!(m,
+                    ServerMessage::LootDespawn { loot_id, .. } if *loot_id == dest_loot)));
+                assert!(contains(after, |m| is_chat(
+                    m,
+                    &format!("{portal_id} after chat in zone {to}")
+                )));
+                assert!(contains(after, |m| matches!(m,
+                    ServerMessage::WorldObjectSync { zone_id, .. } if *zone_id == to)));
+                assert!(contains(after, |m| matches!(m,
+                    ServerMessage::WorldSnapshot { entities, .. }
+                        if entities.iter().any(|e| e.entity_id == new_patrol
+                            && e.position != new_patrol_start))));
+
+                assert!(contains(after, |m| matches!(m,
+                    ServerMessage::ChatBroadcast { channel, text, .. }
+                        if channel == "party" && *text == format!("{portal_id} party"))));
+                assert!(contains(after, |m| matches!(m,
+                    ServerMessage::EquipmentUpdate { entity_id, .. }
+                        if *entity_id == watcher(to))));
+                assert!(contains(before, |m| matches!(m,
+                    ServerMessage::EquipmentUpdate { entity_id, .. } if *entity_id == w)));
+
+                // The destination watcher movements should be visible in snapshots.
+                let moved: BTreeSet<String> = after
+                    .iter()
+                    .filter_map(|m| match m {
+                        ServerMessage::WorldSnapshot { entities, .. } => entities
+                            .iter()
+                            .find(|e| e.entity_id == watcher(to))
+                            .map(|e| format!("{:?}", e.position)),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(moved.len() > 1, "destination watcher should move");
+                let old_moved: BTreeSet<String> = before
+                    .iter()
+                    .filter_map(|m| match m {
+                        ServerMessage::WorldSnapshot { entities, .. } => entities
+                            .iter()
+                            .find(|e| e.entity_id == w)
+                            .map(|e| format!("{:?}", e.position)),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(old_moved.len() > 1, "source watcher should move");
+
+                // Nobody tells the traveler to despawn themselves.
+                assert!(!contains(&msgs, |m| matches!(
+                    m,
+                    ServerMessage::Despawn {
+                        entity_id: TRAVELER,
+                        ..
+                    }
+                )));
+
+                self.assert_watcher(from, true);
+                self.assert_watcher(to, false);
+            }
+        }
+
+        /// Checks the ordering safety net of ADR-0023 §8.4 for Zone 1 -> Zone 2.
+        ///
+        /// This ordering holds only because all zones share one manager task and
+        /// each player has a single outbound queue. The v12 `zone_epoch` check
+        /// is the real guarantee, including if zones are later split into
+        /// separate tasks or processes.
+        #[tokio::test]
+        async fn zone_1_to_zone_2_portal_orders_zone_messages() {
+            let mut f = Fixture::new(PORTAL_Z1_TO_Z2).await;
+            f.cross(PORTAL_Z1_TO_Z2).await;
+        }
+
+        /// Checks the same ordering on a round trip through Kingsmarket (Zone 3).
+        ///
+        /// This ordering holds only because all zones share one manager task and
+        /// each player has a single outbound queue. The v12 `zone_epoch` check
+        /// is the real guarantee, including if zones are later split into
+        /// separate tasks or processes.
+        #[tokio::test]
+        async fn zone_1_to_kingsmarket_and_back_orders_zone_messages() {
+            let mut f = Fixture::new(PORTAL_Z1_TO_Z3).await;
+            f.cross(PORTAL_Z1_TO_Z3).await;
+            f.cross(PORTAL_Z3_TO_Z1).await;
+        }
+    }
 }
