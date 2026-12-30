@@ -1556,3 +1556,58 @@ Every `ServerMessage` belongs to exactly one of four classes (enforced by an exh
 | `character_has_economy` | Character deletion blocked by active auctions or open mail with assets |
 
 Existing v11/relog codes `character_saving` (with optional `retry_after_ms`), `zone_join_failed`, and `character_load_failed` remain unchanged.
+
+
+### Direct Trade and Mail (v12, Milestone 20.2, `#218`)
+
+Protocol version remains `12` (additive messages per `docs/ADR-0023-player-economy-and-zone-borders.md` §4, §5, §7).
+
+#### Mailboxes (`WorldObjectKind::Mailbox`)
+
+`WorldObjectKind` adds `"mailbox"` (interact range `5.0 m`):
+
+| Zone | `object_id` | Position `(x, z)` |
+| --- | --- | --- |
+| 1 Aethervale Meadow | `3000010` | `(0.0, 5.0)` |
+| 2 Ashenwood Hollow | `3000110` | `(-3.0, 3.0)` |
+| 3 Kingsmarket (Auction House) | `3000201` | `(8.0, -32.0)` |
+
+Interacting with a mailbox (`WorldObjectInteract`) within `5.0 m` returns `MailNotice`.
+
+#### Direct Trade (`C -> S`, require `zone_epoch`)
+
+- `TradeRequest { "zone_epoch": u64, "target_entity_id": u64 }` — same zone, both alive, out of combat, free of other trades, planar distance `<= 5.0 m`. Invitations expire after `30 s`.
+- `TradeRespond { "zone_epoch": u64, "trade_id": u64, "accept": bool }` — accepts (opens window at `revision = 1`) or declines.
+- `TradeSetOffer { "zone_epoch": u64, "trade_id": u64, "items": [{ "item_id": string, "quantity": u32 }], "gold": u32 }` — replaces caller's offer (up to 6 distinct tradable item entries, each `1..=200`; gold `0..=9_999_999`). Increments `revision` and clears both confirmations.
+- `TradeConfirm { "zone_epoch": u64, "trade_id": u64, "revision": u64, "request_id": string }` — confirms `revision` (rejects outdated revisions with `stale_state`, two empty offers with `bad_message`). When both confirm the same revision, both characters and the ledger commit in one SQLite transaction with CAS `save_seq` ordering.
+- `TradeCancel { "zone_epoch": u64, "trade_id": u64 }` — cancels a pending invitation or open trade.
+
+#### Direct Trade (`S -> C`, zone-scoped, carry `zone_epoch`)
+
+- `TradeInvited { "zone_epoch": u64, "trade_id": u64, "from_entity_id": u64, "from_name": string, "expires_in_ms": u64 }`
+- `TradeState { "zone_epoch": u64, "trade_id": u64, "revision": u64, "partner_entity_id": u64, "partner_name": string, "self_items": [...], "self_gold": u32, "self_confirmed": bool, "partner_items": [...], "partner_gold": u32, "partner_confirmed": bool }`
+- `TradeClosed { "zone_epoch": u64, "trade_id": u64, "result": "completed" | "cancelled" | "declined" | "expired" | "failed", "reason"?: string }`
+
+#### Mail (`C -> S`)
+
+Mailbox-scoped commands (require `zone_epoch`, alive, within `5.0 m` of a mailbox):
+- `MailList { "zone_epoch": u64, "page": u32 }` — 0-indexed page, up to 10 open mails per page.
+- `MailRead { "zone_epoch": u64, "mail_id": i64 }` — marks read and returns `MailDetail` + `MailNotice`.
+- `MailSend { "zone_epoch": u64, "recipient_name": string, "subject": string, "body": string, "items": [...], "gold": u32, "request_id": string }` — up to 5 attachments, 200 total item units, subject 1–60 plain text chars (no control chars), body 0–1000 plain text chars (newlines allowed). **No COD in M20**: any `cod` / `cod_*` / `*_cod` field returns `bad_message`. Caps: 50 open player mails per recipient, 30 open sent+returned mails per sender. Rate limits (persisted): 10 per 10 minutes, 30 per 24 hours.
+- `MailClaim { "zone_epoch": u64, "mail_id": i64, "request_id": string }` — claims whole mail atomically; fails with `inventory_full` or `gold_cap` leaving mail open.
+- `MailReturn { "zone_epoch": u64, "mail_id": i64, "request_id": string }` — returns unclaimed player mail with assets once.
+- `MailDelete { "zone_epoch": u64, "mail_id": i64, "request_id": string }` — deletes open mail without remaining assets.
+
+Account-level commands (no `zone_epoch` or mailbox required):
+- `MailBlock { "character_name": string, "request_id"?: string }` — blocks sender (blocked sends return `invalid_target`).
+- `MailUnblock { "character_name": string, "request_id"?: string }` — removes block.
+
+#### Mail (`S -> C`, account-level, no `zone_epoch`)
+
+- `MailPage { "page": u32, "total_count": u32, "has_more": bool, "mails": [{ "mail_id": i64, "kind": string, "sender_name": string, "subject": string, "gold": u32, "attachment_count": u32, "is_read": bool, "can_return": bool, "created_at": i64, "expires_at": i64 }] }`
+- `MailDetail { "mail_id": i64, "kind": string, "sender_name": string, "subject": string, "body": string, "gold": u32, "items": [...], "is_read": bool, "can_return": bool, "created_at": i64, "expires_at": i64 }`
+- `MailNotice { "unread_count": u32, "open_count": u32 }`
+
+#### Party Gold Overflow (`#218`)
+
+Excess party loot gold above `MAX_GOLD` (9,999,999) is delivered to the capped member as `kind = "system"` mail in the same SQLite transaction as the party gold split (never lost, never duplicated).
