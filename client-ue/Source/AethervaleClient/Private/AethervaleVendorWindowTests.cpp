@@ -210,6 +210,12 @@ bool FAethervaleVendorCloseTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Stays open at 5 m"), VState::ShouldAutoClose(true, FVector(-37.0, 0.0, -14.0), Npc));
 	TestTrue(TEXT("Closes beyond 5 m"), VState::ShouldAutoClose(true, FVector(-42.0, 0.0, -8.9), Npc));
 	TestTrue(TEXT("Closes when the NPC is gone"), VState::ShouldAutoClose(false, Npc, Npc));
+	// #203: the ground plane is X/Z (Y is up). Walking away only along Z must close the window,
+	// and height (Y) alone must not, which FVector::Dist2D would get backwards.
+	TestTrue(TEXT("Closes walking 6 m away along Z only"), VState::ShouldAutoClose(true, Npc + FVector(0.0, 0.0, 6.0), Npc));
+	TestTrue(TEXT("Closes walking 6 m away along -Z only"), VState::ShouldAutoClose(true, Npc - FVector(0.0, 0.0, 6.0), Npc));
+	TestFalse(TEXT("Stays open 4.9 m along Z"), VState::ShouldAutoClose(true, Npc + FVector(0.0, 0.0, 4.9), Npc));
+	TestFalse(TEXT("Height difference alone keeps it open"), VState::ShouldAutoClose(true, Npc + FVector(0.0, 6.0, 0.0), Npc));
 	TestTrue(TEXT("Auctioneer placeholder"), VState::GetGreeting(VState::AuctioneerEntityId) == TEXT("The Auction House opens soon."));
 
 	TSharedRef<SAethervaleZoneChatWidget> Hud = SNew(SAethervaleZoneChatWidget);

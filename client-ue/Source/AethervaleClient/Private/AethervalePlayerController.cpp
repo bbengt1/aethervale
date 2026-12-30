@@ -2151,8 +2151,10 @@ void AAethervalePlayerController::UpdateNpcInteraction()
 		bInteractionDialogSeen = true;
 	}
 
-	// Wire positions are meters; release when the player moves beyond 5.0 m.
-	const double DistMeters = FVector::Dist2D(LocalChar->GetPredictedWirePosition(), Npc->GetLatestWirePosition());
+	// Wire positions are Y-up meters; release when the player moves beyond 5.0 m on the X/Z ground plane (#203).
+	const FVector TalkerWire = LocalChar->GetPredictedWirePosition();
+	const FVector NpcWire = Npc->GetLatestWirePosition();
+	const double DistMeters = aethervale::lyra::PlanarDistanceXZ(TalkerWire.X, TalkerWire.Z, NpcWire.X, NpcWire.Z);
 	const bool bDialogClosed = bInteractionDialogSeen && !bDialogOpen;
 	// Vendor catalog arrives asynchronously; if no dialog ever opens, release after a short grace period.
 	const bool bNeverOpened = !bInteractionDialogSeen && InteractionElapsedSec > 8.0f;

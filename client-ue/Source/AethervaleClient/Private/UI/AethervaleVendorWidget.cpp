@@ -1,6 +1,7 @@
 #include "UI/AethervaleVendorWidget.h"
 
 #include "ItemCatalog.h"
+#include "LyraNpc.h"
 #include "UI/AethervaleUITheme.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
@@ -176,9 +177,8 @@ bool FAethervaleVendorWindowState::ShouldAutoClose(bool bNpcPresent, const FVect
 	{
 		return true;
 	}
-	const double Dx = PlayerWirePos.X - NpcWirePos.X;
-	const double Dz = PlayerWirePos.Z - NpcWirePos.Z;
-	return Dx * Dx + Dz * Dz > InteractRangeMeters * InteractRangeMeters;
+	// Wire positions are Y-up meters: the ground plane is X/Z, like the server's planar range (#203).
+	return aethervale::lyra::PlanarDistanceXZ(PlayerWirePos.X, PlayerWirePos.Z, NpcWirePos.X, NpcWirePos.Z) > InteractRangeMeters;
 }
 
 void FAethervaleVendorWindowState::Open(const FAethervaleVendorCatalogData& InCatalog, const FAethervaleInventoryData& InInventory)
