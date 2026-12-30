@@ -437,14 +437,24 @@ void AAethervalePlayerCharacter::Tick(float DeltaSeconds)
 		LastActorWorldPos = CurrentPos;
 		bHasLastActorWorldPos = true;
 
-		const float ExpectedKeySpeed = bIsTranslating
-			? (bRunEnabled ? 700.0f : 320.0f)
-			: 0.0f;
-		const float TargetSpeed = FMath::Max(InstantSpeed, ExpectedKeySpeed);
+		const float TargetSpeed = ComputeLocomotionAnimTargetSpeedCm(InstantSpeed, bIsTranslating, bRunEnabled);
 		SmoothedHorizontalSpeedCm = FMath::FInterpTo(SmoothedHorizontalSpeedCm, TargetSpeed, SafeDeltaSeconds, 12.0f);
 		CharacterRig->SetHorizontalSpeedCmPerSec(SmoothedHorizontalSpeedCm);
 		CharacterRig->SetMovingBackward(Forward < 0);
 	}
+}
+
+float AAethervalePlayerCharacter::ComputeLocomotionAnimTargetSpeedCm(float InstantSpeedCmPerSec, bool bTranslating, bool bRunEnabled)
+{
+	// Issue #186: derive the floor from the shared movement speeds instead of literals. The old
+	// 320 cm/s walk floor predated #135, which lowered the rig's run threshold to 300 cm/s, so
+	// walking was animated as running.
+	constexpr float MetersToCm = 100.0f;
+	const float GaitSpeedCm = static_cast<float>(
+		(bRunEnabled ? aethervale::FMovementSim::RUN_SPEED : aethervale::FMovementSim::WALK_SPEED)) * MetersToCm;
+	const float ExpectedKeySpeed = bTranslating ? GaitSpeedCm : 0.0f;
+	const float MeasuredSpeed = FMath::IsFinite(InstantSpeedCmPerSec) ? FMath::Max(InstantSpeedCmPerSec, 0.0f) : 0.0f;
+	return FMath::Max(MeasuredSpeed, ExpectedKeySpeed);
 }
 
 void AAethervalePlayerCharacter::ApplyEquipment(const FAethervaleEquipmentLoadout& Loadout)
