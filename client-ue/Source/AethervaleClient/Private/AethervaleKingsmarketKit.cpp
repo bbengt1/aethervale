@@ -271,7 +271,12 @@ double FAethervaleKingsmarketKit::GateOpeningLocalCm(const FAethervaleKitSlot& S
 {
 	const FVector Size = Slot.Bounds.Size();
 	const double SpanCm = FMath::Max(Size.X, Size.Y);
-	double Inner = SpanCm * DefaultGateOpeningFraction;
+	double Inner = 0.0;
+	// A source other than measured or override (for example an old guessed default) is not trusted.
+	if (!Slot.OpeningSource.IsEmpty() && Slot.OpeningSource != TEXT("measured") && Slot.OpeningSource != TEXT("override"))
+	{
+		return 0.0;
+	}
 	if (Slot.bHasOpeningFraction)
 	{
 		if (!FMath::IsFinite(Slot.OpeningFraction) || Slot.OpeningFraction <= 0.0 || Slot.OpeningFraction > 1.0)
@@ -684,7 +689,12 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 				{
 					OpeningCenter.Y += Gate->OpeningCenterOffsetCm;
 				}
-				if (!(Scale > FitEpsilon) || !FMath::IsFinite(Scale))
+				if ((!Gate->bHasOpeningFraction && !Gate->bHasOpeningWidth)
+					|| (!Gate->OpeningSource.IsEmpty() && Gate->OpeningSource != TEXT("measured") && Gate->OpeningSource != TEXT("override")))
+				{
+					Reject(Plan, Gate->SlotId, TEXT("gate"), TEXT("opening unknown; keeping the CC0 fallback"));
+				}
+				else if (!(Scale > FitEpsilon) || !FMath::IsFinite(Scale))
 				{
 					Reject(Plan, Gate->SlotId, TEXT("gate"), TEXT("invalid gate opening or scale; keeping the CC0 fallback"));
 				}

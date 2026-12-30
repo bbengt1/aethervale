@@ -10,7 +10,7 @@ client-ue/Config/fab_asset_slots.json, enforces technical invariants:
   4. WPO disable distance clamping (3500-4500 cm on foliage ISMs).
 
 Gate slots (km_arch_gate) also record their inner arch opening as opening_fraction and
-opening_width_cm; see DEFAULT_GATE_OPENING_FRACTION.
+opening_width_cm when it is measured or overridden; see the gate inner opening notes below.
 
 Writes resolved bindings to gitignored client-ue/Saved/Config/AethervaleFabBindings.json.
 
@@ -50,12 +50,12 @@ MAX_SCALE_CLAMP = 25.0
 #   opening_fraction          inner arch width / longer horizontal mesh span, in (0, 1].
 #   opening_width_cm          the same inner width in unscaled mesh centimeters (alternative).
 #   opening_center_offset_cm  inner opening center minus mesh bounds center, along the longer axis.
-#   opening_source            "config", "measured" or "default" (informational).
+#   opening_source            "measured" or "override"; absent when the opening is unknown.
 # Set opening_fraction or opening_width_cm on the km_arch_gate slot in fab_asset_slots.json to override
 # measurement; opening_fraction wins when both are present. Otherwise the binder measures the mesh
-# triangles inside UE. Offline, or when no opening can be measured, 0.60 assumes two piers of 20% each.
-# The runtime scales the gate uniformly so its inner opening spans the server gap.
-DEFAULT_GATE_OPENING_FRACTION = 0.60
+# triangles inside UE. Offline, or when no opening can be measured, nothing is written: the runtime keeps
+# the CC0 fallback gate instead of guessing. Otherwise the runtime scales the gate uniformly so its inner
+# opening spans the server gap.
 
 
 @dataclass(frozen=True)
@@ -164,7 +164,7 @@ def read_gate_triangles(unreal: Any, mesh: Any) -> list[tuple[tuple[float, float
                     triangles.append((points[idx[i]], points[idx[i + 1]], points[idx[i + 2]]))
             if triangles:
                 return triangles
-    except Exception as err:  # measurement is best-effort; the binding falls back to the documented default
+    except Exception as err:  # measurement is best-effort; the client keeps the CC0 fallback gate
         print(f"[WARN] Gate render geometry unavailable: {err}", file=sys.stderr)
     try:
         desc = mesh.get_static_mesh_description(0)
@@ -518,7 +518,7 @@ def kit_uniform_scale(size_x_cm: float, size_y_cm: float, target_width_cm: float
 
 
 def gate_opening_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[str, Any]:
-    """Per-slot gate opening data: config override, then measured mesh geometry, then the default."""
+    """Per-slot gate opening data: config override, then measured mesh geometry; empty when unknown."""
     slot_id = str(slot.get("slot_id", ""))
     span = None
     if asset.bounds_min_cm is not None and asset.bounds_max_cm is not None:
@@ -540,7 +540,7 @@ def gate_opening_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[st
 
     if "opening_fraction" in slot:
         fraction = number("opening_fraction", slot["opening_fraction"])
-        source = "config"
+        source = "override"
         offset = 0.0
     elif "opening_width_cm" in slot:
         width = number("opening_width_cm", slot["opening_width_cm"])
@@ -548,10 +548,10 @@ def gate_opening_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[st
             raise KitFitError(f"slot {slot_id}: opening_width_cm {width} must be positive and within the mesh span")
         if span is None or span <= 1e-3:
             offset = number("opening_center_offset_cm", slot.get("opening_center_offset_cm", 0.0))
-            return {"opening_width_cm": width, "opening_center_offset_cm": offset, "opening_source": "config"}
+            return {"opening_width_cm": width, "opening_center_offset_cm": offset, "opening_source": "override"}
         # Clamp only sub-centimeter rounding differences above the span.
         fraction = min(1.0, width / span)
-        source = "config"
+        source = "override"
         offset = 0.0
     elif asset.gate_opening_cm is not None and span is not None and span > 1e-3:
         # Round down so the fitted opening is never narrower than the measured one requires.
@@ -559,9 +559,7 @@ def gate_opening_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[st
         source = "measured"
         offset = float(asset.gate_opening_center_offset_cm)
     else:
-        fraction = DEFAULT_GATE_OPENING_FRACTION
-        source = "default"
-        offset = 0.0
+        return {}
     if not 0.0 < fraction <= 1.0:
         raise KitFitError(f"slot {slot_id}: opening_fraction {fraction} must be greater than 0 and at most 1")
     if "opening_center_offset_cm" in slot:
@@ -589,7 +587,18 @@ def kit_fit_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[str, An
     if "max_uniform_scale" in slot:
         out["max_uniform_scale"] = float(slot["max_uniform_scale"])
     if slot_id == "km_arch_gate":
-        out.update(gate_opening_fields(slot, asset))
+        gate = gate_opening_fields(slot, asset)
+        out.update(gate)
+        path = gate.get("opening_source")
+        if path == "measured" or path == "override":
+            detail = ", ".join(f"{k}={gate[k]}" for k in ("opening_fraction", "opening_width_cm") if k in gate)
+            message = f"Kingsmarket kit: slot {slot_id} gate opening {path} ({detail}); fitting the kit gate"
+        else:
+            message = f"Kingsmarket kit: slot {slot_id} gate opening unknown; fallback to the CC0 gate"
+        print(f"[KIT] {message}")
+        unreal = sys.modules.get("unreal")
+        if unreal is not None and hasattr(unreal, "log"):
+            unreal.log(message)
     if asset.bounds_min_cm is None or asset.bounds_max_cm is None:
         return out
     lo, hi = asset.bounds_min_cm, asset.bounds_max_cm
@@ -611,7 +620,7 @@ def kit_fit_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[str, An
     if slot_id == "km_arch_gate":
         # Gate: uniform scale so the inner arch opening equals the server opening width (target_depth_cm).
         span = max(size_x, size_y)
-        inner = span * float(out["opening_fraction"])
+        inner = span * float(out.get("opening_fraction", 0.0))
         opening = max(target_w, target_d)
         if inner > 1e-3 and opening > 0.0:
             out["fit_uniform_scale"] = round(opening / inner, 4)

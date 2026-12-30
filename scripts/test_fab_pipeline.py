@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import io
 import json
 import pathlib
 import sys
@@ -351,29 +353,44 @@ class TestGateOpeningBinding(unittest.TestCase):
         tris = self._quad(0, 0.0, 1000.0, 0.0, 1000.0)
         self.assertIsNone(bind_fab_assets.measure_gate_opening(tris, (0.0, 0.0, 0.0), (1000.0, 200.0, 1000.0)))
 
-    def test_binding_priority_and_offline_default(self):
+    def test_binding_priority_and_unknown_opening(self):
         slot = {"slot_id": "km_arch_gate", "pillar": "architecture", "target_width_cm": 150.0, "target_depth_cm": 800.0}
         asset = bind_fab_assets.DiscoveredAsset(
             object_path="/Game/Test/Gate.Gate", asset_name="Gate", asset_kind="static_mesh",
             bounds_min_cm=(0.0, 0.0, 0.0), bounds_max_cm=(200.0, 1000.0, 1000.0),
         )
-        default = bind_fab_assets.kit_fit_fields(slot, asset)
-        self.assertEqual(default["opening_source"], "default")
-        self.assertAlmostEqual(default["opening_fraction"], 0.60)
-        self.assertGreaterEqual(default["fit_uniform_scale"] * default["opening_width_cm"], 799.9)
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            unknown = bind_fab_assets.kit_fit_fields(slot, asset)
+        for key in ("opening_source", "opening_fraction", "opening_width_cm", "opening_center_offset_cm", "fit_uniform_scale"):
+            self.assertNotIn(key, unknown)
+        self.assertIn("gate opening unknown; fallback to the CC0 gate", log.getvalue())
 
         measured_asset = dataclasses.replace(asset, gate_opening_cm=700.0, gate_opening_center_offset_cm=10.0)
-        measured = bind_fab_assets.kit_fit_fields(slot, measured_asset)
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            measured = bind_fab_assets.kit_fit_fields(slot, measured_asset)
         self.assertEqual(measured["opening_source"], "measured")
+        self.assertIn("gate opening measured", log.getvalue())
+        self.assertGreaterEqual(measured["fit_uniform_scale"] * measured["opening_width_cm"], 800.0 - 1.0)
         self.assertAlmostEqual(measured["opening_fraction"], 0.70)
         self.assertAlmostEqual(measured["opening_center_offset_cm"], 10.0)
 
-        override = bind_fab_assets.kit_fit_fields({**slot, "opening_width_cm": 800.0}, measured_asset)
-        self.assertEqual(override["opening_source"], "config")
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            override = bind_fab_assets.kit_fit_fields({**slot, "opening_width_cm": 800.0}, measured_asset)
+        self.assertEqual(override["opening_source"], "override")
         self.assertAlmostEqual(override["opening_fraction"], 0.80)
+        self.assertIn("gate opening override", log.getvalue())
+
+        fraction = bind_fab_assets.kit_fit_fields({**slot, "opening_fraction": 0.75}, asset)
+        self.assertEqual(fraction["opening_source"], "override")
+        self.assertAlmostEqual(fraction["opening_fraction"], 0.75)
 
         offline = bind_fab_assets.DiscoveredAsset(object_path="/Game/Test/Gate.Gate", asset_name="Gate", asset_kind="static_mesh")
-        self.assertAlmostEqual(bind_fab_assets.kit_fit_fields(slot, offline)["opening_fraction"], 0.60)
+        offline_fields = bind_fab_assets.kit_fit_fields(slot, offline)
+        self.assertNotIn("opening_source", offline_fields)
+        self.assertNotIn("opening_fraction", offline_fields)
 
         with self.assertRaises(bind_fab_assets.KitFitError):
             bind_fab_assets.kit_fit_fields({**slot, "opening_fraction": 0.0}, asset)

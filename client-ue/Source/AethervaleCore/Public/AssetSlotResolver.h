@@ -61,6 +61,8 @@ struct AETHERVALECORE_API FLocalFabBinding {
 	double opening_width_cm = 0.0;
 	/// Offset of the inner opening center from the mesh bounds center, along the longer horizontal axis.
 	double opening_center_offset_cm = 0.0;
+	/// "measured" or "override"; empty when the binder did not record a source.
+	std::string opening_source;
 	/// Optional uniform-scale cap for this slot (0 = uncapped).
 	double max_uniform_scale = 0.0;
 	/// Full mesh bounds measured by the binder inside UE (absent in offline bindings).

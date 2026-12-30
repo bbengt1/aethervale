@@ -320,6 +320,7 @@ TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots
 			Slot.bHasOpeningWidth = Binding->has_opening_width_cm;
 			Slot.OpeningWidthCm = Binding->opening_width_cm;
 			Slot.OpeningCenterOffsetCm = Binding->opening_center_offset_cm;
+			Slot.OpeningSource = UTF8_TO_TCHAR(Binding->opening_source.c_str());
 			Slot.bHasOpenSides = Binding->has_kit_open_sides;
 			for (const std::string& Side : Binding->kit_open_sides)
 			{
@@ -352,6 +353,30 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 	for (const FAethervaleKitRejection& R : TownKitPlan.Rejections)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: slot %s (%s) not used: %s"), *R.SlotId, *R.OwnerId, *R.Reason);
+	}
+	if (TownLayout.bHasGate)
+	{
+		if (const FAethervaleKitSlot* GateSlot = FAethervaleKingsmarketKit::FindSlot(Slots, FAethervaleKingsmarketKit::GateSlot))
+		{
+			const FAethervaleKitPlacement* GatePlace = TownKitPlan.Placements.FindByPredicate([](const FAethervaleKitPlacement& P)
+			{
+				return P.SlotId == FAethervaleKingsmarketKit::GateSlot;
+			});
+			if (GatePlace)
+			{
+				// A binding with a value but no recorded source is a hand-written explicit override.
+				const TCHAR* Path = GateSlot->OpeningSource == TEXT("measured") ? TEXT("measured") : TEXT("override");
+				UE_LOG(LogTemp, Log, TEXT("Kingsmarket kit: slot %s gate opening %s; fitted kit gate inner opening %.2f m (server gap %.2f m)"),
+					*GateSlot->SlotId, Path, GatePlace->GateOpeningM, TownLayout.Gate.Width);
+			}
+			else
+			{
+				const bool bKnown = FAethervaleKingsmarketKit::GateOpeningLocalCm(*GateSlot) > 0.0;
+				const FString Path = !bKnown ? FString(TEXT("unknown")) : (GateSlot->OpeningSource == TEXT("measured") ? FString(TEXT("measured")) : FString(TEXT("override")));
+				UE_LOG(LogTemp, Log, TEXT("Kingsmarket kit: slot %s gate opening %s; fallback to the CC0 gate"),
+					*GateSlot->SlotId, *Path);
+			}
+		}
 	}
 	for (const FAethervaleKitSideGap& Gap : TownKitPlan.SideGaps)
 	{

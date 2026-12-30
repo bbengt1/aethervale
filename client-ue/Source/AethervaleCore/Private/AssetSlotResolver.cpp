@@ -418,6 +418,7 @@ bool ParseLocalFabBindingsJson(
 					entry.opening_width_cm = -1.0;
 				}
 			}
+			ExtractJsonStringField(objView, "opening_source", entry.opening_source);
 			if (objView.find("\"opening_center_offset_cm\"") != std::string_view::npos) {
 				if (!ExtractJsonNumberField(objView, "opening_center_offset_cm", entry.opening_center_offset_cm)) {
 					entry.opening_center_offset_cm = std::numeric_limits<double>::quiet_NaN();

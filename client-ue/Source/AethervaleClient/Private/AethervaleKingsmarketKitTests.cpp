@@ -47,7 +47,14 @@ namespace AethervaleKitTest
 		Slots.Add(MockSlot(TEXT("km_arch_provisioner_roof"), FVector(2200.0, 1800.0, 600.0)));
 		Slots.Add(MockSlot(TEXT("km_arch_auction_house"), FVector(2800.0, 3200.0, 1800.0)));
 		Slots.Add(MockSlot(TEXT("km_arch_city_wall"), FVector(400.0, 120.0, 800.0)));
-		Slots.Add(MockSlot(TEXT("km_arch_gate"), FVector(200.0, 900.0, 1000.0)));
+		{
+			// Stand-in gate with an explicit opening, as if the binder had measured it.
+			FAethervaleKitSlot Gate = MockSlot(TEXT("km_arch_gate"), FVector(200.0, 900.0, 1000.0));
+			Gate.bHasOpeningFraction = true;
+			Gate.OpeningFraction = 0.7;
+			Gate.OpeningSource = TEXT("measured");
+			Slots.Add(Gate);
+		}
 		Slots.Add(MockSlot(TEXT("km_arch_gate_tower"), FVector(500.0, 500.0, 1500.0)));
 		Slots.Add(MockSlot(TEXT("km_arch_well"), FVector(300.0, 300.0, 400.0)));
 		Slots.Add(MockSlot(TEXT("km_arch_stall"), FVector(350.0, 250.0, 300.0)));
@@ -801,8 +808,8 @@ bool FAethervaleKitGateFitTest::RunTest(const FString& Parameters)
 		Delta = FMath::Min(Delta, 180.0 - Delta);
 		TestTrue(FString::Printf(TEXT("Gate arch runs along the wall (delta %.1f deg)"), Delta), Delta <= 5.0);
 		const double Span = L.Gate.bAlongX ? Gate->PlacedMaxX - Gate->PlacedMinX : Gate->PlacedMaxZ - Gate->PlacedMinZ;
-		const double Inner = Span * FAethervaleKingsmarketKit::DefaultGateOpeningFraction;
-		TestTrue(TEXT("Gate inner opening spans the server opening width"), Inner >= L.Gate.Width - 1e-4 && FMath::IsNearlyEqual(Inner, L.Gate.Width, 0.05));
+		const double Inner = Span * 0.7;
+		TestTrue(TEXT("Gate inner opening spans the server opening width"), Inner >= 8.0 - 1e-4 && FMath::IsNearlyEqual(Inner, L.Gate.Width, 0.05));
 		const double CX = 0.5 * (Gate->PlacedMinX + Gate->PlacedMaxX);
 		const double CZ = 0.5 * (Gate->PlacedMinZ + Gate->PlacedMaxZ);
 		TestTrue(TEXT("Gate centered on the opening"), FMath::IsNearlyEqual(CX, L.Gate.X, 0.05) && FMath::IsNearlyEqual(CZ, L.Gate.Z, 0.05));
@@ -1240,27 +1247,35 @@ bool FAethervaleKitGateInnerOpeningTest::RunTest(const FString& Parameters)
 	{
 		std::vector<aethervale::FLocalFabBinding> Parsed;
 		const bool bParsed = aethervale::ParseLocalFabBindingsJson(
-			R"({"bindings":[{"slot_id":"km_arch_gate","asset_path":"/Game/Test/Gate.Gate","opening_fraction":0.75,"opening_width_cm":675,"opening_center_offset_cm":20}]})",
+			R"({"bindings":[{"slot_id":"km_arch_gate","asset_path":"/Game/Test/Gate.Gate","opening_fraction":0.75,"opening_width_cm":675,"opening_center_offset_cm":20,"opening_source":"measured"}]})",
 			Parsed);
 		if (TestTrue(TEXT("Gate binding parses"), bParsed && Parsed.size() == 1))
 		{
 			TestTrue(TEXT("opening_fraction parsed"), Parsed[0].has_opening_fraction && FMath::IsNearlyEqual(Parsed[0].opening_fraction, 0.75));
 			TestTrue(TEXT("opening_width_cm parsed"), Parsed[0].has_opening_width_cm && FMath::IsNearlyEqual(Parsed[0].opening_width_cm, 675.0));
 			TestTrue(TEXT("opening_center_offset_cm parsed"), FMath::IsNearlyEqual(Parsed[0].opening_center_offset_cm, 20.0));
+			TestTrue(TEXT("opening_source parsed"), Parsed[0].opening_source == "measured");
 		}
 	}
 
-	// Cases 0-2 fit: default fraction, explicit fraction, explicit width with an off-center opening.
-	// Cases 3-6 are refused: scale cap, too tall, invalid fraction, invalid width.
-	for (int32 Case = 0; Case < 7; ++Case)
+	// Cases 0-2 fit: measured width, override fraction, override width with an off-center opening.
+	// Cases 3-8 are refused: scale cap, too tall, invalid fraction, invalid width, unknown opening, old guessed default.
+	for (int32 Case = 0; Case < 9; ++Case)
 	{
 		FAethervaleKitSlot S = AethervaleKitTest::MockSlot(TEXT("km_arch_gate"), FVector(200.0, 900.0, 800.0), false);
-		double Fraction = FAethervaleKingsmarketKit::DefaultGateOpeningFraction;
-		if (Case == 1)
+		double Fraction = 0.7;
+		if (Case == 0)
+		{
+			S.bHasOpeningWidth = true;
+			S.OpeningWidthCm = 900.0 * Fraction;
+			S.OpeningSource = TEXT("measured");
+		}
+		else if (Case == 1)
 		{
 			Fraction = 0.75;
 			S.bHasOpeningFraction = true;
 			S.OpeningFraction = Fraction;
+			S.OpeningSource = TEXT("override");
 			S.MaxUniformScale = 5.0; // high enough to allow the fit
 		}
 		else if (Case == 2)
@@ -1269,14 +1284,21 @@ bool FAethervaleKitGateInnerOpeningTest::RunTest(const FString& Parameters)
 			S.bHasOpeningWidth = true;
 			S.OpeningWidthCm = 900.0 * Fraction;
 			S.OpeningCenterOffsetCm = 40.0;
+			S.OpeningSource = TEXT("override");
 		}
-		else if (Case == 3)
+		else if (Case == 3 || Case == 4)
 		{
-			S.MaxUniformScale = 0.5;
-		}
-		else if (Case == 4)
-		{
-			S.Bounds.Max.Z = S.Bounds.Min.Z + 2000.0;
+			S.bHasOpeningFraction = true;
+			S.OpeningFraction = Fraction;
+			S.OpeningSource = TEXT("measured");
+			if (Case == 3)
+			{
+				S.MaxUniformScale = 0.5;
+			}
+			else
+			{
+				S.Bounds.Max.Z = S.Bounds.Min.Z + 2000.0;
+			}
 		}
 		else if (Case == 5)
 		{
@@ -1287,6 +1309,12 @@ bool FAethervaleKitGateInnerOpeningTest::RunTest(const FString& Parameters)
 		{
 			S.bHasOpeningWidth = true;
 			S.OpeningWidthCm = 1200.0;
+		}
+		else if (Case == 8)
+		{
+			S.bHasOpeningFraction = true;
+			S.OpeningFraction = 0.6;
+			S.OpeningSource = TEXT("default");
 		}
 		const FString Label = FString::Printf(TEXT("Gate case %d"), Case);
 		TArray<FAethervaleKitSlot> OnlySlots;
@@ -1305,6 +1333,13 @@ bool FAethervaleKitGateInnerOpeningTest::RunTest(const FString& Parameters)
 				return R.SlotId == TEXT("km_arch_gate");
 			}));
 			TestEqual(Label + TEXT(" keeps the CC0 fallback"), Plan.NumHidden(), 0);
+			if (Case >= 7)
+			{
+				TestTrue(Label + TEXT(" rejection says opening unknown"), Plan.Rejections.ContainsByPredicate([](const FAethervaleKitRejection& R)
+				{
+					return R.SlotId == TEXT("km_arch_gate") && R.Reason.Contains(TEXT("opening unknown"));
+				}));
+			}
 			continue;
 		}
 		if (!TestNotNull(Label + TEXT(" is placed"), P))
@@ -1322,6 +1357,7 @@ bool FAethervaleKitGateInnerOpeningTest::RunTest(const FString& Parameters)
 		const double GAlong = G.bAlongX ? G.X : G.Z;
 		const double Visible = FMath::Abs(BAlong - AAlong);
 		TestTrue(FString::Printf(TEXT("%s: visible opening %.3f m >= server gap %.3f m"), *Label, Visible, G.Width), Visible >= G.Width - 1e-4);
+		TestTrue(Label + TEXT(" visible opening is at least 8.0 m"), Visible >= 8.0 - 1e-4);
 		TestTrue(Label + TEXT(" inner piers stay outside the server gap"),
 			FMath::Min(AAlong, BAlong) <= GAlong - 0.5 * G.Width + 1e-4
 			&& FMath::Max(AAlong, BAlong) >= GAlong + 0.5 * G.Width - 1e-4);

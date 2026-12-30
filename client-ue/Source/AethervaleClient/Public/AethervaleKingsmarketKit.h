@@ -47,6 +47,8 @@ struct FAethervaleKitSlot
 	double OpeningWidthCm = 0.0;
 	/** Gate: inner opening center minus mesh bounds center, along the longer horizontal mesh axis. */
 	double OpeningCenterOffsetCm = 0.0;
+	/** Gate: "measured" or "override", as written by the binder. */
+	FString OpeningSource;
 };
 
 /** Axis-aligned wire-space rectangle a kit mesh must stay inside, plus the ground it stands on. */
@@ -140,11 +142,6 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 	static constexpr double MaxShapeRatio = 1.10;
 	/** Fractional overlap between neighbouring city-wall segments, so joins never show a slit. */
 	static constexpr double WallSegmentOverlap = 0.02;
-	/**
-	 * Assumed inner opening of a gate mesh when its binding gives neither opening_fraction nor opening_width_cm:
-	 * 60% of the span, i.e. two piers of 20% each. Keep in sync with scripts/bind_fab_assets.py.
-	 */
-	static constexpr double DefaultGateOpeningFraction = 0.60;
 	/** A fitted gate may be at most this many times the city wall height. */
 	static constexpr double MaxGateHeightToWall = 2.0;
 	/** Largest expected raw door shift; larger shifts are warned about at runtime and fail the door test. */
@@ -174,7 +171,7 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 		double YawDeg,
 		const FAethervaleKitFootprint& Footprint);
 
-	/** Gate inner opening in unscaled mesh cm, or a negative/zero value when the binding is invalid. */
+	/** Gate inner opening in unscaled mesh cm, or zero when the binding has no known valid opening. */
 	static double GateOpeningLocalCm(const FAethervaleKitSlot& Slot);
 
 	/** Mesh-local door point (cm) for a slot: its door_local_offset, or the center of the +X front face. */

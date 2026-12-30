@@ -874,7 +874,7 @@
       "slot_id": "km_arch_gate",
       "pillar": "architecture",
       "asset_kind": "static_mesh",
-      "description": "South gate arch, fitted by its inner opening to the gate opening between the south wall ends. Optional overrides: opening_fraction (inner width / mesh span, 0-1) or opening_width_cm (unscaled mesh cm); otherwise measured in UE, default 0.60.",
+      "description": "South gate arch, fitted by its inner opening to the gate opening between the south wall ends. Optional overrides: opening_fraction (inner width / mesh span, 0-1) or opening_width_cm (unscaled mesh cm); otherwise measured in UE; if unknown, the CC0 fallback gate is kept.",
       "fab_search_roots": [
         "/Game/MedievalEnglishTimberTown/Meshes/"
       ],
