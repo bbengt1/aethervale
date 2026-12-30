@@ -1090,12 +1090,121 @@ def lint_zone_links(terrain_dir, consts, report):
                             f"zone_links.json: link {link['id']!r} road in zone {zid} is blocked by {s.label}")
                         break
 
+    _, slope_errors = zone_link_slopes(terrain_dir, doc, origins)
+    report.errors += slope_errors
+
+
+def zone_link_slopes(terrain_dir, doc, origins):
+    """Measure ADR-0023 section 8.2 slopes on the baked heightmap cells.
+    Every link is axis-aligned on the 1 m heightmap grid."""
+    terrain_dir = Path(terrain_dir)
+    terrain_src = str(REPO / "protocol" / "terrain")
+    if terrain_src not in sys.path:
+        sys.path.insert(0, terrain_src)
+    import grade_zone_borders as grading
+
+    grids = {}
+    result = []
+    errors = []
+    for link in doc["links"]:
+        (sx, sz), (ex, ez) = link["start"], link["end"]
+        length = math.hypot(ex - sx, ez - sz)
+        ux, uz = (ex - sx) / length, (ez - sz) / length
+        if min(abs(ux), abs(uz)) > 1e-9:
+            errors.append(f"zone_links.json: link {link['id']!r} must be axis-aligned for the slope lint")
+            continue
+        half = link["width"] / 2
+        outer = grading.BLEND_OUTER
+        alen = grading.approach_length(link["id"])
+        for end_i, zid in enumerate(link["zone_ids"]):
+            if zid not in grids:
+                meta_path = terrain_dir / f"zone_{zid}_heightmap.json"
+                if not meta_path.exists():
+                    meta_path = terrain_dir / f"zone_{zid}.json"
+                try:
+                    meta = json.loads(meta_path.read_text())
+                    data = array("H")
+                    data.frombytes((terrain_dir / meta["heightmap_file"]).read_bytes())
+                    if sys.byteorder != "little":
+                        data.byteswap()
+                    if len(data) != meta["width"] * meta["height"]:
+                        raise ValueError("unexpected heightmap size")
+                    grids[zid] = (meta, data)
+                except (OSError, KeyError, ValueError) as e:
+                    errors.append(f"zone_links.json: zone {zid} cannot read heightmap for slope lint: {e}")
+                    grids[zid] = None
+            if grids[zid] is None:
+                continue
+            meta, data = grids[zid]
+            ox, oz = origins[zid]
+            if end_i == 0:
+                parts = (("corridor", 0, length / 2), ("approach", -alen, 0))
+            else:
+                parts = (("corridor", length / 2, length), ("approach", length, length + alen))
+
+            def vertex(u, lat):
+                x = sx + ux * u - uz * lat - ox
+                z = sz + uz * u + ux * lat - oz
+                fx = (x - meta["origin_x"]) / meta["vertex_spacing"]
+                fz = (z - meta["origin_z"]) / meta["vertex_spacing"]
+                ix, iz = round(fx), round(fz)
+                if abs(fx - ix) > 1e-6 or abs(fz - iz) > 1e-6:
+                    raise ValueError("link is not aligned to the heightmap grid")
+                if not (0 <= ix < meta["width"] and 0 <= iz < meta["height"]):
+                    raise ValueError(f"point u={u}, lateral={lat} is outside the heightmap")
+                return meta["min_height"] + data[iz * meta["width"] + ix] * meta["height_scale"]
+
+            # The player-center width is the corridor width less 0.4 m on each
+            # side. Adding that 0.4 m side margin back covers the full road.
+            road_limit = doc["corridor_and_approach_max_slope_deg"]
+            side_limit = doc["side_band_max_slope_deg"]
+            try:
+                for part, lo, hi in parts:
+                    for side in (False, True):
+                        limit = side_limit if side else road_limit
+                        lats = ([v for v in range(-outer, outer) if abs(v + 0.5) > half]
+                                if side else list(range(-int(half), int(half))))
+                        worst = (0.0, lo, 0)
+                        count = 0
+                        for u in range(int(lo), int(hi)):
+                            for lat in lats:
+                                a = vertex(u, lat)
+                                b = vertex(u, lat + 1)
+                                c = vertex(u + 1, lat)
+                                d = vertex(u + 1, lat + 1)
+                                # The bilinear gradient is affine, so its largest
+                                # magnitude within a cell occurs at a corner.
+                                gradient = max(
+                                    math.hypot(b - a, c - a),
+                                    math.hypot(b - a, d - b),
+                                    math.hypot(d - c, c - a),
+                                    math.hypot(d - c, d - b),
+                                ) / meta["vertex_spacing"]
+                                angle = math.degrees(math.atan(gradient))
+                                if angle > worst[0]:
+                                    worst = (angle, u, lat)
+                                if angle > limit + 1e-6:
+                                    count += 1
+                        name = f"{part} side band" if side else part
+                        result.append({"link": link["id"], "zone": zid, "part": name,
+                                       "max_deg": worst[0], "limit_deg": limit,
+                                       "u": worst[1], "lateral": worst[2], "violations": count})
+                        if count:
+                            errors.append(
+                                f"zone_links.json: link {link['id']!r} {name} in zone {zid}: "
+                                f"{count} cell(s) exceed {limit:g}° slope; worst {worst[0]:.2f}° "
+                                f"at u={worst[1]}, lateral={worst[2]}")
+            except ValueError as e:
+                errors.append(f"zone_links.json: link {link['id']!r} slope lint in zone {zid}: {e}")
+    return result, errors
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("zones", nargs="*", type=Path)
     ap.add_argument("--golden", type=Path, default=GOLDEN_PATH)
     ap.add_argument("--placements", type=Path)
+    ap.add_argument("--slopes", action="store_true", help="print maximum slopes for each corridor, approach and side band")
     args = ap.parse_args(argv)
 
     report = Report()
@@ -1117,6 +1226,16 @@ def main(argv=None):
         lint_zone(f, consts, report, get_placements)
     if not args.zones:
         lint_zone_links(TERRAIN_DIR, consts, report)
+    if args.slopes:
+        doc = json.loads((TERRAIN_DIR / "zone_links.json").read_text())
+        schema = json.loads((TERRAIN_DIR / "zone_links.schema.json").read_text())
+        if not validate_json_schema(doc, schema):
+            origins = {z: tuple(json.loads((TERRAIN_DIR / f"zone_{z}.json").read_text())["world_origin"])
+                       for z in (1, 2, 3)}
+            rows, _ = zone_link_slopes(TERRAIN_DIR, doc, origins)
+            for row in rows:
+                print(f"{row['link']} zone {row['zone']} {row['part']}: "
+                      f"{row['max_deg']:.2f}° (limit {row['limit_deg']:g}°)")
 
     for n in report.notices:
         print(f"NOTICE: {n}")
