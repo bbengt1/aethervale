@@ -119,14 +119,20 @@ class PlacementTest(unittest.TestCase):
             self.assertEqual(len(check([CIRCLE], [Placement(kind, "p", Point(0.9, 0))]).errors), 1)
             self.assertEqual(check([CIRCLE], [Placement(kind, "p", Point(1.3, 0))]).errors, [])
 
-    def test_unreachable_npc_warns(self):
+    def test_unreachable_npc_fails(self):
         # A ring of shapes around an NPC standing in a 0.2 m gap.
         ring = [Shape("obb", x, z, 0, 2, half_w=w, half_d=d, label="w")
                 for x, z, w, d in ((4, 0, 3.8, 8), (-4, 0, 3.8, 8), (0, 4, 8, 3.8), (0, -4, 8, 3.8))]
-        report = check(ring, [Placement("quest_giver", "q", Point(0, 0))])
+        placements = Placements([Placement("spawn", "entry", Point(-12, 0)),
+                                 Placement("quest_giver", "q", Point(0, 0))])
+        report = Report()
+        lint.check_structure_and_reachability(ring, placements, Constants(), report)
+        self.assertEqual(report.warnings, [])
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("no interaction point", report.errors[0])
+        report = Report()
+        lint.check_structure_and_reachability([], placements, Constants(), report)
         self.assertEqual(report.errors, [])
-        self.assertEqual(len(report.warnings), 1)
-        self.assertEqual(check(ring[1:2], [Placement("quest_giver", "q", Point(0, 0))]).warnings, [])
 
     def test_patrol_includes_closing_segment_and_growth(self):
         route = [Point(1.3, -5), Point(10, 0), Point(1.3, 5)]
@@ -166,7 +172,7 @@ class CliTest(unittest.TestCase):
         self.assertGreaterEqual(len(lint.find_zone_files()), 2)
 
     def test_cli_with_placements_file(self):
-        zone = self.write("zone_1.json", {"zone_id": 1, "colliders": [RAW_CIRCLE]})
+        zone = self.write("zone_1.json", {"zone_id": 1, "colliders": [{**RAW_CIRCLE, "blocks_los": False}]})
         bad = self.write("p.json", {"1": {"points": [{"kind": "spawn", "name": "hub", "x": 1.2, "z": 0}]}})
         code, _, err = self.run_cli(zone, "--placements", bad)
         self.assertEqual(code, 1)
@@ -186,7 +192,7 @@ class CliTest(unittest.TestCase):
             lint.load_constants(path, report)
 
     def test_zone_without_placements_warns(self):
-        code, out, _ = self.run_cli(self.write("zone_99.json", {"zone_id": 99, "colliders": [RAW_CIRCLE]}))
+        code, out, _ = self.run_cli(self.write("zone_99.json", {"zone_id": 99, "colliders": [{**RAW_CIRCLE, "blocks_los": False}]}))
         self.assertEqual(code, 0)
         self.assertIn("only the collider schema was checked", out)
         code, _, _ = self.run_cli(self.write("zone_99.json", {"zone_id": 99, "colliders_version": 2, "colliders": [RAW_CIRCLE]}))
@@ -303,7 +309,7 @@ class NpcSpawnLintTest(unittest.TestCase):
         if seal:
             data["zone"]["colliders"].append(
                 {"id": "house_wall_east_door", "type": "obb", "x": 4.7, "z": 0, "half_w": 0.3,
-                 "half_d": 1.2, "yaw_deg": 0, "y_min": 0, "y_max": 4, "source": "house"})
+                 "half_d": 1.2, "yaw_deg": 0, "y_min": 0, "y_max": 4, "source": "house", "blocks_los": True})
         zone = self.dir / "zone_3.json"
         placements = self.dir / "placements.json"
         zone.write_text(json.dumps(data["zone"]))
@@ -395,6 +401,151 @@ class NpcSpawnLintTest(unittest.TestCase):
         lint.lint_zone(lint.TERRAIN_DIR / "zone_3.json", Constants(), report, lambda _: placements)
         self.assertTrue(any("Hobb Barrelwick" in e and "z3_provisioner_wall_east" in e for e in report.errors),
                         report.errors)
+
+
+class ReachabilityFixturesTest(unittest.TestCase):
+    fixture = Path(__file__).resolve().parent / "fixtures" / "npc_reachability_cases.json"
+
+    def run_case(self, data, case):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            zone, placements = d / "zone_3.json", d / "placements.json"
+            zone.write_text(json.dumps(case["zone"]))
+            placements.write_text(json.dumps({"3": {"points": [data["entry"], case["npc"]]}}))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = lint.main(["--golden", str(d / "golden.json"), str(zone), "--placements", str(placements)])
+            return code, out.getvalue(), err.getvalue()
+
+    def setUp(self):
+        self.data = json.loads(self.fixture.read_text())
+
+    def grid(self, case):
+        shapes, errors = lint.parse_shapes(case["zone"]["colliders"])
+        self.assertEqual(errors, [])
+        e = self.data["entry"]
+        return shapes, lint.WalkableGrid(shapes, case["zone"]["bounds"], Point(e["x"], e["z"]), Constants().radius)
+
+    def test_must_fail_fixtures(self):
+        for name, case in self.data["cases"].items():
+            for use_numpy in (True, False):
+                with self.subTest(name=name, numpy=use_numpy):
+                    modules = {} if use_numpy else {"numpy": None}
+                    with unittest.mock.patch.dict(sys.modules, modules):
+                        code, out, err = self.run_case(self.data, case)
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn(case["npc"]["name"], err)
+                    self.assertIn(case["error"], err)
+                    self.assertNotIn("WARNING", out)
+
+    def test_disconnected_pocket_has_visible_free_points_but_fails(self):
+        case = self.data["cases"]["npc_next_to_disconnected_pocket"]
+        shapes, grid = self.grid(case)
+        npc = Point(case["npc"]["x"], case["npc"]["z"], 0.0)
+        pocket = Point(3.0, 0.0, 0.0)
+        i, j = grid.cell(pocket.x, pocket.z)
+        self.assertFalse(grid.at(i, j))
+        self.assertFalse(any(lint.point_in_shape(s, pocket, Constants().radius) for s in shapes))
+        self.assertLessEqual(math.hypot(pocket.x - npc.x, pocket.z - npc.z), lint.INTERACT_RANGE)
+        self.assertFalse(any(lint.interaction_los_blocked(s, pocket, npc) for s in shapes))
+        # Opening both outer and pocket barriers from the NPC's side connects the area.
+        case["zone"]["colliders"] = [c for c in case["zone"]["colliders"] if c["id"] != "outer_barrier_east"]
+        self.assertEqual(self.run_case(self.data, case)[0], 0)
+
+    def test_through_wall_fixture_passes_when_blocks_los_is_false(self):
+        case = self.data["cases"]["npc_only_through_wall"]
+        shapes, grid = self.grid(case)
+        # The other side of the zone is reachable by walking around the divider.
+        self.assertTrue(grid.at(*grid.cell(12, 0)))
+        self.assertTrue(grid.at(*grid.cell(-1, 0)))
+        self.assertEqual(self.run_case(self.data, case)[0], 1)
+        for c in case["zone"]["colliders"]:
+            if c["id"] == "divider_wall":
+                c["blocks_los"] = False
+        self.assertEqual(self.run_case(self.data, case)[0], 0)
+
+    def test_line_of_sight_uses_only_blocks_los_field(self):
+        a, b = Point(-2, 0, 0), Point(2, 0, 0)
+        prop = Shape("circle", 0, 0, 0, 6.0, r=0.5, collider_id="named_wall", source="house")
+        wall = Shape("circle", 0, 0, 0, 1.2, r=0.5, collider_id="arbitrary", blocks_los=True)
+        overhead = Shape("obb", 0, 0, 2.0, 4.0, half_w=0.3, half_d=2, blocks_los=True)
+        rotated = Shape("obb", 0, 0, 0, 4, half_w=2, half_d=0.3, yaw_deg=90, blocks_los=True)
+        self.assertFalse(lint.interaction_los_blocked(prop, a, b))
+        self.assertTrue(lint.interaction_los_blocked(wall, a, b))
+        self.assertFalse(lint.interaction_los_blocked(overhead, a, b))
+        self.assertTrue(lint.interaction_los_blocked(rotated, a, b))
+
+        # A mailbox's own tall collider does not hide the mailbox.
+        shapes, _ = lint.parse_shapes([{
+            "id": "mailbox", "type": "circle", "x": 3, "z": 0, "r": 0.2,
+            "y_min": 0, "y_max": 1.5, "world_object_id": 3000010, "blocks_los": False}])
+        report = Report()
+        placements = Placements(
+            [Placement("spawn", "entry", Point(0, 0, 0))],
+            interactions=[Placement("mailbox", "mail", Point(3, 0, 0), object_id=3000010)])
+        lint.check_structure_and_reachability(
+            shapes, placements, Constants(), report,
+            bounds={"min_x": -2, "max_x": 6, "min_z": -4, "max_z": 4})
+        self.assertEqual(report.errors, [])
+
+    def test_default_lint_reads_hand_edited_zone_3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for original in lint.find_zone_files():
+                (d / original.name).write_text(original.read_text())
+            zone = json.loads((d / "zone_3.json").read_text())
+            src = lint.SERVER_ZONE_SRC.read_text()
+            hobb = next(p for p in lint.placements_from_server(src, 3).points if p.name.startswith("Hobb"))
+            zone["colliders"].append({
+                "id": "hand_edited_wall", "type": "circle", "x": hobb.pos.x, "z": hobb.pos.z,
+                "r": 0.5, "y_min": 0, "y_max": 3, "blocks_los": True})
+            (d / "zone_3.json").write_text(json.dumps(zone))
+            seen = []
+
+            def placements(zone_id):
+                seen.append(zone_id)
+                return lint.placements_from_server(src, zone_id)
+
+            errors = []
+            for f in lint.find_zone_files(d):
+                report = Report()
+                lint.lint_zone(f, Constants(), report, placements)
+                errors += report.errors
+            self.assertEqual(seen, [1, 2, 3])
+            self.assertTrue(any(e.startswith("zone_3.json:") and "Hobb" in e and "hand_edited_wall" in e
+                                for e in errors), errors)
+
+
+
+    def test_repository_zones_require_boolean_blocks_los(self):
+        src = lint.SERVER_ZONE_SRC.read_text()
+        for original in lint.find_zone_files():
+            base = json.loads(original.read_text())
+            self.assertTrue(all(isinstance(c.get("blocks_los"), bool) for c in base["colliders"]))
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / original.name
+                for bad in ("missing", None, "true", 1):
+                    with self.subTest(zone=original.name, bad=bad):
+                        data = json.loads(original.read_text())
+                        if bad == "missing":
+                            del data["colliders"][0]["blocks_los"]
+                        else:
+                            data["colliders"][0]["blocks_los"] = bad
+                        path.write_text(json.dumps(data))
+                        report = Report()
+                        lint.lint_zone(path, Constants(), report, lambda z: lint.placements_from_server(src, z))
+                        self.assertTrue(any("'blocks_los' must be a boolean" in e for e in report.errors),
+                                        report.errors)
+
+    def test_kingsmarket_walls_block_and_props_do_not(self):
+        data = json.loads((lint.TERRAIN_DIR / "zone_3.json").read_text())
+        by_id = {c["id"]: c for c in data["colliders"]}
+        for c in data["colliders"]:
+            source = c.get("source")
+            if source in ("counter", "forge", "anvil", "market_stall", "brazier"):
+                self.assertFalse(c["blocks_los"], c["id"])
+        for cid in ("z3_bowyer_wall_north", "z3_blacksmith_wall_west", "z3_city_wall_north"):
+            self.assertTrue(by_id[cid]["blocks_los"], cid)
 
 
 if __name__ == "__main__":

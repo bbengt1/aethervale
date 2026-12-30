@@ -19,7 +19,8 @@
         "yaw_deg": 0,
         "y_min": 0,
         "y_max": 4,
-        "source": "house"
+        "source": "house",
+        "blocks_los": true
       },
       {
         "id": "house_wall_south",
@@ -31,7 +32,8 @@
         "yaw_deg": 0,
         "y_min": 0,
         "y_max": 4,
-        "source": "house"
+        "source": "house",
+        "blocks_los": true
       },
       {
         "id": "house_wall_west",
@@ -43,7 +45,8 @@
         "yaw_deg": 0,
         "y_min": 0,
         "y_max": 4,
-        "source": "house"
+        "source": "house",
+        "blocks_los": true
       },
       {
         "id": "house_wall_east_a",
@@ -55,7 +58,8 @@
         "yaw_deg": 0,
         "y_min": 0,
         "y_max": 4,
-        "source": "house"
+        "source": "house",
+        "blocks_los": true
       },
       {
         "id": "house_wall_east_b",
@@ -67,7 +71,8 @@
         "yaw_deg": 0,
         "y_min": 0,
         "y_max": 4,
-        "source": "house"
+        "source": "house",
+        "blocks_los": true
       },
       {
         "id": "city_wall_west",
@@ -79,7 +84,8 @@
         "yaw_deg": 0,
         "y_min": 0,
         "y_max": 4,
-        "source": "city_wall"
+        "source": "city_wall",
+        "blocks_los": true
       }
     ]
   },

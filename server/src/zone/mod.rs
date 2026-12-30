@@ -4014,6 +4014,16 @@ impl WorldState {
             return;
         }
 
+        if !self.has_interaction_line_of_sight(player_pos, obj_pos, Some(object_id)) {
+            if let Some(p) = self.players.get(&entity_id) {
+                let _ = p.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    format!("world object {object_id} is out of range (line of sight blocked)"),
+                ));
+            }
+            return;
+        }
+
         match kind {
             WorldObjectKind::Seat => {
                 if occupied_by.is_some() {
@@ -4189,6 +4199,19 @@ impl WorldState {
                 ErrorCode::OutOfRange,
                 format!(
                     "too far from crafting station {station_object_id} ({dist:.2}m > {CRAFT_INTERACT_RANGE:.1}m)"
+                ),
+            );
+            return;
+        }
+        if !self.has_interaction_line_of_sight(
+            player_pos,
+            station.position,
+            Some(station_object_id),
+        ) {
+            send_fail(
+                ErrorCode::OutOfRange,
+                format!(
+                    "crafting station {station_object_id} is out of range (line of sight blocked)"
                 ),
             );
             return;
@@ -5789,7 +5812,32 @@ impl WorldState {
             );
             return Err(());
         }
+        if !self.has_interaction_line_of_sight(player.position, npc.position, None) {
+            let _ = player.outbound.try_send(
+                ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    "NPC is out of range (line of sight blocked)",
+                )
+                .with_request_id(self.vendor_error_request_id.clone()),
+            );
+            return Err(());
+        }
         Ok(npc.name)
+    }
+
+    fn has_interaction_line_of_sight(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        ignore_object: Option<u64>,
+    ) -> bool {
+        self.collision
+            .interaction_blocker(
+                [f64::from(from.x), f64::from(from.y), f64::from(from.z)],
+                [f64::from(to.x), f64::from(to.y), f64::from(to.z)],
+                ignore_object,
+            )
+            .is_none()
     }
 
     /// Handles `QuestAccept` (`protocol/messages.md` v0.6):
@@ -6043,6 +6091,25 @@ impl WorldState {
         entity_id: u64,
         npc_entity_id: u64,
     ) -> Result<&'static str, ()> {
+        if npc_entity_id == crate::vendors::KM_ALDOUS {
+            if let (Some(player), Some(npc)) =
+                (self.players.get(&entity_id), self.npcs.get(&npc_entity_id))
+            {
+                if player.state == EntityState::Alive
+                    && player.position.planar_distance(npc.position) <= INTERACT_RANGE
+                    && !self.has_interaction_line_of_sight(player.position, npc.position, None)
+                {
+                    let _ = player.outbound.try_send(
+                        ServerMessage::error(
+                            ErrorCode::OutOfRange,
+                            "NPC is out of range (line of sight blocked)",
+                        )
+                        .with_request_id(self.vendor_error_request_id.clone()),
+                    );
+                    return Err(());
+                }
+            }
+        }
         let result = self.validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_VENDOR);
         if result.is_err() && npc_entity_id == crate::vendors::KM_ALDOUS {
             if let (Some(player), Some(npc)) =
@@ -12655,6 +12722,353 @@ mod tests {
                 trip.npc
             );
         }
+    }
+
+    fn los_set_player(world: &mut WorldState, x: f32, z: f32) {
+        world.players.get_mut(&1).unwrap().position = Vec3::new(x, 0.0, z);
+    }
+
+    fn los_walk(
+        world: &mut WorldState,
+        rx: &mut mpsc::Receiver<ServerMessage>,
+        route: &[(f32, f32)],
+    ) {
+        let mut seq = 0;
+        for &(x, z) in route {
+            for _ in 0..400 {
+                let p = world.players[&1].position;
+                let (dx, dz) = (x - p.x, z - p.z);
+                let dist = dx.hypot(dz);
+                if dist < 0.2 {
+                    break;
+                }
+                seq += 1;
+                world.handle_move_input(
+                    1,
+                    MoveInputData {
+                        seq,
+                        forward: 1,
+                        strafe: 0,
+                        turn: 0,
+                        yaw: (-dx).atan2(-dz),
+                        run: dist > 1.0,
+                    },
+                );
+                world.step_tick();
+                drain(rx);
+            }
+            let p = world.players[&1].position;
+            assert!(
+                (p.x - x).hypot(p.z - z) < 0.2,
+                "walk stopped at {p:?}, wanted ({x}, {z})"
+            );
+        }
+    }
+
+    fn los_assert_rejected(
+        world: &mut WorldState,
+        rx: &mut mpsc::Receiver<ServerMessage>,
+        npc: u64,
+        item: &str,
+        reason: &str,
+    ) {
+        world.handle_vendor_catalog_request(1, npc);
+        let catalog = drain(rx);
+        world.handle_vendor_buy(1, npc, item.to_string(), 1, next_test_req_id());
+        let buy = drain(rx);
+        world.handle_vendor_sell(1, npc, 0, 1, next_test_req_id());
+        let sell = drain(rx);
+        for msgs in [catalog, buy, sell] {
+            assert!(
+                msgs.iter().any(|m| matches!(m, ServerMessage::Error {
+                    code: ErrorCode::OutOfRange, message, ..
+                } if message.contains(reason))),
+                "{msgs:?}"
+            );
+            assert!(!msgs
+                .iter()
+                .any(|m| matches!(m, ServerMessage::VendorCatalog { .. })));
+        }
+        assert_eq!(world.players[&1].gold, 1_000);
+    }
+
+    fn los_assert_purchase(
+        world: &mut WorldState,
+        rx: &mut mpsc::Receiver<ServerMessage>,
+        npc: u64,
+        item: &str,
+    ) {
+        let p = world.players[&1].position;
+        let n = world.npcs[&npc].position;
+        assert!(p.planar_distance(n) <= INTERACT_RANGE);
+        world.handle_vendor_catalog_request(1, npc);
+        let msgs = drain(rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert!(msgs
+            .iter()
+            .any(|m| matches!(m, ServerMessage::VendorCatalog { .. })));
+        let gold = world.players[&1].gold;
+        world.handle_vendor_buy(1, npc, item.to_string(), 1, next_test_req_id());
+        let msgs = drain(rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert!(world.players[&1].gold < gold, "purchase from {npc} failed");
+    }
+
+    #[tokio::test]
+    async fn km_wren_through_north_wall_is_rejected() {
+        let (mut world, mut rx, _, _) = km_world(
+            "wren-wall@test.invalid",
+            "WrenWall",
+            -38.0,
+            -50.4,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -38.0, -50.4);
+        let p = world.players[&1].position;
+        let n = world.npcs[&crate::vendors::KM_WREN].position;
+        assert!((p.planar_distance(n) - 4.4).abs() < 0.01);
+        los_assert_rejected(
+            &mut world,
+            &mut rx,
+            crate::vendors::KM_WREN,
+            "bowstring",
+            "line of sight blocked",
+        );
+    }
+
+    #[tokio::test]
+    async fn km_wren_through_south_door_is_accepted() {
+        let (mut world, mut rx, _, _) = km_world(
+            "wren-door@test.invalid",
+            "WrenDoor",
+            -38.0,
+            -29.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -38.0, -29.0);
+        los_walk(
+            &mut world,
+            &mut rx,
+            &[(-38.0, -32.3), (-38.0, -35.0), (-38.0, -42.0)],
+        );
+        los_assert_purchase(&mut world, &mut rx, crate::vendors::KM_WREN, "bowstring");
+    }
+
+    #[tokio::test]
+    async fn km_garrick_through_east_door_is_accepted() {
+        let (mut world, mut rx, _, _) = km_world(
+            "gar-door@test.invalid",
+            "GarDoor",
+            -23.0,
+            -14.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -23.0, -14.0);
+        los_walk(
+            &mut world,
+            &mut rx,
+            &[(-26.3, -14.0), (-29.0, -14.0), (-38.0, -14.0)],
+        );
+        los_assert_purchase(
+            &mut world,
+            &mut rx,
+            crate::vendors::KM_GARRICK,
+            "copper_dagger",
+        );
+    }
+
+    #[tokio::test]
+    async fn km_garrick_from_back_wall_is_rejected() {
+        let (mut world, mut rx, _, _) = km_world(
+            "gar-wall@test.invalid",
+            "GarWall",
+            -48.5,
+            -14.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -48.5, -14.0);
+        let npc = crate::vendors::KM_GARRICK;
+        // At Garrick's actual spawn the outside of the back wall is beyond 5 m.
+        los_assert_rejected(&mut world, &mut rx, npc, "copper_dagger", "m > ");
+        // Move him closer to the same back wall in this test only, so the
+        // rejection is caused by the wall rather than by distance.
+        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-46.0, 0.0, -14.0);
+        assert!(
+            world.players[&1]
+                .position
+                .planar_distance(world.npcs[&npc].position)
+                <= INTERACT_RANGE
+        );
+        los_assert_rejected(
+            &mut world,
+            &mut rx,
+            npc,
+            "copper_dagger",
+            "line of sight blocked",
+        );
+    }
+
+    #[tokio::test]
+    async fn km_garrick_trades_across_his_counter() {
+        let (mut world, mut rx, _, _) = km_world(
+            "gar-counter@test.invalid",
+            "GarCounter",
+            -38.5,
+            -14.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        los_set_player(&mut world, -38.5, -14.0);
+        let npc = crate::vendors::KM_GARRICK;
+        let crossing =
+            world
+                .collision
+                .segment_hit([-38.5, 0.0, -14.0], [-42.0, 0.0, -14.0], Body::PLAYER);
+        assert_eq!(
+            crossing.map(|c| c.id.as_str()),
+            Some("z3_blacksmith_counter")
+        );
+        los_assert_purchase(&mut world, &mut rx, npc, "copper_dagger");
+
+        let slot = world.players[&1]
+            .bag
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|s| s.item_id == "copper_dagger"))
+            .unwrap() as u8;
+        let gold = world.players[&1].gold;
+        world.handle_vendor_sell(1, npc, slot, 1, next_test_req_id());
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert!(
+            world.players[&1].gold > gold,
+            "sale across the counter failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn km_every_vendor_trades_across_counter() {
+        let (mut world, mut rx, _, _) = km_world(
+            "all-counters@test.invalid",
+            "AllCounters",
+            0.0,
+            60.0,
+            10_000,
+            vec![],
+        )
+        .await;
+        let customers = [
+            (crate::vendors::KM_GARRICK, -38.5, -14.0),
+            (crate::vendors::KM_BRUNHILD, 38.5, -14.0),
+            (crate::vendors::KM_MIRELLE, -38.5, 10.0),
+            (crate::vendors::KM_ODETTE, 38.5, 10.0),
+            (crate::vendors::KM_TOBIN, -24.5, 39.0),
+            (crate::vendors::KM_HOBB, 24.5, 39.0),
+            (crate::vendors::KM_WREN, -38.0, -42.5),
+        ];
+        for (npc, x, z) in customers {
+            los_set_player(&mut world, x, z);
+            let item = crate::vendors::KINGSMARKET_VENDORS
+                .iter()
+                .find(|v| v.npc_entity_id == npc)
+                .unwrap()
+                .stock[0]
+                .item_id;
+            los_assert_purchase(&mut world, &mut rx, npc, item);
+        }
+    }
+
+    #[tokio::test]
+    async fn km_auctioneer_requires_line_of_sight() {
+        let (mut world, mut rx, _, _) = km_world(
+            "auction-los@test.invalid",
+            "AuctionLos",
+            -4.0,
+            -52.5,
+            1_000,
+            vec![],
+        )
+        .await;
+        let npc = crate::vendors::KM_ALDOUS;
+        // Test position near the north wall of the auction house.
+        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-4.0, 0.0, -50.0);
+        los_set_player(&mut world, -4.0, -52.5);
+        world.handle_vendor_catalog_request(1, npc);
+        let msgs = drain(&mut rx);
+        assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::OutOfRange));
+        assert!(!msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::ChatBroadcast {
+                from_entity_id: 1_000_207,
+                ..
+            }
+        )));
+
+        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-4.0, 0.0, -46.0);
+        los_set_player(&mut world, -4.0, -42.0);
+        world.handle_vendor_catalog_request(1, npc);
+        let msgs = drain(&mut rx);
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::ChatBroadcast {
+                from_entity_id: 1_000_207,
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn world_object_requires_line_of_sight() {
+        let (mut world, mut rx, _, _) = km_world(
+            "object-los@test.invalid",
+            "ObjectLos",
+            -38.0,
+            -50.4,
+            1_000,
+            vec![],
+        )
+        .await;
+        world.collision = CollisionWorld::from_zone_json(
+            r#"{"colliders_version":1,"colliders":[
+              {"id":"wall","type":"obb","x":0,"z":0,"half_w":3,"half_d":0.3,"yaw_deg":0,
+               "y_min":0,"y_max":4,"blocks_los":true}]}"#,
+        )
+        .unwrap();
+        let object_id = 3_000_999;
+        world.world_objects.insert(
+            object_id,
+            WorldObject {
+                object_id,
+                kind: WorldObjectKind::Seat,
+                template_id: "sanctuary_bench",
+                name: "Test Bench",
+                position: Vec3::new(0.0, 0.0, 1.0),
+                yaw: 0.0,
+                state: "ready",
+                occupied_by: None,
+                harvest_item_id: None,
+                station_kind: None,
+                reset_at_tick: 0,
+            },
+        );
+        los_set_player(&mut world, 0.0, -1.0);
+        world.handle_world_object_interact(1, object_id);
+        let msgs = drain(&mut rx);
+        assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::OutOfRange));
+        assert_eq!(world.world_objects[&object_id].occupied_by, None);
+
+        los_set_player(&mut world, 0.0, 2.0);
+        world.handle_world_object_interact(1, object_id);
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
     }
 
     #[tokio::test]

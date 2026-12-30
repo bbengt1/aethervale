@@ -12,12 +12,15 @@ along (cos(yaw), -sin(yaw)) in world (x, z).
 Checks:
   spawn, respawn, patrol segments -> shapes grown by the player radius
   npc, quest_giver, portal        -> raw shapes
-  npc, quest_giver                -> warning if no free spot within interact range
   npc, quest_giver, mailbox       -> error if the body overlaps a wall, building or tower
   npc, quest_giver, mailbox,
   interaction                     -> error unless an interaction point is reachable from
                                      the zone entry (flood fill, 4-connected, no corner cutting)
 The flood fill starts from one entry: the zone's first spawn (or portal arrival).
+Line of sight uses the same rule as the server: only active colliders with
+"blocks_los": true block it, except the collider linked to the world object itself.
+Every collider in a zone file must have a boolean "blocks_los".
+This reads every zone_<n>.json as stored, including hand-edited zone_3.json.
 
 A zone with no "colliders" (or an empty list) passes with a notice.
 
@@ -38,7 +41,7 @@ import math
 import re
 import sys
 from array import array
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -50,6 +53,7 @@ SERVER_ZONE_SRC = REPO / "server" / "src" / "zone" / "mod.rs"
 PLAYER_RADIUS = 0.4
 PLAYER_HEIGHT = 1.8
 INTERACT_RANGE = 5.0
+WORLD_OBJECT_ID_BASE = 3_000_000
 # Overlap tolerance, matching PUSH_OUT_EPS in the server's validation.
 EPS = 0.001
 
@@ -60,9 +64,6 @@ COLLIDERS_VERSION = 1
 
 GROWN_KINDS = ("spawn", "respawn")
 RAW_KINDS = ("npc", "quest_giver", "portal")
-REACH_KINDS = ("npc", "quest_giver")
-REACH_DIRECTIONS = 16
-REACH_RADII = (1.0, 2.0, 3.0, 4.0, 4.9)
 
 # New characters spawn up to this far from the origin (SPAWN_OFFSET_MAX_RADIUS).
 SPAWN_AREA_RADIUS = 2.0
@@ -88,6 +89,8 @@ class Shape:
     label: str = ""
     collider_id: str = ""
     source: str = ""
+    world_object_id: int = None
+    blocks_los: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,6 +106,8 @@ class Placement:
     name: str
     pos: Point
     area: float = 0.0
+    object_id: int = None
+    interaction_range: float = None
 
 
 @dataclass
@@ -195,16 +200,63 @@ def segment_crosses(shape, a, b, grow=0.0, height=PLAYER_HEIGHT):
     return segment_hits(shape, a.x + t0 * dx, a.z + t0 * dz, a.x + t1 * dx, a.z + t1 * dz, grow)
 
 
-def has_reachable_spot(pos, shapes, consts, bounds=None):
-    for radius in REACH_RADII:
-        for i in range(REACH_DIRECTIONS):
-            a = 2 * math.pi * i / REACH_DIRECTIONS
-            p = Point(pos.x + radius * math.cos(a), pos.z + radius * math.sin(a), pos.y)
-            if bounds and not (bounds["min_x"] <= p.x <= bounds["max_x"] and bounds["min_z"] <= p.z <= bounds["max_z"]):
-                continue
-            if not any(point_in_shape(s, p, consts.radius, consts.height) for s in shapes):
-                return True
-    return False
+def interaction_los_blocked(shape, a, b, height=PLAYER_HEIGHT):
+    """Same rule as CollisionWorld::interaction_blocker on the server.
+
+    The segment between the player's and the target's feet is blocked when it
+    crosses the interior of a collider with blocks_los true that overlaps the
+    standing bodies.
+    """
+    if not shape.blocks_los:
+        return False
+    ay = 0.0 if a.y is None else a.y
+    by = 0.0 if b.y is None else b.y
+    t0, t1 = 0.0, 1.0
+    dx, dz = b.x - a.x, b.z - a.z
+    if shape.kind == "circle":
+        mx, mz = a.x - shape.x, a.z - shape.z
+        aa = dx * dx + dz * dz
+        if aa <= 1e-18:
+            if mx * mx + mz * mz >= shape.r * shape.r:
+                return False
+        else:
+            bb = mx * dx + mz * dz
+            cc = mx * mx + mz * mz - shape.r * shape.r
+            disc = bb * bb - aa * cc
+            if disc <= 0.0:
+                return False
+            s = math.sqrt(disc)
+            t0 = max(t0, (-bb - s) / aa)
+            t1 = min(t1, (-bb + s) / aa)
+            if t0 >= t1:
+                return False
+    else:
+        p = to_local(shape, a.x, a.z)
+        angle = math.radians(shape.yaw_deg)
+        c, s = math.cos(angle), math.sin(angle)
+        ld = (dx * c - dz * s, dx * s + dz * c)
+        for start, delta, half in ((p[0], ld[0], shape.half_w), (p[1], ld[1], shape.half_d)):
+            if abs(delta) <= 1e-18:
+                if abs(start) >= half:
+                    return False
+            else:
+                u, v = (-half - start) / delta, (half - start) / delta
+                t0 = max(t0, min(u, v))
+                t1 = min(t1, max(u, v))
+                if t0 >= t1:
+                    return False
+    dy = by - ay
+    upper = shape.y_max
+    lower = shape.y_min - height
+    if abs(dy) <= 1e-18:
+        return ay < upper and ay > lower
+    for limit, keep_below in ((upper, True), (lower, False)):
+        t = (limit - ay) / dy
+        if (dy > 0.0) == keep_below:
+            t1 = min(t1, t)
+        else:
+            t0 = max(t0, t)
+    return t0 < t1
 
 
 # --- Parsing ----------------------------------------------------------------
@@ -236,6 +288,7 @@ def parse_shape(raw, label):
     if errors:
         return None, errors
     return Shape(kind, label=label, collider_id=str(raw.get("id", "")), source=str(raw.get("source", "")),
+                 world_object_id=raw.get("world_object_id"), blocks_los=raw.get("blocks_los") is True,
                  **{n: float(raw[n]) for n in names}), []
 
 
@@ -273,7 +326,8 @@ def placements_from_json(data):
         kind = raw.get("kind")
         if kind not in GROWN_KINDS + RAW_KINDS + ("mailbox", "interaction"):
             raise ValueError(f"unknown placement kind {kind!r}")
-        out.points.append(Placement(kind, str(raw.get("name", kind)), parse_point(raw), float(raw.get("area", 0.0))))
+        out.points.append(Placement(kind, str(raw.get("name", kind)), parse_point(raw), float(raw.get("area", 0.0)),
+                                    raw.get("object_id")))
     for raw in data.get("patrols", []):
         out.patrols.append((str(raw.get("name", "patrol")), [parse_point(w) for w in raw["waypoints"]], []))
     return out
@@ -379,12 +433,20 @@ def placements_from_server(src, zone_id):
     return out
 
 
-def load_heightmap(zone_id, terrain_dir=TERRAIN_DIR):
+def load_heightmap(zone_id, terrain_dir=TERRAIN_DIR, zone_path=None):
     """Return a bilinear height(x, z) sampler, or None if there is no heightmap."""
-    meta_path = Path(terrain_dir) / f"zone_{zone_id}_heightmap.json"
-    if not meta_path.exists():
-        return None
-    meta = json.loads(meta_path.read_text())
+    terrain_dir = Path(terrain_dir)
+    meta_path = terrain_dir / f"zone_{zone_id}_heightmap.json"
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text())
+    else:
+        # Kingsmarket stores its heightmap metadata in zone_3.json itself.
+        zone_path = Path(zone_path) if zone_path is not None else terrain_dir / f"zone_{zone_id}.json"
+        if not zone_path.exists():
+            return None
+        meta = json.loads(zone_path.read_text())
+        if "heightmap_file" not in meta or not (terrain_dir / meta["heightmap_file"]).exists():
+            return None
     data = array("H")
     data.frombytes((Path(terrain_dir) / meta["heightmap_file"]).read_bytes())
     if sys.byteorder != "little":
@@ -409,9 +471,9 @@ def ground(placements, height):
         return placements
     g = lambda p: Point(p.x, p.z, height(p.x, p.z))
     return Placements(
-        [Placement(p.kind, p.name, g(p.pos), p.area) for p in placements.points],
+        [replace(p, pos=g(p.pos)) for p in placements.points],
         [(n, [g(p) for p in r], [(g(a), g(b)) for a, b in extra]) for n, r, extra in placements.patrols],
-        [Placement(p.kind, p.name, g(p.pos), p.area) for p in placements.interactions],
+        [replace(p, pos=g(p.pos)) for p in placements.interactions],
     )
 
 
@@ -473,8 +535,6 @@ def check_placements(shapes, placements, consts, report, prefix="", bounds=None)
             if point_in_shape(s, p.pos, grow, consts.height):
                 where = "is inside" if grow == 0 else f"is within {grow:g} m of"
                 report.errors.append(f"{prefix}{p.kind} '{p.name}' at ({p.pos.x:g}, {p.pos.z:g}) {where} {s.label}")
-        if p.kind in REACH_KINDS and not has_reachable_spot(p.pos, shapes, consts, bounds):
-            report.warnings.append(f"{prefix}{p.kind} '{p.name}' has no free spot within {INTERACT_RANGE:g} m")
     for name, route, extra in placements.patrols:
         segs = list(zip(route, route[1:] + route[:1])) if len(route) > 1 else []
         for i, (a, b) in enumerate(segs + list(extra)):
@@ -488,13 +548,12 @@ def check_placements(shapes, placements, consts, report, prefix="", bounds=None)
 
 FLOOD_STEP = 0.25
 INTERACTION_KINDS = ("npc", "quest_giver", "mailbox", "interaction")
-_STRUCTURE_TOKEN = re.compile(r"(?:^|[^a-z])(walls?|buildings?|towers?|house|hut|gatehouse)(?:$|[^a-z])")
 _OBJECT_BUILDERS = {1: "build_zone_1_world_objects", 2: "build_zone_2_world_objects", 3: "build_zone_3_world_objects"}
 
 
 def is_structure(shape):
-    """Building walls, city walls, towers and other structural colliders."""
-    return bool(_STRUCTURE_TOKEN.search(shape.collider_id.lower()) or _STRUCTURE_TOKEN.search(shape.source.lower()))
+    """Walls, building shells and city walls, as declared by blocks_los."""
+    return shape.blocks_los
 
 
 def world_objects_from_server(src, zone_id):
@@ -510,7 +569,21 @@ def world_objects_from_server(src, zone_id):
             raise ValueError(f"cannot parse world object in {_OBJECT_BUILDERS[zone_id]}")
         pts = _literal_points(pos.group(1), name.group(1))
         k = "mailbox" if kind.group(1).lower() == "mailbox" or "mailbox" in name.group(1).lower() else "interaction"
-        out.append(Placement(k, name.group(1), pts[0]))
+        object_id = None
+        ident = re.search(r"object_id:\s*([^,]+),", block)
+        if ident:
+            value = ident.group(1).strip().replace("_", "")
+            raw_value = ident.group(1).strip()
+            m = re.fullmatch(r"WORLD_OBJECT_ID_BASE(?:\s*\+\s*([0-9_]+))?", raw_value)
+            if m:
+                object_id = WORLD_OBJECT_ID_BASE + int((m.group(1) or "0").replace("_", ""))
+            elif value.isdigit():
+                object_id = int(value)
+            else:
+                raise ValueError(f"cannot parse object_id for {name.group(1)}: {raw_value}")
+        ranges = {"Seat": 2.5, "Door": 3.0, "HarvestNode": 2.5, "CraftingStation": 4.0, "Mailbox": INTERACT_RANGE}
+        out.append(Placement(k, name.group(1), pts[0], object_id=object_id,
+                             interaction_range=ranges.get(kind.group(1), INTERACT_RANGE)))
     return out
 
 
@@ -659,7 +732,7 @@ def _derived_bounds(shapes, placements):
     return {"min_x": min(xs) - 2, "max_x": max(xs) + 2, "min_z": min(zs) - 2, "max_z": max(zs) + 2}
 
 
-def check_structure_and_reachability(shapes, placements, consts, report, prefix="", bounds=None):
+def check_structure_and_reachability(shapes, placements, consts, report, prefix="", bounds=None, height=None):
     """NPCs must stand clear of walls; every NPC needs an interaction point reachable from zone entry."""
     structures = [s for s in shapes if is_structure(s)]
     targets = [p for p in placements.points if p.kind in INTERACTION_KINDS] + list(placements.interactions)
@@ -683,7 +756,7 @@ def check_structure_and_reachability(shapes, placements, consts, report, prefix=
     bounds = bounds or _derived_bounds(shapes, placements)
     grid = WalkableGrid(shapes, bounds, entry.pos, consts.radius)
     for p in targets:
-        limit = INTERACT_RANGE
+        limit = INTERACT_RANGE if p.interaction_range is None else p.interaction_range
         n = int(math.ceil(limit / grid.step)) + 1
         ci, cj = grid.cell(p.pos.x, p.pos.z)
         candidates = []
@@ -698,20 +771,22 @@ def check_structure_and_reachability(shapes, placements, consts, report, prefix=
                     if d <= limit:
                         candidates.append((d, x, z))
         candidates.sort()
-        local_walls = [s for s in structures
-                       if abs(s.x - p.pos.x) <= _extents(s)[0] + limit and abs(s.z - p.pos.z) <= _extents(s)[1] + limit]
+        local = [s for s in shapes
+                 if abs(s.x - p.pos.x) <= _extents(s)[0] + limit and abs(s.z - p.pos.z) <= _extents(s)[1] + limit
+                 and (p.object_id is None or s.world_object_id != p.object_id)]
+        # Match the runtime direction: from the player to the target.
         found = False
         for _, x, z in candidates:
-            q = Point(x, z, p.pos.y)
-            if not any(segment_hits(s, x, z, p.pos.x, p.pos.z) and band_overlaps(s, q.y, consts.height)
-                       for s in local_walls):
+            y = height(x, z) if height is not None else p.pos.y
+            q = Point(x, z, y)
+            if not any(interaction_los_blocked(s, q, p.pos, consts.height) for s in local):
                 found = True
                 break
         if not found:
             report.errors.append(
                 f"{prefix}{p.kind} '{p.name}' at ({p.pos.x:g}, {p.pos.z:g}) has no interaction point within "
                 f"{limit:g} m reachable from '{entry.name}' at ({entry.pos.x:g}, {entry.pos.z:g}) "
-                f"through walkable space and door gaps")
+                f"through walkable space and door gaps, with line of sight")
 
 
 def lint_zone(path, consts, report, get_placements):
@@ -731,6 +806,11 @@ def lint_zone(path, consts, report, get_placements):
         return
     shapes, errors = parse_shapes(raw)
     report.errors += [prefix + e for e in errors]
+    if isinstance(raw, list):
+        for i, c in enumerate(raw):
+            if isinstance(c, dict) and not isinstance(c.get("blocks_los"), bool):
+                label = f"colliders[{i}]" + (f" ({c['id']})" if "id" in c else "")
+                report.errors.append(f"{prefix}{label}: 'blocks_los' must be a boolean, got {c.get('blocks_los')!r}")
     if not shapes:
         return
     try:
@@ -742,7 +822,8 @@ def lint_zone(path, consts, report, get_placements):
         report.errors.append(f"{prefix}cannot load placements: {e!r}")
         return
     check_placements(shapes, placements, consts, report, prefix, zone.get("bounds"))
-    check_structure_and_reachability(shapes, placements, consts, report, prefix, zone.get("bounds"))
+    height = load_heightmap(zone.get("zone_id"), path.resolve().parent, path)
+    check_structure_and_reachability(shapes, placements, consts, report, prefix, zone.get("bounds"), height)
 
 
 def find_zone_files(terrain_dir=TERRAIN_DIR):

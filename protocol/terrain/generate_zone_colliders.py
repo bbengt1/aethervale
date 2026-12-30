@@ -36,13 +36,13 @@ EMBED = 0.06
 BELOW_GROUND = 0.5
 
 
-def obb(part, ue_x, ue_y, size_x, size_y, top, linked=True):
-    return {"part": part, "type": "obb", "lx": ue_y, "lz": -ue_x,
+def obb(part, ue_x, ue_y, size_x, size_y, top, linked=True, blocks_los=False):
+    return {"blocks_los": blocks_los,"part": part, "type": "obb", "lx": ue_y, "lz": -ue_x,
             "half_w": size_y / 2.0, "half_d": size_x / 2.0, "top": top, "linked": linked}
 
 
-def circle(part, ue_x, ue_y, diameter, top, linked=True):
-    return {"part": part, "type": "circle", "lx": ue_y, "lz": -ue_x,
+def circle(part, ue_x, ue_y, diameter, top, linked=True, blocks_los=False):
+    return {"blocks_los": blocks_los,"part": part, "type": "circle", "lx": ue_y, "lz": -ue_x,
             "r": diameter / 2.0, "top": top, "linked": linked}
 
 
@@ -162,6 +162,7 @@ def build_scenery(zone_id, height):
         e["y_min"] = rnd(base - 1.5)
         e["y_max"] = rnd(base + it["top"])
         e["source"] = f"scenery:{it['kind']}"
+        e["blocks_los"] = False  # scenery props
         out.append(e)
     return out
 
@@ -217,6 +218,7 @@ def build(zone_id):
             if f["linked"]:
                 entry["world_object_id"] = oid
             entry["source"] = template
+            entry["blocks_los"] = f["blocks_los"]
             out.append(entry)
     return out + build_scenery(zone_id, height)
 
