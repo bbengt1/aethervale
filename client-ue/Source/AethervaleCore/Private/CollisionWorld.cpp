@@ -566,6 +566,22 @@ FCollisionGoldenReport RunCollisionGoldenFile(const std::string& terrain_dir) {
 		const FCollisionVec2 got = world.Resolve({start[0], start[2]}, start[1], {move[0], move[1]});
 		const double dx = got.x - want[0];
 		const double dz = got.z - want[2];
+		if (const cd::JValue* pred = cs.Opt("client_predicted")) {
+			// A client one tick late on a gate close; `expected` wins on reconciliation.
+			double stale[3];
+			const cd::JValue* doors = pred->Find("open_doors");
+			if (!doors || !cd::Vec(*pred, "position", 3, stale)) { rep.failures.push_back(name + ": bad client_predicted"); continue; }
+			for (const cd::JValue& door : doors->arr) world.SetObjectActive(static_cast<uint64_t>(door.n), false);
+			const FCollisionVec2 q = world.Resolve({start[0], start[2]}, start[1], {move[0], move[1]});
+			FMovementPredictor predictor;
+			predictor.SetCollisionWorld(&world);
+			predictor.Reset({q.x, start[1], q.z}, 0.0);
+			const WireVec3 fixed = predictor.Reconcile(1, {got.x, start[1], got.z}, 0.0).position;
+			if (std::hypot(q.x - stale[0], q.z - stale[2]) > rep.tolerance || std::hypot(fixed.x - want[0], fixed.z - want[2]) > rep.tolerance) {
+				rep.failures.push_back(name + ": client_predicted or its reconciliation differs");
+				continue;
+			}
+		}
 		if (std::sqrt(dx * dx + dz * dz) <= rep.tolerance && std::fabs(start[1] - want[1]) <= rep.tolerance) {
 			++rep.cases_passed;
 		} else {
