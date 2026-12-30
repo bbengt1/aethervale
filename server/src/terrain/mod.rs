@@ -331,13 +331,19 @@ impl HeightmapTerrain {
 
     /// Evaluates the exact ADR-0007 bilinear heightmap lookup in `f64`.
     pub fn height_at_f64(&self, x: f64, z: f64) -> f64 {
+        // Sample the stored grid, which extends past the core bounds, so the
+        // baked corridor halves outside the core (ADR-0023 §8.2) are read.
+        let grid_max_x =
+            self.spec.origin_x + (self.spec.width - 1) as f64 * self.spec.vertex_spacing;
+        let grid_max_z =
+            self.spec.origin_z + (self.spec.height - 1) as f64 * self.spec.vertex_spacing;
         let x = if x.is_finite() {
-            x.clamp(self.spec.bounds.min_x, self.spec.bounds.max_x)
+            x.clamp(self.spec.origin_x, grid_max_x)
         } else {
             0.0
         };
         let z = if z.is_finite() {
-            z.clamp(self.spec.bounds.min_z, self.spec.bounds.max_z)
+            z.clamp(self.spec.origin_z, grid_max_z)
         } else {
             0.0
         };
@@ -449,9 +455,11 @@ mod tests {
             (terrain.height_at(-22.0, 8.0) as f64) < terrain.spec().water_level,
             "pond center must be below water_level"
         );
+        // The heightmap grid extends past the core bounds so baked corridor
+        // halves can be sampled (ADR-0023 §8.2); beyond the grid it clamps.
         assert_eq!(
             terrain.height_at(500.0, -500.0),
-            terrain.height_at(100.0, -100.0)
+            terrain.height_at(127.0, -128.0)
         );
         assert_eq!(terrain.height_at(f32::NAN, f32::INFINITY), 0.0);
     }

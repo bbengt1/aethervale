@@ -3,7 +3,7 @@
   "zone_id": 1,
   "name": "Aethervale Meadow",
   "heightmap_file": "zone_1_heightmap.r16",
-  "heightmap_sha256": "de0e14525c7bf8537de53f0e1f80c844975b84c8a16418b1b874c0dc5fa26571",
+  "heightmap_sha256": "a7525ad273f1c78227093bd5e6e6123b04b4a52465af8eb1d68b94e7d3d62389",
   "format": "u16_le",
   "width": 256,
   "height": 256,
@@ -97,6 +97,58 @@
         [
           15.0,
           24.0
+        ]
+      ]
+    },
+    {
+      "name": "camp_to_east_road_mouth",
+      "width": 4.0,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          30.0,
+          4.0
+        ],
+        [
+          60.0,
+          4.0
+        ],
+        [
+          85.0,
+          2.0
+        ],
+        [
+          100.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "name": "camp_to_west_city_road_mouth",
+      "width": 4.0,
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          12.0,
+          -25.0
+        ],
+        [
+          24.0,
+          -50.0
+        ],
+        [
+          35.0,
+          -70.0
+        ],
+        [
+          35.0,
+          -100.0
         ]
       ]
     }

@@ -994,6 +994,8 @@ async fn handle_connection<S: SessionStore>(
                             && char_record.level == 1
                             && char_record.xp == 0;
 
+                        zone.register_connection(world.entity_id, Arc::clone(&connection))
+                            .await;
                         if let Err(err) = zone
                             .join(
                                 world.entity_id,
