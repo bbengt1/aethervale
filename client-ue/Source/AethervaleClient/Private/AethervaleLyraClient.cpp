@@ -49,20 +49,38 @@ namespace
 	}
 }
 
+bool FAethervaleLyraFeature::ResolveEnabled(const TCHAR* CmdLine, bool bHasIniValue, bool bIniEnabled)
+{
+	// Command line wins over the ini. If both flags are given, the opt-out wins.
+	if (CmdLine != nullptr)
+	{
+		if (FParse::Param(CmdLine, TEXT("NoAethervaleLyra")))
+		{
+			return false;
+		}
+		if (FParse::Param(CmdLine, TEXT("AethervaleLyra")))
+		{
+			return true;
+		}
+	}
+	// An explicit ini value wins over the default; the default is on.
+	if (bHasIniValue)
+	{
+		return bIniEnabled;
+	}
+	return true;
+}
+
 bool FAethervaleLyraFeature::IsEnabled()
 {
 	if (GLyraOverride >= 0)
 	{
 		return GLyraOverride == 1;
 	}
-	if (FParse::Param(FCommandLine::Get(), TEXT("AethervaleLyra")))
-	{
-		return true;
-	}
 	FAethervaleConfigStore Store;
-	bool bEnabled = false;
-	Store.GetBool(TEXT("Aethervale.Lyra"), TEXT("Enabled"), bEnabled);
-	return bEnabled;
+	bool bIniEnabled = false;
+	const bool bHasIniValue = Store.GetBool(TEXT("Aethervale.Lyra"), TEXT("Enabled"), bIniEnabled);
+	return ResolveEnabled(FCommandLine::Get(), bHasIniValue, bIniEnabled);
 }
 
 void FAethervaleLyraFeature::SetOverrideForTests(int32 Value)
