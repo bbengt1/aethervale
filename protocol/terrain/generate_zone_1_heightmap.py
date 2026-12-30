@@ -246,7 +246,7 @@ def main() -> None:
     meta = {
         "schema_version": 2,
         "zone_id": 1,
-        "name": "Aethervale Starter Valley",
+        "name": "Aethervale Meadow",
         "heightmap_file": "zone_1_heightmap.r16",
         "heightmap_sha256": sha256,
         "format": "u16_le",

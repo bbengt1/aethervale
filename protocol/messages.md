@@ -906,7 +906,7 @@ Canonical v0.6 error codes and connection behavior:
 
 | Zone ID | Name | Terrain Files |
 |---|---|---|
-| `1` | `Aethervale Starter Valley` | `protocol/terrain/zone_1.json`, `zone_1_heightmap.{json,r16}`, `zone_1_tiles.json` |
+| `1` | `Aethervale Meadow` | `protocol/terrain/zone_1.json`, `zone_1_heightmap.{json,r16}`, `zone_1_tiles.json` |
 | `2` | `Ashenwood Hollow` | `protocol/terrain/zone_2.json`, `zone_2_heightmap.{json,r16}`, `zone_2_tiles.json` |
 
 - `PORTAL_INTERACT_RANGE = 4.5` m (horizontal XZ distance from portal center).

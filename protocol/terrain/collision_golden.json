@@ -381,6 +381,85 @@
       "dt": 0.05,
       "run": false,
       "expected": [-3.5,0,-8.285]
+    },
+    {
+      "name": "gate_close_refused_while_occupied",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "close_request": {"door": 3000004, "occupants": [[0,0,0.1]], "expected_closed": false},
+      "open_doors": [3000004],
+      "start": [0,0,0.1],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [0,0,-0.95]
+    },
+    {
+      "name": "gate_close_refused_other_occupant",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "close_request": {"door": 3000004, "occupants": [[0.3,0,-0.3]], "expected_closed": false},
+      "open_doors": [3000004],
+      "start": [0,0,1],
+      "move": [0,-3.5],
+      "dt": 0.5,
+      "run": true,
+      "expected": [0,0,-2.5]
+    },
+    {
+      "name": "gate_closes_after_occupant_leaves",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "close_request": {"door": 3000004, "occupants": [[0,0,0.6]], "expected_closed": true},
+      "start": [0,0,0.6],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [0,0,0.49]
+    },
+    {
+      "name": "zone1_gate_close_refused_while_occupied",
+      "zone": 1,
+      "close_request": {"door": 3000004, "occupants": [[0,0.08,-14]], "expected_closed": false},
+      "open_doors": [3000004],
+      "start": [0,0.08,-14],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [0,0.08,-15.05]
+    },
+    {
+      "name": "zone2_gate_closes_after_occupant_leaves",
+      "zone": 2,
+      "close_request": {"door": 3000103, "occupants": [[0,0,-12.9]], "expected_closed": true},
+      "start": [0,0,-12.9],
+      "move": [0,-1.05],
+      "dt": 0.15,
+      "run": true,
+      "expected": [0,0,-13.01]
+    },
+    {
+      "name": "gate_closed_one_tick_before_client_knew",
+      "colliders": [
+        {"id": "post_l", "type": "obb", "x": -1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "post_r", "type": "obb", "x": 1.1, "z": 0, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0, "y_min": -0.5, "y_max": 2},
+        {"id": "leaf", "type": "obb", "x": 0, "z": 0, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0, "y_min": -0.5, "y_max": 2, "world_object_id": 3000004}
+      ],
+      "client_predicted": {"open_doors": [3000004], "position": [0,0,0.25]},
+      "start": [0,0,0.6],
+      "move": [0,-0.35],
+      "dt": 0.05,
+      "run": true,
+      "expected": [0,0,0.49]
     }
   ]
 }
