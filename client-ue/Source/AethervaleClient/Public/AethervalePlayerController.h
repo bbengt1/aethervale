@@ -175,6 +175,10 @@ private:
 	FVector LastAudioSamplePos = FVector::ZeroVector;
 	bool bHasLastAudioSamplePos = false;
 	int32 ActiveZoneId = 1;
+	/** Set when the connection drops while in the world; the next EnterWorldOk is then a reconnect. */
+	bool bReconnectPending = false;
+	/** True once the current connection has entered the world (used to classify disconnects). */
+	bool bEnteredWorldThisConnection = false;
 	int64 LocalEntityId = 0;
 	int64 InteractingNpcId = 0;
 	bool bInteractionDialogSeen = false;

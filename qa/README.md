@@ -50,3 +50,7 @@ The default command is `--suite smoke --addr 127.0.0.1:7777`. The container exit
 
 - `--suite classes`: `classes_creation_validation_and_resources` — `invalid_class` rejection, Warrior/Mage/Cleric `LoginOk` & `Spawn` stat/resource curves, cross-class `unknown_ability`, Warrior Rage build/spend, and 1.0 s GCD enforcement.
 - `--suite combat_effects`: `combat_effects_aoe_root_dot_and_coop_heal` — Warrior `shield_wall` buff in `WorldSnapshot.effects`, Mage `frost_nova` AoE + `"frozen"` root, Cleric `holy_burn` `dot_tick`s, `flash_heal` >20 m `out_of_range` + in-range ally heal, and `blessing_of_light` `hot_tick`s.
+
+### Milestone 19.1 Suite
+
+- `--suite m19_1_interact`: `m19_1_interact_range_boundary` — NPC requests 0.1 m outside the 5.0 m interact range get `out_of_range` and 0.1 m inside are accepted, in Zone 1 and Zone 2. `m19_1_cross_zone_interact_rejected` (also in `negative`) — spoofed requests for an NPC in the other zone get `invalid_target`, in both directions. See `docs/qa/m19_1_acceptance.md`.
