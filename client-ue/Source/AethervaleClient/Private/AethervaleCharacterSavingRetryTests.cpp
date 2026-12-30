@@ -237,6 +237,10 @@ bool FAethervaleCharacterSavingRetrySchedulesTest::RunTest(const FString& Parame
 	TestTrue(TEXT("The same character is resent after the delay"), Sent.Num() == 1 && Sent[0] == EnterPayload(7));
 	TestFalse(TEXT("Sent retry is no longer pending"), Net->HasPendingCharacterEnterRetry());
 
+	// Finish the outstanding automatic retry before starting independent manual attempts.
+	Net->ProcessServerPayload(Saving);
+	TestTrue(TEXT("Automatic retry can receive another saving rejection"), Net->HasPendingCharacterEnterRetry());
+
 	// Older servers and missing or null fields use the 1000 ms default.
 	const TCHAR* const Defaults[] = {
 		TEXT("{\"type\":\"CharacterActionReject\",\"action\":\"enter_world\",\"reason\":\"character_saving\"}"),
@@ -316,6 +320,9 @@ bool FAethervaleCharacterSavingRetryCancelTest::RunTest(const FString& Parameter
 		Net->PollNetwork(10.0f);
 		const TArray<FString> Sent = Loop.TakeEnterRequests();
 		TestTrue(TEXT("Only the newly chosen character is sent"), Sent.Num() == 1 && Sent[0] == EnterPayload(8));
+		// The server answers the newly chosen character before any later request.
+		Net->SendReturnToCharacterSelect();
+		Net->ProcessServerPayload(Saving);
 	}
 	{
 		TestTrue(TEXT("Retry starts before going back"), Loop.BeginRetry(7));
@@ -445,6 +452,8 @@ bool FAethervaleCharacterSavingRetryAuthRejectTest::RunTest(const FString& Param
 		}
 		else
 		{
+			// Answer the enter-world request left outstanding by the previous case.
+			Net->ProcessServerPayload(Saving);
 			TestTrue(TEXT("Retry starts before the auth rejection"), Loop.BeginRetry(7));
 		}
 		Loop.TakeEnterRequests();
@@ -524,7 +533,6 @@ bool FAethervaleCharacterSavingRetryDestroyTest::RunTest(const FString& Paramete
 
 		// Destroy the owner without removing its delegates first: Unreal must skip a dead UObject.
 		const TWeakObjectPtr<AAethervalePlayerController> WeakPC(PC);
-		PC->Destroy();
 		PC->MarkAsGarbage();
 		TestFalse(TEXT("Destroyed controller is no longer valid"), WeakPC.IsValid());
 
