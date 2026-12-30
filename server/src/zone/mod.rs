@@ -11,6 +11,7 @@ pub mod collision_check;
 #[cfg(test)]
 mod collision_tests;
 pub mod party;
+mod save_barrier;
 
 use self::party::{PartyManager, PartyRemovalOutcome};
 use crate::collision::{Body, CollisionWorld};
@@ -70,7 +71,13 @@ pub enum ZoneCommand {
         record: Box<CharacterRecord>,
         is_new_character: bool,
         outbound: mpsc::Sender<ServerMessage>,
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<Result<(), &'static str>>,
+    },
+    /// Ensures no live entity or pending failed-save barrier exists for
+    /// `character_id` before the gateway loads the character from SQLite (`#208`, `ADR-0023 §3.3`).
+    EnsureSaveBarrierCleared {
+        character_id: i64,
+        reply: oneshot::Sender<Result<(), &'static str>>,
     },
     MoveInput {
         entity_id: u64,
@@ -225,8 +232,35 @@ pub enum ZoneCommand {
     Leave {
         entity_id: u64,
         reason: DespawnReason,
-        reply: Option<oneshot::Sender<Option<CharacterRecord>>>,
+        reply: Option<oneshot::Sender<Result<(), &'static str>>>,
     },
+    /// Removes the player and registers a final-save barrier in the same step.
+    /// Replies once the barrier exists; the save itself continues in the background.
+    LeaveInBackground {
+        entity_id: u64,
+        reason: DespawnReason,
+        registered: oneshot::Sender<Result<(), &'static str>>,
+    },
+}
+
+impl ZoneCommand {
+    fn into_leave_mode(self) -> (Self, bool) {
+        match self {
+            Self::LeaveInBackground {
+                entity_id,
+                reason,
+                registered,
+            } => (
+                Self::Leave {
+                    entity_id,
+                    reason,
+                    reply: Some(registered),
+                },
+                true,
+            ),
+            other => (other, false),
+        }
+    }
 }
 
 /// Cloneable handle used by the Gateway to talk to a Zone worker.
@@ -275,7 +309,21 @@ impl ZoneHandle {
             })
             .await
             .map_err(|_| "zone channel closed")?;
-        reply_rx.await.map_err(|_| "zone join reply dropped")
+        reply_rx.await.map_err(|_| "zone join reply dropped")?
+    }
+
+    /// Blocks until any pending final-save barrier for `character_id` has been
+    /// retried and committed, and confirms no live entity exists for the character.
+    pub async fn ensure_save_barrier_cleared(&self, character_id: i64) -> Result<(), &'static str> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ZoneCommand::EnsureSaveBarrierCleared {
+                character_id,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "zone channel closed")?;
+        reply_rx.await.map_err(|_| "save barrier reply dropped")?
     }
 
     pub async fn send_move_input(&self, entity_id: u64, input: MoveInputData) {
@@ -791,25 +839,14 @@ impl ZoneHandle {
         }
     }
 
-    pub async fn leave(&self, entity_id: u64, reason: DespawnReason) {
-        let _ = self
-            .tx
-            .send(ZoneCommand::Leave {
-                entity_id,
-                reason,
-                reply: None,
-            })
-            .await;
-    }
-
-    /// Removes the player from the zone and returns their final `CharacterRecord`
-    /// so the caller can `await store.save(...)` off the 20 Hz tick loop before
-    /// refreshing the character select roster.
-    pub async fn leave_and_take_record(
+    /// Removes the player from the zone, commits their final `CharacterRecord`
+    /// (recording a save barrier on failure), and waits for acknowledgment before
+    /// returning (`#208`, `ADR-0023 §3.3`).
+    pub async fn leave_and_commit(
         &self,
         entity_id: u64,
         reason: DespawnReason,
-    ) -> Option<CharacterRecord> {
+    ) -> Result<(), &'static str> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ZoneCommand::Leave {
@@ -818,8 +855,31 @@ impl ZoneHandle {
                 reply: Some(reply_tx),
             })
             .await
-            .ok()?;
-        reply_rx.await.ok().flatten()
+            .map_err(|_| "zone channel closed")?;
+        reply_rx.await.map_err(|_| "zone leave reply dropped")?
+    }
+
+    pub async fn leave(&self, entity_id: u64, reason: DespawnReason) {
+        let _ = self.leave_and_commit(entity_id, reason).await;
+    }
+
+    /// Removes the player and returns as soon as the final-save barrier is
+    /// registered. The gateway can then release the account session immediately.
+    pub async fn leave_and_save_in_background(
+        &self,
+        entity_id: u64,
+        reason: DespawnReason,
+    ) -> Result<(), &'static str> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ZoneCommand::LeaveInBackground {
+                entity_id,
+                reason,
+                registered: reply_tx,
+            })
+            .await
+            .map_err(|_| "zone channel closed")?;
+        reply_rx.await.map_err(|_| "zone leave reply dropped")?
     }
 }
 
@@ -1165,14 +1225,14 @@ impl ZonePlayer {
         true
     }
 
-    /// Atomically verifies reagents and post-consumption bag capacity, consumes inputs,
-    /// and grants `(output_item_id, output_quantity)` (`ADR-0019`).
-    fn try_craft_items(
-        &mut self,
+    /// Atomically verifies reagents and post-consumption bag capacity on a cloned
+    /// bag without mutating `self.bag`, returning the post-craft bag (`ADR-0023 §3.2`).
+    fn simulate_craft_items(
+        &self,
         inputs: &[(&str, u32)],
         output_item_id: &str,
         output_quantity: u32,
-    ) -> Result<(), ErrorCode> {
+    ) -> Result<[Option<BagSlot>; BAG_CAPACITY], ErrorCode> {
         let Some(out_def) = lookup_item(output_item_id) else {
             return Err(ErrorCode::RecipeNotFound);
         };
@@ -1242,52 +1302,7 @@ impl ZonePlayer {
             return Err(ErrorCode::InventoryFull);
         }
 
-        self.bag = simulated;
-        Ok(())
-    }
-
-    /// Adds `quantity` of `item_id` into the player's bag (stacking onto existing
-    /// matching stacks first, then placing into the lowest empty slots).
-    /// Returns the remaining quantity that could not fit.
-    fn try_add_item(&mut self, item_id: &str, mut quantity: u32) -> u32 {
-        let Some(def) = lookup_item(item_id) else {
-            return quantity;
-        };
-        let max_stack = def.max_stack.max(1);
-
-        // 1. Top up existing partial stacks of the same item.
-        if max_stack > 1 {
-            for slot in &mut self.bag {
-                if quantity == 0 {
-                    break;
-                }
-                if let Some(existing) = slot.as_mut() {
-                    if existing.item_id == def.id && existing.quantity < max_stack {
-                        let space = max_stack - existing.quantity;
-                        let add = quantity.min(space);
-                        existing.quantity += add;
-                        quantity -= add;
-                    }
-                }
-            }
-        }
-
-        // 2. Fill lowest empty slots.
-        for slot in &mut self.bag {
-            if quantity == 0 {
-                break;
-            }
-            if slot.is_none() {
-                let add = quantity.min(max_stack);
-                *slot = Some(BagSlot {
-                    item_id: def.id.to_string(),
-                    quantity: add,
-                });
-                quantity -= add;
-            }
-        }
-
-        quantity
+        Ok(simulated)
     }
 
     fn to_character_record(&self, zone_id: u32) -> CharacterRecord {
@@ -3591,8 +3606,10 @@ impl WorldState {
                 };
                 // Deterministic 1..=2 yield per harvest.
                 let qty = 1 + ((self.tick.wrapping_add(object_id)) % 2) as u32;
-                let mut save_record = None;
-                if let Some(player) = self.players.get_mut(&entity_id) {
+                let (next, record) = {
+                    let Some(player) = self.players.get(&entity_id) else {
+                        return;
+                    };
                     if !player.can_fit_items(&[(item_id, qty)]) {
                         let _ = player.outbound.try_send(ServerMessage::error(
                             ErrorCode::InventoryFull,
@@ -3600,14 +3617,24 @@ impl WorldState {
                         ));
                         return;
                     }
-                    let rem = player.try_add_item(item_id, qty);
+                    let mut next = player.clone_trade_state();
+                    let rem = next.try_add_item(item_id, qty);
                     debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
-                    player.send_inventory_sync();
-                    save_record = Some(player.to_character_record(self.zone_id));
-                    player.dirty = false;
+                    let record = next.to_record_like(player, self.zone_id);
+                    (next, record)
+                };
+                if !self.commit_character_mutation(&record, "harvest") {
+                    self.send_error_to(
+                        entity_id,
+                        ErrorCode::BadMessage,
+                        "harvest could not be saved",
+                    );
+                    return;
                 }
-                if let Some(rec) = save_record {
-                    self.spawn_save(rec);
+                if let Some(player) = self.players.get_mut(&entity_id) {
+                    player.bag = next.bag;
+                    player.dirty = false;
+                    player.send_inventory_sync();
                 }
                 let respawn_ticks = scale_ticks(HARVEST_RESPAWN_TICKS, self.respawn_scale);
                 if let Some(obj) = self.world_objects.get_mut(&object_id) {
@@ -3706,50 +3733,58 @@ impl WorldState {
             .map(|i| (i.item_id, i.quantity))
             .collect();
 
-        let mut save_record = None;
-        let craft_outcome = if let Some(player) = self.players.get_mut(&entity_id) {
-            match player.try_craft_items(&inputs, recipe.output_item_id, recipe.output_quantity) {
-                Ok(()) => {
-                    player.dirty = true;
-                    save_record = Some(player.to_character_record(self.zone_id));
-                    let _ = player.outbound.try_send(ServerMessage::CraftResult {
-                        success: true,
-                        recipe_id: recipe.recipe_id.to_string(),
-                        output_item_id: recipe.output_item_id.to_string(),
-                        output_quantity: recipe.output_quantity,
-                        error: None,
-                    });
-                    let _ = player.outbound.try_send(ServerMessage::InventorySync {
+        let (next_bag, record) = {
+            let Some(player) = self.players.get(&entity_id) else {
+                return;
+            };
+            match player.simulate_craft_items(
+                &inputs,
+                recipe.output_item_id,
+                recipe.output_quantity,
+            ) {
+                Ok(bag) => {
+                    let next = TradeState {
                         gold: player.gold,
-                        bag_capacity: BAG_CAPACITY as u8,
-                        bag: player.bag_entries(),
-                        equipment: player.equipment.clone(),
-                        stats: player.stats(),
-                    });
-                    Ok(())
+                        bag,
+                    };
+                    let record = next.to_record_like(player, self.zone_id);
+                    (next.bag, record)
                 }
-                Err(code) => Err(code),
+                Err(code) => {
+                    let msg = match code {
+                        ErrorCode::MissingReagents => {
+                            format!("missing required reagents for '{}'", recipe.name)
+                        }
+                        ErrorCode::InventoryFull => {
+                            format!("not enough bag space to craft '{}'", recipe.name)
+                        }
+                        _ => format!("unable to craft '{}'", recipe.name),
+                    };
+                    send_fail(code, msg);
+                    return;
+                }
             }
-        } else {
-            return;
         };
 
-        if let Err(code) = craft_outcome {
-            let msg = match code {
-                ErrorCode::MissingReagents => {
-                    format!("missing required reagents for '{}'", recipe.name)
-                }
-                ErrorCode::InventoryFull => {
-                    format!("not enough bag space to craft '{}'", recipe.name)
-                }
-                _ => format!("unable to craft '{}'", recipe.name),
-            };
-            send_fail(code, msg);
+        if !self.commit_character_mutation(&record, "craft") {
+            send_fail(
+                ErrorCode::BadMessage,
+                "craft could not be saved".to_string(),
+            );
             return;
         }
 
-        if let Some(rec) = save_record {
-            self.spawn_save(rec);
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.bag = next_bag;
+            player.dirty = false;
+            let _ = player.outbound.try_send(ServerMessage::CraftResult {
+                success: true,
+                recipe_id: recipe.recipe_id.to_string(),
+                output_item_id: recipe.output_item_id.to_string(),
+                output_quantity: recipe.output_quantity,
+                error: None,
+            });
+            player.send_inventory_sync();
         }
     }
 
@@ -3936,17 +3971,70 @@ impl WorldState {
             if let Some((gold, items)) =
                 roll_mob_loot(kill.archetype, killer_class, self.tick, kill.npc_entity_id)
             {
+                let mut excess_party_gold: u32 = 0;
                 if gold > 0 {
                     let gold_share = (gold / count).max(1);
+                    let mut commits: Vec<(CharacterRecord, i64)> = Vec::new();
+                    let mut updates: Vec<(u64, u32)> = Vec::new();
+                    let mut pending_excess: u32 = 0;
                     for &(eid, _) in &eligible {
-                        if let Some(member) = self.players.get_mut(&eid) {
-                            member.gold = member.gold.saturating_add(gold_share);
-                            member.dirty = true;
-                            member.send_inventory_sync();
+                        if let Some(member) = self.players.get(&eid) {
+                            let headroom = MAX_GOLD.saturating_sub(member.gold);
+                            let take = gold_share.min(headroom);
+                            let excess = gold_share.checked_sub(take).expect("take <= gold_share");
+                            pending_excess = pending_excess
+                                .checked_add(excess)
+                                .expect("party gold excess fits in u32");
+                            if take > 0 {
+                                let new_gold =
+                                    member.gold.checked_add(take).expect("bounded by MAX_GOLD");
+                                let mut rec = member.to_character_record(self.zone_id);
+                                rec.gold = new_gold;
+                                let seq = self.store.next_save_seq(rec.id);
+                                commits.push((rec, seq));
+                                updates.push((eid, new_gold));
+                            }
                         }
                     }
+                    let committed = if commits.is_empty() {
+                        true
+                    } else {
+                        match self.store.commit_characters(&commits) {
+                            Ok(true) => true,
+                            Ok(false) => {
+                                tracing::error!(
+                                    zone_id = self.zone_id,
+                                    npc_entity_id = kill.npc_entity_id,
+                                    error = "newer snapshot saved or character missing",
+                                    "party gold commit failed"
+                                );
+                                false
+                            }
+                            Err(err) => {
+                                tracing::error!(
+                                    zone_id = self.zone_id,
+                                    npc_entity_id = kill.npc_entity_id,
+                                    error = %err,
+                                    "party gold commit failed"
+                                );
+                                false
+                            }
+                        }
+                    };
+                    if committed {
+                        for (eid, new_gold) in updates {
+                            if let Some(member) = self.players.get_mut(&eid) {
+                                member.gold = new_gold;
+                                member.dirty = false;
+                                member.send_inventory_sync();
+                            }
+                        }
+                        // Until M20.2 (#218) adds system mail delivery, preserve excess
+                        // party gold above MAX_GOLD in the loot drop rather than losing it.
+                        excess_party_gold = pending_excess;
+                    }
                 }
-                if !items.is_empty() {
+                if !items.is_empty() || excess_party_gold > 0 {
                     let eligible_cids: Vec<i64> = eligible.iter().map(|&(_, cid)| cid).collect();
                     let chosen_cid = party_id.and_then(|pid| {
                         parties
@@ -3968,7 +4056,7 @@ impl WorldState {
                         loot_id,
                         owner_entity_id,
                         position: kill.position,
-                        gold: 0,
+                        gold: excess_party_gold,
                         items,
                         exclusive_until_tick: self.tick + LOOT_OWNER_EXCLUSIVITY_TICKS,
                         expires_at_tick: self.tick + LOOT_DESPAWN_TICKS,
@@ -4596,56 +4684,116 @@ impl WorldState {
             return;
         }
 
-        // Transfer gold and as many items as fit into the 16-slot bag.
-        let mut remaining_items: Vec<LootItem> = Vec::new();
-        let mut any_transferred = false;
-        let mut drop = self.loot_drops.remove(&loot_id).unwrap();
+        // Compute proposed gold (bounded by MAX_GOLD) and bag on copies before committing.
+        let (next, record, remaining_gold, remaining_items, any_transferred) = {
+            let Some(player) = self.players.get(&entity_id) else {
+                return;
+            };
+            let Some(drop) = self.loot_drops.get(&loot_id) else {
+                return;
+            };
+            let mut next = player.clone_trade_state();
+            let mut remaining_gold = drop.gold;
+            let mut remaining_items: Vec<LootItem> = Vec::new();
+            let mut any_transferred = false;
 
-        if let Some(player) = self.players.get_mut(&entity_id) {
-            if drop.gold > 0 {
-                player.gold = player.gold.saturating_add(drop.gold);
-                drop.gold = 0;
-                any_transferred = true;
+            if remaining_gold > 0 {
+                let headroom = MAX_GOLD.saturating_sub(next.gold);
+                let take_gold = remaining_gold.min(headroom);
+                if take_gold > 0 {
+                    next.gold = next
+                        .gold
+                        .checked_add(take_gold)
+                        .expect("bounded by MAX_GOLD");
+                    remaining_gold = remaining_gold
+                        .checked_sub(take_gold)
+                        .expect("take_gold <= remaining_gold");
+                    any_transferred = true;
+                }
             }
 
-            for item in drop.items.drain(..) {
-                let leftover = player.try_add_item(&item.item_id, item.quantity);
+            for item in &drop.items {
+                let leftover = next.try_add_item(&item.item_id, item.quantity);
                 if leftover < item.quantity {
                     any_transferred = true;
                 }
                 if leftover > 0 {
                     remaining_items.push(LootItem {
-                        item_id: item.item_id,
+                        item_id: item.item_id.clone(),
                         quantity: leftover,
                     });
                 }
             }
 
-            if any_transferred {
-                player.dirty = true;
-                player.send_inventory_sync();
+            let record = next.to_record_like(player, self.zone_id);
+            (
+                next,
+                record,
+                remaining_gold,
+                remaining_items,
+                any_transferred,
+            )
+        };
+
+        if !any_transferred {
+            if !remaining_items.is_empty() {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::InventoryFull,
+                    "bag is full; remaining loot stays on the ground",
+                ));
+            } else if remaining_gold > 0 {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::GoldCap,
+                    format!("gold cap of {MAX_GOLD} reached; remaining gold stays on the ground"),
+                ));
             }
+            return;
         }
 
-        if remaining_items.is_empty() && drop.gold == 0 {
+        if !self.commit_character_mutation(&record, "loot_pickup") {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::BadMessage,
+                "loot pickup could not be saved",
+            ));
+            return;
+        }
+
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.gold = next.gold;
+            player.bag = next.bag;
+            player.dirty = false;
+            player.send_inventory_sync();
+        }
+
+        if remaining_items.is_empty() && remaining_gold == 0 {
+            self.loot_drops.remove(&loot_id);
             self.broadcast(&ServerMessage::LootDespawn {
                 loot_id,
                 reason: LootDespawnReason::Looted,
             });
         } else {
-            drop.items = remaining_items;
-            self.loot_drops.insert(loot_id, drop);
-            let _ = outbound.try_send(ServerMessage::error(
-                ErrorCode::InventoryFull,
-                "bag is full; remaining loot stays on the ground",
-            ));
+            if let Some(drop) = self.loot_drops.get_mut(&loot_id) {
+                drop.gold = remaining_gold;
+                drop.items = remaining_items.clone();
+            }
+            if !remaining_items.is_empty() {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::InventoryFull,
+                    "bag is full; remaining loot stays on the ground",
+                ));
+            } else if remaining_gold > 0 {
+                let _ = outbound.try_send(ServerMessage::error(
+                    ErrorCode::GoldCap,
+                    format!("gold cap of {MAX_GOLD} reached; remaining gold stays on the ground"),
+                ));
+            }
         }
     }
 
     /// Handles `ItemEquip` (`protocol/messages.md` v0.5):
     /// `caster_dead` -> `bad_message` -> `empty_slot` -> `cannot_equip`.
     fn handle_item_equip(&mut self, entity_id: u64, bag_slot: u8) {
-        let Some(player) = self.players.get_mut(&entity_id) else {
+        let Some(player) = self.players.get(&entity_id) else {
             return;
         };
 
@@ -4698,21 +4846,41 @@ impl WorldState {
             return;
         }
 
-        // Atomically swap any currently equipped item back into `bag_slot`.
+        // Compute proposed equipment/bag swap on copies before committing.
         let new_item_id = def.id.to_string();
-        let previous = player.equipment.set(equip_slot, Some(new_item_id.clone()));
+        let mut next_equipment = player.equipment.clone();
+        let previous = next_equipment.set(equip_slot, Some(new_item_id.clone()));
         let equipment_changed = previous.as_deref() != Some(new_item_id.as_str());
-        player.bag[idx] = previous.map(|prev_id| BagSlot {
+        let mut next = player.clone_trade_state();
+        next.bag[idx] = previous.map(|prev_id| BagSlot {
             item_id: prev_id,
             quantity: 1,
         });
-        player.recompute_stats();
-        player.dirty = true;
-        player.send_inventory_sync();
-        let updated_equipment = player.equipment.clone();
+        let next_stats = compute_character_stats(player.class_id, player.level, &next_equipment);
+        let mut record = next.to_record_like(player, self.zone_id);
+        record.equipment = next_equipment.clone();
+        record.max_hp = next_stats.max_hp;
+        record.hp = record.hp.min(next_stats.max_hp);
+
+        if !self.commit_character_mutation(&record, "item_equip") {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                "equipment change could not be saved",
+            );
+            return;
+        }
+
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.equipment = next_equipment.clone();
+            player.bag = next.bag;
+            player.recompute_stats();
+            player.dirty = false;
+            player.send_inventory_sync();
+        }
 
         if equipment_changed {
-            self.broadcast_equipment_update(entity_id, updated_equipment);
+            self.broadcast_equipment_update(entity_id, next_equipment);
         }
     }
 
@@ -4732,7 +4900,7 @@ impl WorldState {
     /// Handles `ItemUnequip` (`protocol/messages.md` v0.5):
     /// `caster_dead` -> `bad_message` -> `empty_slot` -> `inventory_full`.
     fn handle_item_unequip(&mut self, entity_id: u64, equip_slot_raw: String) {
-        let Some(player) = self.players.get_mut(&entity_id) else {
+        let Some(player) = self.players.get(&entity_id) else {
             return;
         };
 
@@ -4768,26 +4936,44 @@ impl WorldState {
             return;
         };
 
-        let removed_id = player.equipment.set(equip_slot, None).unwrap();
-        player.bag[empty_idx] = Some(BagSlot {
+        let mut next_equipment = player.equipment.clone();
+        let removed_id = next_equipment.set(equip_slot, None).unwrap();
+        let mut next = player.clone_trade_state();
+        next.bag[empty_idx] = Some(BagSlot {
             item_id: removed_id,
             quantity: 1,
         });
-        player.recompute_stats();
-        player.dirty = true;
-        player.send_inventory_sync();
-        let updated_equipment = player.equipment.clone();
+        let next_stats = compute_character_stats(player.class_id, player.level, &next_equipment);
+        let mut record = next.to_record_like(player, self.zone_id);
+        record.equipment = next_equipment.clone();
+        record.max_hp = next_stats.max_hp;
+        record.hp = record.hp.min(next_stats.max_hp);
 
-        self.broadcast_equipment_update(entity_id, updated_equipment);
+        if !self.commit_character_mutation(&record, "item_unequip") {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                "equipment change could not be saved",
+            );
+            return;
+        }
+
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.equipment = next_equipment.clone();
+            player.bag = next.bag;
+            player.recompute_stats();
+            player.dirty = false;
+            player.send_inventory_sync();
+        }
+
+        self.broadcast_equipment_update(entity_id, next_equipment);
     }
 
     /// Handles `ItemUse` (`protocol/messages.md` v0.5):
     /// `caster_dead` -> `bad_message` -> `empty_slot` -> `cannot_use_item` -> `on_cooldown`.
     fn handle_item_use(&mut self, entity_id: u64, bag_slot: u8) {
-        let mut heal_event: Option<ServerMessage> = None;
-
-        {
-            let Some(player) = self.players.get_mut(&entity_id) else {
+        let (next, record, def, food_hot) = {
+            let Some(player) = self.players.get(&entity_id) else {
                 return;
             };
 
@@ -4860,16 +5046,36 @@ impl WorldState {
                 return;
             }
 
-            // Consume 1 unit and set 5 s consumable cooldown.
-            let should_clear = if let Some(entry) = player.bag[idx].as_mut() {
+            // Compute consumed bag and post-heal HP on copies before committing.
+            let mut next = player.clone_trade_state();
+            let should_clear = if let Some(entry) = next.bag[idx].as_mut() {
                 entry.quantity = entry.quantity.saturating_sub(1);
                 entry.quantity == 0
             } else {
                 false
             };
             if should_clear {
-                player.bag[idx] = None;
+                next.bag[idx] = None;
             }
+            let mut record = next.to_record_like(player, self.zone_id);
+            if def.heal_hp > 0 {
+                record.hp = (record.hp.saturating_add(def.heal_hp)).min(record.max_hp);
+            }
+            (next, record, def, food_hot)
+        };
+
+        if !self.commit_character_mutation(&record, "item_use") {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                "item use could not be saved",
+            );
+            return;
+        }
+
+        let mut heal_event: Option<ServerMessage> = None;
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.bag = next.bag;
             player.consumable_ready_at_tick = self.tick + CONSUMABLE_COOLDOWN_TICKS;
 
             if let Some(total) = food_hot {
@@ -4880,7 +5086,7 @@ impl WorldState {
             }
 
             if def.heal_hp > 0 {
-                player.hp = (player.hp + def.heal_hp).min(player.max_hp);
+                player.hp = (player.hp.saturating_add(def.heal_hp)).min(player.max_hp);
                 heal_event = Some(ServerMessage::CombatEvent {
                     server_tick: self.tick,
                     source_id: entity_id,
@@ -4893,10 +5099,11 @@ impl WorldState {
                 });
             }
             if def.restore_mana > 0 {
-                player.resource = (player.resource + def.restore_mana).min(player.max_resource);
+                player.resource =
+                    (player.resource.saturating_add(def.restore_mana)).min(player.max_resource);
             }
 
-            player.dirty = true;
+            player.dirty = false;
             player.send_inventory_sync();
         }
 
@@ -4908,7 +5115,7 @@ impl WorldState {
     /// Handles `ItemDrop` (`protocol/messages.md` v0.5):
     /// `caster_dead` -> `bad_message` -> `empty_slot`.
     fn handle_item_drop(&mut self, entity_id: u64, bag_slot: u8) {
-        let Some(player) = self.players.get_mut(&entity_id) else {
+        let Some(player) = self.players.get(&entity_id) else {
             return;
         };
 
@@ -4937,9 +5144,24 @@ impl WorldState {
             return;
         }
 
-        player.bag[idx] = None;
-        player.dirty = true;
-        player.send_inventory_sync();
+        let mut next = player.clone_trade_state();
+        next.bag[idx] = None;
+        let record = next.to_record_like(player, self.zone_id);
+
+        if !self.commit_character_mutation(&record, "item_drop") {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                "item drop could not be saved",
+            );
+            return;
+        }
+
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.bag = next.bag;
+            player.dirty = false;
+            player.send_inventory_sync();
+        }
     }
 
     /// Advances any active (`in_progress`) quests matching `(kind, target_archetype)` for `entity_id`.
@@ -5140,8 +5362,8 @@ impl WorldState {
             return;
         }
 
-        // Atomic validation before mutating quest status, XP, gold, or bag.
-        {
+        // Validate and compute post-turn-in state on copies before committing.
+        let (next, next_quests, next_level, next_xp, leveled_up, record) = {
             let Some(player) = self.players.get(&entity_id) else {
                 return;
             };
@@ -5163,12 +5385,26 @@ impl WorldState {
                 ));
                 return;
             }
-        }
+            let new_gold = match player.gold.checked_add(def.reward_gold) {
+                Some(g) if g <= MAX_GOLD => g,
+                _ => {
+                    let _ = player.outbound.try_send(ServerMessage::error(
+                        ErrorCode::GoldCap,
+                        format!("quest reward would exceed the gold cap of {MAX_GOLD}"),
+                    ));
+                    return;
+                }
+            };
 
-        // Apply quest completion, gold, items, and XP atomically.
-        let mut save_record = None;
-        if let Some(player) = self.players.get_mut(&entity_id) {
-            player.quests.insert(
+            let mut next = player.clone_trade_state();
+            next.gold = new_gold;
+            for &(item_id, qty) in def.reward_items {
+                let rem = next.try_add_item(item_id, qty);
+                debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
+            }
+
+            let mut next_quests = player.quests.clone();
+            next_quests.insert(
                 def.id.to_string(),
                 PersistedQuestState {
                     quest_id: def.id.to_string(),
@@ -5176,25 +5412,51 @@ impl WorldState {
                     progress: def.required,
                 },
             );
-            for &(item_id, qty) in def.reward_items {
-                let rem = player.try_add_item(item_id, qty);
-                debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
-            }
-            player.gold = player.gold.saturating_add(def.reward_gold);
 
-            // Award XP inline so ProgressionUpdate -> InventorySync -> QuestSync arrive in spec order.
-            player.xp = player.xp.saturating_add(def.reward_xp);
+            let mut next_level = player.level;
+            let mut next_xp = player.xp.saturating_add(def.reward_xp);
             let mut leveled_up = false;
-            while player.xp >= xp_to_next(player.level) {
-                player.xp -= xp_to_next(player.level);
-                player.level += 1;
+            while next_xp >= xp_to_next(next_level) {
+                next_xp -= xp_to_next(next_level);
+                next_level += 1;
+                leveled_up = true;
+            }
+
+            let mut record = next.to_record_like(player, self.zone_id);
+            record.quests = next_quests.clone();
+            record.level = next_level;
+            record.xp = next_xp;
+            if leveled_up {
+                let stats = compute_character_stats(player.class_id, next_level, &player.equipment);
+                record.max_hp = stats.max_hp;
+                record.hp = stats.max_hp;
+            }
+            (next, next_quests, next_level, next_xp, leveled_up, record)
+        };
+
+        if !self.commit_character_mutation(&record, "quest_turn_in") {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::BadMessage,
+                "quest turn-in could not be saved",
+            );
+            return;
+        }
+
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.quests = next_quests;
+            player.bag = next.bag;
+            player.gold = next.gold;
+            player.level = next_level;
+            player.xp = next_xp;
+            if leveled_up {
                 player.recompute_stats();
                 player.hp = player.max_hp;
                 if player.class_id.resource_type() == ResourceType::Mana {
                     player.resource = player.max_resource;
                 }
-                leveled_up = true;
             }
+            player.dirty = false;
             let _ = player.outbound.try_send(ServerMessage::ProgressionUpdate {
                 entity_id: player.entity_id,
                 level: player.level,
@@ -5205,11 +5467,6 @@ impl WorldState {
             });
             player.send_inventory_sync();
             player.send_quest_sync();
-            save_record = Some(player.to_character_record(self.zone_id));
-            player.dirty = false;
-        }
-        if let Some(rec) = save_record {
-            self.spawn_save(rec);
         }
     }
 
@@ -5299,6 +5556,33 @@ impl WorldState {
             }
             _ => (per_player, 0),
         })
+    }
+
+    /// Commits one character asset mutation synchronously as one SQLite transaction.
+    /// Returns `true` on success; logs `error!` and returns `false` on failure.
+    fn commit_character_mutation(&self, record: &CharacterRecord, action: &'static str) -> bool {
+        let seq = self.store.next_save_seq(record.id);
+        match self.store.commit_character(record, seq) {
+            Ok(true) => true,
+            Ok(false) => {
+                tracing::error!(
+                    character_id = record.id,
+                    action,
+                    error = "newer snapshot saved or character missing",
+                    "character asset commit failed"
+                );
+                false
+            }
+            Err(err) => {
+                tracing::error!(
+                    character_id = record.id,
+                    action,
+                    error = %err,
+                    "character asset commit failed"
+                );
+                false
+            }
+        }
     }
 
     /// Commits a trade synchronously as one SQLite transaction. Returns true on success.
@@ -5489,8 +5773,24 @@ impl WorldState {
         }
 
         // Build the post-trade state without touching memory, commit, then apply.
+        let Some(cost_u32) = u32::try_from(total_cost).ok() else {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::InsufficientGold,
+                format!("need {total_cost} gold, have {}", player.gold),
+            );
+            return;
+        };
+        let Some(after_gold) = player.gold.checked_sub(cost_u32) else {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::InsufficientGold,
+                format!("need {total_cost} gold, have {}", player.gold),
+            );
+            return;
+        };
         let mut next = player.clone_trade_state();
-        next.gold -= total_cost as u32;
+        next.gold = after_gold;
         let rem = next.try_add_item(entry.item_id, quantity);
         debug_assert_eq!(rem, 0, "can_fit_items guaranteed space");
         let record = next.to_record_like(player, self.zone_id);
@@ -5577,7 +5877,15 @@ impl WorldState {
                 next.bag[idx] = None;
             }
         }
-        next.gold = new_gold as u32;
+        let Ok(next_gold) = u32::try_from(new_gold) else {
+            self.send_error_to(
+                entity_id,
+                ErrorCode::GoldCap,
+                format!("sale would exceed the gold cap of {MAX_GOLD}"),
+            );
+            return;
+        };
+        next.gold = next_gold;
         let record = next.to_record_like(player, self.zone_id);
         if !self.commit_trade(&record, npc_entity_id, &sold_item_id, None) {
             self.send_error_to(entity_id, ErrorCode::BadMessage, "trade could not be saved");
@@ -6281,6 +6589,7 @@ pub fn spawn_zone(
 
     let task = tokio::spawn(async move {
         let mut world = WorldState::new(zone_id, respawn_scale, store, terrain);
+        let mut save_barriers = save_barrier::SaveBarriers::default();
         let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -6297,16 +6606,31 @@ pub fn spawn_zone(
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         world.flush_all_on_shutdown().await;
+                        save_barriers.flush(&world.store).await;
                         info!(zone_id, tick = world.tick, "zone simulation shutting down");
                         break;
                     }
                 }
                 Some(cmd) = rx.recv() => {
+                    let (cmd, background) = cmd.into_leave_mode();
                     match cmd {
                         ZoneCommand::Join { entity_id, name, record, is_new_character, outbound, reply } => {
-                            debug!(zone_id, entity_id, %name, "player joined zone");
-                            world.handle_join(entity_id, name, *record, is_new_character, outbound);
-                            let _ = reply.send(());
+                            if world.players.values().any(|p| p.character_id == record.id) {
+                                let _ = reply.send(Err("character already active in zone"));
+                            } else if save_barriers.contains_key(&record.id) {
+                                let _ = reply.send(Err("character has pending save barrier"));
+                            } else {
+                                debug!(zone_id, entity_id, %name, "player joined zone");
+                                world.handle_join(entity_id, name, *record, is_new_character, outbound);
+                                let _ = reply.send(Ok(()));
+                            }
+                        }
+                        ZoneCommand::EnsureSaveBarrierCleared { character_id, reply } => {
+                            if world.players.values().any(|p| p.character_id == character_id) {
+                                let _ = reply.send(Err("character still active in zone"));
+                            } else {
+                                let _ = reply.send(save_barriers.ensure_cleared(&world.store, character_id).await);
+                            }
                         }
                         ZoneCommand::MoveInput { entity_id, input } => {
                             world.handle_move_input(entity_id, input);
@@ -6434,16 +6758,43 @@ pub fn spawn_zone(
                             world.handle_chat(entity_id, text);
                         }
                         ZoneCommand::AiNpcReply(reply) => world.handle_ai_reply(reply),
+                        ZoneCommand::LeaveInBackground { .. } => {
+                            unreachable!("background leave is normalized before dispatch")
+                        }
                         ZoneCommand::Leave {
                             entity_id,
                             reason,
                             reply,
                         } => {
                             debug!(zone_id, entity_id, ?reason, "player left zone");
-                            let spawn_save = reply.is_none();
-                            let rec = world.handle_leave(entity_id, reason, spawn_save);
+                            let rec = world.handle_leave(entity_id, reason, false);
+                            let outcome = if background {
+                                if let Some(record) = rec {
+                                    save_barriers.start(&world.store, record);
+                                }
+                                Ok(())
+                            } else if let Some(record) = rec {
+                                let seq = world.store.next_save_seq(record.id);
+                                match world.store.save_seq(record.clone(), seq).await {
+                                    Ok(()) => {
+                                        save_barriers.remove(&record.id);
+                                        Ok(())
+                                    }
+                                    Err(err) => {
+                                        tracing::error!(
+                                            character_id = record.id,
+                                            error = %err,
+                                            "final save failed on leave; holding save barrier"
+                                        );
+                                        save_barriers.insert(record.id, record);
+                                        Err("final save failed; save barrier held")
+                                    }
+                                }
+                            } else {
+                                Ok(())
+                            };
                             if let Some(tx) = reply {
-                                let _ = tx.send(rec);
+                                let _ = tx.send(outcome);
                             }
                         }
                     }
@@ -6563,6 +6914,7 @@ struct ZoneManager {
     portal_cooldown_until_tick: HashMap<u64, u64>,
     parties: PartyManager,
     store: Arc<dyn CharacterStore>,
+    save_barriers: save_barrier::SaveBarriers,
     pending_guild_invites: HashMap<i64, PendingGuildInvite>,
     tick: u64,
     world_clock: WorldClockConfig,
@@ -6630,6 +6982,7 @@ impl ZoneManager {
             portal_cooldown_until_tick: HashMap::new(),
             parties: PartyManager::new(),
             store,
+            save_barriers: save_barrier::SaveBarriers::default(),
             pending_guild_invites: HashMap::new(),
             tick: 0,
             world_clock,
@@ -7270,9 +7623,17 @@ impl ZoneManager {
     }
 
     async fn handle_guild_create(&mut self, entity_id: u64, name: String) {
-        let Some((zid, caller_cid, current_gold, existing_guild, outbound)) = self
-            .find_player_by_entity_id(entity_id)
-            .map(|(z, p)| (z, p.character_id, p.gold, p.guild_id, p.outbound.clone()))
+        let Some((zid, caller_cid, current_gold, existing_guild, outbound, base_rec)) =
+            self.find_player_by_entity_id(entity_id).map(|(z, p)| {
+                (
+                    z,
+                    p.character_id,
+                    p.gold,
+                    p.guild_id,
+                    p.outbound.clone(),
+                    p.to_character_record(z),
+                )
+            })
         else {
             return;
         };
@@ -7292,15 +7653,22 @@ impl ZoneManager {
             ));
             return;
         }
-        if current_gold < GUILD_CREATE_COST_GOLD {
+        let Some(new_gold) = current_gold.checked_sub(GUILD_CREATE_COST_GOLD) else {
             let _ = outbound.try_send(ServerMessage::error(
                 ErrorCode::InsufficientGold,
                 format!("creating a guild costs {GUILD_CREATE_COST_GOLD} gold"),
             ));
             return;
-        }
+        };
 
-        let guild_row = match self.store.create_guild(clean_name, caller_cid).await {
+        let mut proposed_rec = base_rec;
+        proposed_rec.gold = new_gold;
+        let seq = self.store.next_save_seq(caller_cid);
+        let guild_row = match self
+            .store
+            .commit_guild_create(clean_name, proposed_rec, seq)
+            .await
+        {
             Ok(g) => g,
             Err(GuildCreateError::NameTaken) => {
                 let _ = outbound.try_send(ServerMessage::error(
@@ -7316,7 +7684,12 @@ impl ZoneManager {
                 ));
                 return;
             }
-            Err(GuildCreateError::Persistence(_)) => {
+            Err(GuildCreateError::Persistence(err)) => {
+                tracing::error!(
+                    character_id = caller_cid,
+                    error = %err,
+                    "guild creation commit failed"
+                );
                 let _ = outbound.try_send(ServerMessage::error(
                     ErrorCode::BadMessage,
                     "failed to create guild",
@@ -7325,24 +7698,13 @@ impl ZoneManager {
             }
         };
 
-        let mut save_rec = None;
         if let Some(zone) = self.zones.get_mut(&zid) {
             if let Some(player) = zone.players.get_mut(&entity_id) {
-                player.gold = player.gold.saturating_sub(GUILD_CREATE_COST_GOLD);
+                player.gold = new_gold;
                 player.guild_id = Some(guild_row.id);
                 player.guild_name = Some(guild_row.name.clone());
-                player.dirty = true;
-                save_rec = Some(player.to_character_record(zid));
-                let _ = player.outbound.try_send(ServerMessage::InventorySync {
-                    gold: player.gold,
-                    bag_capacity: BAG_CAPACITY as u8,
-                    bag: player.bag_entries(),
-                    equipment: player.equipment.clone(),
-                    stats: player.stats(),
-                });
-            }
-            if let Some(rec) = save_rec {
-                zone.spawn_save(rec);
+                player.dirty = false;
+                player.send_inventory_sync();
             }
         }
 
@@ -7822,6 +8184,7 @@ impl ZoneManager {
     }
 
     async fn handle_command(&mut self, cmd: ZoneCommand) {
+        let (cmd, background) = cmd.into_leave_mode();
         match cmd {
             ZoneCommand::Join {
                 entity_id,
@@ -7831,15 +8194,43 @@ impl ZoneManager {
                 outbound,
                 reply,
             } => {
-                debug!(
-                    zone_id = record.zone_id,
-                    entity_id,
-                    %name,
-                    "player joined zone manager"
-                );
-                self.handle_join(entity_id, name, *record, is_new_character, outbound)
-                    .await;
-                let _ = reply.send(());
+                if self.find_player_by_character_id(record.id).is_some() {
+                    warn!(
+                        character_id = record.id,
+                        entity_id, "rejecting join: character already has a live entity in zone"
+                    );
+                    let _ = reply.send(Err("character already active in zone"));
+                } else if self.save_barriers.contains_key(&record.id) {
+                    warn!(
+                        character_id = record.id,
+                        entity_id, "rejecting join: character has pending save barrier"
+                    );
+                    let _ = reply.send(Err("character has pending save barrier"));
+                } else {
+                    debug!(
+                        zone_id = record.zone_id,
+                        entity_id,
+                        %name,
+                        "player joined zone manager"
+                    );
+                    self.handle_join(entity_id, name, *record, is_new_character, outbound)
+                        .await;
+                    let _ = reply.send(Ok(()));
+                }
+            }
+            ZoneCommand::EnsureSaveBarrierCleared {
+                character_id,
+                reply,
+            } => {
+                if self.find_player_by_character_id(character_id).is_some() {
+                    let _ = reply.send(Err("character still active in zone"));
+                } else {
+                    let result = self
+                        .save_barriers
+                        .ensure_cleared(&self.store, character_id)
+                        .await;
+                    let _ = reply.send(result);
+                }
             }
             ZoneCommand::PortalUse {
                 entity_id,
@@ -8128,24 +8519,35 @@ impl ZoneManager {
                     z.handle_ai_reply(reply);
                 }
             }
+            ZoneCommand::LeaveInBackground { .. } => {
+                unreachable!("background leave is normalized before dispatch")
+            }
             ZoneCommand::Leave {
                 entity_id,
                 reason,
-                reply,
+                mut reply,
             } => {
                 self.portal_cooldown_until_tick.remove(&entity_id);
                 let departing_info = self
                     .find_player_by_entity_id(entity_id)
                     .map(|(_, p)| (p.character_id, p.guild_id));
-                let rec = if let Some(zid) = self.entity_zones.remove(&entity_id) {
+                let mut rec = if let Some(zid) = self.entity_zones.remove(&entity_id) {
                     debug!(zone_id = zid, entity_id, ?reason, "player left zone");
-                    let spawn_save = reply.is_none();
                     self.zones
                         .get_mut(&zid)
-                        .and_then(|z| z.handle_leave(entity_id, reason, spawn_save))
+                        .and_then(|z| z.handle_leave(entity_id, reason, false))
                 } else {
                     None
                 };
+                if background {
+                    if let Some(record) = rec {
+                        self.save_barriers.start(&self.store, record);
+                    }
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(Ok(()));
+                    }
+                    rec = None;
+                }
                 if let Some((cid, gid)) = departing_info {
                     self.pending_guild_invites.remove(&cid);
                     self.pending_guild_invites
@@ -8157,8 +8559,32 @@ impl ZoneManager {
                     }
                     self.notify_reverse_friends(cid).await;
                 }
+                let save_outcome = if background {
+                    // The final-save barrier was registered above; acknowledge now
+                    // without waiting for SQLite.
+                    Ok(())
+                } else if let Some(record) = rec {
+                    let seq = self.store.next_save_seq(record.id);
+                    match self.store.save_seq(record.clone(), seq).await {
+                        Ok(()) => {
+                            self.save_barriers.remove(&record.id);
+                            Ok(())
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                character_id = record.id,
+                                error = %err,
+                                "final save failed on leave; holding save barrier"
+                            );
+                            self.save_barriers.insert(record.id, record);
+                            Err("final save failed; save barrier held")
+                        }
+                    }
+                } else {
+                    Ok(())
+                };
                 if let Some(tx) = reply {
-                    let _ = tx.send(rec);
+                    let _ = tx.send(save_outcome);
                 }
             }
         }
@@ -8222,6 +8648,7 @@ impl ZoneManager {
         for zone in self.zones.values_mut() {
             zone.flush_all_on_shutdown().await;
         }
+        self.save_barriers.flush(&self.store).await;
     }
 }
 
@@ -8763,19 +9190,26 @@ mod tests {
 
     #[tokio::test]
     async fn m7_loot_drop_exclusivity_range_partial_pickup_and_expiry() {
-        let store: Arc<dyn CharacterStore> =
-            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let sqlite = Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let mut rec1 = create_test_persisted_character(
+            &sqlite,
+            "killer@test.invalid",
+            "Killer",
+            CharacterClass::Warrior,
+        )
+        .await;
+        let mut rec2 = create_test_persisted_character(
+            &sqlite,
+            "bystander@test.invalid",
+            "Bystander",
+            CharacterClass::Mage,
+        )
+        .await;
+        let store: Arc<dyn CharacterStore> = sqlite;
         let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
         let mut world = WorldState::new(1, 1.0, store, terrain);
 
         let (tx1, mut rx1) = mpsc::channel(128);
-        let mut rec1 = CharacterRecord::new_starter(
-            1,
-            1,
-            "Killer".to_string(),
-            CharacterClass::Warrior,
-            CharacterAppearance::default(),
-        );
         rec1.pos_x = 20.0;
         rec1.pos_z = -18.0; // 2 m from Wolf 1_000_001 at (20, -20)
         world.handle_join(1, "Killer".to_string(), rec1, false, tx1);
@@ -8795,13 +9229,6 @@ mod tests {
         ));
 
         let (tx2, mut rx2) = mpsc::channel(128);
-        let mut rec2 = CharacterRecord::new_starter(
-            2,
-            2,
-            "Bystander".to_string(),
-            CharacterClass::Mage,
-            CharacterAppearance::default(),
-        );
         rec2.pos_x = 20.0;
         rec2.pos_z = -19.0; // 1 m from Wolf
         world.handle_join(2, "Bystander".to_string(), rec2, false, tx2);
@@ -8908,19 +9335,19 @@ mod tests {
 
     #[tokio::test]
     async fn m7_equipment_stat_scaling_and_consumables() {
-        let store: Arc<dyn CharacterStore> =
-            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let sqlite = Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let mut rec = create_test_persisted_character(
+            &sqlite,
+            "geartank@test.invalid",
+            "GearTank",
+            CharacterClass::Warrior,
+        )
+        .await;
+        let store: Arc<dyn CharacterStore> = sqlite;
         let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
         let mut world = WorldState::new(1, 1.0, store, terrain);
 
         let (tx, mut rx) = mpsc::channel(128);
-        let mut rec = CharacterRecord::new_starter(
-            1,
-            1,
-            "GearTank".to_string(),
-            CharacterClass::Warrior,
-            CharacterAppearance::default(),
-        );
         rec.pos_x = 8.0;
         rec.pos_z = -6.0; // 2 m from Training Dummy 1_000_000
         rec.bag = vec![
@@ -9118,19 +9545,19 @@ mod tests {
 
     #[tokio::test]
     async fn m10_quest_lifecycle_inventory_full_guard_and_abandon() {
-        let store: Arc<dyn CharacterStore> =
-            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let sqlite = Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let mut rec = create_test_persisted_character(
+            &sqlite,
+            "questhero@test.invalid",
+            "QuestHero",
+            CharacterClass::Warrior,
+        )
+        .await;
+        let store: Arc<dyn CharacterStore> = sqlite;
         let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
         let mut world = WorldState::new(1, 1.0, store, terrain);
 
         let (tx, mut rx) = mpsc::channel(128);
-        let mut rec = CharacterRecord::new_starter(
-            1,
-            1,
-            "QuestHero".to_string(),
-            CharacterClass::Warrior,
-            CharacterAppearance::default(),
-        );
         rec.pos_x = -4.5;
         rec.pos_z = -3.5; // At Captain Aldric
         world.handle_join(1, "QuestHero".to_string(), rec, false, tx);
@@ -9516,21 +9943,21 @@ mod tests {
 
     #[tokio::test]
     async fn m12_spawn_equipment_and_equipment_update_broadcast() {
-        let store: Arc<dyn CharacterStore> =
-            Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let sqlite = Arc::new(crate::persistence::SqliteStore::open(":memory:").unwrap());
+        let mut rec1 = create_test_persisted_character(
+            &sqlite,
+            "warriorone@test.invalid",
+            "WarriorOne",
+            CharacterClass::Warrior,
+        )
+        .await;
+        let store: Arc<dyn CharacterStore> = sqlite;
         let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
         let mut world = WorldState::new(1, 1.0, store, terrain);
         world.tick = 42;
 
         // Player 1 joins already wearing a sword and carrying a helm + duplicate sword in bag.
         let (tx1, mut rx1) = mpsc::channel(128);
-        let mut rec1 = CharacterRecord::new_starter(
-            1,
-            1,
-            "WarriorOne".to_string(),
-            CharacterClass::Warrior,
-            CharacterAppearance::default(),
-        );
         rec1.equipment.weapon = Some("iron_broadsword".to_string());
         rec1.bag = vec![
             BagSlotEntry {
@@ -10029,28 +10456,28 @@ mod tests {
 
     #[tokio::test]
     async fn m17_world_objects_seats_doors_harvest_and_sit() {
-        let store: Arc<dyn CharacterStore> =
-            Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let sqlite = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let rec1 = create_test_persisted_character(
+            &sqlite,
+            "sittera@test.invalid",
+            "SitterA",
+            CharacterClass::Warrior,
+        )
+        .await;
+        let rec2 = create_test_persisted_character(
+            &sqlite,
+            "sitterb@test.invalid",
+            "SitterB",
+            CharacterClass::Mage,
+        )
+        .await;
+        let store: Arc<dyn CharacterStore> = sqlite;
         let terrain: Arc<dyn TerrainSampler> = Arc::new(HeightmapTerrain::from_zone_1_spec());
         // respawn_scale = 0.01 -> harvest node respawns in 9 ticks (450 ms) for fast testing.
         let mut world = WorldState::new(STARTER_ZONE_ID, 0.01, store, terrain);
 
         let (tx1, mut rx1) = mpsc::channel(256);
         let (tx2, mut rx2) = mpsc::channel(256);
-        let rec1 = CharacterRecord::new_starter(
-            1,
-            1,
-            "SitterA".into(),
-            CharacterClass::Warrior,
-            CharacterAppearance::default(),
-        );
-        let rec2 = CharacterRecord::new_starter(
-            2,
-            2,
-            "SitterB".into(),
-            CharacterClass::Mage,
-            CharacterAppearance::default(),
-        );
         world.handle_join(1, "SitterA".into(), rec1, true, tx1);
         world.handle_join(2, "SitterB".into(), rec2, true, tx2);
 
@@ -10396,7 +10823,8 @@ mod tests {
         rec.bag = bag;
         {
             use crate::persistence::CharacterStore;
-            sqlite.save(rec.clone()).await.unwrap();
+            let seq = sqlite.next_save_seq(rec.id);
+            sqlite.save_seq(rec.clone(), seq).await.unwrap();
         }
         let store: Arc<dyn CharacterStore> = sqlite.clone();
         let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
@@ -10963,7 +11391,8 @@ mod tests {
                 .handle_leave(1, DespawnReason::Disconnected, false)
                 .unwrap();
             // A disconnect save must agree with the committed database state.
-            store.save(disconnected.clone()).await.unwrap();
+            let seq = store.next_save_seq(disconnected.id);
+            store.save_seq(disconnected.clone(), seq).await.unwrap();
             let db = reload(&store, &rec).await;
             let swords: u32 = db
                 .bag
@@ -11448,7 +11877,8 @@ mod tests {
         rec.pos_x = -42.0;
         rec.pos_z = -12.0;
         rec.gold = 5_000;
-        store.save(rec.clone()).await.unwrap();
+        let seq = store.next_save_seq(rec.id);
+        store.save_seq(rec.clone(), seq).await.unwrap();
 
         let mut mgr = ZoneManager::new(
             1.0,
@@ -12559,6 +12989,7 @@ mod tests {
         }
 
         struct Fixture {
+            sqlite: Arc<SqliteCharacterStore>,
             mgr: ZoneManager,
             rx: BTreeMap<u64, mpsc::Receiver<ServerMessage>>,
             seen: BTreeMap<u32, ZoneContents>,
@@ -12569,13 +13000,14 @@ mod tests {
 
         impl Fixture {
             async fn new(portal_id: &str) -> Self {
+                let sqlite = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
                 let mut mgr = ZoneManager::new(
                     1.0,
                     WorldClockConfig::Synthetic {
                         day_length_secs: 1200.0,
                         start_time_hours: 18.5,
                     },
-                    Arc::new(SqliteCharacterStore::open(":memory:").unwrap()),
+                    sqlite.clone(),
                     Arc::new(HeightmapTerrain::from_zone_1_spec()),
                     Arc::new(HeightmapTerrain::from_zone_2_spec()),
                 );
@@ -12586,6 +13018,7 @@ mod tests {
                     }
                 }
                 let mut f = Self {
+                    sqlite,
                     mgr,
                     rx: BTreeMap::new(),
                     seen: BTreeMap::new(),
@@ -12651,13 +13084,13 @@ mod tests {
 
             async fn join(&mut self, id: u64, zone_id: u32, x: f32, z: f32) {
                 let (tx, rx) = mpsc::channel(2048);
-                let mut rec = CharacterRecord::new_starter(
-                    id as i64,
-                    id as i64,
-                    name(id),
+                let mut rec = create_test_persisted_character(
+                    &self.sqlite,
+                    &format!("transfer-{id}@test.invalid"),
+                    &name(id),
                     CharacterClass::Mage,
-                    CharacterAppearance::default(),
-                );
+                )
+                .await;
                 rec.zone_id = zone_id;
                 rec.pos_x = x;
                 rec.pos_z = z;
@@ -13113,6 +13546,979 @@ mod tests {
             let mut f = Fixture::new(PORTAL_Z1_TO_Z3).await;
             f.cross(PORTAL_Z1_TO_Z3).await;
             f.cross(PORTAL_Z3_TO_Z1).await;
+        }
+    }
+
+    /// M20.1a Pre-trade hardening unit tests (#216 / F0):
+    /// commit-first rollback on failure and checked MAX_GOLD across all gold sources.
+    mod pre_trade_hardening {
+        use super::*;
+        use crate::persistence::{
+            BoxFuture as PersistFuture, CharacterCreateError, CharacterSocialProfile,
+            GuildCreateError, PersistedGuildRow, PersistenceError, SqliteStore, VendorStockState,
+            VendorStockWrite,
+        };
+        use crate::protocol::{CharacterSummary, GuildRank};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// Test-only CharacterStore wrapper that injects failures on commit paths.
+        struct FailingCommitStore {
+            inner: Arc<SqliteStore>,
+            fail_commits: Arc<AtomicBool>,
+        }
+
+        impl FailingCommitStore {
+            fn new(inner: Arc<SqliteStore>) -> (Self, Arc<AtomicBool>) {
+                let flag = Arc::new(AtomicBool::new(false));
+                (
+                    Self {
+                        inner,
+                        fail_commits: Arc::clone(&flag),
+                    },
+                    flag,
+                )
+            }
+        }
+
+        impl CharacterStore for FailingCommitStore {
+            fn list_characters<'a>(
+                &'a self,
+                account_id: i64,
+            ) -> PersistFuture<'a, Result<Vec<CharacterSummary>, PersistenceError>> {
+                self.inner.list_characters(account_id)
+            }
+
+            fn create_character<'a>(
+                &'a self,
+                account_id: i64,
+                name: String,
+                class_id: CharacterClass,
+                appearance: CharacterAppearance,
+            ) -> PersistFuture<'a, Result<CharacterSummary, CharacterCreateError>> {
+                self.inner
+                    .create_character(account_id, name, class_id, appearance)
+            }
+
+            fn delete_character<'a>(
+                &'a self,
+                account_id: i64,
+                character_id: i64,
+            ) -> PersistFuture<'a, Result<bool, PersistenceError>> {
+                self.inner.delete_character(account_id, character_id)
+            }
+
+            fn load_owned_character<'a>(
+                &'a self,
+                account_id: i64,
+                character_id: i64,
+            ) -> PersistFuture<'a, Result<Option<CharacterRecord>, PersistenceError>> {
+                self.inner.load_owned_character(account_id, character_id)
+            }
+
+            fn next_save_seq(&self, character_id: i64) -> i64 {
+                self.inner.next_save_seq(character_id)
+            }
+
+            fn save_seq<'a>(
+                &'a self,
+                record: CharacterRecord,
+                seq: i64,
+            ) -> PersistFuture<'a, Result<(), PersistenceError>> {
+                if self.fail_commits.load(Ordering::SeqCst) {
+                    return Box::pin(async {
+                        Err(PersistenceError::Join("injected save_seq failure".into()))
+                    });
+                }
+                self.inner.save_seq(record, seq)
+            }
+
+            fn commit_characters(
+                &self,
+                records: &[(CharacterRecord, i64)],
+            ) -> Result<bool, PersistenceError> {
+                if self.fail_commits.load(Ordering::SeqCst) {
+                    return Err(PersistenceError::Join(
+                        "injected commit_characters failure".into(),
+                    ));
+                }
+                self.inner.commit_characters(records)
+            }
+
+            fn commit_vendor_trade(
+                &self,
+                record: &CharacterRecord,
+                seq: i64,
+                stock: Option<&VendorStockWrite>,
+            ) -> Result<bool, PersistenceError> {
+                if self.fail_commits.load(Ordering::SeqCst) {
+                    return Err(PersistenceError::Join("injected commit failure".into()));
+                }
+                self.inner.commit_vendor_trade(record, seq, stock)
+            }
+
+            fn load_vendor_stock(
+                &self,
+                character_id: i64,
+                npc_entity_id: u64,
+                item_id: &str,
+            ) -> Result<Option<VendorStockState>, PersistenceError> {
+                self.inner
+                    .load_vendor_stock(character_id, npc_entity_id, item_id)
+            }
+
+            fn find_character_by_name<'a>(
+                &'a self,
+                name: String,
+            ) -> PersistFuture<'a, Result<Option<CharacterSocialProfile>, PersistenceError>>
+            {
+                self.inner.find_character_by_name(name)
+            }
+
+            fn list_friends<'a>(
+                &'a self,
+                character_id: i64,
+            ) -> PersistFuture<'a, Result<Vec<CharacterSocialProfile>, PersistenceError>>
+            {
+                self.inner.list_friends(character_id)
+            }
+
+            fn list_reverse_friend_ids<'a>(
+                &'a self,
+                target_character_id: i64,
+            ) -> PersistFuture<'a, Result<Vec<i64>, PersistenceError>> {
+                self.inner.list_reverse_friend_ids(target_character_id)
+            }
+
+            fn add_friend<'a>(
+                &'a self,
+                character_id: i64,
+                friend_character_id: i64,
+            ) -> PersistFuture<'a, Result<bool, PersistenceError>> {
+                self.inner.add_friend(character_id, friend_character_id)
+            }
+
+            fn remove_friend<'a>(
+                &'a self,
+                character_id: i64,
+                friend_character_id: i64,
+            ) -> PersistFuture<'a, Result<bool, PersistenceError>> {
+                self.inner.remove_friend(character_id, friend_character_id)
+            }
+
+            fn create_guild<'a>(
+                &'a self,
+                name: String,
+                leader_character_id: i64,
+            ) -> PersistFuture<'a, Result<PersistedGuildRow, GuildCreateError>> {
+                self.inner.create_guild(name, leader_character_id)
+            }
+
+            fn commit_guild_create<'a>(
+                &'a self,
+                name: String,
+                leader_record: CharacterRecord,
+                seq: i64,
+            ) -> PersistFuture<'a, Result<PersistedGuildRow, GuildCreateError>> {
+                if self.fail_commits.load(Ordering::SeqCst) {
+                    return Box::pin(async {
+                        Err(GuildCreateError::Persistence(PersistenceError::Join(
+                            "injected guild commit failure".into(),
+                        )))
+                    });
+                }
+                self.inner.commit_guild_create(name, leader_record, seq)
+            }
+
+            fn load_guild_for_character<'a>(
+                &'a self,
+                character_id: i64,
+            ) -> PersistFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>>
+            {
+                self.inner.load_guild_for_character(character_id)
+            }
+
+            fn load_guild_by_id<'a>(
+                &'a self,
+                guild_id: i64,
+            ) -> PersistFuture<'a, Result<Option<PersistedGuildRow>, PersistenceError>>
+            {
+                self.inner.load_guild_by_id(guild_id)
+            }
+
+            fn add_guild_member<'a>(
+                &'a self,
+                guild_id: i64,
+                character_id: i64,
+                rank: GuildRank,
+            ) -> PersistFuture<'a, Result<bool, PersistenceError>> {
+                self.inner.add_guild_member(guild_id, character_id, rank)
+            }
+
+            fn remove_guild_member<'a>(
+                &'a self,
+                guild_id: i64,
+                character_id: i64,
+            ) -> PersistFuture<'a, Result<bool, PersistenceError>> {
+                self.inner.remove_guild_member(guild_id, character_id)
+            }
+
+            fn update_guild_member_rank<'a>(
+                &'a self,
+                guild_id: i64,
+                character_id: i64,
+                rank: GuildRank,
+            ) -> PersistFuture<'a, Result<bool, PersistenceError>> {
+                self.inner
+                    .update_guild_member_rank(guild_id, character_id, rank)
+            }
+
+            fn transfer_guild_leader<'a>(
+                &'a self,
+                guild_id: i64,
+                old_leader_id: i64,
+                new_leader_id: i64,
+                remove_old_leader: bool,
+            ) -> PersistFuture<'a, Result<(), PersistenceError>> {
+                self.inner.transfer_guild_leader(
+                    guild_id,
+                    old_leader_id,
+                    new_leader_id,
+                    remove_old_leader,
+                )
+            }
+
+            fn update_guild_motd<'a>(
+                &'a self,
+                guild_id: i64,
+                motd: String,
+            ) -> PersistFuture<'a, Result<bool, PersistenceError>> {
+                self.inner.update_guild_motd(guild_id, motd)
+            }
+
+            fn delete_guild<'a>(
+                &'a self,
+                guild_id: i64,
+            ) -> PersistFuture<'a, Result<bool, PersistenceError>> {
+                self.inner.delete_guild(guild_id)
+            }
+        }
+
+        async fn persist_seed(sqlite: &SqliteStore, rec: &CharacterRecord) {
+            let seq = sqlite.next_save_seq(rec.id);
+            sqlite.save_seq(rec.clone(), seq).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn f0_loot_pickup_commit_failure_and_gold_cap_overflow() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "lootcap@test.invalid",
+                "LootCap",
+                CharacterClass::Warrior,
+            )
+            .await;
+            rec.gold = MAX_GOLD - 5;
+            rec.pos_x = 10.0;
+            rec.pos_z = 10.0;
+            persist_seed(&sqlite, &rec).await;
+
+            let (failing, fail_flag) = FailingCommitStore::new(Arc::clone(&sqlite));
+            let mut world = WorldState::new(1, 1.0, Arc::new(failing), Arc::new(FlatTerrain));
+            let (tx, mut rx) = mpsc::channel(64);
+            world.handle_join(1, "LootCap".into(), rec.clone(), false, tx);
+            while rx.try_recv().is_ok() {}
+
+            let loot_id = LOOT_ID_BASE + 1;
+            world.loot_drops.insert(
+                loot_id,
+                WorldLoot {
+                    loot_id,
+                    owner_entity_id: 1,
+                    position: Vec3::new(10.0, 0.0, 10.0),
+                    gold: 20,
+                    items: vec![LootItem {
+                        item_id: "wolf_pelt".into(),
+                        quantity: 1,
+                    }],
+                    exclusive_until_tick: 1000,
+                    expires_at_tick: 5000,
+                },
+            );
+
+            // 1. Commit failure leaves memory, loot drop, and SQLite completely unchanged.
+            fail_flag.store(true, Ordering::SeqCst);
+            world.handle_loot_pickup(1, loot_id);
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                ServerMessage::Error {
+                    code: ErrorCode::BadMessage,
+                    ..
+                }
+            ));
+            assert_eq!(world.players[&1].gold, MAX_GOLD - 5);
+            assert!(world.players[&1].bag_entries().is_empty());
+            assert_eq!(world.loot_drops[&loot_id].gold, 20);
+            assert_eq!(world.loot_drops[&loot_id].items.len(), 1);
+            let db = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(db.gold, MAX_GOLD - 5);
+            assert!(db.bag.is_empty());
+
+            // 2. Commit succeeds: takes 5 gold to reach MAX_GOLD + item, leaves 15 gold in drop.
+            fail_flag.store(false, Ordering::SeqCst);
+            world.handle_loot_pickup(1, loot_id);
+            assert_eq!(world.players[&1].gold, MAX_GOLD);
+            assert_eq!(world.players[&1].bag_entries().len(), 1);
+            assert_eq!(world.loot_drops[&loot_id].gold, 15);
+            assert!(world.loot_drops[&loot_id].items.is_empty());
+            let mut saw_gold_cap = false;
+            while let Ok(msg) = rx.try_recv() {
+                if matches!(
+                    msg,
+                    ServerMessage::Error {
+                        code: ErrorCode::GoldCap,
+                        ..
+                    }
+                ) {
+                    saw_gold_cap = true;
+                }
+            }
+            assert!(
+                saw_gold_cap,
+                "expected GoldCap notice when overflow stays in drop"
+            );
+
+            let db = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(db.gold, MAX_GOLD);
+            assert_eq!(db.bag.len(), 1);
+
+            // 3. Looting again while at MAX_GOLD leaves 15 gold in drop and returns GoldCap.
+            world.handle_loot_pickup(1, loot_id);
+            assert_eq!(world.players[&1].gold, MAX_GOLD);
+            assert_eq!(world.loot_drops[&loot_id].gold, 15);
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                ServerMessage::Error {
+                    code: ErrorCode::GoldCap,
+                    ..
+                }
+            ));
+        }
+
+        #[tokio::test]
+        async fn f0_party_gold_commit_failure_and_gold_cap_overflow() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut r1 = create_test_persisted_character(
+                &sqlite,
+                "pg1@test.invalid",
+                "PartyRich",
+                CharacterClass::Warrior,
+            )
+            .await;
+            let mut r2 = create_test_persisted_character(
+                &sqlite,
+                "pg2@test.invalid",
+                "PartyPoor",
+                CharacterClass::Mage,
+            )
+            .await;
+            r1.gold = MAX_GOLD - 1;
+            r1.pos_x = 20.0;
+            r1.pos_z = -18.0;
+            r2.gold = 10;
+            r2.pos_x = 20.0;
+            r2.pos_z = -18.5;
+            persist_seed(&sqlite, &r1).await;
+            persist_seed(&sqlite, &r2).await;
+
+            let (failing, fail_flag) = FailingCommitStore::new(Arc::clone(&sqlite));
+            let mut world = WorldState::new(1, 1.0, Arc::new(failing), Arc::new(FlatTerrain));
+            let (tx1, _rx1) = mpsc::channel(64);
+            let (tx2, _rx2) = mpsc::channel(64);
+            world.handle_join(1, "PartyRich".into(), r1.clone(), false, tx1);
+            world.handle_join(2, "PartyPoor".into(), r2.clone(), false, tx2);
+
+            let mut parties = PartyManager::new();
+            let inv = parties
+                .create_invite(r1.id, "PartyRich".into(), r2.id, 0)
+                .unwrap();
+            parties
+                .respond_invite(r2.id, inv.invite_id, true, true, 0)
+                .unwrap();
+
+            // 1. Injected commit failure on party kill leaves both members' gold unchanged.
+            fail_flag.store(true, Ordering::SeqCst);
+            world.npcs.get_mut(&1_000_001).unwrap().hp = 1;
+            world.handle_ability_use_with_party(
+                1,
+                ABILITY_HEROIC_STRIKE.to_string(),
+                Some(1_000_001),
+                Some(&mut parties),
+            );
+            assert_eq!(world.players[&1].gold, MAX_GOLD - 1);
+            assert_eq!(world.players[&2].gold, 10);
+            assert_eq!(
+                sqlite
+                    .load_owned_character(r1.account_id, r1.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .gold,
+                MAX_GOLD - 1
+            );
+            assert_eq!(
+                sqlite
+                    .load_owned_character(r2.account_id, r2.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .gold,
+                10
+            );
+
+            // 2. Clear failure, kill a second wolf: PartyRich caps at MAX_GOLD and excess stays in drop.
+            fail_flag.store(false, Ordering::SeqCst);
+            let npc2 = 1_000_002;
+            let pos = world.npcs[&npc2].position;
+            world.players.get_mut(&1).unwrap().position = Vec3::new(pos.x, pos.y, pos.z + 1.5);
+            world.players.get_mut(&2).unwrap().position = Vec3::new(pos.x, pos.y, pos.z + 2.0);
+            world.npcs.get_mut(&npc2).unwrap().hp = 1;
+            world.loot_drops.clear();
+            world.tick += 200; // clear ability cooldown
+            world.handle_ability_use_with_party(
+                1,
+                ABILITY_HEROIC_STRIKE.to_string(),
+                Some(npc2),
+                Some(&mut parties),
+            );
+            assert_eq!(world.players[&1].gold, MAX_GOLD);
+            assert!(world.players[&2].gold > 10);
+            let db1 = sqlite
+                .load_owned_character(r1.account_id, r1.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let db2 = sqlite
+                .load_owned_character(r2.account_id, r2.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(db1.gold, MAX_GOLD);
+            assert_eq!(db2.gold, world.players[&2].gold);
+            // PartyRich had headroom 1 while wolf gold_share >= 2, so excess > 0 is preserved in loot drop.
+            let drop_gold: u32 = world.loot_drops.values().map(|d| d.gold).sum();
+            assert!(
+                drop_gold > 0,
+                "excess party gold above MAX_GOLD must be preserved"
+            );
+        }
+
+        #[tokio::test]
+        async fn f0_quest_turn_in_commit_failure_and_gold_cap() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "qcap@test.invalid",
+                "QuestCap",
+                CharacterClass::Warrior,
+            )
+            .await;
+            rec.pos_x = -4.5;
+            rec.pos_z = -3.5; // Captain Aldric (1_000_006)
+            rec.gold = MAX_GOLD;
+            rec.quests.insert(
+                "training_grounds".to_string(),
+                PersistedQuestState {
+                    quest_id: "training_grounds".to_string(),
+                    status: QuestStatus::Ready,
+                    progress: 3,
+                },
+            );
+            persist_seed(&sqlite, &rec).await;
+
+            let (failing, fail_flag) = FailingCommitStore::new(Arc::clone(&sqlite));
+            let mut world = WorldState::new(1, 1.0, Arc::new(failing), Arc::new(FlatTerrain));
+            let (tx, mut rx) = mpsc::channel(64);
+            world.handle_join(1, "QuestCap".into(), rec.clone(), false, tx);
+            while rx.try_recv().is_ok() {}
+
+            // 1. At MAX_GOLD: quest turn-in fails with GoldCap and changes nothing.
+            world.handle_quest_turn_in(1, 1_000_006, "training_grounds".into());
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                ServerMessage::Error {
+                    code: ErrorCode::GoldCap,
+                    ..
+                }
+            ));
+            assert_eq!(
+                world.players[&1].quests["training_grounds"].status,
+                QuestStatus::Ready
+            );
+            assert_eq!(world.players[&1].gold, MAX_GOLD);
+            assert!(world.players[&1].bag_entries().is_empty());
+
+            // 2. Lower gold below cap, inject commit failure -> BadMessage and nothing changed.
+            world.players.get_mut(&1).unwrap().gold = 100;
+            let mut seeded = world.players[&1].to_character_record(1);
+            seeded.gold = 100;
+            persist_seed(&sqlite, &seeded).await;
+
+            fail_flag.store(true, Ordering::SeqCst);
+            world.handle_quest_turn_in(1, 1_000_006, "training_grounds".into());
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                ServerMessage::Error {
+                    code: ErrorCode::BadMessage,
+                    ..
+                }
+            ));
+            assert_eq!(
+                world.players[&1].quests["training_grounds"].status,
+                QuestStatus::Ready
+            );
+            assert_eq!(world.players[&1].gold, 100);
+            assert!(world.players[&1].bag_entries().is_empty());
+            let db = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(db.gold, 100);
+            assert_eq!(db.quests["training_grounds"].status, QuestStatus::Ready);
+
+            // 3. Clear failure -> turn-in commits and updates both memory and SQLite.
+            fail_flag.store(false, Ordering::SeqCst);
+            world.handle_quest_turn_in(1, 1_000_006, "training_grounds".into());
+            assert_eq!(
+                world.players[&1].quests["training_grounds"].status,
+                QuestStatus::Completed
+            );
+            assert!(world.players[&1].gold > 100);
+            let db = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(db.gold, world.players[&1].gold);
+            assert_eq!(db.quests["training_grounds"].status, QuestStatus::Completed);
+        }
+
+        #[tokio::test]
+        async fn f0_harvest_and_craft_commit_failure_leaves_memory_and_sqlite_unchanged() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "hc@test.invalid",
+                "Crafter",
+                CharacterClass::Warrior,
+            )
+            .await;
+            let (failing, fail_flag) = FailingCommitStore::new(Arc::clone(&sqlite));
+            let mut world = WorldState::new(
+                STARTER_ZONE_ID,
+                1.0,
+                Arc::new(failing),
+                Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            );
+
+            let (harvest_id, harvest_pos) = world
+                .world_objects
+                .values()
+                .find(|o| o.kind == WorldObjectKind::HarvestNode)
+                .map(|o| (o.object_id, o.position))
+                .expect("zone 1 harvest node");
+            let (station_id, station_pos) = world
+                .world_objects
+                .values()
+                .find(|o| {
+                    o.kind == WorldObjectKind::CraftingStation
+                        && o.station_kind == Some(STATION_ALCHEMY)
+                })
+                .map(|o| (o.object_id, o.position))
+                .expect("zone 1 alchemy table");
+
+            rec.pos_x = harvest_pos.x;
+            rec.pos_z = harvest_pos.z;
+            rec.bag = vec![BagSlotEntry {
+                slot: 0,
+                item_id: "silverleaf_herb".into(),
+                quantity: 2,
+            }];
+            persist_seed(&sqlite, &rec).await;
+
+            let (tx, mut rx) = mpsc::channel(64);
+            world.handle_join(1, "Crafter".into(), rec.clone(), false, tx);
+            while rx.try_recv().is_ok() {}
+
+            // 1. Harvest commit failure leaves bag and node state ("ready") unchanged.
+            fail_flag.store(true, Ordering::SeqCst);
+            world.handle_world_object_interact(1, harvest_id);
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                ServerMessage::Error {
+                    code: ErrorCode::BadMessage,
+                    ..
+                }
+            ));
+            assert_eq!(world.world_objects[&harvest_id].state, "ready");
+            assert_eq!(world.players[&1].bag[0].as_ref().unwrap().quantity, 2);
+
+            // 2. Craft commit failure leaves reagents and bag unchanged.
+            world.players.get_mut(&1).unwrap().position = station_pos;
+            world.handle_craft_request(1, station_id, "craft_minor_healing_potion".into());
+            let mut saw_craft_fail = false;
+            while let Ok(msg) = rx.try_recv() {
+                if matches!(msg, ServerMessage::CraftResult { success: false, .. }) {
+                    saw_craft_fail = true;
+                }
+            }
+            assert!(saw_craft_fail);
+            assert_eq!(
+                world.players[&1].bag[0].as_ref().unwrap().item_id,
+                "silverleaf_herb"
+            );
+            assert_eq!(world.players[&1].bag[0].as_ref().unwrap().quantity, 2);
+            let db = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(db.bag.len(), 1);
+            assert_eq!(db.bag[0].item_id, "silverleaf_herb");
+            assert_eq!(db.bag[0].quantity, 2);
+
+            // 3. Clear failure -> craft commits and persists.
+            fail_flag.store(false, Ordering::SeqCst);
+            world.handle_craft_request(1, station_id, "craft_minor_healing_potion".into());
+            let db = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(db.bag.iter().any(|s| s.item_id == "minor_healing_potion"));
+        }
+
+        #[tokio::test]
+        async fn f0_item_use_drop_equip_unequip_commit_failure_leaves_state_unchanged() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "items@test.invalid",
+                "ItemGuard",
+                CharacterClass::Warrior,
+            )
+            .await;
+            rec.hp = 50;
+            rec.equipment.weapon = Some("iron_broadsword".into());
+            rec.bag = vec![
+                BagSlotEntry {
+                    slot: 0,
+                    item_id: "minor_healing_potion".into(),
+                    quantity: 2,
+                },
+                BagSlotEntry {
+                    slot: 1,
+                    item_id: "boarhide_helm".into(),
+                    quantity: 1,
+                },
+            ];
+            persist_seed(&sqlite, &rec).await;
+
+            let (failing, fail_flag) = FailingCommitStore::new(Arc::clone(&sqlite));
+            let mut world = WorldState::new(1, 1.0, Arc::new(failing), Arc::new(FlatTerrain));
+            let (tx, mut rx) = mpsc::channel(64);
+            world.handle_join(1, "ItemGuard".into(), rec.clone(), false, tx);
+            while rx.try_recv().is_ok() {}
+
+            fail_flag.store(true, Ordering::SeqCst);
+
+            // ItemUse failure
+            world.handle_item_use(1, 0);
+            assert_eq!(world.players[&1].bag[0].as_ref().unwrap().quantity, 2);
+            assert_eq!(world.players[&1].hp, 50);
+            assert_eq!(world.players[&1].consumable_ready_at_tick, 0);
+
+            // ItemDrop failure
+            world.handle_item_drop(1, 0);
+            assert!(world.players[&1].bag[0].is_some());
+
+            // ItemEquip failure
+            world.handle_item_equip(1, 1);
+            assert!(world.players[&1].equipment.head.is_none());
+            assert!(world.players[&1].bag[1].is_some());
+
+            // ItemUnequip failure
+            world.handle_item_unequip(1, "weapon".into());
+            assert_eq!(
+                world.players[&1].equipment.weapon.as_deref(),
+                Some("iron_broadsword")
+            );
+
+            // SQLite is still identical to seed.
+            let db = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(db.bag.len(), 2);
+            assert_eq!(db.bag[0].quantity, 2);
+            assert_eq!(db.equipment.weapon.as_deref(), Some("iron_broadsword"));
+            assert!(db.equipment.head.is_none());
+        }
+
+        #[tokio::test]
+        async fn f0_guild_create_commit_failure_leaves_memory_and_sqlite_unchanged() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "gfail@test.invalid",
+                "GuildBoss",
+                CharacterClass::Warrior,
+            )
+            .await;
+            rec.gold = 250;
+            persist_seed(&sqlite, &rec).await;
+
+            let (failing, fail_flag) = FailingCommitStore::new(Arc::clone(&sqlite));
+            let mut mgr = ZoneManager::new(
+                1.0,
+                WorldClockConfig::Synthetic {
+                    day_length_secs: 1200.0,
+                    start_time_hours: 12.0,
+                },
+                Arc::new(failing),
+                Arc::new(FlatTerrain),
+                Arc::new(FlatTerrain),
+            );
+            let (tx, mut rx) = mpsc::channel(64);
+            mgr.handle_join(1, "GuildBoss".into(), rec.clone(), false, tx)
+                .await;
+            while rx.try_recv().is_ok() {}
+
+            // 1. Injected commit failure leaves gold, guild_id, and SQLite untouched.
+            fail_flag.store(true, Ordering::SeqCst);
+            mgr.handle_guild_create(1, "Iron Banner".into()).await;
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                ServerMessage::Error {
+                    code: ErrorCode::BadMessage,
+                    ..
+                }
+            ));
+            let p = &mgr.zones[&STARTER_ZONE_ID].players[&1];
+            assert_eq!(p.gold, 250);
+            assert!(p.guild_id.is_none());
+            assert!(sqlite
+                .load_guild_for_character(rec.id)
+                .await
+                .unwrap()
+                .is_none());
+
+            // 2. Clear failure -> commits guild + gold deduction atomically.
+            fail_flag.store(false, Ordering::SeqCst);
+            mgr.handle_guild_create(1, "Iron Banner".into()).await;
+            let p = &mgr.zones[&STARTER_ZONE_ID].players[&1];
+            assert_eq!(p.gold, 250 - GUILD_CREATE_COST_GOLD);
+            assert!(p.guild_id.is_some());
+            assert_eq!(
+                sqlite
+                    .load_owned_character(rec.account_id, rec.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .gold,
+                250 - GUILD_CREATE_COST_GOLD
+            );
+        }
+
+        #[tokio::test]
+        async fn f0_save_barrier_blocks_load_until_final_save_commits() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let mut rec = create_test_persisted_character(
+                &sqlite,
+                "barrier@test.invalid",
+                "BarrierHero",
+                CharacterClass::Warrior,
+            )
+            .await;
+            rec.pos_x = 1.0;
+            rec.pos_z = 2.0;
+            rec.gold = 50;
+            persist_seed(&sqlite, &rec).await;
+
+            let (failing, fail_flag) = FailingCommitStore::new(Arc::clone(&sqlite));
+            let mut mgr = ZoneManager::new(
+                1.0,
+                WorldClockConfig::Synthetic {
+                    day_length_secs: 1200.0,
+                    start_time_hours: 12.0,
+                },
+                Arc::new(failing),
+                Arc::new(FlatTerrain),
+                Arc::new(FlatTerrain),
+            );
+            let (tx, _rx) = mpsc::channel(64);
+            let (join_tx, join_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 1,
+                name: "BarrierHero".into(),
+                record: Box::new(rec.clone()),
+                is_new_character: false,
+                outbound: tx,
+                reply: join_tx,
+            })
+            .await;
+            join_rx.await.unwrap().unwrap();
+
+            // Mutate live position in memory (simulating movement before disconnect).
+            let p = mgr
+                .zones
+                .get_mut(&STARTER_ZONE_ID)
+                .unwrap()
+                .players
+                .get_mut(&1)
+                .unwrap();
+            p.position.x = 14.5;
+            p.position.z = -9.25;
+
+            // Inject final-save failure during disconnect -> barrier is held.
+            fail_flag.store(true, Ordering::SeqCst);
+            let (leave_tx, leave_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Leave {
+                entity_id: 1,
+                reason: DespawnReason::Disconnected,
+                reply: Some(leave_tx),
+            })
+            .await;
+            assert!(
+                leave_rx.await.unwrap().is_err(),
+                "leave must report save failure when final save fails"
+            );
+            assert!(mgr.save_barriers.contains_key(&rec.id));
+
+            // While failure persists, EnsureSaveBarrierCleared rejects loading stale SQLite state.
+            let (bar_tx, bar_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::EnsureSaveBarrierCleared {
+                character_id: rec.id,
+                reply: bar_tx,
+            })
+            .await;
+            assert!(bar_rx.await.unwrap().is_err());
+
+            // A direct Join while the barrier is held is also rejected.
+            let (tx2, _rx2) = mpsc::channel(64);
+            let (join2_tx, join2_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 2,
+                name: "BarrierHero".into(),
+                record: Box::new(rec.clone()),
+                is_new_character: false,
+                outbound: tx2,
+                reply: join2_tx,
+            })
+            .await;
+            assert!(join2_rx.await.unwrap().is_err());
+
+            // Clear injected failure -> EnsureSaveBarrierCleared retries and commits final state!
+            fail_flag.store(false, Ordering::SeqCst);
+            let (bar2_tx, bar2_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::EnsureSaveBarrierCleared {
+                character_id: rec.id,
+                reply: bar2_tx,
+            })
+            .await;
+            bar2_rx.await.unwrap().unwrap();
+            assert!(!mgr.save_barriers.contains_key(&rec.id));
+
+            let loaded = sqlite
+                .load_owned_character(rec.account_id, rec.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!((loaded.pos_x - 14.5).abs() < 1e-4);
+            assert!((loaded.pos_z - (-9.25)).abs() < 1e-4);
+
+            // Now Join succeeds with the fresh record.
+            let (tx3, _rx3) = mpsc::channel(64);
+            let (join3_tx, join3_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 3,
+                name: "BarrierHero".into(),
+                record: Box::new(loaded),
+                is_new_character: false,
+                outbound: tx3,
+                reply: join3_tx,
+            })
+            .await;
+            join3_rx.await.unwrap().unwrap();
+        }
+
+        #[tokio::test]
+        async fn f0_duplicate_live_entity_join_is_rejected() {
+            let sqlite = Arc::new(SqliteStore::open(":memory:").unwrap());
+            let rec = create_test_persisted_character(
+                &sqlite,
+                "dupjoin@test.invalid",
+                "DupHero",
+                CharacterClass::Warrior,
+            )
+            .await;
+
+            let mut mgr = ZoneManager::new(
+                1.0,
+                WorldClockConfig::Synthetic {
+                    day_length_secs: 1200.0,
+                    start_time_hours: 12.0,
+                },
+                sqlite,
+                Arc::new(FlatTerrain),
+                Arc::new(FlatTerrain),
+            );
+            let (tx1, _rx1) = mpsc::channel(64);
+            let (j1_tx, j1_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 1,
+                name: "DupHero".into(),
+                record: Box::new(rec.clone()),
+                is_new_character: false,
+                outbound: tx1,
+                reply: j1_tx,
+            })
+            .await;
+            j1_rx.await.unwrap().unwrap();
+
+            // Barrier check fails while character has a live entity.
+            let (b_tx, b_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::EnsureSaveBarrierCleared {
+                character_id: rec.id,
+                reply: b_tx,
+            })
+            .await;
+            assert!(b_rx.await.unwrap().is_err());
+
+            // Second Join for the same character_id is rejected.
+            let (tx2, _rx2) = mpsc::channel(64);
+            let (j2_tx, j2_rx) = oneshot::channel();
+            mgr.handle_command(ZoneCommand::Join {
+                entity_id: 2,
+                name: "DupHero".into(),
+                record: Box::new(rec),
+                is_new_character: false,
+                outbound: tx2,
+                reply: j2_tx,
+            })
+            .await;
+            assert!(j2_rx.await.unwrap().is_err());
+            assert_eq!(mgr.zones[&STARTER_ZONE_ID].players.len(), 1);
         }
     }
 }

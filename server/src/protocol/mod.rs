@@ -513,6 +513,7 @@ pub enum CharacterActionRejectReason {
     NotFound,
     ZoneFull,
     AlreadyInWorld,
+    CharacterSaving,
 }
 
 /// Reason for `Despawn`.
@@ -1077,6 +1078,8 @@ pub enum ServerMessage {
     CharacterActionReject {
         action: CharacterAction,
         reason: CharacterActionRejectReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u32>,
     },
     LoginOk {
         character_id: i64,

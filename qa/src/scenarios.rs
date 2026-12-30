@@ -442,7 +442,7 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
             .await?
             .ok_or_else(|| format!("server closed socket on invalid name '{bad_name}'"))?;
         match resp {
-            ServerMessage::CharacterActionReject { action, reason }
+            ServerMessage::CharacterActionReject { action, reason, .. }
                 if action == "create" && reason == "name_invalid" => {}
             other => {
                 return Err(format!(
@@ -476,7 +476,7 @@ pub async fn login_validation(addr: &str) -> Result<(), String> {
         .await?
         .ok_or_else(|| "server closed socket on name_taken".to_string())?;
     match resp {
-        ServerMessage::CharacterActionReject { action, reason }
+        ServerMessage::CharacterActionReject { action, reason, .. }
             if action == "create" && reason == "name_taken" => {}
         other => {
             return Err(format!(
@@ -1500,7 +1500,7 @@ pub async fn character_crud_and_five_cap(addr: &str) -> Result<(), String> {
         .await?
         .ok_or_else(|| "server closed on invalid_appearance".to_string())?
     {
-        ServerMessage::CharacterActionReject { action, reason }
+        ServerMessage::CharacterActionReject { action, reason, .. }
             if action == "create" && reason == "invalid_appearance" => {}
         other => {
             return Err(format!(
@@ -1547,7 +1547,7 @@ pub async fn character_crud_and_five_cap(addr: &str) -> Result<(), String> {
         .await?
         .ok_or_else(|| "server closed on max_characters_reached".to_string())?
     {
-        ServerMessage::CharacterActionReject { action, reason }
+        ServerMessage::CharacterActionReject { action, reason, .. }
             if action == "create" && reason == "max_characters_reached" => {}
         other => {
             return Err(format!(
@@ -1575,7 +1575,7 @@ pub async fn character_crud_and_five_cap(addr: &str) -> Result<(), String> {
         .await?
         .ok_or_else(|| "server closed on cross-account CharacterDelete".to_string())?
     {
-        ServerMessage::CharacterActionReject { action, reason }
+        ServerMessage::CharacterActionReject { action, reason, .. }
             if action == "delete" && reason == "not_found" => {}
         other => {
             return Err(format!(
@@ -1593,7 +1593,7 @@ pub async fn character_crud_and_five_cap(addr: &str) -> Result<(), String> {
         .await?
         .ok_or_else(|| "server closed on cross-account CharacterEnterWorld".to_string())?
     {
-        ServerMessage::CharacterActionReject { action, reason }
+        ServerMessage::CharacterActionReject { action, reason, .. }
             if action == "enter_world" && reason == "not_found" => {}
         other => {
             return Err(format!(
@@ -1797,7 +1797,7 @@ pub async fn classes_creation_validation_and_resources(addr: &str) -> Result<(),
         .await?
         .ok_or_else(|| "server closed on invalid_class".to_string())?
     {
-        ServerMessage::CharacterActionReject { action, reason }
+        ServerMessage::CharacterActionReject { action, reason, .. }
             if action == "create" && reason == "invalid_class" => {}
         other => {
             return Err(format!(

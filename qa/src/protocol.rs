@@ -506,6 +506,9 @@ pub enum ServerMessage {
     CharacterActionReject {
         action: String,
         reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[allow(dead_code)]
+        retry_after_ms: Option<u32>,
     },
     LoginOk {
         character_id: u64,
