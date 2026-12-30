@@ -354,13 +354,13 @@ impl WorldState {
             item_pairs.push((entry.item_id.clone(), entry.quantity));
         }
 
-        let (mut next, record) = {
+        let (next, record) = {
             let player = self.players.get(&entity_id)?;
-            if player.gold < gold {
+            if player.assets.gold() < gold {
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::InsufficientGold,
-                    format!("need {gold} gold, have {}", player.gold),
+                    format!("need {gold} gold, have {}", player.assets.gold()),
                     Some(request_id),
                 );
                 return None;
@@ -404,8 +404,8 @@ impl WorldState {
         let notify_recipient = match self.store.commit_mail_send(&req) {
             Ok(MailSendOutcome::Sent { recipient_id, .. }) => {
                 if let Some(player) = self.players.get_mut(&entity_id) {
-                    player.gold = next.gold;
-                    std::mem::swap(&mut player.bag, &mut next.bag);
+                    player.assets.set_gold(next.gold);
+                    player.assets.set_bag(next.bag);
                     player.dirty = false;
                     let _ = player.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,
@@ -604,12 +604,13 @@ impl WorldState {
             }
         };
 
-        let (mut next, record) = {
+        let (next, record) = {
             let Some(player) = self.players.get(&entity_id) else {
                 return;
             };
             let Some(new_gold) = player
-                .gold
+                .assets
+                .gold()
                 .checked_add(mail.gold)
                 .filter(|&g| g <= MAX_GOLD)
             else {
@@ -658,8 +659,8 @@ impl WorldState {
         match self.store.commit_mail_claim(&req) {
             Ok(MailClaimOutcome::Claimed { .. }) => {
                 if let Some(player) = self.players.get_mut(&entity_id) {
-                    player.gold = next.gold;
-                    std::mem::swap(&mut player.bag, &mut next.bag);
+                    player.assets.set_gold(next.gold);
+                    player.assets.set_bag(next.bag);
                     player.dirty = false;
                     let _ = player.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,

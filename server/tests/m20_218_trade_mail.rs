@@ -3066,3 +3066,294 @@ async fn m20_n11_mail_frame_and_storage_bounds() {
     drop(conn);
     cleanup_db(&f.db);
 }
+
+async fn asset_test_read_until(client: &mut TestClient, until: Instant) -> Option<ServerMessage> {
+    timeout(
+        until.saturating_duration_since(Instant::now()),
+        client.stream.readable(),
+    )
+    .await
+    .ok()?
+    .expect("socket readable");
+    Some(client.recv().await)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExternalAssetAction {
+    Loot,
+    QuestTurnIn,
+    Craft,
+    Unequip,
+    GuildCreate,
+    Drop,
+    Harvest,
+    Equip,
+}
+
+async fn asset_action_invalidates_trade(action: ExternalAssetAction) {
+    use aethervale_server::protocol::ErrorCode as E;
+    let label = format!("asset-{action:?}");
+    let db = temp_db_path(&label);
+    let srv = start_test_server(&db).await;
+    let a = TestClient::register_and_enter(srv.local_addr, "asset-a@test.invalid", "AssetA").await;
+    let b = TestClient::register_and_enter(srv.local_addr, "asset-b@test.invalid", "AssetB").await;
+    let (ca, cb) = (a.character_id, b.character_id);
+    drop(a);
+    drop(b);
+    stop_server(srv).await;
+
+    let (x, z) = match action {
+        ExternalAssetAction::Loot => (19.0, -20.0),
+        ExternalAssetAction::QuestTurnIn => (-4.5, -3.5),
+        ExternalAssetAction::Craft => (-7.5, -7.0),
+        ExternalAssetAction::Harvest => (-13.0, -12.0),
+        _ => (0.0, 0.0),
+    };
+    let bag = match action {
+        ExternalAssetAction::Craft => vec![BagSlotEntry {
+            slot: 0,
+            item_id: "silverleaf_herb".into(),
+            quantity: 2,
+        }],
+        ExternalAssetAction::Equip => vec![BagSlotEntry {
+            slot: 0,
+            item_id: "wolfhide_jerkin".into(),
+            quantity: 1,
+        }],
+        _ => vec![BagSlotEntry {
+            slot: 0,
+            item_id: "wolf_pelt".into(),
+            quantity: 1,
+        }],
+    };
+    seed_character_db(&db, ca, 1, x, z, 100, &bag);
+    seed_character_db(&db, cb, 1, x - 1.0, z, 100, &[]);
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "DELETE FROM character_equipment WHERE character_id = ?1 AND equip_slot = 'chest'",
+            params![ca],
+        )
+        .unwrap();
+        if action == ExternalAssetAction::Unequip {
+            conn.execute(
+                "INSERT INTO character_equipment (character_id, equip_slot, item_id)
+                 VALUES (?1, 'chest', 'wolfhide_jerkin')",
+                params![ca],
+            )
+            .unwrap();
+        }
+        if action == ExternalAssetAction::QuestTurnIn {
+            conn.execute(
+                "INSERT OR REPLACE INTO character_quests
+                 (character_id, quest_id, status, progress, updated_at)
+                 VALUES (?1, 'training_grounds', 'ready', 3, '2026-01-01T00:00:00Z')",
+                params![ca],
+            )
+            .unwrap();
+        }
+    }
+
+    let srv = start_test_server(&db).await;
+    let mut a = TestClient::login_and_enter(srv.local_addr, "asset-a@test.invalid", ca).await;
+
+    let mut loot_id = 0;
+    if action == ExternalAssetAction::Loot {
+        a.send(&ClientMessage::TargetSelect {
+            target_id: Some(1_000_001),
+        })
+        .await;
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let mut next_attack = Instant::now();
+        while loot_id == 0 && Instant::now() < deadline {
+            if Instant::now() >= next_attack {
+                a.send(&ClientMessage::AbilityUse {
+                    ability_id: "heroic_strike".into(),
+                    target_id: Some(1_000_001),
+                })
+                .await;
+                next_attack = Instant::now() + Duration::from_millis(700);
+            }
+            if let Some(ServerMessage::LootSpawn {
+                loot_id: id, gold, ..
+            }) = asset_test_read_until(&mut a, Instant::now() + Duration::from_millis(200)).await
+            {
+                assert!(gold > 0);
+                loot_id = id;
+            }
+        }
+        assert_ne!(loot_id, 0, "wolf must die and leave loot");
+
+        // Drain messages and send heartbeats until the player leaves combat.
+        let until = Instant::now() + Duration::from_millis(5200);
+        let mut next_ping = Instant::now();
+        while Instant::now() < until {
+            if Instant::now() >= next_ping {
+                a.send(&ClientMessage::Ping {
+                    nonce: 1,
+                    client_time_ms: 1,
+                })
+                .await;
+                next_ping = Instant::now() + Duration::from_secs(1);
+            }
+            let _ = asset_test_read_until(
+                &mut a,
+                until.min(Instant::now() + Duration::from_millis(200)),
+            )
+            .await;
+        }
+    }
+
+    // Connect B after any combat so unread combat traffic cannot fill its queue.
+    let mut b = TestClient::login_and_enter(srv.local_addr, "asset-b@test.invalid", cb).await;
+
+    a.send(&ClientMessage::TradeRequest {
+        target_entity_id: b.entity_id,
+    })
+    .await;
+    let trade_id = b
+        .recv_until(|m| match m {
+            ServerMessage::TradeInvited { trade_id, .. } => Some(trade_id),
+            _ => None,
+        })
+        .await;
+    b.send(&ClientMessage::TradeRespond {
+        trade_id,
+        accept: true,
+    })
+    .await;
+    a.recv_until(|m| match m {
+        ServerMessage::TradeState { revision: 1, .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    a.send(&ClientMessage::TradeSetOffer {
+        trade_id,
+        items: vec![],
+        gold: 10,
+    })
+    .await;
+    b.recv_until(|m| match m {
+        ServerMessage::TradeState { revision: 2, .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    a.send(&ClientMessage::TradeConfirm {
+        trade_id,
+        revision: 2,
+        request_id: "asset-a-confirm".into(),
+    })
+    .await;
+    b.recv_until(|m| match m {
+        ServerMessage::TradeState {
+            revision: 2,
+            partner_confirmed: true,
+            ..
+        } => Some(()),
+        _ => None,
+    })
+    .await;
+
+    let command = match action {
+        ExternalAssetAction::Loot => ClientMessage::LootPickup { loot_id },
+        ExternalAssetAction::QuestTurnIn => ClientMessage::QuestTurnIn {
+            npc_entity_id: 1_000_006,
+            quest_id: "training_grounds".into(),
+        },
+        ExternalAssetAction::Craft => ClientMessage::CraftRequest {
+            station_object_id: 3_000_008,
+            recipe_id: "craft_minor_healing_potion".into(),
+        },
+        ExternalAssetAction::Unequip => ClientMessage::ItemUnequip {
+            equip_slot: "chest".into(),
+        },
+        ExternalAssetAction::GuildCreate => ClientMessage::GuildCreate {
+            name: "Asset Guild".into(),
+        },
+        ExternalAssetAction::Drop => ClientMessage::ItemDrop { bag_slot: 0 },
+        ExternalAssetAction::Harvest => ClientMessage::WorldObjectInteract {
+            object_id: 3_000_005,
+        },
+        ExternalAssetAction::Equip => ClientMessage::ItemEquip { bag_slot: 0 },
+    };
+    a.send(&command).await;
+
+    let changed_gold = a
+        .recv_until(|m| match m {
+            ServerMessage::InventorySync { gold, .. } => Some(gold),
+            ServerMessage::Error { code, message, .. } => {
+                panic!("{action:?} failed: {code:?}: {message}")
+            }
+            _ => None,
+        })
+        .await;
+    b.recv_until(|m| match m {
+        ServerMessage::TradeState {
+            revision: 3,
+            self_confirmed,
+            partner_confirmed,
+            ..
+        } => {
+            assert!(!self_confirmed && !partner_confirmed, "{action:?}");
+            Some(())
+        }
+        ServerMessage::TradeClosed { result, reason, .. } => {
+            panic!("{action:?} unexpectedly closed trade: {result} {reason:?}")
+        }
+        _ => None,
+    })
+    .await;
+
+    b.send(&ClientMessage::TradeConfirm {
+        trade_id,
+        revision: 2,
+        request_id: "asset-b-stale".into(),
+    })
+    .await;
+    let code = b
+        .recv_until(|m| match m {
+            ServerMessage::Error { code, .. } => Some(code),
+            ServerMessage::TradeClosed { result, .. } => {
+                panic!("{action:?}: stale confirmation closed trade: {result}")
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(code, E::StaleState, "{action:?}");
+
+    // The rejected stale confirmation must not have transferred any gold.
+    drop(a);
+    drop(b);
+    stop_server(srv).await;
+    assert_eq!(query_char_gold(&db, ca), changed_gold, "{action:?}");
+    assert_eq!(query_char_gold(&db, cb), 100, "{action:?}");
+    let conn = Connection::open(&db).unwrap();
+    let settled: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM economy_operations WHERE kind = 'trade_confirm'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(settled, 0, "{action:?}");
+    drop(conn);
+    cleanup_db(&db);
+}
+
+macro_rules! asset_trade_test {
+    ($name:ident, $action:ident) => {
+        #[tokio::test]
+        async fn $name() {
+            asset_action_invalidates_trade(ExternalAssetAction::$action).await;
+        }
+    };
+}
+
+asset_trade_test!(trade_invalidated_by_loot_pickup, Loot);
+asset_trade_test!(trade_invalidated_by_quest_turn_in, QuestTurnIn);
+asset_trade_test!(trade_invalidated_by_craft, Craft);
+asset_trade_test!(trade_invalidated_by_unequip, Unequip);
+asset_trade_test!(trade_invalidated_by_guild_create, GuildCreate);
+asset_trade_test!(trade_invalidated_by_item_drop, Drop);
+asset_trade_test!(trade_invalidated_by_harvest, Harvest);
+asset_trade_test!(trade_invalidated_by_equip, Equip);

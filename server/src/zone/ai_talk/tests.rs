@@ -351,7 +351,7 @@ async fn stale_reply_dropped_and_thinking_line_sent() {
 async fn injection_and_grant_claims_leave_state_identical() {
     let mut r = rig(cfg(), 2);
     let p = r.world.players.get_mut(&1).unwrap();
-    p.gold = 25;
+    p.assets.set_gold(25);
     p.quests.insert(
         "shadows_of_ashenwood".into(),
         PersistedQuestState {

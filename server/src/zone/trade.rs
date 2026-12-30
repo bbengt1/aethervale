@@ -38,6 +38,9 @@ impl TradeOffer {
 pub(super) struct TradeConfirmation {
     pub request_id: String,
     pub payload: String,
+    pub revision: u64,
+    /// In-memory asset revisions of both participants when this side confirmed.
+    pub asset_revs: (u64, u64),
 }
 
 #[derive(Debug, Clone)]
@@ -150,11 +153,28 @@ impl WorldState {
         }
     }
 
+    /// Sends UI invalidations for every live asset change not already reported
+    /// by an existing hook. Called after each zone command and tick.
+    pub(super) fn flush_asset_notifications(&mut self) {
+        let changed: Vec<u64> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.assets.has_unnotified_change())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in changed {
+            self.on_player_assets_changed(id);
+        }
+    }
+
     /// Called after any external inventory or gold change to `entity_id` (ADR-0023 §4 item 4).
     /// If `entity_id` has an open trade:
     /// - If offered assets are no longer available, cancels the trade.
     /// - Otherwise increments `revision`, clears both confirmations, and resyncs `TradeState`.
     pub(super) fn on_player_assets_changed(&mut self, entity_id: u64) {
+        if let Some(player) = self.players.get_mut(&entity_id) {
+            player.assets.mark_notified();
+        }
         let trade_id = self
             .active_trades
             .iter()
@@ -174,7 +194,7 @@ impl WorldState {
             } else {
                 &trade.offer_b
             };
-            if player.gold < offer.gold {
+            if player.assets.gold() < offer.gold {
                 Some("insufficient_gold")
             } else if offer
                 .items
@@ -419,6 +439,12 @@ impl WorldState {
             return;
         }
 
+        // Assets changed before the trade opened are part of its initial state.
+        for id in [trade.player_a, trade.player_b] {
+            if let Some(p) = self.players.get_mut(&id) {
+                p.assets.mark_notified();
+            }
+        }
         let snapshot = {
             let t = self.active_trades.get_mut(&trade_id).expect("trade exists");
             t.phase = TradePhase::Open;
@@ -505,11 +531,11 @@ impl WorldState {
         let Some(player) = self.players.get(&entity_id) else {
             return;
         };
-        if player.gold < gold {
+        if player.assets.gold() < gold {
             self.send_trade_error(
                 entity_id,
                 ErrorCode::InsufficientGold,
-                format!("need {gold} gold, have {}", player.gold),
+                format!("need {gold} gold, have {}", player.assets.gold()),
                 None,
             );
             return;
@@ -656,12 +682,42 @@ impl WorldState {
             return;
         }
 
+        // If an earlier confirmation no longer matches the live assets, reset
+        // before recording another one, even when the same side confirms again.
+        self.restore_discarded_economy_memory();
+        if self.reset_trade_if_assets_changed(trade_id) {
+            self.send_trade_error(
+                entity_id,
+                ErrorCode::StaleState,
+                "trade assets changed; confirm the updated trade",
+                Some(request_id),
+            );
+            return;
+        }
+        let trade = &self.active_trades[&trade_id];
+        let (Some(pa), Some(pb)) = (
+            self.players.get(&trade.player_a),
+            self.players.get(&trade.player_b),
+        ) else {
+            self.send_trade_error(
+                entity_id,
+                ErrorCode::TradeNotFound,
+                "trade partner disconnected",
+                Some(request_id),
+            );
+            self.close_trade_with(trade_id, "cancelled", Some("disconnect"));
+            return;
+        };
+        let asset_revs = (pa.assets.asset_rev(), pb.assets.asset_rev());
+
         // Record this participant's confirmation.
         let both_confirmed = {
             let t = self.active_trades.get_mut(&trade_id).expect("trade exists");
             let conf = TradeConfirmation {
                 request_id: request_id.clone(),
                 payload: payload.clone(),
+                revision,
+                asset_revs,
             };
             if t.player_a == entity_id {
                 t.confirm_a = Some(conf);
@@ -683,7 +739,48 @@ impl WorldState {
         self.restore_discarded_economy_memory();
     }
 
-    fn settle_trade(&mut self, trade_id: u64, settling_eid: u64, settling_req_id: String) {
+    fn reset_trade_confirmations(&mut self, trade_id: u64) {
+        let Some(t) = self.active_trades.get_mut(&trade_id) else {
+            return;
+        };
+        t.revision = t.revision.saturating_add(1);
+        t.confirm_a = None;
+        t.confirm_b = None;
+        t.last_activity_tick = self.tick;
+        let snapshot = t.clone();
+        for id in [snapshot.player_a, snapshot.player_b] {
+            if let Some(p) = self.players.get_mut(&id) {
+                p.assets.mark_notified();
+            }
+        }
+        self.send_trade_state_to_both(&snapshot);
+    }
+
+    fn reset_trade_if_assets_changed(&mut self, trade_id: u64) -> bool {
+        let Some(t) = self.active_trades.get(&trade_id) else {
+            return false;
+        };
+        let (Some(pa), Some(pb)) = (self.players.get(&t.player_a), self.players.get(&t.player_b))
+        else {
+            return false;
+        };
+        let current = (pa.assets.asset_rev(), pb.assets.asset_rev());
+        let changed = [&t.confirm_a, &t.confirm_b]
+            .into_iter()
+            .flatten()
+            .any(|c| c.asset_revs != current || c.revision != t.revision);
+        if changed {
+            self.reset_trade_confirmations(trade_id);
+        }
+        changed
+    }
+
+    pub(super) fn settle_trade(
+        &mut self,
+        trade_id: u64,
+        settling_eid: u64,
+        settling_req_id: String,
+    ) {
         let Some(trade) = self.active_trades.get(&trade_id).cloned() else {
             return;
         };
@@ -700,6 +797,28 @@ impl WorldState {
             self.close_trade_with(trade_id, "failed", Some("disconnect"));
             return;
         };
+
+        let in_flight = self.store.economy_in_flight(pa.character_id)
+            || self.store.economy_in_flight(pb.character_id);
+        let current = (pa.assets.asset_rev(), pb.assets.asset_rev());
+        let changed = [&trade.confirm_a, &trade.confirm_b]
+            .into_iter()
+            .flatten()
+            .any(|c| c.asset_revs != current || c.revision != trade.revision);
+        if in_flight || changed {
+            self.reset_trade_confirmations(trade_id);
+            self.send_trade_error(
+                settling_eid,
+                ErrorCode::StaleState,
+                if in_flight {
+                    "an economy commit is in progress; confirm the updated trade"
+                } else {
+                    "trade assets changed; confirm the updated trade"
+                },
+                Some(settling_req_id),
+            );
+            return;
+        }
 
         // Recheck live preconditions (ADR-0023 §4 item 5).
         if pa.state != EntityState::Alive || pb.state != EntityState::Alive {
@@ -912,8 +1031,8 @@ impl WorldState {
             Ok(EconomyCommitOutcome::Committed { .. }) => {
                 self.active_trades.remove(&trade_id);
                 if let Some(pa) = self.players.get_mut(&trade.player_a) {
-                    pa.gold = next_a.gold;
-                    pa.bag = next_a.bag;
+                    pa.assets.set_gold(next_a.gold);
+                    pa.assets.set_bag(next_a.bag);
                     pa.dirty = false;
                     let _ = pa.outbound.try_send(ServerMessage::EconomyResult {
                         request_id: conf_a.request_id,
@@ -928,8 +1047,8 @@ impl WorldState {
                     pa.send_inventory_sync();
                 }
                 if let Some(pb) = self.players.get_mut(&trade.player_b) {
-                    pb.gold = next_b.gold;
-                    pb.bag = next_b.bag;
+                    pb.assets.set_gold(next_b.gold);
+                    pb.assets.set_bag(next_b.bag);
                     pb.dirty = false;
                     let _ = pb.outbound.try_send(ServerMessage::EconomyResult {
                         request_id: conf_b.request_id,

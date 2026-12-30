@@ -412,6 +412,7 @@ impl SqliteStore {
         req: &MailSendRequest,
     ) -> Result<MailSendOutcome, PersistenceError> {
         let cw = &req.sender_write;
+        let _in_flight = super::save_chain::EconomyInFlight::new(&self.save_chains, [cw.record.id]);
         let sender_id = cw.record.id;
         let captured = [(sender_id, cw.seq, &cw.record)];
         let _context = WriteContext::enter(self.capture_writes(&captured));
@@ -611,6 +612,7 @@ impl SqliteStore {
         req: &MailClaimRequest,
     ) -> Result<MailClaimOutcome, PersistenceError> {
         let cw = &req.recipient_write;
+        let _in_flight = super::save_chain::EconomyInFlight::new(&self.save_chains, [cw.record.id]);
         let recipient_id = cw.record.id;
         let captured = [(recipient_id, cw.seq, &cw.record)];
         let _context = WriteContext::enter(self.capture_writes(&captured));
