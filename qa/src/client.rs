@@ -521,11 +521,22 @@ impl HeadlessClient {
             .map(|e| e.position)
             .ok_or_else(|| "self missing from WorldSnapshot".to_string())?;
 
+        // Sidestep prop colliders (M19.1) when the straight walk stalls.
+        let mut detour_steps = 0;
+        let mut detour_yaw = 0.0f32;
+        let mut detour_len = 8;
+        let mut side = 1.0f32;
         for _ in 0..max_steps {
             if current.planar_distance(&target) <= stop_dist {
                 return Ok(current);
             }
-            let yaw = current.yaw_toward(&target);
+            let before = current;
+            let yaw = if detour_steps > 0 {
+                detour_steps -= 1;
+                detour_yaw
+            } else {
+                current.yaw_toward(&target)
+            };
             let seq = self.send_move(1, 0, 0, yaw, true).await?;
             tokio::time::sleep(Duration::from_millis(50)).await;
             let entities = self
@@ -540,6 +551,14 @@ impl HeadlessClient {
                 .await?;
             if let Some(me) = entities.into_iter().find(|e| e.entity_id == self_id) {
                 current = me.position;
+            }
+            if before.planar_distance(&current) < 0.1 {
+                if detour_steps > 0 {
+                    side = -side;
+                }
+                detour_yaw = current.yaw_toward(&target) + side * 1.4;
+                detour_steps = detour_len;
+                detour_len = (detour_len + 4).min(24);
             }
         }
         if current.planar_distance(&target) <= stop_dist {

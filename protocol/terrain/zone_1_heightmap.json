@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "zone_id": 1,
-  "name": "Aethervale Starter Valley",
+  "name": "Aethervale Meadow",
   "heightmap_file": "zone_1_heightmap.r16",
   "heightmap_sha256": "de0e14525c7bf8537de53f0e1f80c844975b84c8a16418b1b874c0dc5fa26571",
   "format": "u16_le",

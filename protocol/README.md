@@ -5,6 +5,7 @@ This folder holds the **shared client/server protocol** specification. Both the 
 change must update `protocol/messages.md` in the same PR as the code that uses it.
 
 - [messages.md](messages.md) — **v0.4 locked specification** for Milestone 5 (Character Classes & Expanded Abilities).
+- [collision.md](collision.md) — prop collision data and movement rules (ADR-0022, M19.1).
 
 ## Wire Conventions (v0.4 — Locked)
 

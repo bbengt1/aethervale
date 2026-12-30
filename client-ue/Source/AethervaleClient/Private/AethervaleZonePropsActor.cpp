@@ -1274,13 +1274,12 @@ void AAethervaleZonePropsActor::CaptureGraphicsBaseline()
 			}
 		}
 	};
-	const int32 Pines = GetPropCountByKind(EAethervalePropKind::PineTree);
-	const int32 Oaks = GetPropCountByKind(EAethervalePropKind::OakTree);
-	Add(PineTrunkHism, Pines, false);
-	Add(PineCanopyLowerHism, Pines, false);
-	Add(PineCanopyUpperHism, Pines, false);
-	Add(OakTrunkHism, Oaks, false);
-	Add(OakCanopyHism, Oaks, false);
+	// Trees have server colliders (ADR-0022), so density presets never hide them.
+	Add(PineTrunkHism, 0, false);
+	Add(PineCanopyLowerHism, 0, false);
+	Add(PineCanopyUpperHism, 0, false);
+	Add(OakTrunkHism, 0, false);
+	Add(OakCanopyHism, 0, false);
 	Add(ShrubHism, GetPropCountByKind(EAethervalePropKind::Shrub), false);
 	Add(GrassClumpHism, GetPropCountByKind(EAethervalePropKind::GrassClump), true);
 	Add(BoulderHism, 0, false);

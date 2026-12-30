@@ -7,9 +7,13 @@
 //! and never touches sockets directly.
 
 mod ai_talk;
+pub mod collision_check;
+#[cfg(test)]
+mod collision_tests;
 pub mod party;
 
 use self::party::{PartyManager, PartyRemovalOutcome};
+use crate::collision::{Body, CollisionWorld};
 use crate::config::{current_local_time_hours, WorldClockConfig};
 use crate::crafting::{all_recipe_defs, lookup_recipe};
 use crate::items::{compute_character_stats, lookup_item, roll_mob_loot, ItemKind};
@@ -1795,7 +1799,13 @@ fn build_starter_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTree
     ];
 
     // Sanctuary Guard Rowan: friendly roaming patrol loop around the Zone 1 hub (`ADR-0018`).
-    let rowan_loop = vec![at(-8.0, -8.0), at(8.0, -8.0), at(8.0, 6.0), at(-8.0, 6.0)];
+    // M19.1 (ADR-0022): runs outside the hub props and the Training Dummy.
+    let rowan_loop = vec![
+        at(-10.5, -11.0),
+        at(10.5, -11.0),
+        at(10.5, 6.0),
+        at(-10.5, 6.0),
+    ];
     let mut specs = specs;
     // Assign deterministic <= 8 m idle patrol loops to Zone 1 Timber Wolves & Wild Boars.
     for npc in &mut specs {
@@ -1870,6 +1880,30 @@ pub fn step_movement_on_terrain(
     input: &MoveInputData,
     terrain: &dyn TerrainSampler,
 ) {
+    step_movement_inner(position, yaw, speed, input, terrain, None);
+}
+
+/// Like [`step_movement_on_terrain`], resolving the move against prop
+/// colliders (ADR-0022, `protocol/collision.md`).
+pub fn step_movement_with_collision(
+    position: &mut Vec3,
+    yaw: &mut f32,
+    speed: &mut f32,
+    input: &MoveInputData,
+    terrain: &dyn TerrainSampler,
+    collision: &CollisionWorld,
+) {
+    step_movement_inner(position, yaw, speed, input, terrain, Some(collision));
+}
+
+fn step_movement_inner(
+    position: &mut Vec3,
+    yaw: &mut f32,
+    speed: &mut f32,
+    input: &MoveInputData,
+    terrain: &dyn TerrainSampler,
+    collision: Option<&CollisionWorld>,
+) {
     *yaw = normalize_yaw(input.yaw);
 
     let f = input.forward as f32;
@@ -1905,8 +1939,13 @@ pub fn step_movement_on_terrain(
     let prev_x = position.x;
     let prev_z = position.z;
 
-    position.x = (position.x + dir_x * step).clamp(ZONE_MIN_X, ZONE_MAX_X);
-    position.z = (position.z + dir_z * step).clamp(ZONE_MIN_Z, ZONE_MAX_Z);
+    let (dx, dz) = (dir_x * step, dir_z * step);
+    let (nx, nz) = match collision {
+        Some(c) => resolve_move(c, *position, dx, dz, Body::PLAYER),
+        None => (prev_x + dx, prev_z + dz),
+    };
+    position.x = nx.clamp(ZONE_MIN_X, ZONE_MAX_X);
+    position.z = nz.clamp(ZONE_MIN_Z, ZONE_MAX_Z);
     position.y = terrain.height_at(position.x, position.z);
 
     let actual_dist = (position.x - prev_x).hypot(position.z - prev_z);
@@ -1942,6 +1981,62 @@ fn step_towards(
     pos.y = terrain.height_at(pos.x, pos.z);
     travel / TICK_DT
 }
+
+/// Resolves a displacement, keeping the exact `f32` result when unobstructed.
+fn resolve_move(c: &CollisionWorld, pos: Vec3, dx: f32, dz: f32, body: Body) -> (f32, f32) {
+    let p = (pos.x as f64, pos.z as f64);
+    let d = (dx as f64, dz as f64);
+    let out = c.resolve(p, pos.y as f64, d, body);
+    if out == (p.0 + d.0, p.1 + d.1) {
+        (pos.x + dx, pos.z + dz)
+    } else {
+        (out.0 as f32, out.1 as f32)
+    }
+}
+
+/// Pushes a mover out of any collider it stands in. Returns whether it moved.
+fn push_out_of_colliders(
+    c: &CollisionWorld,
+    pos: &mut Vec3,
+    body: Body,
+    terrain: &dyn TerrainSampler,
+) -> bool {
+    let p = (pos.x as f64, pos.z as f64);
+    let out = c.push_out(p, pos.y as f64, body);
+    if out == p {
+        return false;
+    }
+    pos.x = (out.0 as f32).clamp(ZONE_MIN_X, ZONE_MAX_X);
+    pos.z = (out.1 as f32).clamp(ZONE_MIN_Z, ZONE_MAX_Z);
+    pos.y = terrain.height_at(pos.x, pos.z);
+    true
+}
+
+/// [`step_towards`] for NPCs, resolved against colliders.
+fn step_npc_towards(
+    pos: &mut Vec3,
+    goal: Vec3,
+    max_step: f32,
+    stop_dist: f32,
+    terrain: &dyn TerrainSampler,
+    collision: &CollisionWorld,
+) -> f32 {
+    let start = *pos;
+    let speed = step_towards(pos, goal, max_step, stop_dist, terrain);
+    if speed == 0.0 || collision.is_empty() {
+        return speed;
+    }
+    let (dx, dz) = (pos.x - start.x, pos.z - start.z);
+    let (nx, nz) = resolve_move(collision, start, dx, dz, Body::NPC);
+    if nx == start.x + dx && nz == start.z + dz {
+        return speed;
+    }
+    *pos = Vec3::new(nx, terrain.height_at(nx, nz), nz);
+    start.planar_distance(*pos) / TICK_DT
+}
+
+/// Ticks a leashing NPC may stay blocked before it is returned home.
+const LEASH_STUCK_TICKS: u32 = 60;
 
 /// Builds the canonical Zone 2 ("Ashenwood Hollow", L3–L5) NPC roster (ADR-0015).
 fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeMap<u64, ZoneNpc> {
@@ -2186,7 +2281,13 @@ fn build_zone_2_npcs(respawn_scale: f32, terrain: &dyn TerrainSampler) -> BTreeM
     ];
 
     // Outpost Scout Kael: friendly roaming patrol loop around the Zone 2 outpost (`ADR-0018`).
-    let kael_loop = vec![at(-8.0, -8.0), at(8.0, -8.0), at(8.0, 5.0), at(-8.0, 5.0)];
+    // M19.1 (ADR-0022): runs outside the outpost props.
+    let kael_loop = vec![
+        at(-11.0, -10.5),
+        at(11.0, -10.5),
+        at(11.0, 5.0),
+        at(-11.0, 5.0),
+    ];
     let mut specs = specs;
     // Assign deterministic <= 8 m idle patrol loops to Zone 2 Ashen Stalkers.
     for npc in &mut specs {
@@ -2521,6 +2622,8 @@ struct WorldState {
     store: Arc<dyn CharacterStore>,
     terrain: Arc<dyn TerrainSampler>,
     ai_talk: ai_talk::AiTalkState,
+    collision: CollisionWorld,
+    leash_stuck: BTreeMap<u64, u32>,
 }
 
 impl WorldState {
@@ -2546,6 +2649,8 @@ impl WorldState {
             store,
             terrain,
             ai_talk: ai_talk::AiTalkState::default(),
+            collision: CollisionWorld::for_zone(zone_id).unwrap_or_else(|e| panic!("{e}")),
+            leash_stuck: BTreeMap::new(),
         }
     }
 
@@ -2589,6 +2694,13 @@ impl WorldState {
             Vec3::new(record.pos_x, record.pos_y, record.pos_z)
         };
         position.y = self.terrain.height_at(position.x, position.z);
+        // A position saved before M19.1 may lie inside a new collider.
+        push_out_of_colliders(
+            &self.collision,
+            &mut position,
+            Body::PLAYER,
+            self.terrain.as_ref(),
+        );
         let yaw = normalize_yaw(record.yaw);
         let class_id = record.class_id;
         let resource_type = class_id.resource_type();
@@ -2961,6 +3073,14 @@ impl WorldState {
                 return;
             }
             player.posture = EntityPosture::Standing;
+            if push_out_of_colliders(
+                &self.collision,
+                &mut player.position,
+                Body::PLAYER,
+                self.terrain.as_ref(),
+            ) {
+                player.dirty = true;
+            }
             player.seated_object_id.take()
         } else {
             None
@@ -3084,7 +3204,13 @@ impl WorldState {
             }
             WorldObjectKind::Door => {
                 let tick = self.tick;
+                let occupied = obj_state == "open" && self.doorway_occupied(object_id);
                 if let Some(obj) = self.world_objects.get_mut(&object_id) {
+                    if occupied {
+                        // Never close on anyone; close once the doorway is clear.
+                        obj.reset_at_tick = tick.max(1);
+                        return;
+                    }
                     if obj.state == "open" {
                         obj.state = "closed";
                         obj.reset_at_tick = 0;
@@ -3092,10 +3218,12 @@ impl WorldState {
                         obj.state = "open";
                         obj.reset_at_tick = tick + DOOR_AUTO_CLOSE_TICKS;
                     }
+                    let closed = obj.state == "closed";
                     let update = ServerMessage::WorldObjectUpdate {
                         object: obj.to_entry(),
                     };
                     self.broadcast(&update);
+                    self.set_door_collider(object_id, closed);
                 }
             }
             WorldObjectKind::HarvestNode => {
@@ -3321,16 +3449,50 @@ impl WorldState {
         }
     }
 
+    /// Whether any player or living NPC stands in the doorway.
+    fn doorway_occupied(&self, object_id: u64) -> bool {
+        let hit = |p: Vec3, body: Body| {
+            self.collision
+                .object_occupied(object_id, (p.x as f64, p.z as f64), p.y as f64, body)
+        };
+        self.players.values().any(|p| hit(p.position, Body::PLAYER))
+            || self
+                .npcs
+                .values()
+                .any(|n| n.state == EntityState::Alive && hit(n.position, Body::NPC))
+    }
+
+    fn set_door_collider(&mut self, object_id: u64, closed: bool) {
+        self.collision.set_object_active(object_id, closed);
+    }
+
     /// Ticks door auto-close timers and harvest node respawn timers.
     fn step_world_objects(&mut self) {
         let tick = self.tick;
         let mut updates = Vec::new();
+        let mut closed_doors = Vec::new();
+        let mut held_open = Vec::new();
+        for obj in self.world_objects.values() {
+            if obj.kind == WorldObjectKind::Door
+                && obj.state == "open"
+                && obj.reset_at_tick > 0
+                && tick >= obj.reset_at_tick
+                && self.doorway_occupied(obj.object_id)
+            {
+                held_open.push(obj.object_id);
+            }
+        }
         for obj in self.world_objects.values_mut() {
             match obj.kind {
                 WorldObjectKind::Door => {
-                    if obj.state == "open" && obj.reset_at_tick > 0 && tick >= obj.reset_at_tick {
+                    if obj.state == "open"
+                        && obj.reset_at_tick > 0
+                        && tick >= obj.reset_at_tick
+                        && !held_open.contains(&obj.object_id)
+                    {
                         obj.state = "closed";
                         obj.reset_at_tick = 0;
+                        closed_doors.push(obj.object_id);
                         updates.push(ServerMessage::WorldObjectUpdate {
                             object: obj.to_entry(),
                         });
@@ -3350,6 +3512,9 @@ impl WorldState {
         }
         for u in updates {
             self.broadcast(&u);
+        }
+        for id in closed_doors {
+            self.set_door_collider(id, true);
         }
     }
 
@@ -4977,12 +5142,13 @@ impl WorldState {
                                 npc.patrol_pause_until_tick = tick + npc.patrol_pause_ticks;
                             } else {
                                 npc.yaw = yaw_towards(npc.position, goal);
-                                npc.speed = step_towards(
+                                npc.speed = step_npc_towards(
                                     &mut npc.position,
                                     goal,
                                     step,
                                     0.0,
                                     self.terrain.as_ref(),
+                                    &self.collision,
                                 );
                             }
                         } else {
@@ -5024,12 +5190,13 @@ impl WorldState {
                         if npc.has_effect(EFFECT_FROZEN) {
                             npc.speed = 0.0;
                         } else {
-                            npc.speed = step_towards(
+                            npc.speed = step_npc_towards(
                                 &mut npc.position,
                                 target_pos,
                                 npc.move_speed * TICK_DT,
                                 NPC_MELEE_RANGE * 0.9,
                                 self.terrain.as_ref(),
+                                &self.collision,
                             );
                         }
                     } else {
@@ -5097,7 +5264,11 @@ impl WorldState {
                     }
                     let dist = npc.position.planar_distance(npc.home_position);
                     let step = NPC_LEASH_SPEED * TICK_DT;
-                    if dist <= step {
+                    let stuck = self.leash_stuck.get(&npc_id).copied().unwrap_or(0);
+                    if dist <= step || stuck >= LEASH_STUCK_TICKS {
+                        if stuck > 0 {
+                            self.leash_stuck.remove(&npc_id);
+                        }
                         npc.position = npc.home_position;
                         npc.speed = 0.0;
                         npc.hp = npc.max_hp;
@@ -5106,13 +5277,18 @@ impl WorldState {
                         npc.patrol_pause_until_tick = tick + npc.patrol_pause_ticks;
                     } else {
                         npc.yaw = yaw_towards(npc.position, npc.home_position);
-                        npc.speed = step_towards(
+                        npc.speed = step_npc_towards(
                             &mut npc.position,
                             npc.home_position,
                             step,
                             0.0,
                             self.terrain.as_ref(),
+                            &self.collision,
                         );
+                        // Count ticks in which a prop holds the NPC back.
+                        if dist - npc.position.planar_distance(npc.home_position) < step * 0.25 {
+                            *self.leash_stuck.entry(npc_id).or_insert(0) += 1;
+                        }
                     }
                 }
             }
@@ -5196,12 +5372,13 @@ impl WorldState {
                 }
                 let prev_pos = player.position;
                 let prev_yaw = player.yaw;
-                step_movement_on_terrain(
+                step_movement_with_collision(
                     &mut player.position,
                     &mut player.yaw,
                     &mut player.speed,
                     &input,
                     self.terrain.as_ref(),
+                    &self.collision,
                 );
                 player.last_processed_seq = input.seq;
                 player.move_credits -= MOVE_CREDIT_SCALE;
@@ -5721,7 +5898,7 @@ fn lookup_portal(from_zone_id: u32, portal_id: &str) -> Option<&'static PortalDe
 /// Multi-zone authoritative coordinator (ADR-0015, Phase 14A).
 ///
 /// Owns `zone_id -> WorldState` for all active zones (Zone 1: *Aethervale
-/// Starter Valley*, Zone 2: *Ashenwood Hollow*), enforces strict per-zone
+/// Meadow*, Zone 2: *Ashenwood Hollow*), enforces strict per-zone
 /// broadcast isolation, handles atomic bidirectional portal transfers, and
 /// ticks the shared 24-hour `world_time_hours` clock.
 /// Pending cross-zone guild invite awaiting target response (`ADR-0019`).

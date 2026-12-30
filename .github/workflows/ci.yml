@@ -169,4 +169,6 @@ jobs:
           python3 scripts/qa/lint_zone_colliders.py
           python3 -m unittest scripts/qa/test_lint_zone_colliders.py -v
           python3 protocol/terrain/validate_tile_manifest.py
+          python3 protocol/terrain/bake_biome_scatter.py --check
+          python3 protocol/terrain/generate_zone_colliders.py --check
           python3 -m unittest protocol/terrain/test_tile_manifest.py -v

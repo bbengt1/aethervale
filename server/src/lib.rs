@@ -8,6 +8,7 @@
 
 pub mod ai_npc;
 pub mod auth;
+pub mod collision;
 pub mod config;
 pub mod crafting;
 pub mod gateway;
@@ -37,6 +38,7 @@ pub struct RunningServer {
 /// Binds the TCP listener, opens SQLite account + character persistence, and
 /// spawns the Zone worker + Gateway accept loop.
 pub async fn start_server(config: ServerConfig) -> std::io::Result<RunningServer> {
+    zone::collision_check::validate_all_zones().map_err(std::io::Error::other)?;
     let store_impl = Arc::new(
         SqliteStore::open(&config.db_path)
             .map_err(|e| std::io::Error::other(format!("failed to open SQLite DB: {e}")))?,

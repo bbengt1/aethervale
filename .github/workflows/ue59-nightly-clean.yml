@@ -1,0 +1,44 @@
+name: Nightly Clean UE 5.9 Build & Warnings Gate
+
+# Follow-up to #185. The PR/push UE job (ue59-self-hosted.yml) only sees warnings from
+# files that recompile; this job wipes the project's build outputs first so every file
+# in client-ue/Source is recompiled and every warning reaches scripts/check_ue_warnings.py.
+# Both jobs share the same steps through ./.github/actions/ue59-build-and-test.
+#
+# 08:00 UTC is 2 AM Central (CST; 3 AM during daylight saving time).
+# Not a required check: it is not triggered by pull_request or push.
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancel a clean build midway, and never share a group with the PR UE job.
+concurrency:
+  group: nightly-clean-ue59
+  cancel-in-progress: false
+
+jobs:
+  nightly-clean-ue59:
+    name: Nightly clean UE 5.9 build & warnings gate
+    runs-on: [self-hosted, linux, ue59]
+    # Security guard (public repo): only scheduled runs and manual runs from this repo.
+    if: github.repository == 'bbengt1/aethervale'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build clean, gate warnings, run automation tests
+        uses: ./.github/actions/ue59-build-and-test
+        with:
+          clean: "true"
+
+      - name: Upload ue-build.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ue-build-log-nightly-clean-${{ github.run_id }}
+          path: ue-build.log
+          if-no-files-found: warn
+          retention-days: 30
