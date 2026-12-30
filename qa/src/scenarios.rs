@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 mod m19_1;
+mod m19_1_collision;
 
 #[derive(Debug)]
 pub struct ScenarioResult {
@@ -6630,6 +6631,18 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = m19_1::m19_1_cross_zone_interact_rejected(addr).await;
         results.push(ScenarioResult {
             name: "m19_1_cross_zone_interact_rejected",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    // Not part of `all` yet: it currently fails on a known server bug (players
+    // end up inside grown boulder shapes on slopes, see docs/qa/m19_1_acceptance.md).
+    if suite == "m19_1_collision" {
+        let t = Instant::now();
+        let outcome = m19_1_collision::m19_1_collision(addr).await;
+        results.push(ScenarioResult {
+            name: "m19_1_collision",
             outcome,
             elapsed: t.elapsed(),
         });

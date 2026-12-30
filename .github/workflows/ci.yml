@@ -168,6 +168,19 @@ jobs:
           python3 scripts/bind_fab_assets.py --dry-run
           python3 -m unittest scripts/test_fab_pipeline.py -v
           python3 scripts/qa/lint_zone_colliders.py
+
+      - name: Compare server (Rust) and client (C++) collision on random cases
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path server/Cargo.toml --example collision_fuzz
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror \
+            -Iclient-ue/Source/AethervaleCore/Public \
+            client-ue/Source/AethervaleCore/tools/collision_fuzz.cpp \
+            client-ue/Source/AethervaleCore/Private/CollisionWorld.cpp \
+            client-ue/Source/AethervaleCore/Private/MovementSim.cpp \
+            client-ue/Source/AethervaleCore/Private/HeightmapSampler.cpp \
+            -o /tmp/collision_fuzz_cpp
+          python3 scripts/qa/compare_collision_rust_cpp.py --cpp /tmp/collision_fuzz_cpp
           python3 -m unittest scripts/qa/test_lint_zone_colliders.py -v
           python3 protocol/terrain/validate_tile_manifest.py
           python3 protocol/terrain/bake_biome_scatter.py --check
