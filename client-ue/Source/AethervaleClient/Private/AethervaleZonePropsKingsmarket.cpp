@@ -333,34 +333,113 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 		return;
 	}
 
-	// Hide replaced fallback visuals by collapsing their instances. Transforms of the
-	// layout, colliders and recorded body locations stay unchanged; only the scale goes to zero.
-	for (int32 PartIndex = 0; PartIndex < TownKitPlan.HiddenParts.Num(); ++PartIndex)
+	// Move replaced fallback parts into invisible components, keeping their full-size transforms.
+	// These components block only camera queries; kit meshes themselves never collide.
+	const FName HiddenTag(TEXT("KingsmarketHiddenCameraBlocker"));
+	auto Resolve = [this](int32 Key) -> UInstancedStaticMeshComponent*
 	{
-		if (!TownKitPlan.HiddenParts[PartIndex] || !TownPartInstances.IsValidIndex(PartIndex))
+		if (Key < 0)
+		{
+			const int32 Roof = -Key - 1;
+			return TownRoofs.IsValidIndex(Roof) ? TownRoofs[Roof].Get() : nullptr;
+		}
+		return TownMeshes.IsValidIndex(Key) ? TownMeshes[Key].Get() : nullptr;
+	};
+	const int32 Count = FMath::Min(TownKitPlan.HiddenParts.Num(), TownPartInstances.Num());
+	TArray<int32> Affected;
+	for (int32 PartIndex = 0; PartIndex < Count; ++PartIndex)
+	{
+		if (!TownKitPlan.HiddenParts[PartIndex] || TownLayout.Parts[PartIndex].CeilingOf != INDEX_NONE)
 		{
 			continue;
 		}
-		const TPair<int32, int32>& Ref = TownPartInstances[PartIndex];
-		UInstancedStaticMeshComponent* Comp = nullptr;
-		if (Ref.Key < 0)
+		const int32 Key = TownPartInstances[PartIndex].Key;
+		UInstancedStaticMeshComponent* Source = Resolve(Key);
+		if (Source && !Source->ComponentTags.Contains(HiddenTag))
 		{
-			const int32 Roof = -Ref.Key - 1;
-			Comp = TownRoofs.IsValidIndex(Roof) ? TownRoofs[Roof].Get() : nullptr;
+			Affected.AddUnique(Key);
 		}
-		else
-		{
-			Comp = TownMeshes.IsValidIndex(Ref.Key) ? TownMeshes[Ref.Key].Get() : nullptr;
-		}
-		if (!Comp)
+	}
+
+	for (const int32 Key : Affected)
+	{
+		UInstancedStaticMeshComponent* Source = Resolve(Key);
+		if (!Source)
 		{
 			continue;
 		}
-		FTransform Xf;
-		if (Comp->GetInstanceTransform(Ref.Value, Xf, false))
+		int32 HiddenKey = INDEX_NONE;
+		UStaticMesh* Mesh = Source->GetStaticMesh();
+		for (int32 i = 0; i < TownMeshes.Num(); ++i)
 		{
-			Xf.SetScale3D(FVector::ZeroVector);
-			Comp->UpdateInstanceTransform(Ref.Value, Xf, false, true, true);
+			UInstancedStaticMeshComponent* Candidate = TownMeshes[i].Get();
+			if (Candidate && Candidate->ComponentTags.Contains(HiddenTag) && Candidate->GetStaticMesh() == Mesh)
+			{
+				HiddenKey = i;
+				break;
+			}
+		}
+		if (HiddenKey == INDEX_NONE)
+		{
+			UInstancedStaticMeshComponent* Hidden = NewObject<UInstancedStaticMeshComponent>(this);
+			Hidden->SetupAttachment(PropsRoot);
+			Hidden->SetStaticMesh(Mesh);
+			Hidden->ComponentTags.Add(HiddenTag);
+			Hidden->SetVisibility(false, false);
+			Hidden->SetHiddenInGame(true);
+			Hidden->SetCastShadow(false);
+			Hidden->bCastHiddenShadow = false;
+			// Same camera-only profile as the building walls and roofs: no effect on movement or click picking.
+			Hidden->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+			Hidden->SetCollisionObjectType(ECC_WorldStatic);
+			Hidden->SetCollisionResponseToAllChannels(ECR_Ignore);
+			Hidden->SetCollisionResponseToChannel(ECC_Camera, ECR_Block);
+			Hidden->SetGenerateOverlapEvents(false);
+			Hidden->SetCanEverAffectNavigation(false);
+			Hidden->SetCullDistances(0, 0);
+			if (GetWorld())
+			{
+				Hidden->RegisterComponent();
+			}
+			// Tracked here so body lookups and clearing the town include these instances.
+			HiddenKey = TownMeshes.Add(Hidden);
+		}
+		UInstancedStaticMeshComponent* Hidden = TownMeshes[HiddenKey].Get();
+
+		TArray<int32> Members;
+		TArray<FTransform> Transforms;
+		for (int32 PartIndex = 0; PartIndex < TownPartInstances.Num(); ++PartIndex)
+		{
+			const TPair<int32, int32>& Ref = TownPartInstances[PartIndex];
+			if (Ref.Key != Key)
+			{
+				continue;
+			}
+			FTransform Xf = FAethervaleKingsmarket::PartTransform(TownLayout.Parts[PartIndex]);
+			Source->GetInstanceTransform(Ref.Value, Xf, false);
+			Members.Add(PartIndex);
+			Transforms.Add(Xf);
+		}
+		Source->ClearInstances();
+		for (int32 m = 0; m < Members.Num(); ++m)
+		{
+			const int32 PartIndex = Members[m];
+			const bool bHide = TownKitPlan.IsPartHidden(PartIndex) && TownLayout.Parts[PartIndex].CeilingOf == INDEX_NONE;
+			if (bHide)
+			{
+				const int32 Instance = Hidden->AddInstance(Transforms[m]);
+				TownPartInstances[PartIndex] = TPair<int32, int32>(HiddenKey, Instance);
+			}
+			else
+			{
+				const int32 Instance = Source->AddInstance(Transforms[m]);
+				TownPartInstances[PartIndex] = TPair<int32, int32>(Key, Instance);
+			}
+			const FAethervaleTownPart& Part = TownLayout.Parts[PartIndex];
+			if (Part.bBody)
+			{
+				TownBodies.Add(Part.ColliderId, TownPartInstances[PartIndex]);
+			}
 		}
 	}
 
@@ -378,11 +457,6 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 		}
 		if (!Mesh)
 		{
-			const FAethervaleKitSlot* Slot = Slots.FindByPredicate([&Place](const FAethervaleKitSlot& S) { return S.SlotId == Place.SlotId; });
-			if (Slot && !Slot->bBound)
-			{
-				continue;
-			}
 			continue;
 		}
 		UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(this);

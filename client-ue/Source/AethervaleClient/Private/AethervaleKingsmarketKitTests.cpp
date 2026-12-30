@@ -3,6 +3,11 @@
 #include "AethervaleZonePropsActor.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
+#include "AethervaleCoords.h"
+#include "CollisionQueryParams.h"
+#include "CollisionShape.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/HitResult.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 
@@ -313,6 +318,252 @@ bool FAethervaleRoofVisibilityWritesTest::RunTest(const FString& Parameters)
 	{
 		TestFalse(FString::Printf(TEXT("Roof %d stays visible"), i), Props->IsKingsmarketRoofHidden(i));
 	}
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitCameraCollisionTest, "Aethervale.Kingsmarket.Kit.HiddenPartsBlockCamera",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitCameraCollisionTest::RunTest(const FString& Parameters)
+{
+	TArray<FAethervaleTownCollider> Colliders;
+	if (!TestTrue(TEXT("Kingsmarket colliders load"), FAethervaleKingsmarket::LoadColliders(Colliders)))
+	{
+		return false;
+	}
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world"), World))
+	{
+		return false;
+	}
+	AAethervaleZonePropsActor* Props = World->SpawnActor<AAethervaleZonePropsActor>();
+	if (!TestNotNull(TEXT("Props actor"), Props))
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+	Props->BuildKingsmarket(Colliders);
+	const FAethervaleTownLayout L = Props->GetKingsmarketLayout();
+
+	struct FCameraTrace
+	{
+		FString Name;
+		FVector Start;
+		FVector End;
+		bool bCameraShouldHit = true;
+	};
+	auto Ue = [](double X, double Y, double Z)
+	{
+		const aethervale::UnrealVec3 U = aethervale::FAethervaleCoords::WireToUnrealPos({ X, Y, Z });
+		return FVector(U.x, U.y, U.z);
+	};
+	TArray<FCameraTrace> Traces;
+	auto AddTrace = [&Traces, &Ue](const FString& Name, const FVector& From, const FVector& To, bool bShouldHit = true)
+	{
+		FCameraTrace Trace;
+		Trace.Name = Name;
+		Trace.Start = Ue(From.X, From.Y, From.Z);
+		Trace.End = Ue(To.X, To.Y, To.Z);
+		Trace.bCameraShouldHit = bShouldHit;
+		Traces.Add(Trace);
+	};
+
+	// Trace positions below are wire X, height, wire Z.
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		const double CX = 0.5 * (B.MinX + B.MaxX);
+		const double CZ = 0.5 * (B.MinZ + B.MaxZ);
+		const double HX = 0.5 * (B.MaxX - B.MinX);
+		const double HZ = 0.5 * (B.MaxZ - B.MinZ);
+		double DX = 1.0;
+		double DZ = 0.0;
+		if (B.bHasDoor)
+		{
+			if (B.Door.bAlongX) { DX = 0.0; DZ = B.Door.Z >= CZ ? 1.0 : -1.0; }
+			else { DX = B.Door.X >= CX ? 1.0 : -1.0; DZ = 0.0; }
+		}
+		const double Half = DX != 0.0 ? HX : HZ;
+		// The wall opposite the door is solid.
+		AddTrace(B.Id + TEXT(" wall"), FVector(CX - DX * (Half + 2.0), 2.0, CZ - DZ * (Half + 2.0)),
+			FVector(CX - DX * (Half - 1.5), 2.0, CZ - DZ * (Half - 1.5)));
+		// Stop just above the ceiling so only the roof can block this trace.
+		AddTrace(B.Id + TEXT(" roof"), FVector(CX, B.WallHeight + 20.0, CZ), FVector(CX, B.WallHeight + 0.02, CZ));
+		if (B.bHasDoor)
+		{
+			const double LintelY = FMath::Min(3.2, B.WallHeight - 1.0) + 0.4;
+			AddTrace(B.Id + TEXT(" lintel"), FVector(B.Door.X + DX * 2.0, LintelY, B.Door.Z + DZ * 2.0),
+				FVector(B.Door.X - DX * 1.5, LintelY, B.Door.Z - DZ * 1.5));
+			AddTrace(B.Id + TEXT(" doorway stays open"), FVector(B.Door.X + DX * 2.0, 1.5, B.Door.Z + DZ * 2.0),
+				FVector(B.Door.X - DX * 1.5, 1.5, B.Door.Z - DZ * 1.5), false);
+		}
+	}
+	int32 CityWallTraces = 0;
+	int32 TowerTraces = 0;
+	for (const FAethervaleTownCollider& C : L.Colliders)
+	{
+		if (C.Source == TEXT("city_wall"))
+		{
+			const bool bAlongX = C.HalfW >= C.HalfD;
+			const double Y = 0.5 * (C.YMin + C.YMax);
+			AddTrace(C.Id + TEXT(" city wall"),
+				FVector(C.X + (bAlongX ? 0.0 : -3.0), Y, C.Z + (bAlongX ? -3.0 : 0.0)),
+				FVector(C.X + (bAlongX ? 0.0 : 3.0), Y, C.Z + (bAlongX ? 3.0 : 0.0)));
+			++CityWallTraces;
+		}
+		else if (C.Source == TEXT("gate_tower"))
+		{
+			AddTrace(C.Id + TEXT(" tower"), FVector(C.X, C.YMax + 2.0, C.Z), FVector(C.X, C.YMax - 1.0, C.Z));
+			++TowerTraces;
+		}
+	}
+	if (TestTrue(TEXT("Town has a gate"), L.bHasGate))
+	{
+		const FAethervaleTownDoor& G = L.Gate;
+		AddTrace(TEXT("gate upper section"),
+			FVector(G.X + (G.bAlongX ? 0.0 : -3.0), 7.0, G.Z + (G.bAlongX ? -3.0 : 0.0)),
+			FVector(G.X + (G.bAlongX ? 0.0 : 3.0), 7.0, G.Z + (G.bAlongX ? 3.0 : 0.0)));
+		AddTrace(TEXT("gate passage stays open"),
+			FVector(G.X + (G.bAlongX ? 0.0 : -3.0), 1.5, G.Z + (G.bAlongX ? -3.0 : 0.0)),
+			FVector(G.X + (G.bAlongX ? 0.0 : 3.0), 1.5, G.Z + (G.bAlongX ? 3.0 : 0.0)), false);
+	}
+	TestTrue(TEXT("City wall traces exist"), CityWallTraces > 0);
+	TestTrue(TEXT("Tower traces exist"), TowerTraces > 0);
+
+	auto Hits = [World](const FCameraTrace& Trace, ECollisionChannel Channel)
+	{
+		FHitResult Hit;
+		const FCollisionQueryParams Params(SCENE_QUERY_STAT(AethervaleKitCameraTest), false);
+		return World->LineTraceSingleByChannel(Hit, Trace.Start, Trace.End, Channel, Params);
+	};
+	auto PawnSweepHits = [World](const FCameraTrace& Trace)
+	{
+		FHitResult Hit;
+		const FCollisionQueryParams Params(SCENE_QUERY_STAT(AethervaleKitPawnTest), false);
+		return World->SweepSingleByChannel(Hit, Trace.Start, Trace.End, FQuat::Identity, ECC_Pawn,
+			FCollisionShape::MakeSphere(20.0f), Params);
+	};
+
+	TArray<bool> PawnBefore;
+	TArray<bool> SweepBefore;
+	TArray<bool> VisibilityBefore;
+	for (const FCameraTrace& Trace : Traces)
+	{
+		PawnBefore.Add(Hits(Trace, ECC_Pawn));
+		SweepBefore.Add(PawnSweepHits(Trace));
+		VisibilityBefore.Add(Hits(Trace, ECC_Visibility));
+	}
+	const int32 InstancesBefore = Props->GetKingsmarketInstanceCount();
+
+	Props->ApplyKingsmarketKitSlots(AethervaleKitTest::AllMockSlots());
+	// The roof update must not reveal the hidden blockers.
+	Props->UpdateKingsmarketRoofs(0.0, 0.0);
+	const FAethervaleKitPlan& Plan = Props->GetKingsmarketKitPlan();
+	TestTrue(TEXT("Mock bindings hide replaced parts"), Plan.NumHidden() > 0);
+	TestEqual(TEXT("Every fallback part keeps an instance"), Props->GetKingsmarketInstanceCount(), InstancesBefore);
+
+	for (int32 i = 0; i < Traces.Num(); ++i)
+	{
+		const FCameraTrace& Trace = Traces[i];
+		FHitResult Hit;
+		const FCollisionQueryParams Params(SCENE_QUERY_STAT(AethervaleKitCameraTest), false);
+		const bool bHit = World->LineTraceSingleByChannel(Hit, Trace.Start, Trace.End, ECC_Camera, Params);
+		if (Trace.bCameraShouldHit)
+		{
+			if (TestTrue(Trace.Name + TEXT(" blocks the camera"), bHit))
+			{
+				const UPrimitiveComponent* Comp = Hit.GetComponent();
+				TestTrue(Trace.Name + TEXT(" camera hit is an invisible full-size blocker"),
+					Comp && (!Comp->IsVisible() || Comp->bHiddenInGame)
+					&& Comp->GetCollisionResponseToChannel(ECC_Camera) == ECR_Block);
+			}
+		}
+		else
+		{
+			TestFalse(Trace.Name, bHit);
+		}
+		TestTrue(Trace.Name + TEXT(" does not newly block pawns"), !Hits(Trace, ECC_Pawn) || PawnBefore[i]);
+		TestTrue(Trace.Name + TEXT(" does not newly block pawn sweeps"), !PawnSweepHits(Trace) || SweepBefore[i]);
+		TestTrue(Trace.Name + TEXT(" does not newly block visibility or click picking"),
+			!Hits(Trace, ECC_Visibility) || VisibilityBefore[i]);
+	}
+
+	TArray<UInstancedStaticMeshComponent*> Components;
+	Props->GetComponents<UInstancedStaticMeshComponent>(Components);
+	for (int32 i = 0; i < L.Parts.Num(); ++i)
+	{
+		const FAethervaleTownPart& P = L.Parts[i];
+		const FTransform Wanted = FAethervaleKingsmarket::PartTransform(P) * Props->GetActorTransform();
+		bool bRendered = false;
+		bool bInvisibleBlocker = false;
+		for (const UInstancedStaticMeshComponent* Comp : Components)
+		{
+			if (!Comp)
+			{
+				continue;
+			}
+			for (int32 j = 0; j < Comp->GetInstanceCount(); ++j)
+			{
+				FTransform Xf;
+				if (!Comp->GetInstanceTransform(j, Xf, true) || !Xf.Equals(Wanted, 0.01))
+				{
+					continue;
+				}
+				if (Comp->IsVisible() && !Comp->bHiddenInGame)
+				{
+					bRendered = true;
+				}
+				else if (Comp->GetCollisionEnabled() == ECollisionEnabled::QueryOnly
+					&& Comp->GetCollisionResponseToChannel(ECC_Camera) == ECR_Block
+					&& !Comp->CastShadow)
+				{
+					bInvisibleBlocker = true;
+				}
+			}
+		}
+		if (Plan.IsPartHidden(i))
+		{
+			TestFalse(FString::Printf(TEXT("Swapped part %d is not rendered"), i), bRendered);
+			TestTrue(FString::Printf(TEXT("Swapped part %d keeps a full-size invisible camera blocker"), i), bInvisibleBlocker);
+		}
+		else if (P.CeilingOf != INDEX_NONE)
+		{
+			TestTrue(FString::Printf(TEXT("Ceiling part %d stays visible"), i), bRendered);
+		}
+	}
+
+	const FName HiddenTag(TEXT("KingsmarketHiddenCameraBlocker"));
+	int32 HiddenComponents = 0;
+	for (const UInstancedStaticMeshComponent* Comp : Components)
+	{
+		if (Comp && Comp->ComponentTags.Contains(HiddenTag))
+		{
+			++HiddenComponents;
+			TestFalse(TEXT("Blocker is invisible"), Comp->IsVisible());
+			TestTrue(TEXT("Blocker is hidden in game"), Comp->bHiddenInGame != 0);
+			for (int32 Channel = 0; Channel < static_cast<int32>(ECC_MAX); ++Channel)
+			{
+				const ECollisionChannel C = static_cast<ECollisionChannel>(Channel);
+				if (C != ECC_Camera)
+				{
+					TestTrue(TEXT("Blocker ignores every channel except camera"),
+						Comp->GetCollisionResponseToChannel(C) == ECR_Ignore);
+				}
+			}
+		}
+	}
+	TestTrue(TEXT("Invisible blocker components exist"), HiddenComponents > 0);
+
+	TArray<UStaticMeshComponent*> AllMeshes;
+	Props->GetComponents<UStaticMeshComponent>(AllMeshes);
+	for (const UStaticMeshComponent* Comp : AllMeshes)
+	{
+		if (Comp && !Comp->IsA<UInstancedStaticMeshComponent>() && Comp->GetStaticMesh())
+		{
+			TestTrue(TEXT("Kit meshes have no collision"), Comp->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+		}
+	}
+
 	World->DestroyWorld(false);
 	return true;
 }
