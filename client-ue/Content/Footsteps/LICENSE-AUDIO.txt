@@ -1,0 +1,14 @@
+Aethervale footstep recordings
+==============================
+
+sfx_footstep_01.wav .. sfx_footstep_06.wav
+Author: Kenney (Kenney Vleugels, www.kenney.nl)
+Pack: RPG Audio
+Source: https://kenney.nl/assets/rpg-audio
+Original files: footstep00.ogg, footstep02.ogg, footstep04.ogg, footstep05.ogg,
+                footstep06.ogg, footstep09.ogg (in that order)
+License: CC0 1.0 Universal (Creative Commons Zero)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Converted to 44.1 kHz 16-bit mono PCM, filtered, trimmed, and normalized for
+Aethervale. Attribution is appreciated but not required.

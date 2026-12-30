@@ -4,6 +4,8 @@
 // No Unreal headers: compiled both by UBT (inside AethervaleCore) and by the
 // standalone Tier-1 CI unit test (clang++ ... test_aethervale_core.cpp).
 
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -170,6 +172,48 @@ public:
 private:
 	double accumulated_meters_ = 0.0;
 	bool last_step_run_ = false;
+};
+
+/// Shared by walking and running. Indices refer to sfx_footstep_01 .. sfx_footstep_06.
+inline constexpr int kFootstepVariantCount = 6;
+AETHERVALECORE_API const char* FootstepVariantName(int index);
+AETHERVALECORE_API bool IsFootstepSfx(EAudioSfx sfx);
+AETHERVALECORE_API bool IsFootstepVariantName(std::string_view name);
+
+struct AETHERVALECORE_API FFootstepChoice {
+	int index = -1;
+	const char* name = "";
+	float pitch = 1.0f;
+	float volume = 0.0f;
+};
+
+/// Random footstep picker. Walk and run share one history, so changing gait never
+/// repeats the immediately preceding recording either.
+class AETHERVALECORE_API FFootstepVariantPicker {
+public:
+	/// Returns a uniformly distributed value in [0, 1). Out-of-range values are sanitized.
+	using FRandom = std::function<double()>;
+
+	static constexpr float kPitchVariation = 0.06f;
+	static constexpr float kVolumeVariation = 0.10f;
+	static constexpr float kWalkPitch = 0.98f;
+	static constexpr float kRunPitch = 1.03f;
+	static constexpr float kWalkVolume = 0.70f;
+	static constexpr float kRunVolume = 0.90f;
+
+	explicit FFootstepVariantPicker(std::uint32_t seed = 0xAE7E190u, int variant_count = kFootstepVariantCount);
+	explicit FFootstepVariantPicker(FRandom random, int variant_count = kFootstepVariantCount);
+
+	void SetSeed(std::uint32_t seed);
+	FFootstepChoice Next(bool running);
+
+private:
+	double Random01();
+
+	FRandom random_;
+	std::uint32_t state_ = 0xAE7E190u;
+	int variant_count_ = kFootstepVariantCount;
+	int previous_ = -1;
 };
 
 } // namespace aethervale::audio

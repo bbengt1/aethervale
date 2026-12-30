@@ -10,6 +10,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundWave.h"
@@ -42,6 +43,8 @@ UAethervaleAudioSubsystem* UAethervaleAudioSubsystem::Get(const UObject* WorldCo
 void UAethervaleAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	const FGuid FootstepSeed = FGuid::NewGuid();
+	FootstepVariants.SetSeed(FootstepSeed.A ^ FootstepSeed.B ^ FootstepSeed.C ^ FootstepSeed.D);
 	Voices.SetNum(4);
 	LoadOrMigrateSettings(FString(), GetSettingsFilePath());
 	PreviousUnfocusedVolume = FApp::GetUnfocusedVolumeMultiplier();
@@ -411,7 +414,13 @@ TSharedPtr<FAethervalePcmClip> UAethervaleAudioSubsystem::FindClip(const FString
 	}
 	else
 	{
-		Dirs = GetAudioSearchDirectories();
+		// Committed CC0 recordings work with the existing assets-audio-v1 pack.
+		const FTCHARToUTF8 Utf8Track(*TrackId);
+		if (aethervale::audio::IsFootstepVariantName(std::string_view(Utf8Track.Get(), static_cast<size_t>(Utf8Track.Length()))))
+		{
+			Dirs.Add(FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Footsteps")));
+		}
+		Dirs.Append(GetAudioSearchDirectories());
 	}
 	for (const FString& Dir : Dirs)
 	{
@@ -746,8 +755,8 @@ void UAethervaleAudioSubsystem::TickAudio(float DeltaSeconds, float LocalHorizon
 	const int32 Steps = Footsteps.Update(Dt, SpeedMps, true);
 	for (int32 i = 0; i < Steps; ++i)
 	{
-		PlaySfx(Footsteps.LastStepWasRun() ? aethervale::audio::EAudioSfx::FootstepRun : aethervale::audio::EAudioSfx::FootstepWalk,
-			Footsteps.LastStepWasRun() ? 0.9f : 0.7f);
+		// PlaySfx applies the walk/run volume and pitch for the chosen recording.
+		PlaySfx(Footsteps.LastStepWasRun() ? aethervale::audio::EAudioSfx::FootstepRun : aethervale::audio::EAudioSfx::FootstepWalk);
 	}
 
 	// Drop finished one-shot SFX components and their paired procedural waves.
@@ -764,11 +773,18 @@ void UAethervaleAudioSubsystem::PlaySfx(aethervale::audio::EAudioSfx Sfx, float 
 	}
 	++SfxPlayRequests;
 	LastRequestedSfx = Sfx;
+	const bool bFootstep = aethervale::audio::IsFootstepSfx(Sfx);
+	aethervale::audio::FFootstepChoice Footstep;
+	if (bFootstep)
+	{
+		Footstep = FootstepVariants.Next(Sfx == aethervale::audio::EAudioSfx::FootstepRun);
+	}
 	if (!bPlaybackAvailable)
 	{
 		return;
 	}
-	const float Gain = GetSfxGain(Sfx) * FMath::Clamp(VolumeScale, 0.0f, 2.0f);
+	const float Gain = GetSfxGain(Sfx) * FMath::Clamp(VolumeScale, 0.0f, 2.0f) * (bFootstep ? Footstep.volume : 1.0f);
+	const float Pitch = bFootstep ? Footstep.pitch : 1.0f;
 	if (Gain <= 0.0001f)
 	{
 		return;
@@ -779,8 +795,23 @@ void UAethervaleAudioSubsystem::PlaySfx(aethervale::audio::EAudioSfx Sfx, float 
 	{
 		return;
 	}
-	const FString Name = UTF8_TO_TCHAR(aethervale::audio::SfxName(Sfx));
-	if (TSharedPtr<FAethervalePcmClip> Clip = FindClip(Name))
+	FString Name = UTF8_TO_TCHAR(bFootstep ? Footstep.name : aethervale::audio::SfxName(Sfx));
+	TSharedPtr<FAethervalePcmClip> FoundClip = FindClip(Name);
+	if (!FoundClip && bFootstep)
+	{
+		// If one recording is unavailable, use another recorded variant.
+		for (int32 Offset = 1; Offset < aethervale::audio::kFootstepVariantCount && !FoundClip; ++Offset)
+		{
+			const int32 Index = (Footstep.index + Offset) % aethervale::audio::kFootstepVariantCount;
+			const FString Alternative = UTF8_TO_TCHAR(aethervale::audio::FootstepVariantName(Index));
+			FoundClip = FindClip(Alternative);
+			if (FoundClip)
+			{
+				Name = Alternative;
+			}
+		}
+	}
+	if (TSharedPtr<FAethervalePcmClip> Clip = FoundClip)
 	{
 		PruneFinishedSfx();
 		while (ActiveSfxVoices.Num() >= MaxConcurrentSfxVoices)
@@ -798,7 +829,7 @@ void UAethervaleAudioSubsystem::PlaySfx(aethervale::audio::EAudioSfx Sfx, float 
 		Proc->SoundGroup = SOUNDGROUP_Effects;
 		Proc->bLooping = false;
 		Proc->QueueAudio(Clip->Pcm.GetData(), Clip->Pcm.Num());
-		if (UAudioComponent* Comp = UGameplayStatics::SpawnSound2D(World, Proc, Gain, 1.0f, 0.0f, nullptr, true, true))
+		if (UAudioComponent* Comp = UGameplayStatics::SpawnSound2D(World, Proc, Gain, Pitch, 0.0f, nullptr, true, true))
 		{
 			FAethervaleSfxVoice Entry;
 			Entry.Component = Comp;
@@ -810,7 +841,7 @@ void UAethervaleAudioSubsystem::PlaySfx(aethervale::audio::EAudioSfx Sfx, float 
 	}
 	if (USoundBase* Imported = FindImportedSound(Name))
 	{
-		UGameplayStatics::PlaySound2D(World, Imported, Gain);
+		UGameplayStatics::PlaySound2D(World, Imported, Gain, Pitch);
 		++SfxPlayedAudibly;
 	}
 }

@@ -3255,6 +3255,24 @@ bool FAethervalePhase14CAudioNullSafeTest::RunTest(const FString& Parameters)
 			++Decoded;
 		}
 	}
+	for (int32 Index = 0; Index < kFootstepVariantCount; ++Index)
+	{
+		const FString Path = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Footsteps"),
+			FString(UTF8_TO_TCHAR(FootstepVariantName(Index))) + TEXT(".wav"));
+		TArray<uint8> Bytes;
+		const bool bLoaded = FFileHelper::LoadFileToArray(Bytes, *Path);
+		TestTrue(FString::Printf(TEXT("Committed footstep %s exists"), *Path), bLoaded);
+		if (bLoaded)
+		{
+			const bool bDecoded = UAethervaleAudioSubsystem::DecodeWavPcm16(Bytes, Clip);
+			TestTrue(FString::Printf(TEXT("Committed footstep %s decodes"), *Path), bDecoded);
+			if (bDecoded)
+			{
+				TestEqual(TEXT("Footstep sample rate"), Clip.SampleRate, 44100);
+				TestEqual(TEXT("Footstep channels"), Clip.NumChannels, 1);
+			}
+		}
+	}
 	AddInfo(FString::Printf(TEXT("Decoded %d installed audio pack clips (0 is expected on headless CI without assets-audio-v1)."), Decoded));
 	return true;
 }

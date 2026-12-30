@@ -1299,6 +1299,94 @@ int main(int argc, char** argv) {
 		Expect(run_steps >= 13 && run_steps <= 17, "run cadence ~0.33 s/step over 5 s (got " + std::to_string(run_steps) + ")");
 		Expect(fc.LastStepWasRun(), "run steps are run");
 		Expect(fc.Update(0.05, 0.0) == 0, "standing still makes no footsteps");
+
+		{
+		// Recorded footstep variants
+		Expect(std::string(SfxName(EAudioSfx::FootstepWalk)) == "sfx_footstep_01", "walk uses recorded footstep");
+		Expect(std::string(SfxName(EAudioSfx::FootstepRun)) == "sfx_footstep_01", "run uses recorded footstep");
+		Expect(std::string(FootstepVariantName(-1)).empty() && std::string(FootstepVariantName(kFootstepVariantCount)).empty(),
+			"out-of-range footstep variant has no name");
+		Expect(!IsFootstepVariantName("sfx_footstep_walk") && !IsFootstepVariantName("sfx_melee_hit"),
+			"only recorded variants are footstep names");
+
+		FFootstepVariantPicker picker(12345u);
+		FFootstepVariantPicker step_same(12345u);
+		FFootstepVariantPicker different(54321u);
+		int counts[kFootstepVariantCount] = {};
+		int previous = -1;
+		bool no_repeats = true, in_range = true, deterministic = true;
+		bool differs = false, pitch_varies = false, volume_varies = false;
+		float first_walk_pitch = 0.0f, first_walk_volume = 0.0f;
+		for (int i = 0; i < 3000; ++i) {
+			const bool running = (i / 7) % 2 == 1;
+			const FFootstepChoice step_c = picker.Next(running);
+			const FFootstepChoice step_d = step_same.Next(running);
+			const FFootstepChoice step_e = different.Next(running);
+			no_repeats = no_repeats && step_c.index != previous;
+			deterministic = deterministic && step_c.index == step_d.index && step_c.pitch == step_d.pitch && step_c.volume == step_d.volume;
+			differs = differs || step_c.index != step_e.index || step_c.pitch != step_e.pitch;
+			if (step_c.index < 0 || step_c.index >= kFootstepVariantCount) {
+				in_range = false;
+				break;
+			}
+			++counts[step_c.index];
+			previous = step_c.index;
+			const float base_pitch = running ? FFootstepVariantPicker::kRunPitch : FFootstepVariantPicker::kWalkPitch;
+			const float base_volume = running ? FFootstepVariantPicker::kRunVolume : FFootstepVariantPicker::kWalkVolume;
+			constexpr float eps = 0.00001f;
+			in_range = in_range && std::isfinite(step_c.pitch) && std::isfinite(step_c.volume)
+				&& step_c.pitch >= base_pitch * (1.0f - FFootstepVariantPicker::kPitchVariation) - eps
+				&& step_c.pitch <= base_pitch * (1.0f + FFootstepVariantPicker::kPitchVariation) + eps
+				&& step_c.volume >= base_volume * (1.0f - FFootstepVariantPicker::kVolumeVariation) - eps
+				&& step_c.volume <= base_volume * (1.0f + FFootstepVariantPicker::kVolumeVariation) + eps
+				&& step_c.volume > 0.0f && step_c.volume <= 1.0f
+				&& std::string(step_c.name) == FootstepVariantName(step_c.index) && IsFootstepVariantName(step_c.name);
+			if (i == 0) {
+				first_walk_pitch = step_c.pitch;
+				first_walk_volume = step_c.volume;
+			} else if (!running) {
+				pitch_varies = pitch_varies || step_c.pitch != first_walk_pitch;
+				volume_varies = volume_varies || step_c.volume != first_walk_volume;
+			}
+		}
+		Expect(no_repeats, "footstep variants never repeat on consecutive steps, including gait changes");
+		Expect(in_range, "footstep variant, pitch and volume stay within range");
+		Expect(deterministic, "footstep variants are deterministic for the same seed");
+		Expect(differs, "different footstep seeds produce different sequences");
+		Expect(pitch_varies && volume_varies, "footstep pitch and volume vary");
+		for (int i = 0; i < kFootstepVariantCount; ++i) {
+			Expect(counts[i] > 300, "every footstep variant is used");
+		}
+		Expect(FFootstepVariantPicker::kRunVolume > FFootstepVariantPicker::kWalkVolume
+			&& FFootstepVariantPicker::kRunPitch > FFootstepVariantPicker::kWalkPitch, "running footsteps are louder and brighter");
+
+		picker.SetSeed(12345u);
+		FFootstepVariantPicker reset(12345u);
+		const FFootstepChoice step_a = picker.Next(false);
+		const FFootstepChoice step_b = reset.Next(false);
+		Expect(step_a.index == step_b.index && step_a.pitch == step_b.pitch && step_a.volume == step_b.volume, "reseeding restarts footstep sequence");
+
+		int calls = 0;
+		FFootstepVariantPicker injected([&calls]() {
+			++calls;
+			return 0.0;
+		}, 2);
+		const FFootstepChoice low = injected.Next(false);
+		const FFootstepChoice next_low = injected.Next(false);
+		const FFootstepChoice third_low = injected.Next(false);
+		Expect(low.index == 0 && next_low.index == 1 && third_low.index == 0 && calls == 9,
+			"footstep picker uses injected random source");
+		ExpectNear(low.pitch, 0.98 * 0.94, 0.00001, "lowest walking pitch");
+		FFootstepVariantPicker high([]() { return 1.0; });
+		const FFootstepChoice h1 = high.Next(true);
+		const FFootstepChoice h2 = high.Next(true);
+		Expect(h1.index == kFootstepVariantCount - 1 && h2.index == kFootstepVariantCount - 2,
+			"upper random boundary stays in range and avoids repeats");
+		FFootstepVariantPicker single(0u, 1);
+		Expect(single.Next(false).index == 0 && single.Next(true).index == 0, "single footstep variant remains usable");
+		FFootstepVariantPicker empty(0u, 0);
+		Expect(empty.Next(false).index == -1, "empty footstep set returns no variant");
+		}
 	}
 
 

@@ -1,0 +1,82 @@
+{
+  "pack": "footstep-recordings",
+  "sample_rate": 44100,
+  "channels": 1,
+  "bits_per_sample": 16,
+  "license": "CC0-1.0",
+  "source_archive_sha256": "3ae398ad63e293f9c450bda22d5d81c3af69c74df66fc1400f33c012c0bbc231",
+  "files": [
+    {
+      "name": "sfx_footstep_01.wav",
+      "sha256": "794b29db4f016fa5480b0ef464b7e4ad5622ccf66881199eb6f9f843360fd102",
+      "bytes": 13778,
+      "seconds": 0.156,
+      "loop": false,
+      "license": "CC0-1.0",
+      "author": "Kenney",
+      "source_url": "https://kenney.nl/assets/rpg-audio",
+      "source_file": "footstep00.ogg",
+      "source_sha256": "6fe61ef1fc3bcf0e253bf2eb64759db6cb69e2fe452f4d88cc597ecf78a3d601"
+    },
+    {
+      "name": "sfx_footstep_02.wav",
+      "sha256": "add189d56a75545a0b765045c0d9eef30a9247be821fe7a3c18932758fcc242d",
+      "bytes": 17492,
+      "seconds": 0.198,
+      "loop": false,
+      "license": "CC0-1.0",
+      "author": "Kenney",
+      "source_url": "https://kenney.nl/assets/rpg-audio",
+      "source_file": "footstep02.ogg",
+      "source_sha256": "2d9575b7dead6e1217ca113991fc5229e9b6d998ea0726ebbb277e7398ab888f"
+    },
+    {
+      "name": "sfx_footstep_03.wav",
+      "sha256": "3dc6d6e88d3a6080ac93f6efb749feb9477361cc1a0b605eda52dd07451b97a7",
+      "bytes": 20594,
+      "seconds": 0.233,
+      "loop": false,
+      "license": "CC0-1.0",
+      "author": "Kenney",
+      "source_url": "https://kenney.nl/assets/rpg-audio",
+      "source_file": "footstep04.ogg",
+      "source_sha256": "fd264d72a7cd622b82abde202f4ed09fa7de95d34c36473ee938ce66cdf39830"
+    },
+    {
+      "name": "sfx_footstep_04.wav",
+      "sha256": "87d481b6214dd752c319e0777cf84bd8605c9e48204ee6216e6b5c2469dc8c3e",
+      "bytes": 18804,
+      "seconds": 0.213,
+      "loop": false,
+      "license": "CC0-1.0",
+      "author": "Kenney",
+      "source_url": "https://kenney.nl/assets/rpg-audio",
+      "source_file": "footstep05.ogg",
+      "source_sha256": "817957e1f95d97fd36870064c41673895575cde17bccb245f50364c86ed10198"
+    },
+    {
+      "name": "sfx_footstep_05.wav",
+      "sha256": "22746e8f80191379ded9a5ccc787e7944b8bf5e4ac98867a8388f0732049436f",
+      "bytes": 18344,
+      "seconds": 0.207,
+      "loop": false,
+      "license": "CC0-1.0",
+      "author": "Kenney",
+      "source_url": "https://kenney.nl/assets/rpg-audio",
+      "source_file": "footstep06.ogg",
+      "source_sha256": "6cabfe7ae95d227a84066c6e17014ac31cc7c89b14ef51d7877e98352d4a64fb"
+    },
+    {
+      "name": "sfx_footstep_06.wav",
+      "sha256": "58cedd0beb59544ca28701b4c74b91964a881eeeccf172648956eae2d6cfed82",
+      "bytes": 18408,
+      "seconds": 0.208,
+      "loop": false,
+      "license": "CC0-1.0",
+      "author": "Kenney",
+      "source_url": "https://kenney.nl/assets/rpg-audio",
+      "source_file": "footstep09.ogg",
+      "source_sha256": "9324ebb9b2c5bcd078dcb523c6518d38a9f34081069d511602c2efb14ce06ce2"
+    }
+  ]
+}
