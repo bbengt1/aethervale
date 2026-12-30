@@ -162,6 +162,7 @@ jobs:
           python3 client-ue/Scripts/build_m12_characters_and_anims.py --dry-run
           python3 scripts/fetch_assets.py --ci-skip
           python3 -m unittest scripts/test_fetch_assets.py -v
+          python3 -m unittest scripts/test_check_ue_warnings.py -v
           python3 scripts/check_fab_leakage.py
           python3 scripts/bind_fab_assets.py --dry-run
           python3 -m unittest scripts/test_fab_pipeline.py -v
