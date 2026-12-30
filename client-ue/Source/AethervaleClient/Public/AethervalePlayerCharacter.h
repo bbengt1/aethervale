@@ -11,6 +11,7 @@
 class USpringArmComponent;
 class UCameraComponent;
 class UAethervaleCharacterRigComponent;
+class AAethervaleZonePropsActor;
 
 DECLARE_DELEGATE_SixParams(
 	FAethervaleMoveInputDelegate,
@@ -110,8 +111,12 @@ protected:
 	TObjectPtr<UAethervaleCharacterRigComponent> CharacterRig;
 
 private:
+	friend struct FAethervaleKingsmarketCameraTestAccess;
 	void UpdateWoWCamera(float DeltaSeconds, bool bIsMoving);
+	void UpdateIndoorCamera(float DeltaSeconds);
 	void SyncActorToVisualPose();
+
+	TWeakObjectPtr<AAethervaleZonePropsActor> CameraZoneProps;
 
 	const aethervale::FHeightmapSampler* HeightmapSampler = nullptr;
 	aethervale::FMovementPredictor Predictor;
@@ -132,5 +137,8 @@ private:
 	float CameraYawOffsetDeg = 0.0f;
 	float CameraPitchDeg = -22.0f;
 	float TargetZoomCm = 600.0f;
+	/** User zoom before indoor constraints; TargetArmLength is the resulting camera distance. */
+	float SmoothedCameraZoomCm = 600.0f;
+	bool bCameraRestricted = false;
 	float MouseSensitivityScale = DefaultMouseSensitivityScale;
 };

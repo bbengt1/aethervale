@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "IndoorCamera.h"
 
 namespace aethervale
 {
@@ -49,6 +50,10 @@ struct FAethervaleTownPart
 	bool bCylinder = false;
 	/** Index of the building whose roof this belongs to, or INDEX_NONE. */
 	int32 RoofOf = INDEX_NONE;
+	/** Index of the building whose interior ceiling this is, or INDEX_NONE. */
+	int32 CeilingOf = INDEX_NONE;
+	/** Index of the building whose wall or door lintel this is, or INDEX_NONE. */
+	int32 WallOf = INDEX_NONE;
 	EAethervaleTownPaint Paint = EAethervaleTownPaint::Stone;
 	double X = 0.0;
 	double Z = 0.0;
@@ -82,6 +87,8 @@ struct FAethervaleTownBuilding
 	double WallHeight = 0.0;
 	bool bHasDoor = false;
 	FAethervaleTownDoor Door;
+	/** Space between the inner wall faces, the floor and the ceiling. */
+	aethervale::FInteriorBounds Interior;
 
 	bool Contains(double X, double Z) const { return X >= MinX && X <= MaxX && Z >= MinZ && Z <= MaxZ; }
 };
@@ -128,6 +135,7 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarket
 	/** Decor outside a collider footprint is either flat on the ground or above head height. */
 	static constexpr double MaxFloorHeight = 0.1;
 	static constexpr double MinOverheadHeight = 2.6;
+	static constexpr double CeilingThickness = 0.20;
 
 	static FString ZoneFilePath();
 	static bool ParseColliders(const FString& Json, TArray<FAethervaleTownCollider>& OutColliders);

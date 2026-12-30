@@ -461,9 +461,14 @@ FAethervaleTownLayout FAethervaleKingsmarket::BuildLayout(const TArray<FAetherva
 			continue;
 		}
 		FAethervaleTownBuilding& Bd = L.Buildings[OwnerOf[i]];
+		const int32 FirstWallPart = L.Parts.Num();
 		B.Body(C, WallPaintFor(Bd.Id), 0.0, 0.15);
 		B.In(C, WallPaintFor(Bd.Id) == EPaint::Stone ? EPaint::DarkStone : WallPaintFor(Bd.Id), 0.0, 0.0, 1.0, 1.0, 0.15, 0.94);
 		B.In(C, EPaint::DarkTimber, 0.0, 0.0, 1.0, 1.0, 0.94, 1.0);
+		for (int32 j = FirstWallPart; j < L.Parts.Num(); ++j)
+		{
+			L.Parts[j].WallOf = OwnerOf[i];
+		}
 		if (C.Id.EndsWith(TEXT("_a")))
 		{
 			const FString PairId = C.Id.LeftChop(2) + TEXT("_b");
@@ -478,18 +483,62 @@ FAethervaleTownLayout FAethervaleKingsmarket::BuildLayout(const TArray<FAetherva
 
 	for (int32 i = 0; i < L.Buildings.Num(); ++i)
 	{
-		const FAethervaleTownBuilding& Bd = L.Buildings[i];
+		FAethervaleTownBuilding& Bd = L.Buildings[i];
 		const double CX = 0.5 * (Bd.MinX + Bd.MaxX);
 		const double CZ = 0.5 * (Bd.MinZ + Bd.MaxZ);
 		B.Add(EPaint::Timber, false, CX, CZ, 0.5 * (Bd.MaxX - Bd.MinX) - 0.05, 0.5 * (Bd.MaxZ - Bd.MinZ) - 0.05, 0.0, 0.05);
+
+		// Derive the interior from the existing walls without changing any collider.
+		aethervale::FInteriorBounds& Interior = Bd.Interior;
+		Interior.min = { Bd.MinX, 0.05, Bd.MinZ };
+		Interior.max = { Bd.MaxX, Bd.WallHeight - CeilingThickness, Bd.MaxZ };
+		for (int32 c = 0; c < Colliders.Num(); ++c)
+		{
+			if (OwnerOf[c] != i)
+			{
+				continue;
+			}
+			const FAethervaleTownCollider& Wall = Colliders[c];
+			if (Wall.HalfW >= Wall.HalfD)
+			{
+				if (Wall.Z < CZ) { Interior.min.z = FMath::Max(Interior.min.z, Wall.Z + Wall.HalfD); }
+				else { Interior.max.z = FMath::Min(Interior.max.z, Wall.Z - Wall.HalfD); }
+			}
+			else
+			{
+				if (Wall.X < CX) { Interior.min.x = FMath::Max(Interior.min.x, Wall.X + Wall.HalfW); }
+				else { Interior.max.x = FMath::Min(Interior.max.x, Wall.X - Wall.HalfW); }
+			}
+		}
+
+		// One solid slab directly under the roof. Its edges reach halfway into the walls,
+		// sealing the joint without changing the exterior wall faces.
+		const double CeilingMinX = 0.5 * (Bd.MinX + Interior.min.x);
+		const double CeilingMaxX = 0.5 * (Bd.MaxX + Interior.max.x);
+		const double CeilingMinZ = 0.5 * (Bd.MinZ + Interior.min.z);
+		const double CeilingMaxZ = 0.5 * (Bd.MaxZ + Interior.max.z);
+		{
+			FAethervaleTownPart& Ceiling = B.Add(
+				Bd.Id.EndsWith(TEXT("auction_house")) ? EPaint::Plaster : EPaint::DarkTimber, false,
+				0.5 * (CeilingMinX + CeilingMaxX), 0.5 * (CeilingMinZ + CeilingMaxZ),
+				0.5 * (CeilingMaxX - CeilingMinX), 0.5 * (CeilingMaxZ - CeilingMinZ),
+				Interior.max.y, Bd.WallHeight);
+			Ceiling.CeilingOf = i;
+		}
+
 		if (Bd.WallHeight >= MinOverheadHeight + 1.0)
 		{
 			B.Roof(i);
 			if (Bd.bHasDoor)
 			{
+				const int32 FirstLintel = L.Parts.Num();
 				const double LintelY = FMath::Min(3.2, Bd.WallHeight - 1.0);
 				B.Span(Bd.Door, AccentFor(Bd.Id, i), LintelY, LintelY + 0.8);
 				B.Span(Bd.Door, WallPaintFor(Bd.Id), LintelY + 0.8, Bd.WallHeight);
+				for (int32 j = FirstLintel; j < L.Parts.Num(); ++j)
+				{
+					L.Parts[j].WallOf = i;
+				}
 			}
 		}
 		B.Light(CX, FMath::Min(4.5, Bd.WallHeight - 0.5), CZ, FMath::Max(Bd.MaxX - Bd.MinX, Bd.MaxZ - Bd.MinZ));

@@ -1558,17 +1558,6 @@ void AAethervaleZonePropsActor::Tick(float DeltaSeconds)
 		return;
 	}
 
-	if (ActiveZoneId == FAethervaleZones::Kingsmarket && GetWorld())
-	{
-		const APlayerController* PC = GetWorld()->GetFirstPlayerController();
-		if (const APawn* Viewer = PC ? PC->GetPawn() : nullptr)
-		{
-			const FVector Loc = Viewer->GetActorLocation();
-			const aethervale::WireVec3 W = aethervale::FAethervaleCoords::UnrealToWirePos({ Loc.X, Loc.Y, Loc.Z });
-			UpdateKingsmarketRoofs(W.x, W.z);
-		}
-	}
-
 	FlickerTime += DeltaSeconds;
 	const float Pulse = 1.0f + 0.12f * FMath::Sin(FlickerTime * 7.3f) + 0.06f * FMath::Cos(FlickerTime * 13.1f);
 
