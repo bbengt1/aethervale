@@ -180,10 +180,10 @@ impl WorldState {
     fn can_talk_to_lyra(&self, p: &ZonePlayer) -> bool {
         self.zone_id == ZONE_2_ID
             && p.state == EntityState::Alive
-            && self
-                .npcs
-                .get(&LYRA_ENTITY_ID)
-                .is_some_and(|n| p.position.planar_distance(n.position) <= INTERACT_RANGE)
+            && self.npcs.get(&LYRA_ENTITY_ID).is_some_and(|n| {
+                p.position.planar_distance(n.position) <= INTERACT_RANGE
+                    && self.has_interaction_line_of_sight(p.position, n.position, None)
+            })
     }
 
     pub(super) fn handle_talk(&mut self, entity_id: u64, question: &str) {
@@ -192,7 +192,20 @@ impl WorldState {
         };
         let tick = self.tick;
         if !self.can_talk_to_lyra(p) {
-            send_hint(p, HINT_TOO_FAR, tick);
+            let blocked = self.zone_id == ZONE_2_ID
+                && p.state == EntityState::Alive
+                && self.npcs.get(&LYRA_ENTITY_ID).is_some_and(|n| {
+                    p.position.planar_distance(n.position) <= INTERACT_RANGE
+                        && !self.has_interaction_line_of_sight(p.position, n.position, None)
+                });
+            if blocked {
+                let _ = p.outbound.try_send(ServerMessage::error(
+                    crate::protocol::ErrorCode::OutOfRange,
+                    "NPC is out of range (line of sight blocked)",
+                ));
+            } else {
+                send_hint(p, HINT_TOO_FAR, tick);
+            }
             return;
         }
         if question.is_empty() || question.chars().any(char::is_control) {

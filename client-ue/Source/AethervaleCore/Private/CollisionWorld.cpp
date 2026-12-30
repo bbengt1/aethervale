@@ -195,7 +195,7 @@ bool IsU64(const JValue& v) { return v.type == JType::Number && v.n >= 0.0 && v.
 
 bool ParseCollider(const JValue& o, FCollider& out, std::string* err) {
 	static const char* const kKnown[] = {"id", "type", "x", "z", "r", "half_w", "half_d", "yaw_deg",
-		"y_min", "y_max", "world_object_id", "source"};
+		"y_min", "y_max", "world_object_id", "source", "blocks_los"};
 	if (o.type != JType::Object) return Fail(err, "collider is not an object");
 	for (const std::string& k : o.keys) {
 		bool known = false;
@@ -230,6 +230,9 @@ bool ParseCollider(const JValue& o, FCollider& out, std::string* err) {
 		if (!IsU64(*w)) return Fail(err, who + "invalid world_object_id");
 		out.has_world_object = true;
 		out.world_object_id = static_cast<uint64_t>(w->n);
+	}
+	if (const JValue* b = o.Find("blocks_los")) {
+		if (b->type != JType::Bool) return Fail(err, who + "invalid blocks_los");
 	}
 	if (const JValue* s = o.Opt("source")) {
 		if (s->type != JType::String) return Fail(err, who + "invalid source");

@@ -639,3 +639,39 @@ async fn one_request_in_flight_per_player() {
     assert_eq!(r.next().await.fallback, None);
     assert_eq!(r.fake.count(), 2);
 }
+
+#[tokio::test]
+async fn talk_through_wall_returns_out_of_range_and_props_do_not_block() {
+    let mut r = rig(cfg(), 1);
+    let npc = r.world.npcs[&LYRA_ENTITY_ID].position;
+    let player = r.world.players[&1].position;
+    let mid_x = (npc.x + player.x) / 2.0;
+    let mid_z = (npc.z + player.z) / 2.0;
+    let world = |blocks: bool| {
+        crate::collision::CollisionWorld::from_zone_json(&format!(
+            r#"{{"colliders_version":1,"colliders":[{{"id":"barrier","type":"circle","x":{mid_x},"z":{mid_z},"r":0.2,"y_min":-1,"y_max":4,"blocks_los":{blocks}}}]}}"#
+        ))
+        .unwrap()
+    };
+    r.world.collision = world(true);
+    assert!(!r.world.can_talk_to_lyra(&r.world.players[&1]));
+    r.talk(1, "hello");
+    let msgs = r.drain(1);
+    assert!(
+        msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::Error {
+                code: crate::protocol::ErrorCode::OutOfRange,
+                ..
+            }
+        )),
+        "{msgs:?}"
+    );
+    assert_eq!(r.fake.count(), 0);
+
+    r.world.collision = world(false);
+    assert!(r.world.can_talk_to_lyra(&r.world.players[&1]));
+    r.talk(1, "hello");
+    assert_eq!(r.next().await.fallback, None);
+    assert_eq!(r.fake.count(), 1);
+}
