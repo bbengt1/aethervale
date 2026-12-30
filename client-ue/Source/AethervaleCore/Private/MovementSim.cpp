@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "CollisionWorld.h"
+
 namespace aethervale {
 
 WireVec3 FMovementSim::ForwardVector(double yaw_rad) noexcept {
@@ -28,7 +30,8 @@ FMoveStepResult FMovementSim::StepMovement(
 	int32_t strafe,
 	bool run,
 	double dt,
-	const FHeightmapSampler* heightmap
+	const FHeightmapSampler* heightmap,
+	const FCollisionWorld* collision
 ) noexcept {
 	const double clean_yaw = FAethervaleCoords::NormalizeRadians(yaw_rad);
 	const int32_t fwd = std::clamp(forward, -1, 1);
@@ -50,8 +53,15 @@ FMoveStepResult FMovementSim::StepMovement(
 			dx *= INV_SQRT2;
 			dz *= INV_SQRT2;
 		}
-		next_pos.x += dx * speed * dt;
-		next_pos.z += dz * speed * dt;
+		if (collision && !collision->IsEmpty()) {
+			const FCollisionVec2 moved = collision->Resolve(
+				{next_pos.x, next_pos.z}, next_pos.y, {dx * speed * dt, dz * speed * dt});
+			next_pos.x = moved.x;
+			next_pos.z = moved.z;
+		} else {
+			next_pos.x += dx * speed * dt;
+			next_pos.z += dz * speed * dt;
+		}
 		next_pos = ClampToZone(next_pos);
 	}
 
@@ -81,7 +91,8 @@ FMoveStepResult FMovementPredictor::ApplyLocalInput(
 		cmd.strafe,
 		cmd.run,
 		cmd.dt,
-		heightmap
+		heightmap,
+		collision_
 	);
 	position_ = step.position;
 	yaw_rad_ = step.yaw_rad;
@@ -120,7 +131,8 @@ FReconcileResult FMovementPredictor::Reconcile(
 			cmd.strafe,
 			cmd.run,
 			cmd.dt,
-			heightmap
+			heightmap,
+			collision_
 		);
 		sim_pos = step.position;
 		sim_yaw = step.yaw_rad;
