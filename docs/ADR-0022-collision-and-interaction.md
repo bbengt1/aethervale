@@ -8,7 +8,7 @@
 
 ## Context
 
-After signing off Milestone 19 and the AI-voiced NPC side quest ([ADR-0021](ADR-0021-ai-voiced-npc.md)), Brent listed fixes from his playtest on Dec 29, 2026. This ADR covers the design for the fix pass, **Milestone 19.1**, which applies to **both Zone 1 (Aethervale Starter Valley) and Zone 2 (Ashenwood Hollow)**.
+After signing off Milestone 19 and the AI-voiced NPC side quest ([ADR-0021](ADR-0021-ai-voiced-npc.md)), Brent listed fixes from his playtest on Dec 29, 2026. This ADR covers the design for the fix pass, **Milestone 19.1**, which applies to **both Zone 1 (player-facing name "Aethervale Meadow", §10 decision 1) and Zone 2 (Ashenwood Hollow)**.
 
 | # | Brent's request | Section |
 | --- | --- | --- |
@@ -44,15 +44,16 @@ After signing off Milestone 19 and the AI-voiced NPC side quest ([ADR-0021](ADR-
 
 | # | Topic | Decision |
 | --- | --- | --- |
-| D1 | Interaction | WoW model: right-click a friendly NPC, or press `E` while that NPC is the current target. Still requires server range. The proximity-only prompt goes away. Client-only. |
+| D1 | Interaction | WoW model: right-click without a drag, or `E` with a current target, works on everything usable: friendly NPCs, seats, gates, harvest nodes and crafting stations. `F` stays as an alias for world objects. With nothing targeted, `E` keeps its old nearest-in-range behavior. Still requires server range. The proximity-only prompt goes away. Client-only (§10 decision 2). |
 | D2 | Foot sliding | Locomotion clip play rate scales with measured ground speed relative to the clip's authored speed, clamped to 0.5–1.5. Depends on #187. |
-| D3 | Collision | Server-authoritative 2D circles and oriented boxes on XZ with a Y height band, stored in each zone's data file. Resolution **slides along edges** (not a hard stop). Client predicts against the same shapes. |
+| D3 | Collision | Server-authoritative 2D circles and oriented boxes (OBBs) on XZ with a Y height band, stored in each zone's data file, for hub props **and solid client scenery** (§10 decision 3). Resolution **slides along edges** (not a hard stop). Client predicts against the same shapes. NPCs use the same 0.4 m capsule as players (§10 decision 5). |
 | D4 | Collision data | Machine-checkable JSON in the zone file, loaded by the server, the client and the lint scripts. **No protocol version bump.** |
 | D5 | Shared math | One golden test-case file, `protocol/terrain/collision_golden.json` (new), whose header holds the binding constants below, run by both the Rust server tests and the UE/C++ core tests. |
 | D6 | NPC pathing | Patrols route around the same shapes through detour waypoints. **Server startup fails** if any patrol segment crosses a collider. CI lint does the same check. No navmesh. |
-| D7 | NPC talking | Quest givers and vendors idle normally; the talking loop plays only while engaged with a player, and the NPC faces that player. Facing is **client-only cosmetic** in M19.1. |
-| D8 | Zone banner | Large zone name near top-center, fades out at about 3 s, on login (including reconnect), respawn into the world and every zone change. |
-| D9 | World map | Add a **World** view beside the existing **Zone** view of the `M` map, built from zone data. |
+| D7 | NPC talking | Quest givers and vendors (Aldric, Mara, Lyra, Bram) idle normally, and the `Idle_Talking_Loop` test is updated to match (§10 decision 6); the talking loop plays only while engaged with a player, and the NPC faces that player. Facing is **client-only cosmetic** in M19.1. |
+| D8 | Zone 1 name | Zone 1's player-facing name is **"Aethervale Meadow"**. The data and server display strings change to match; the zone id stays 1. Brent can override this (§10 decision 1). |
+| D9 | Zone banner | Large zone name near top-center, fades out at about 3 s, on login (including reconnect), respawn into the world and every zone change. |
+| D10 | World map | Add a **World** view beside the existing **Zone** view of the `M` map, built from zone data. Layout: Aethervale Meadow at (0, 0), Ashenwood Hollow directly east, Kingsmarket (Zone 3, M20) north between and above the two (§10 decision 4). |
 
 ## Design
 
@@ -62,13 +63,15 @@ Every decision below applies to Zone 1 and Zone 2. Data, tests and QA checks are
 
 ### 2. Interaction: click or target, not proximity (item 1) — Client Dev
 
-- **Right-click** on a friendly NPC (quest giver or vendor): selects it as the target and interacts, if the player is within the NPC's interact range. A right-click **drag** still steers the camera as today; only a right-click released within the same small movement tolerance the left-click uses (8 px in `PlayerTick`) counts as a click. The pick uses the same ray test as `HandleClickTarget`.
-- **`E`** interacts with the **current target** (`CurrentTargetId`) if it is a friendly NPC. If the current target is not a friendly NPC, `E` keeps today's loot / portal behavior, but **no longer picks the nearest friendly NPC by proximity**.
-- **Range:** the client uses the same 5.0 m as the server's `INTERACT_RANGE`. Out of range, the client shows a "too far away" message and sends nothing. The server checks stay exactly as they are (`validate_friendly_npc`, `can_talk_to_lyra`), so a modified client is still rejected with `OutOfRange`.
-- **Remove** the proximity prompt for friendly NPCs ("Talk to … (Quests)" / "Browse … (Vendor)" and its "[E] Interact" button). Loot, portal and world-object (`F`) prompts are unchanged.
+- **Right-click** on anything usable (a friendly NPC, seat, gate, harvest node or crafting station): selects it as the target and interacts, if the player is within that target's interact range. A right-click **drag** still steers the camera as today; only a right-click released within the same small movement tolerance the left-click uses (8 px in `PlayerTick`) counts as a click. The pick uses the same ray test as `HandleClickTarget`.
+- **`E` with a current target** (`CurrentTargetId`) interacts with that target if it is usable: a friendly NPC, seat, gate, harvest node or crafting station. If the current target is not usable (for example a hostile mob or another player), `E` does nothing to it.
+- **`E` with nothing targeted** keeps its old behavior (`HandleLootNearby`): the nearest thing in range, in today's order of loot, friendly NPC, portal, world object.
+- **`F`** stays as an alias for world objects (`HandleInteractWorldObject`), unchanged.
+- World-object interactions send the existing `WorldObjectInteract`, and the server keeps its own range checks (`SEAT_INTERACT_RANGE`, `DOOR_INTERACT_RANGE`, `HARVEST_INTERACT_RANGE`, `CRAFT_INTERACT_RANGE`).
+- **Range:** the client uses the same range as the server for each kind: 5.0 m (`INTERACT_RANGE`) for NPCs, and the world-object ranges above. Out of range, the client shows a "too far away" message and sends nothing. The server checks stay exactly as they are (`validate_friendly_npc`, `can_talk_to_lyra`), so a modified client is still rejected with `OutOfRange`.
+- **Remove** the proximity prompt for friendly NPCs ("Talk to … (Quests)" / "Browse … (Vendor)" and its "[E] Interact" button). Proximity alone never starts an interaction with an NPC through a click or a targeted `E`; only the untargeted `E` fallback above still uses proximity. Loot, portal and world-object prompts are unchanged.
 - **Hover feedback (optional polish):** hovering a friendly NPC in range may change the cursor. Not required for acceptance.
 - **Protocol:** no change. Quest dialogs open locally today, and vendor requests already carry the NPC id and are range-checked by the server.
-- World objects (seats, gates, harvest nodes, stations) stay on `F` in M19.1 (see open questions).
 
 ### 3. Foot sliding (item 2) — Client Dev
 
@@ -83,9 +86,10 @@ Every decision below applies to Zone 1 and Zone 2. Data, tests and QA checks are
 
 Each collider is a 2D shape on the **XZ plane** (wire coordinates are Y-up, meters) with a vertical band:
 
-- `circle`: `center: [x, z]`, `radius`.
-- `box`: `center: [x, z]`, `half_extents: [hx, hz]`, `yaw` (radians, same convention as world-object `yaw`).
-- Both: `y_min`, `y_max` (world Y). A mover is blocked only if its body overlaps the band. Ground-level props use the terrain height at the prop as the base.
+- `circle`: `{ "type": "circle", "x", "z", "r", "y_min", "y_max" }`.
+- `obb` (oriented box): `{ "type": "obb", "x", "z", "half_w", "half_d", "yaw_deg", "y_min", "y_max" }`. `yaw_deg` is in **degrees**.
+- `x`, `z` are the shape's center on the XZ plane. `y_min`, `y_max` are world Y. The height test is the strict overlap in §4.1a. Ground-level props use the terrain height at the prop as the base.
+- Optional `id` and `source` label the shape for lint and log messages. Optional `world_object_id` links the shape to a server world object so its state can switch the shape (§4.6). **The lint checks that every linked `world_object_id` exists in that zone's world objects.**
 - Optional `world_object_id`: links the shape to a server world object so its state can switch the shape (§4.6).
 - The data stores the prop's own footprint. Shapes are grown by the player radius before the test (§4.1a).
 
@@ -100,7 +104,7 @@ These are the binding spec for server validation, client prediction and the lint
 | Shape growth | Shapes are grown by 0.4 m before the test: a circle uses `r + 0.4`; a box adds 0.4 to each half size, with **rounded corners**. |
 | Sweep | Movement is swept in **sub-steps of at most 0.25 m**, and slides along edges. |
 
-NPCs use the same capsule and constants for M19.1, so players and NPCs share one resolution function.
+NPCs use the same capsule and constants for M19.1, so players and NPCs share one resolution function (§10 decision 5; Server Dev confirms in review).
 
 #### 4.2 Data schema (new `colliders` array in each zone file)
 
@@ -110,10 +114,12 @@ NPCs use the same capsule and constants for M19.1, so players and NPCs share one
   "colliders": [
     {
       "id": "z1_sanctuary_bench",
-      "shape": "box",
-      "center": [-3.0, -7.5],
-      "half_extents": [0.26, 0.85],
-      "yaw": 0.0,
+      "type": "obb",
+      "x": -3.0,
+      "z": -7.5,
+      "half_w": 0.26,
+      "half_d": 0.85,
+      "yaw_deg": 0.0,
       "y_min": 0.0,
       "y_max": 1.0,
       "world_object_id": 3000001,
@@ -121,9 +127,10 @@ NPCs use the same capsule and constants for M19.1, so players and NPCs share one
     },
     {
       "id": "z1_campfire_stool",
-      "shape": "circle",
-      "center": [3.0, -7.5],
-      "radius": 0.28,
+      "type": "circle",
+      "x": 3.0,
+      "z": -7.5,
+      "r": 0.28,
       "y_min": 0.0,
       "y_max": 0.46,
       "world_object_id": 3000002,
@@ -138,7 +145,7 @@ The numbers above are illustrative, taken from the mesh sizes in `AethervaleWorl
 #### 4.3 Authoring
 
 - A new script, `protocol/terrain/generate_zone_colliders.py` (new), writes the `colliders` array for a zone from a small per-zone table of prop footprints keyed by `template_id`, placed at the world-object positions and yaws. Because the world objects are defined in Rust today, the script's table is checked against the server's `WorldObjectSync` output by the lint (same ids, positions and yaws), so the two cannot drift apart silently.
-- Client-only scenery from `AAethervaleZonePropsActor` (trees, boulders, tents, crates, campfires, signposts) and Fab placements can be added to the same array by hand or by extending the script. Which scenery blocks is an open question (§10).
+- **Solid client scenery blocks movement (§10 decision 3):** trees (a circle around the trunk), boulders, tents, crates, campfires and signposts. Grass, flowers and small ground clutter do not block. This scenery, placed by `AAethervaleZonePropsActor` and by Fab bindings, moves into the same `colliders` array, generated by the same script from the placement data the client uses, so the server sees exactly what the client draws. The lint covers scenery shapes too: schema, placement over spawns, respawns, NPCs, quest givers and portals, and patrol crossings.
 
 #### 4.4 Versioning: data-only, no protocol bump
 
@@ -146,15 +153,17 @@ The numbers above are illustrative, taken from the mesh sizes in `AethervaleWorl
 
 #### 4.5 Resolution: slide along edges
 
-- Movement stays a sequence of fixed 50 ms steps. Each step's move is resolved against nearby shapes: if the straight move ends inside an inflated shape, the remaining motion is projected onto the shape's edge (tangent for a circle, the box edge for a box) and applied, then resolved again against other shapes (up to 3 iterations). Head-on motion stops at the surface; angled motion slides.
+- Movement stays a sequence of fixed 50 ms steps. Each step's move is resolved against nearby shapes: if the straight move ends inside an inflated shape, the remaining motion is projected onto the shape's edge (tangent for a circle, the box edge for an OBB) and applied, then resolved again against other shapes (up to 3 iterations). Head-on motion stops at the surface; angled motion slides.
 - **No tunneling:** a run step is 7.0 × 0.05 = 0.35 m, and several queued inputs can be simulated in one tick (`MAX_MOVE_INPUTS_PER_TICK = 3`). Each move is swept in **sub-steps of at most 0.25 m** (§4.1a), and each sub-step slides along edges.
 - The server never "corrects" a client that predicted correctly: because both sides run the same math on the same data, a client hugging a wall gets zero corrections.
 - **Starting inside a shape:** a seated player stands up at the seat's position (`stand_up_player`), and a saved position from before M19.1 could be inside a new shape. A mover that starts inside a shape is pushed out along the shortest direction instead of being stuck.
-- **Shared golden cases:** `protocol/terrain/collision_golden.json` (new) has a header holding the binding constants from §4.1a and lists cases of `{ zone or inline shapes, start, inputs or delta, expected resolved position }`, covering head-on stops, slides along box edges and circles, corners, gate openings, starting inside a shape, height-band misses, and swept fast moves. The Rust server tests and the UE/C++ core tests both run every case and must match within 1 mm.
+- **Shared golden cases:** `protocol/terrain/collision_golden.json` (new) has a header holding the binding constants from §4.1a and lists cases of `{ zone or inline shapes (in the §4.1 format: `type` `circle` or `obb`), start, inputs or delta, expected resolved position }`, covering head-on stops, slides along OBB edges and circles, corners, gate openings, starting inside a shape, height-band misses, and swept fast moves. The Rust server tests and the UE/C++ core tests both run every case and must match within 1 mm.
 
 #### 4.6 Doors and seats
 
 - **Gates** are doors that toggle between `"closed"` and `"open"` (`WorldObjectInteract`, auto-close after 60 s). The gate leaf blocks only while closed; the gate posts and side fences always block. Shapes with `world_object_id` pointing at a door are active only while that door is closed. The client already knows door state from `WorldObjectSync` / `WorldObjectUpdate`.
+- **A gate never closes onto a player or NPC.** If an auto-close (or a manual close) would make the closed gate's shape, grown by 0.4 m, overlap any player or NPC capsule, the close is **postponed**: the gate stays `"open"` and the server retries each tick until the gateway is clear, then closes and broadcasts `WorldObjectUpdate`. Nobody is pushed out by a closing gate.
+- **Golden cases** in `protocol/terrain/collision_golden.json` cover: a player standing in the gateway when the auto-close fires (the gate stays open, and it closes after the player steps out); a player who starts inside a shape getting pushed out; and a client that predicts an open gate one tick after the server closes it (the client applies the closed shape on the next reconciliation, and the server's resolved position wins).
 - **Seats:** sitting snaps the player onto the seat, which is allowed because sitting is an interaction, not movement. Standing up puts the player inside the seat shape, handled by the push-out rule above.
 - Interacting with a prop must still be possible from outside its shape: the lint checks that each interactable prop has a reachable point within its interact range outside all shapes.
 
@@ -176,7 +185,7 @@ Client Dev adds a console toggle (new, e.g. `aethervale.Collision.Debug 1`) that
 
 ### 6. Lyra and Bram "talking to themselves" (item 5) — Client Dev
 
-- Quest givers and vendors (`NpcQuestGiver`, `NpcVendor`) use the normal `UAL1_StandardIdle_Loop` when idle. The existing test that expects `Idle_Talking_Loop` as their idle is updated.
+- Quest givers and vendors (`NpcQuestGiver`, `NpcVendor`) use the normal `UAL1_StandardIdle_Loop` when idle. The existing test that expects `Idle_Talking_Loop` as their idle ("Friendly NPC idle loops Idle_Talking_Loop" and "Vendor NPC idle loops Idle_Talking_Loop") is updated so quest givers and vendors stand idle unless engaged (§10 decision 6).
 - `UAL1_StandardIdle_Talking_Loop` plays only while the NPC is **engaged with the local player**: its quest dialog or vendor panel is open for this player (`InteractingNpcId`), or, for Lyra, a `/talk` reply is being shown or spoken (speech bubble or voice playback).
 - While engaged, the NPC turns smoothly (yaw interpolation) to face the engaged player, reusing `BeginFaceTarget` / `UpdateFaceTarget`, and turns back to its home facing afterwards.
 - **Facing is client-only cosmetic in M19.1.** The server does not send NPC facing changes for conversations, so other players may see the NPC facing a different way. Server-driven facing can come later if needed.
@@ -189,13 +198,22 @@ Client Dev adds a console toggle (new, e.g. `aethervale.Collision.Debug 1`) that
 - Shown on **login, reconnect** (any login counts as entering a zone), respawn into the world, and every `ZoneTransfer`.
 - A new banner **replaces** one still showing; banners never stack.
 - It never covers the Lyra speech bubble or the target frame.
-- Name source: the same name the client shows elsewhere for that zone. Because the client says "Aethervale Meadow" while the data and server say "Aethervale Starter Valley", Brent picks one (§10).
+- Name source: the zone's player-facing name. For Zone 1 that is **"Aethervale Meadow"** (§10 decision 1), so the banner, the data and the server all agree.
 
 ### 8. World map view (item 10) — Client Dev
 
 - The existing `M` map (`SAethervaleWorldMap`) gets two views, **Zone** (today's view) and **World**, switched by a tab or toggle.
 - The World view draws every zone at its place in the world, labeled with its name, highlights the player's current zone, and shows the player marker.
-- Built from zone data, not hand-placed. Since no world placement exists today, each zone file gets a new optional `world_origin: [x, z]` (and optional `world_rotation`), defaulting to a layout proposed in M19.1 and confirmed by Brent.
+- Built from zone data, not hand-placed. Since no world placement exists today, each zone file gets a new `world_origin: [x, z]`, the world position of that zone's local (0, 0). On the map, +X is east and -Z is north (`AethervaleMinimap.cpp`: "+X is East (right), +Z is South (down), -Z is North (up)").
+- **Layout (§10 decision 4):** each zone spans 200 × 200 m around its origin, so origins 240 m apart leave a 40 m gap and no overlap.
+
+| Zone | `world_origin` | Extent (world X, Z) |
+| --- | --- | --- |
+| 1 Aethervale Meadow | `[0, 0]` | X -100..100, Z -100..100 |
+| 2 Ashenwood Hollow | `[240, 0]` | X 140..340, Z -100..100 |
+| 3 Kingsmarket (M20) | `[120, -240]` | X 20..220, Z -340..-140 |
+
+  Kingsmarket's `world_origin` is reserved now and written into its zone file when M20 adds it.
 - M20 adds the city zone and the border links between zones to this view.
 
 ### 9. Not in M19.1 (goes to the M20 draft)
@@ -205,16 +223,24 @@ Client Dev adds a console toggle (new, e.g. `aethervale.Collision.Debug 1`) that
 - **Linking zones by walkable borders** with server handoff between zones, so players can walk or run from one zone into the next. Zone 1, Zone 2 and the city will all connect this way. Fully seamless streaming, with no loading at the border, comes later.
 - Navmesh pathing, server-driven NPC conversation facing, and collision for moving objects other than doors.
 
-### 10. Open questions for Brent
+### 10. Decisions (formerly open questions)
 
-1. **Zone 1 name:** "Aethervale Starter Valley" (data, server) or "Aethervale Meadow" (client UI)?
-2. **World objects:** should right-click / targeted `E` also work on seats, gates, harvest nodes and crafting stations, or do they stay on `F`?
-3. **Scenery:** should client-only scenery (trees, boulders, tents, crates, campfires, signposts) also block movement, or only the hub props?
-4. **World map layout:** where does Ashenwood Hollow sit relative to the Starter Valley?
+These settle the questions raised while drafting. Brent can override any of them.
+
+1. **Zone 1 name:** Zone 1's player-facing name is **"Aethervale Meadow"**, matching what Brent sees in the client today. The data and server display strings (`name` in `protocol/terrain/zone_1.json`, `zone_1_heightmap.json` and `zone_1_tiles.json`, `ZONE_1_NAME` in `server/src/protocol/mod.rs`, and the zone table in `protocol/messages.md`) change to match. The zone id stays 1. Brent can override this.
+2. **Interaction targets:** right-click without a drag, or `E` with a target, works on everything usable: NPCs, seats, gates, harvest nodes and crafting stations. `F` stays as an alias for world objects. With nothing targeted, `E` keeps its old behavior of picking the nearest thing in range (§2).
+3. **Scenery:** solid client scenery blocks movement: trees (trunk circle), boulders, tents, crates, campfires and signposts. Grass, flowers and small ground clutter do not. That scenery moves into the zone file's `colliders` array, and the lint check covers it (§4.3).
+4. **World map layout:** Aethervale Meadow is the origin `(0, 0)`. Ashenwood Hollow is directly east, and Kingsmarket (Zone 3, M20) is north, between and above the two. `world_origin` values: Zone 1 `[0, 0]`, Zone 2 `[240, 0]`, Zone 3 `[120, -240]`, with no overlap (§8).
+5. **NPC capsule:** NPCs use the same 0.4 m capsule as players. Server Dev confirms this in review.
+6. **Talking idle test:** the `Idle_Talking_Loop` test is updated so quest givers and vendors stand idle unless engaged. This applies to Aldric, Mara, Lyra and Bram (§6).
+
+### 11. Reference: vendor quantity rule
+
+For reference only; M19.1 does not change vendors. A vendor trade handles **1 to 200 items per trade**, spreading across bag slots. If the bought items will not all fit, the trade fails with `inventory_full`. Today `MAX_VENDOR_QUANTITY = 20` (`server/src/protocol/mod.rs`), and `protocol/messages.md` rejects `quantity > max_stack`; any change to match this rule is separate work.
 
 ## Consequences
 
-- `protocol_version` stays 10 and SQLite stays `user_version = 5`. Zone files gain `colliders` (and later `world_origin`), and a new shared file `protocol/terrain/collision_golden.json` is added.
+- `protocol_version` stays 10 and SQLite stays `user_version = 5`. Zone files gain `colliders` and `world_origin`, and Zone 1's data and server display name becomes "Aethervale Meadow", and a new shared file `protocol/terrain/collision_golden.json` is added.
 - Players and NPCs can no longer walk through solid props. Props placed over spawn points, portals or patrol routes would now trap or block, so the CI data lint and the startup check guard against that.
 - Server startup becomes stricter: bad patrol data stops the boot instead of letting an NPC clip through a prop.
 - Interaction takes one extra step (target or click), which is the WoW behavior Brent asked for.
