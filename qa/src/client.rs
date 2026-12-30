@@ -63,9 +63,48 @@ pub struct InventoryState {
     pub stats: DerivedStats,
 }
 
+pub(crate) type MessageObserver = Box<dyn FnMut(Option<&ServerMessage>) + Send>;
+
+#[derive(Default)]
+struct InboxState {
+    queue: std::collections::VecDeque<ServerMessage>,
+    closed: Option<Result<(), String>>,
+    waker: Option<std::task::Waker>,
+}
+
+/// Opt-in reader used by the load suite: timestamps every message on arrival,
+/// independently of when a scenario helper consumes it.
+struct BackgroundReader {
+    inbox: std::sync::Arc<std::sync::Mutex<InboxState>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for BackgroundReader {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[cfg(unix)]
+fn duplicate_stream(stream: &TcpStream) -> std::io::Result<std::net::TcpStream> {
+    use std::os::fd::AsFd;
+    Ok(std::net::TcpStream::from(
+        stream.as_fd().try_clone_to_owned()?,
+    ))
+}
+
+#[cfg(windows)]
+fn duplicate_stream(stream: &TcpStream) -> std::io::Result<std::net::TcpStream> {
+    use std::os::windows::io::AsSocket;
+    Ok(std::net::TcpStream::from(
+        stream.as_socket().try_clone_to_owned()?,
+    ))
+}
+
 pub struct HeadlessClient {
     stream: TcpStream,
     next_seq: u32,
+    background: Option<BackgroundReader>,
 }
 
 impl HeadlessClient {
@@ -80,7 +119,86 @@ impl HeadlessClient {
         Ok(Self {
             stream,
             next_seq: 1,
+            background: None,
         })
+    }
+
+    /// Discard already-observed messages; the load observer retains current state.
+    pub(crate) fn drain_background(&mut self) {
+        if let Some(bg) = &self.background {
+            bg.inbox.lock().unwrap().queue.clear();
+        }
+    }
+
+    pub(crate) fn peer_addr(&self) -> Result<std::net::SocketAddr, String> {
+        self.stream
+            .peer_addr()
+            .map_err(|e| format!("failed to read peer address: {e}"))
+    }
+
+    /// Start continuous reading. The observer receives every message, and
+    /// `None` when the connection closes or fails.
+    pub(crate) fn start_background_reader(
+        &mut self,
+        mut observer: MessageObserver,
+    ) -> Result<(), String> {
+        let mut stream = duplicate_stream(&self.stream)
+            .and_then(TcpStream::from_std)
+            .map_err(|e| format!("failed to start background reader: {e}"))?;
+        let inbox = std::sync::Arc::new(std::sync::Mutex::new(InboxState::default()));
+        let shared = std::sync::Arc::clone(&inbox);
+        let task = tokio::spawn(async move {
+            loop {
+                let result: Result<ServerMessage, Option<String>> = async {
+                    let mut header = [0u8; 4];
+                    let io_err = |e: std::io::Error| {
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::UnexpectedEof
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::BrokenPipe
+                        ) {
+                            None
+                        } else {
+                            Some(format!("socket read error: {e}"))
+                        }
+                    };
+                    stream.read_exact(&mut header).await.map_err(io_err)?;
+                    let len = u32::from_be_bytes(header) as usize;
+                    if !(MIN_FRAME_LEN..=MAX_FRAME_LEN).contains(&len) {
+                        return Err(Some(format!("server sent out-of-range frame length {len}")));
+                    }
+                    let mut payload = vec![0u8; len];
+                    stream.read_exact(&mut payload).await.map_err(io_err)?;
+                    serde_json::from_slice(&payload)
+                        .map_err(|e| Some(format!("invalid server JSON ({e})")))
+                }
+                .await;
+                match &result {
+                    Ok(msg) => observer(Some(msg)),
+                    Err(_) => observer(None),
+                }
+                let mut state = shared.lock().unwrap();
+                let stop = result.is_err();
+                match result {
+                    Ok(msg) => state.queue.push_back(msg),
+                    Err(e) => {
+                        state.closed = Some(match e {
+                            Some(e) => Err(e),
+                            None => Ok(()),
+                        })
+                    }
+                }
+                if let Some(w) = state.waker.take() {
+                    w.wake();
+                }
+                if stop {
+                    break;
+                }
+            }
+        });
+        self.background = Some(BackgroundReader { inbox, task });
+        Ok(())
     }
 
     /// Send arbitrary raw bytes on the TCP stream (for negative framing tests).
@@ -351,6 +469,26 @@ impl HeadlessClient {
 
     /// Read one `ServerMessage` within `wait`, returning `Ok(None)` on clean EOF/reset.
     pub async fn recv(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
+        if let Some(bg) = &self.background {
+            let inbox = &bg.inbox;
+            let next = std::future::poll_fn(|cx| {
+                let mut state = inbox.lock().unwrap();
+                if let Some(msg) = state.queue.pop_front() {
+                    return std::task::Poll::Ready(Ok(Some(msg)));
+                }
+                if let Some(closed) = &state.closed {
+                    return std::task::Poll::Ready(match closed {
+                        Ok(()) => Ok(None),
+                        Err(e) => Err(e.clone()),
+                    });
+                }
+                state.waker = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            });
+            return timeout(wait, next)
+                .await
+                .map_err(|_| format!("timed out waiting for server frame after {wait:?}"))?;
+        }
         let mut header = [0u8; 4];
         let read_res = timeout(wait, self.stream.read_exact(&mut header)).await;
         match read_res {
@@ -1148,6 +1286,29 @@ impl HeadlessClient {
             _ => None,
         })
         .await
+    }
+}
+
+impl Drop for HeadlessClient {
+    fn drop(&mut self) {
+        if self.background.is_some() {
+            // The background task owns a duplicate descriptor until it is aborted.
+            #[cfg(unix)]
+            {
+                use std::os::fd::AsFd;
+                if let Ok(fd) = self.stream.as_fd().try_clone_to_owned() {
+                    let _ = std::net::TcpStream::from(fd).shutdown(std::net::Shutdown::Both);
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsSocket;
+                if let Ok(fd) = self.stream.as_socket().try_clone_to_owned() {
+                    let _ = std::net::TcpStream::from(fd).shutdown(std::net::Shutdown::Both);
+                }
+            }
+            self.background = None;
+        }
     }
 }
 
