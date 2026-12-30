@@ -129,18 +129,57 @@ def _k_weighting_coeffs(rate):
     return shelf, hp
 
 
-def _biquad(x, c):
+def _biquad(x, c, block=256):
+    """Applies one biquad (Direct Form I, zero initial state).
+
+    Same recurrence as the per-sample loop, evaluated block by block: each
+    block's output is its zero-state response to the input (a small matrix
+    product against the impulse response) plus the response to the two
+    output samples carried over from the previous block.
+    """
     import numpy as np
 
     b0, b1, b2, a1, a2 = c
-    y = np.empty_like(x)
-    x1 = x2 = y1 = y2 = 0.0
-    for i in range(len(x)):
-        xi = x[i]
-        yi = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-        y[i] = yi
-        x2, x1, y2, y1 = x1, xi, y1, yi
-    return y
+    n = len(x)
+    if n == 0:
+        return x.copy()
+    # Input contribution v[i] = b0 x[i] + b1 x[i-1] + b2 x[i-2].
+    v = b0 * x
+    v[1:] += b1 * x[:-1]
+    if n > 2:
+        v[2:] += b2 * x[:-2]
+    size = min(block, n)
+    h = np.zeros(size)  # zero-state impulse response
+    p = np.zeros(size)  # response to y[-1] = 1, y[-2] = 0
+    q = np.zeros(size)  # response to y[-1] = 0, y[-2] = 1
+    for i in range(size):
+        h[i] = 1.0 if i == 0 else 0.0
+        p[i] = -a1 if i == 0 else (-a2 if i == 1 else 0.0)
+        q[i] = -a2 if i == 0 else 0.0
+        if i >= 1:
+            h[i] -= a1 * h[i - 1]
+            p[i] -= a1 * p[i - 1]
+            q[i] -= a1 * q[i - 1]
+        if i >= 2:
+            h[i] -= a2 * h[i - 2]
+            p[i] -= a2 * p[i - 2]
+            q[i] -= a2 * q[i - 2]
+    count = -(-n // size)
+    padded = np.zeros(count * size)
+    padded[:n] = v  # trailing zero padding is causal, so it cannot change earlier output
+    lag = np.arange(size)[:, None] - np.arange(size)[None, :]
+    toeplitz = np.where(lag >= 0, h[np.maximum(lag, 0)], 0.0)
+    zero_state = padded.reshape(count, size) @ toeplitz.T
+    carry = np.empty((count, 2))  # (y[-1], y[-2]) at the start of each block
+    y1 = y2 = 0.0
+    for k in range(count):
+        carry[k] = (y1, y2)
+        z = zero_state[k]
+        end1 = z[-1] + y1 * p[-1] + y2 * q[-1]
+        end2 = (z[-2] + y1 * p[-2] + y2 * q[-2]) if size >= 2 else y1
+        y1, y2 = end1, end2
+    out = zero_state + carry[:, 0:1] * p + carry[:, 1:2] * q
+    return out.reshape(-1)[:n]
 
 
 def integrated_loudness(samples, rate=RATE):
@@ -154,9 +193,9 @@ def integrated_loudness(samples, rate=RATE):
         return float("-inf")
     for c in _k_weighting_coeffs(rate):
         x = _biquad(x, c)
-    starts = range(0, len(x) - block + 1, step)
     cs = np.concatenate(([0.0], np.cumsum(x * x)))
-    z = np.array([(cs[s + block] - cs[s]) / block for s in starts])
+    starts = np.arange(0, len(x) - block + 1, step)
+    z = (cs[starts + block] - cs[starts]) / block
     with np.errstate(divide="ignore"):
         loud = -0.691 + 10 * np.log10(z)
     absolute = z[loud > MIN_LOUDNESS_LUFS]
