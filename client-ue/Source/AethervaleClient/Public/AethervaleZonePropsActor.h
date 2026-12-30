@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "AethervaleKingsmarket.h"
+#include "AethervaleKingsmarketKit.h"
 #include "GraphicsPresets.h"
 #include "AethervaleZonePropsActor.generated.h"
 
@@ -175,6 +176,16 @@ public:
 	void UpdateKingsmarketRoofs(double WireX, double WireZ);
 	bool IsKingsmarketRoofHidden(int32 BuildingIndex) const;
 	const UInstancedStaticMeshComponent* GetKingsmarketRoof(int32 BuildingIndex) const;
+	/// How many times a roof's visibility was actually changed back to visible (QA nit: no writes when nothing changed).
+	int32 GetKingsmarketRoofVisibilityWrites() const;
+	/// Resolves local architecture bindings and swaps in kit meshes when they load.
+	void ApplyKingsmarketKit();
+	/// Applies an explicit slot table (automation tests pass mock bindings).
+	void ApplyKingsmarketKitSlots(const TArray<FAethervaleKitSlot>& Slots);
+	TArray<FAethervaleKitSlot> ResolveKingsmarketKitSlots() const;
+	const FAethervaleKitPlan& GetKingsmarketKitPlan() const { return TownKitPlan; }
+	int32 GetKingsmarketKitMeshCount() const { return TownKitMeshes.Num(); }
+	bool IsKingsmarketFallbackPartHidden(int32 PartIndex) const;
 
 	const TArray<FAethervalePlacedPropRecord>& GetPlacedProps() const { return PlacedProps; }
 	int32 GetPropCountByKind(EAethervalePropKind Kind) const;
@@ -243,6 +254,13 @@ private:
 	TArray<TObjectPtr<UPointLightComponent>> TownLights;
 	FAethervaleTownLayout TownLayout;
 	TMap<FString, TPair<int32, int32>> TownBodies; // collider id -> (TownMeshes index, instance index)
+	TArray<TPair<int32, int32>> TownPartInstances; // part index -> (TownMeshes index, instance); roofs use -(roof + 1)
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> TownKitMeshes;
+	FAethervaleKitPlan TownKitPlan;
+	UPROPERTY(Transient)
+	mutable TMap<FString, TObjectPtr<UStaticMesh>> LoadedKitMeshes;
+	int32 TownRoofVisibilityWrites = 0;
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<USceneComponent> PropsRoot;

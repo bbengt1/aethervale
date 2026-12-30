@@ -180,3 +180,137 @@ def test_boulder_slots_exclude_single_sided_cliff_meshes():
     for sid in ("boulder", "z2_basalt_columnar"):
         assert bfa.score_candidate_for_slot(cliff, slots[sid]) == -1, f"{sid} must reject SM_Cliff"
         assert bfa.score_candidate_for_slot(boulder, slots[sid]) > 0, f"{sid} must accept closed boulder"
+
+
+class TestKingsmarketArchitectureKit(unittest.TestCase):
+    """#240: Medieval English Timber Town kit slots and leak protection."""
+
+    def _slots(self):
+        path = REPO_ROOT / "client-ue" / "Config" / "fab_asset_slots.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_architecture_pillar_is_accepted(self) -> None:
+        errors = check_fab_leakage.validate_fab_slots_schema(
+            REPO_ROOT / "client-ue" / "Config" / "fab_asset_slots.json"
+        )
+        self.assertEqual(errors, [])
+        pillars = {s["pillar"] for s in self._slots()["slots"]}
+        self.assertIn("architecture", pillars)
+        self.assertIn("architecture", check_fab_leakage.ALLOWED_PILLARS)
+
+    def test_unknown_pillar_is_still_rejected(self) -> None:
+        data = self._slots()
+        data["slots"][0]["pillar"] = "spaceships"
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = pathlib.Path(tmp) / "fab_asset_slots.json"
+            bad.write_text(json.dumps(data), encoding="utf-8")
+            errors = check_fab_leakage.validate_fab_slots_schema(bad)
+        self.assertTrue(any("invalid pillar" in e for e in errors), errors)
+
+    def test_eight_buildings_and_city_pieces_have_slots(self) -> None:
+        slots = {s["slot_id"]: s for s in self._slots()["slots"]}
+        expected = {
+            "km_arch_blacksmith": "Bldg_Smithy_Structure",
+            "km_arch_armorer": "House_E03_TallTudor3F",
+            "km_arch_tailor": "House_E02_ThatchShop",
+            "km_arch_alchemist": "House_W03_Apothecary",
+            "km_arch_bowyer": "House_E04_GuardCottage",
+            "km_arch_general_goods": "House_W04_BakerGable3F",
+            "km_arch_provisioner": "Bldg_Tavern_Structure",
+            "km_arch_auction_house": "House_W02_Merchant3F",
+            "km_arch_city_wall": "SM_Mod_07_Battlement",
+            "km_arch_gate": "SM_Mod_06_Stone_Arch_Gate",
+            "km_arch_gate_tower": "Bldg_Gatehouse_Tower_Structure",
+        }
+        for sid, mesh in expected.items():
+            self.assertIn(sid, slots)
+            slot = slots[sid]
+            self.assertEqual(slot["pillar"], "architecture")
+            self.assertTrue(slot["preferred_object_path"].startswith("/Game/MedievalEnglishTimberTown/Meshes/"))
+            self.assertIn(mesh, slot["preferred_object_path"])
+            self.assertIn(slot["footprint_fit"], ("fit_to_bounds", "target_size"))
+            self.assertIn("yaw_offset_deg", slot)
+            self.assertGreater(slot["target_width_cm"], 0.0)
+
+    def test_dry_run_binds_exact_kit_meshes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            content = tmp_path / "Content"
+            kit = content / "MedievalEnglishTimberTown" / "Meshes"
+            files = [
+                kit / "CompleteTown" / "Bldg_Smithy_Structure.uasset",
+                kit / "CompleteTown" / "Bldg_Smithy_Roof_Slate.uasset",
+                kit / "CompleteTown" / "House_W03_Apothecary.uasset",
+                kit / "CompleteTown" / "House_W02_Merchant3F.uasset",
+                kit / "CompleteTown" / "Bldg_Tavern_Structure.uasset",
+                kit / "Modular" / "SM_Mod_07_Battlement.uasset",
+                kit / "Modular" / "SM_Mod_06_Stone_Arch_Gate.uasset",
+                kit / "CompleteTown" / "House_E03_TallTudor3F.uasset",
+            ]
+            for f in files:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(b"MOCK_UASSET")
+            out_json = tmp_path / "AethervaleFabBindings.json"
+            rc = bind_fab_assets.main(["--scan-dir", str(content), "--output", str(out_json)])
+            self.assertEqual(rc, 0)
+            bound = {b["slot_id"]: b for b in json.loads(out_json.read_text(encoding="utf-8"))["bindings"]}
+            self.assertEqual(
+                bound["km_arch_blacksmith"]["asset_path"],
+                "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/Bldg_Smithy_Structure.Bldg_Smithy_Structure",
+            )
+            self.assertEqual(
+                bound["km_arch_alchemist"]["asset_path"],
+                "/Game/MedievalEnglishTimberTown/Meshes/CompleteTown/House_W03_Apothecary.House_W03_Apothecary",
+            )
+            self.assertEqual(
+                bound["km_arch_city_wall"]["asset_path"],
+                "/Game/MedievalEnglishTimberTown/Meshes/Modular/SM_Mod_07_Battlement.SM_Mod_07_Battlement",
+            )
+            self.assertEqual(bound["km_arch_auction_house"]["footprint_fit"], "fit_to_bounds")
+            self.assertEqual(bound["km_arch_auction_house"]["target_width_cm"], 3200.0)
+            self.assertNotIn("km_arch_bowyer", bound)
+            # Kit meshes must not leak into the older pillars.
+            for sid, binding in bound.items():
+                if not sid.startswith("km_arch_"):
+                    self.assertNotIn("MedievalEnglishTimberTown", binding["asset_path"])
+
+    def test_timbertown_file_fails_leakage_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            import subprocess
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            leaked = root / "client-ue" / "Content" / "MedievalEnglishTimberTown" / "Meshes" / "CompleteTown" / "House_W02_Merchant3F.uasset"
+            leaked.parent.mkdir(parents=True, exist_ok=True)
+            leaked.write_bytes(b"FAB")
+            subprocess.run(["git", "add", "-f", str(leaked.relative_to(root))], cwd=root, check=True)
+            found = check_fab_leakage.find_forbidden_tracked_paths(check_fab_leakage.list_tracked_files(root))
+            self.assertEqual(found, ["client-ue/Content/MedievalEnglishTimberTown/Meshes/CompleteTown/House_W02_Merchant3F.uasset"])
+
+    def test_kit_folder_is_gitignored(self) -> None:
+        import subprocess
+        proc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "check-ignore", "-q",
+             "client-ue/Content/MedievalEnglishTimberTown/Meshes/CompleteTown/House_W02_Merchant3F.uasset"],
+        )
+        self.assertEqual(proc.returncode, 0)
+
+    def test_android_file_server_settings_fail_guard(self) -> None:
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            cfg = root / "client-ue" / "Config"
+            cfg.mkdir(parents=True)
+            ini = cfg / "DefaultEngine.ini"
+            ini.write_text(
+                "[/Script/Engine.Engine]\n\n"
+                "[/Script/AndroidFileServerEditor.AndroidFileServerRuntimeSettings]\n"
+                "SecurityToken=LOCALONLY\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "client-ue/Config/DefaultEngine.ini"], cwd=root, check=True)
+            hits = check_fab_leakage.find_local_secret_ini_lines(root, check_fab_leakage.list_tracked_files(root))
+            self.assertEqual(len(hits), 2, hits)
+            ini.write_text("[/Script/Engine.Engine]\n", encoding="utf-8")
+            hits = check_fab_leakage.find_local_secret_ini_lines(root, check_fab_leakage.list_tracked_files(root))
+            self.assertEqual(hits, [])
