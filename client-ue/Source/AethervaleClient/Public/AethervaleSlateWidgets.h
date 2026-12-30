@@ -29,6 +29,7 @@ class SAethervaleGuildInviteModal;
 class SAethervaleCraftingWidget;
 class SAethervaleMinimap;
 class SAethervaleWorldMap;
+class SAethervaleZoneBanner;
 class SAethervaleQuestTracker;
 class SAethervaleCharacterSheet;
 class SAethervaleBagGrid;
@@ -221,6 +222,9 @@ public:
 	TSharedPtr<SHorizontalBox> GetCommandBar() const { return CommandBar; }
 	void UpdateMapState(FVector2D PlayerWireXZ, float PlayerYawDeg, const TArray<FAethervaleMapBlip>& Blips);
 	void SetZoneId(int32 InZoneId);
+	/** M19.1 item 9: show (or restart) the zone entry banner with this zone name. */
+	void ShowZoneBanner(int32 ZoneId, const FString& ZoneName);
+	TSharedPtr<SAethervaleZoneBanner> GetZoneBanner() const { return ZoneBannerWidget; }
 	void SetMouseSensitivityScale(float InScale);
 	// Phase 19B (ADR-0020)
 	TSharedPtr<SAethervaleSettingsWidget> GetSettingsWidget() const { return SettingsWidget; }
@@ -324,6 +328,7 @@ private:
 	TSharedPtr<SAethervaleDraggableFrame> QuestTrackerDragFrame;
 	TSharedPtr<SAethervaleMinimap> MinimapWidget;
 	TSharedPtr<SAethervaleWorldMap> WorldMapWidget;
+	TSharedPtr<SAethervaleZoneBanner> ZoneBannerWidget;
 	TSharedPtr<SAethervaleQuestTracker> QuestTrackerWidget;
 	TSharedPtr<SAethervaleDraggableFrame> CharacterSheetDragFrame;
 	TSharedPtr<SAethervaleDraggableFrame> BagGridDragFrame;

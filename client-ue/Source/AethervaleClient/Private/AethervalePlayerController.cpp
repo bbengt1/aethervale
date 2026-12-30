@@ -27,6 +27,7 @@
 #include "AethervaleSlateWidgets.h"
 #include "AethervaleLoginStore.h"
 #include "UI/AethervaleMinimap.h"
+#include "UI/AethervaleZoneBanner.h"
 #include "UI/AethervaleUITheme.h"
 #include "UI/AethervalePerfWidgets.h"
 #include "AethervaleGraphicsSettings.h"
@@ -1821,6 +1822,11 @@ void AAethervalePlayerController::OnNetAuthError(const FString& Message)
 
 void AAethervalePlayerController::OnNetDisconnected(const FString& Reason)
 {
+	if (bEnteredWorldThisConnection)
+	{
+		bReconnectPending = true;
+		bEnteredWorldThisConnection = false;
+	}
 	if (LyraClient)
 	{
 		LyraClient->ResetPlayback();
@@ -1878,6 +1884,15 @@ void AAethervalePlayerController::OnNetEnterWorldOk(int64 EntityId, const FAethe
 	ShowPhaseWidget(EAethervaleClientPhase::InWorld);
 	const int32 SpawnZoneId = (SelfState.ZoneId == 2) ? 2 : 1;
 	ApplyZoneSwap(SpawnZoneId, FAethervaleMapProjection::GetZoneDisplayName(SpawnZoneId));
+
+	// M19.1 item 9: zone entry banner on login (and on reconnect, unless disabled).
+	const bool bReconnect = bReconnectPending;
+	bReconnectPending = false;
+	bEnteredWorldThisConnection = true;
+	if (ZoneChatWidget.IsValid() && FAethervaleZoneBannerState::ShouldShowOnEnterWorld(bReconnect))
+	{
+		ZoneChatWidget->ShowZoneBanner(SpawnZoneId, FAethervaleMapProjection::GetZoneDisplayName(SpawnZoneId));
+	}
 
 	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 	{
@@ -2611,6 +2626,12 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 		? FAethervaleMapProjection::GetZoneDisplayName(Data.ToZoneId)
 		: Data.ZoneName;
 	ApplyZoneSwap(Data.ToZoneId, DisplayZoneName);
+
+	// M19.1 item 9: zone entry banner on every zone change / portal.
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ShowZoneBanner(Data.ToZoneId, DisplayZoneName);
+	}
 
 	if (UWorld* World = GetWorld())
 	{
