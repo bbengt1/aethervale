@@ -2636,11 +2636,38 @@ void AAethervalePlayerController::OnNetVendorCatalog(const FAethervaleVendorCata
 	{
 		return;
 	}
-	// A late stock refresh must not reopen a window the player closed.
-	if (bWasRefresh && !ZoneChatWidget->IsVendorPanelOpen() && InteractingNpcId != Catalog.NpcEntityId)
+
+	// Catalogs arrive asynchronously. Drop them unless the same vendor interaction is still active.
+	const TWeakObjectPtr<AAethervaleRemoteCharacter>* Found = RemoteEntities.Find(Catalog.NpcEntityId);
+	const AAethervaleRemoteCharacter* Npc = Found ? Found->Get() : nullptr;
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	bool bActiveVendor = Catalog.NpcEntityId != 0 && InteractingNpcId == Catalog.NpcEntityId
+		&& Npc && Npc->IsAlive() && LocalChar;
+	if (bActiveVendor)
 	{
+		// The player may have walked away or closed the dialog since the last tick.
+		// Wire positions are Y-up meters; the ground plane is X/Z (#203).
+		const FVector PlayerWire = LocalChar->GetPredictedWirePosition();
+		const FVector NpcWire = Npc->GetLatestWirePosition();
+		const double DistMeters = aethervale::lyra::PlanarDistanceXZ(PlayerWire.X, PlayerWire.Z, NpcWire.X, NpcWire.Z);
+		const bool bDialogOpen = ZoneChatWidget->IsQuestDialogOpen() || ZoneChatWidget->IsVendorPanelOpen();
+		const bool bDialogClosed = bInteractionDialogSeen && !bDialogOpen;
+		if (DistMeters > 5.0 || bDialogClosed)
+		{
+			EndNpcInteraction();
+			bActiveVendor = false;
+		}
+	}
+	if (!bActiveVendor)
+	{
+		// Keep the pending request of a different NPC the player may have switched to.
+		if (PendingVendorCatalogNpcId == Catalog.NpcEntityId)
+		{
+			PendingVendorCatalogNpcId = 0;
+		}
 		return;
 	}
+
 	PendingVendorCatalogNpcId = 0;
 	// OpenVendorPanel shows the Auctioneer's line instead of a window.
 	ZoneChatWidget->OpenVendorPanel(Catalog);

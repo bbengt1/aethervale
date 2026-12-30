@@ -58,6 +58,9 @@ public:
 	static void DisconnectForLogout(UAethervaleNetSubsystem* Net);
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAethervaleVendorCatalogTestFixture;
+#endif
 	void BindNetEvents(UAethervaleNetSubsystem* Net);
 	void ShowPhaseWidget(EAethervaleClientPhase NewPhase);
 	void ClearActiveWidget();
