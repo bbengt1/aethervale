@@ -188,7 +188,7 @@ bool FAethervaleVendorStockTest::RunTest(const FString& Parameters)
 	int32 GotRestock = 0;
 	Net->OnVendorCatalog.AddLambda([&Got](const FAethervaleVendorCatalogData& In) { Got = In; });
 	Net->OnServerErrorCode.AddLambda([&GotCode, &GotRestock](const FString& Code, int32 Seconds) { GotCode = Code; GotRestock = Seconds; });
-	Net->ProcessServerPayload(TEXT("{\"type\":\"VendorCatalog\",\"npc_entity_id\":1000200,\"npc_name\":\"Garrick Ironhand\",\"items\":[{\"item_id\":\"a\",\"buy_price\":30,\"sell_price\":12},{\"item_id\":\"b\",\"buy_price\":208,\"sell_price\":52,\"stock_remaining\":0,\"restock_seconds\":540}]}"));
+	Net->ProcessServerPayload(TEXT("{\"type\":\"VendorCatalog\",\"zone_epoch\":0,\"npc_entity_id\":1000200,\"npc_name\":\"Garrick Ironhand\",\"items\":[{\"item_id\":\"a\",\"buy_price\":30,\"sell_price\":12},{\"item_id\":\"b\",\"buy_price\":208,\"sell_price\":52,\"stock_remaining\":0,\"restock_seconds\":540}]}"));
 	if (TestEqual(TEXT("Two items decoded"), Got.Items.Num(), 2))
 	{
 		TestFalse(TEXT("Unlimited decoded"), Got.Items[0].bLimitedStock);

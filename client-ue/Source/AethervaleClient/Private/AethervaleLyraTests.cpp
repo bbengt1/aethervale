@@ -54,7 +54,7 @@ namespace AethervaleLyraTest
 			Bytes.Add(static_cast<uint8>(U & 0xFF));
 			Bytes.Add(static_cast<uint8>(U >> 8));
 		}
-		return FString::Printf(TEXT("{\"type\":\"NpcVoice\",\"npc_entity_id\":1000100,\"utterance_id\":%llu,\"codec\":\"pcm16\",\"sample_rate\":24000,\"chunk_index\":%d,\"final\":%s,\"audio_b64\":\"%s\"}"),
+		return FString::Printf(TEXT("{\"type\":\"NpcVoice\",\"zone_epoch\":0,\"npc_entity_id\":1000100,\"utterance_id\":%llu,\"codec\":\"pcm16\",\"sample_rate\":24000,\"chunk_index\":%d,\"final\":%s,\"audio_b64\":\"%s\"}"),
 			static_cast<unsigned long long>(Utterance), Index, bFinal ? TEXT("true") : TEXT("false"), *FBase64::Encode(Bytes));
 	}
 
@@ -140,7 +140,7 @@ bool FAethervaleLyraThinkingReplyTest::RunTest(const FString& Parameters)
 	FAethervaleChatEntry Got;
 	Net->OnChatMessage.AddLambda([&Got](const FAethervaleChatEntry& E) { Got = E; });
 	TestTrue(TEXT("NPC ChatBroadcast parses"), Net->ProcessServerPayload(
-		TEXT("{\"type\":\"ChatBroadcast\",\"channel\":\"npc\",\"from_entity_id\":1000100,\"from_name\":\"Ranger Lyra\",\"text\":\"The woods are restless.\",\"server_tick\":10,\"utterance_id\":9007199254740993}")));
+		TEXT("{\"type\":\"ChatBroadcast\",\"zone_epoch\":0,\"channel\":\"npc\",\"from_entity_id\":1000100,\"from_name\":\"Ranger Lyra\",\"text\":\"The woods are restless.\",\"server_tick\":10,\"utterance_id\":9007199254740993}")));
 	TestTrue(TEXT("utterance_id present"), Got.bHasUtteranceId);
 	TestTrue(TEXT("utterance_id exact"), Got.UtteranceId == 9007199254740993ULL);
 

@@ -194,6 +194,7 @@ private:
 	void OnNetServerErrorCode(const FString& Code, int32 RestockSeconds);
 	void TickVendorWindow(float DeltaSeconds);
 	void OnNetZoneTransfer(const FAethervaleZoneTransferData& Data);
+	void OnNetEconomyResult(const FAethervaleEconomyResultData& Result);
 	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
 	void OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data);
 	void OnNetWorldObjectUpdate(const FAethervaleWorldObjectEntry& Entry);

@@ -487,6 +487,38 @@ struct AETHERVALECLIENT_API FAethervaleZoneTransferData
 
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	float DayLengthSeconds = 1200.0f;
+
+	/** Protocol v12: "portal" or "border". */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString TransferReason;
+
+	/** Protocol v12: present on "border" transfers (e.g. "z1_z2"), absent on "portal". */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bHasLinkId = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString LinkId;
+
+	/** Protocol v12: monotonically increasing zone epoch set by this transfer. */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 TransferEpoch = 0;
+
+	/** Protocol v12: last processed movement input sequence number. */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 LastProcessedSeq = 0;
+};
+
+/** Protocol v12 S -> C account-level EconomyResult payload (ADR-0023). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleEconomyResultData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString RequestId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Status;
 };
 
 /** v0.7 S -> C WorldTimeSync payload (ADR-0015). */

@@ -70,6 +70,8 @@ struct AETHERVALECLIENT_API FAethervaleVendorWindowState
 
 	/** Server-confirmed inventory. Releases the lock. */
 	void ApplyInventory(const FAethervaleInventoryData& InInventory);
+	/** Protocol v12 EconomyResult. Returns true when it answered the pending trade. */
+	bool ApplyEconomyResult(const FString& RequestId, const FString& ResultStatus);
 	/** Server error. Returns true when it answered the pending trade. */
 	bool ApplyError(const FString& Code, int32 RestockSeconds);
 	void FailSend();
@@ -77,6 +79,8 @@ struct AETHERVALECLIENT_API FAethervaleVendorWindowState
 	bool Tick(float DeltaSeconds);
 	/** True once when limited stock should be re-read from the server. */
 	bool ConsumeRefreshRequest();
+	/** True once when an in-flight trade timed out (so its request_id can be kept for retry). */
+	bool ConsumeTradeTimeout();
 
 	bool IsOpen() const { return bOpen; }
 	bool IsInFlight() const { return bInFlight; }
@@ -101,6 +105,7 @@ private:
 	bool bLimitedBuyInFlight = false;
 	bool bRefreshWanted = false;
 	bool bExpiryRefreshSent = false;
+	bool bTradeTimedOut = false;
 	bool bStatusError = false;
 	float InFlightSeconds = 0.0f;
 	float CatalogAgeSeconds = 0.0f;
@@ -126,10 +131,12 @@ public:
 	bool RequestBuy(const FString& ItemId);
 	bool RequestSell(int32 BagSlot, int32 QuantityOverride = 0);
 	void ApplyInventory(const FAethervaleInventoryData& Inventory);
+	bool ApplyEconomyResult(const FString& RequestId, const FString& ResultStatus);
 	bool ApplyError(const FString& Code, int32 RestockSeconds);
 	void FailSend();
 	void AdvanceTime(float DeltaSeconds);
 	bool ConsumeRefreshRequest() { return State.ConsumeRefreshRequest(); }
+	bool ConsumeTradeTimeout() { return State.ConsumeTradeTimeout(); }
 
 	const FAethervaleVendorWindowState& GetState() const { return State; }
 

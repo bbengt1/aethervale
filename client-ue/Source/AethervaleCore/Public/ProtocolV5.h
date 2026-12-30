@@ -15,12 +15,98 @@ struct FFrameDecodeResult {
 	std::string error;
 };
 
-/// Pure C++20 implementation of Aethervale protocol/messages.md v0.5 framing & C->S builders.
+/// Server-to-client zone_epoch message classification (ADR-0023 §8.4, protocol v12).
+enum class EServerMessageEpochClass {
+	SetsEpoch,
+	ZoneScoped,
+	Mixed,
+	AccountLevel,
+	Unknown
+};
+
+/// Decision returned by FProtocolV5::EvaluateServerMessageEpoch.
+enum class EEpochFilterAction {
+	Accept,
+	DropStale,
+	RejectMissingEpoch
+};
+
+/// Context extracted from a Mixed server message to decide if an omitted zone_epoch is valid.
+struct FServerEpochContext {
+	std::optional<int64_t> entity_id;
+	int64_t local_entity_id = 0;
+	std::string_view chat_channel;
+};
+
+enum class EVendorActionKind {
+	Buy,
+	Sell
+};
+
+struct FVendorRequestKey {
+	EVendorActionKind kind = EVendorActionKind::Buy;
+	uint64_t npc_entity_id = 0;
+	std::string item_id;
+	uint32_t bag_slot = 0;
+	uint32_t quantity = 0;
+
+	bool operator==(const FVendorRequestKey& other) const = default;
+};
+
+/// Tracks idempotency request_id values and exact payloads for VendorBuy / VendorSell (protocol v12).
+/// Unresolved requests survive disconnects and relogs of the same character.
+class AETHERVALECORE_API FVendorRequestTracker {
+public:
+	/// Returns a request_id for `key`, reusing the id of an unresolved request with the
+	/// exact same payload. A different request always gets a fresh id.
+	std::string AcquireRequestId(const FVendorRequestKey& key);
+
+	/// Records the serialized request sent for this id.
+	void SetPayload(std::string_view request_id, std::string_view payload);
+
+	/// Returns the most recent unresolved request (for an explicit resend).
+	std::optional<FVendorRequestKey> MostRecentRequest() const;
+
+	/// Marks in-flight requests as retryable (send failure, timeout, persistence_failed, economy_conflict, disconnect,
+	/// or leaving the world). Retains their ids and payloads.
+	void MarkRetryableFailure();
+
+	/// Clears all unresolved requests only when a different character enters the world.
+	void OnEnterWorld(int64_t character_id);
+
+	/// Marks a specific request complete on its EconomyResult. An empty id does nothing.
+	void Complete(std::string_view request_id);
+
+	/// Applies a server Error only to the entry with the same request_id. Errors without
+	/// a request_id never change a pending entry. persistence_failed and economy_conflict keep the entry retryable.
+	void OnError(std::string_view request_id, std::string_view code);
+
+	/// Clears in-flight and retryable state. Never resets the UUID generator.
+	void Clear();
+
+	const std::string& InFlightRequestId() const;
+	const std::string& RetryableRequestId() const;
+	const std::string& Payload(std::string_view request_id) const;
+	size_t Size() const { return entries_.size(); }
+
+private:
+	struct FEntry {
+		FVendorRequestKey key;
+		std::string request_id;
+		std::string payload;
+		bool retryable = false;
+	};
+	std::vector<FEntry> entries_;
+	std::optional<int64_t> character_id_;
+};
+
+/// Pure C++20 implementation of Aethervale protocol/messages.md framing, v12 epoch filtering & C->S builders.
 class AETHERVALECORE_API FProtocolV5 {
 public:
-	static constexpr uint32_t PROTOCOL_VERSION = 11;
+	static constexpr uint32_t PROTOCOL_VERSION = 12;
 	static constexpr std::string_view CLIENT_VERSION = "0.10.0-ue";
 	static constexpr uint32_t MAX_FRAME_BYTES = 65536;
+	static constexpr size_t MAX_REQUEST_ID_LEN = 64;
 
 	/// Encodes a UTF-8 JSON payload into a big-endian u32 length-prefixed TCP frame.
 	static std::optional<std::vector<uint8_t>> EncodeFrame(std::string_view json_payload);
@@ -34,6 +120,19 @@ public:
 
 	/// Extracts the top-level `"type":"..."` tag from a JSON object payload.
 	static std::optional<std::string> ExtractMessageType(std::string_view json_payload);
+
+	// --- Protocol v12 economy request_id & ADR-0023 §8.4 epoch helpers ---
+	static bool IsValidRequestId(std::string_view id);
+	static std::string GenerateEconomyRequestId();
+	static EServerMessageEpochClass ClassifyServerMessageEpoch(std::string_view msg_type);
+	static bool IsZoneScopedChatChannel(std::string_view channel);
+	static bool IsClientGameplayChatChannel(std::string_view channel);
+	static EEpochFilterAction EvaluateServerMessageEpoch(
+		std::string_view msg_type,
+		std::optional<uint64_t> msg_epoch,
+		uint64_t current_epoch,
+		const FServerEpochContext& ctx = {}
+	);
 
 	// --- Canonical C -> S v0.5 JSON builders ---
 	static std::string MakeHello(std::string_view client_version = CLIENT_VERSION);
@@ -56,32 +155,54 @@ public:
 		int32_t strafe,
 		int32_t turn,
 		double yaw_rad,
-		bool run
+		bool run,
+		uint64_t zone_epoch = 0
 	);
-	static std::string MakeTargetSelect(std::optional<uint64_t> target_id);
-	static std::string MakeAbilityUse(std::string_view ability_id, std::optional<uint64_t> target_id = std::nullopt);
-	static std::string MakeChatSend(std::string_view text, std::string_view channel = "zone");
+	static std::string MakeTargetSelect(std::optional<uint64_t> target_id, uint64_t zone_epoch = 0);
+	static std::string MakeAbilityUse(
+		std::string_view ability_id,
+		std::optional<uint64_t> target_id = std::nullopt,
+		uint64_t zone_epoch = 0
+	);
+	static std::string MakeChatSend(
+		std::string_view text,
+		std::string_view channel = "zone",
+		uint64_t zone_epoch = 0
+	);
 	static std::string MakePing(uint64_t nonce, uint64_t client_time_ms);
-	static std::string MakeLootPickup(uint64_t loot_id);
-	static std::string MakeItemEquip(uint32_t bag_slot);
-	static std::string MakeItemUnequip(std::string_view equip_slot);
-	static std::string MakeItemUse(uint32_t bag_slot);
-	static std::string MakeItemDrop(uint32_t bag_slot);
+	static std::string MakeLootPickup(uint64_t loot_id, uint64_t zone_epoch = 0);
+	static std::string MakeItemEquip(uint32_t bag_slot, uint64_t zone_epoch = 0);
+	static std::string MakeItemUnequip(std::string_view equip_slot, uint64_t zone_epoch = 0);
+	static std::string MakeItemUse(uint32_t bag_slot, uint64_t zone_epoch = 0);
+	static std::string MakeItemDrop(uint32_t bag_slot, uint64_t zone_epoch = 0);
 
-	// --- Canonical C -> S v0.6 Quest & Vendor JSON builders ---
-	static std::string MakeQuestAccept(uint64_t npc_entity_id, std::string_view quest_id);
-	static std::string MakeQuestAbandon(std::string_view quest_id);
-	static std::string MakeQuestTurnIn(uint64_t npc_entity_id, std::string_view quest_id);
-	static std::string MakeVendorCatalogRequest(uint64_t npc_entity_id);
-	static std::string MakeVendorBuy(uint64_t npc_entity_id, std::string_view item_id, uint32_t quantity);
-	static std::string MakeVendorSell(uint64_t npc_entity_id, uint32_t bag_slot, uint32_t quantity);
+	// --- Canonical C -> S v0.6 / v12 Quest & Vendor JSON builders ---
+	static std::string MakeQuestAccept(uint64_t npc_entity_id, std::string_view quest_id, uint64_t zone_epoch = 0);
+	static std::string MakeQuestAbandon(std::string_view quest_id, uint64_t zone_epoch = 0);
+	static std::string MakeQuestTurnIn(uint64_t npc_entity_id, std::string_view quest_id, uint64_t zone_epoch = 0);
+	static std::string MakeVendorCatalogRequest(uint64_t npc_entity_id, uint64_t zone_epoch = 0);
+	static std::string MakeVendorBuy(
+		uint64_t npc_entity_id,
+		std::string_view item_id,
+		uint32_t quantity,
+		std::string_view request_id,
+		uint64_t zone_epoch = 0
+	);
+	static std::string MakeVendorSell(
+		uint64_t npc_entity_id,
+		uint32_t bag_slot,
+		uint32_t quantity,
+		std::string_view request_id,
+		uint64_t zone_epoch = 0
+	);
 
-	// --- Canonical C -> S v0.7 Multi-Zone Portal JSON builder ---
-	static std::string MakePortalUse(std::string_view portal_id);
+	// --- Canonical C -> S v0.7 / v12 Multi-Zone Portal & Transfer JSON builders ---
+	static std::string MakePortalUse(std::string_view portal_id, uint64_t zone_epoch = 0);
+	static std::string MakeZoneTransferReady(uint64_t transfer_epoch);
 
 	// --- Canonical C -> S v0.8 Living World & Social JSON builders (ADR-0018) ---
-	static std::string MakeWorldObjectInteract(uint64_t object_id);
-	static std::string MakeEmoteSit();
+	static std::string MakeWorldObjectInteract(uint64_t object_id, uint64_t zone_epoch = 0);
+	static std::string MakeEmoteSit(uint64_t zone_epoch = 0);
 	static std::string MakePartyInvite(std::string_view target_name);
 	static std::string MakePartyInviteResponse(uint64_t invite_id, bool accept);
 	static std::string MakePartyLeave();
@@ -100,7 +221,7 @@ public:
 	static std::string MakeGuildPromote(std::string_view target_name, std::string_view rank);
 	static std::string MakeGuildSetMotd(std::string_view motd);
 	static std::string MakeGuildDisband();
-	static std::string MakeCraftRequest(uint64_t station_object_id, std::string_view recipe_id);
+	static std::string MakeCraftRequest(uint64_t station_object_id, std::string_view recipe_id, uint64_t zone_epoch = 0);
 };
 
 } // namespace aethervale
