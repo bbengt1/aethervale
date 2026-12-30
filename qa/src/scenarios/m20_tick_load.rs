@@ -289,7 +289,7 @@ fn observe(shared: &Shared, world: &Mutex<World>, index: usize, msg: Option<&Ser
                 g.error(format!("player {}: server error {text}", index + 1));
             }
         }
-        ServerMessage::CharacterActionReject { action, reason } => {
+        ServerMessage::CharacterActionReject { action, reason, .. } => {
             lock(&shared.global)
                 .error(format!("player {}: {action} rejected: {reason}", index + 1));
         }
