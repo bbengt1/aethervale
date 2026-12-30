@@ -738,6 +738,9 @@ def check_structure_and_reachability(shapes, placements, consts, report, prefix=
     targets = [p for p in placements.points if p.kind in INTERACTION_KINDS] + list(placements.interactions)
     for p in targets:
         for s in structures:
+            # A world object, such as a gate, may overlap its own collider.
+            if p.kind == "interaction" and p.object_id is not None and s.world_object_id == p.object_id:
+                continue
             if p.kind in ("npc", "quest_giver", "mailbox"):
                 hit = point_in_shape(s, p.pos, consts.radius, consts.height)
                 what = f"overlaps {s.label} (wall or building, grown by {consts.radius:g} m)"

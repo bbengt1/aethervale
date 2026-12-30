@@ -36,13 +36,13 @@ EMBED = 0.06
 BELOW_GROUND = 0.5
 
 
-def obb(part, ue_x, ue_y, size_x, size_y, top, linked=True, blocks_los=False):
-    return {"blocks_los": blocks_los,"part": part, "type": "obb", "lx": ue_y, "lz": -ue_x,
+def obb(part, ue_x, ue_y, size_x, size_y, top, linked=True):
+    return {"part": part, "type": "obb", "lx": ue_y, "lz": -ue_x,
             "half_w": size_y / 2.0, "half_d": size_x / 2.0, "top": top, "linked": linked}
 
 
-def circle(part, ue_x, ue_y, diameter, top, linked=True, blocks_los=False):
-    return {"blocks_los": blocks_los,"part": part, "type": "circle", "lx": ue_y, "lz": -ue_x,
+def circle(part, ue_x, ue_y, diameter, top, linked=True):
+    return {"part": part, "type": "circle", "lx": ue_y, "lz": -ue_x,
             "r": diameter / 2.0, "top": top, "linked": linked}
 
 
@@ -70,6 +70,52 @@ FOOTPRINTS = {
         obb("anvil", 0.18, 0.85, 0.46, 0.90, 0.85),  # AnvilStump + AnvilBody + AnvilHorn (0.40..1.30)
     ],
 }
+
+# Interaction line of sight. Blocked by solid, opaque surfaces at least 2 m tall
+# and wider than a person (Architect ruling). Every structure part and every
+# scenery or scatter type must be declared here; anything else fails the bake.
+STRUCTURE_BLOCKS_LOS = {
+    ("sanctuary_bench", ""): False,
+    ("outpost_bench", ""): False,
+    ("campfire_stool", ""): False,
+    ("tavern_chair", ""): False,
+    ("sanctuary_gate", "leaf"): True,
+    ("sanctuary_gate", "post_left"): False,
+    ("sanctuary_gate", "post_right"): False,
+    ("sanctuary_gate", "fence_left"): False,
+    ("sanctuary_gate", "fence_right"): False,
+    ("outpost_gate", "leaf"): True,
+    ("outpost_gate", "post_left"): False,
+    ("outpost_gate", "post_right"): False,
+    ("outpost_gate", "fence_left"): False,
+    ("outpost_gate", "fence_right"): False,
+    ("station_alchemy", ""): False,
+    ("mailbox", ""): False,
+    ("station_forge", "hearth"): False,
+    ("station_forge", "anvil"): False,
+}
+
+SCENERY_BLOCKS_LOS = {
+    "campfire": False,
+    "signpost": False,
+    "crate": False,
+    "tent": True,
+    "portal_pillar": False,
+    "ruin_pillar": False,
+    "pine": False,
+    "oak": False,
+    "boulder": False,
+}
+
+
+def declared_blocks_los(table, key, category):
+    if key not in table:
+        raise ValueError(f"unknown {category} type for blocks_los: {key!r}")
+    value = table[key]
+    if not isinstance(value, bool):
+        raise ValueError(f"{category} type {key!r} must declare blocks_los as true or false")
+    return value
+
 
 # (world_object_id, template_id, x, z, yaw_radians)
 PLACEMENTS = {
@@ -144,6 +190,7 @@ def build_scenery(zone_id, height):
     items = list(SCENERY[zone_id])
     baked = json.loads((TERRAIN_DIR / "biome_scatter_baked.json").read_text(encoding="utf-8"))
     for i, (kind, x, z, sx, sy, sz) in enumerate(baked[str(zone_id)]):
+        declared_blocks_los(SCENERY_BLOCKS_LOS, kind, "scatter")
         name = f"{kind}_{i:03d}"
         if kind == "boulder":
             top = 1.2 * sz
@@ -152,6 +199,7 @@ def build_scenery(zone_id, height):
             items.append(s_circle(name, kind, x, z, TRUNK_R[kind] * sx, 6.0 * sx))
     out = []
     for it in items:
+        declared_blocks_los(SCENERY_BLOCKS_LOS, it["kind"], "scenery")
         base = height(it["x"], it["z"])
         e = {"id": f"z{zone_id}_{it['name']}", "type": "circle" if "r" in it else "obb",
              "x": rnd(it["x"]), "z": rnd(it["z"])}
@@ -162,7 +210,7 @@ def build_scenery(zone_id, height):
         e["y_min"] = rnd(base - 1.5)
         e["y_max"] = rnd(base + it["top"])
         e["source"] = f"scenery:{it['kind']}"
-        e["blocks_los"] = False  # scenery props
+        e["blocks_los"] = declared_blocks_los(SCENERY_BLOCKS_LOS, it["kind"], "scenery")
         out.append(e)
     return out
 
@@ -197,9 +245,12 @@ def build(zone_id):
     height = load_height(zone_id)
     out = []
     for oid, template, x, z, yaw in PLACEMENTS[zone_id]:
+        if template not in FOOTPRINTS:
+            raise ValueError(f"unknown structure type for blocks_los: {template!r}")
         base = height(x, z)
         c, s = math.cos(yaw), math.sin(yaw)
         for f in FOOTPRINTS[template]:
+            blocks_los = declared_blocks_los(STRUCTURE_BLOCKS_LOS, (template, f["part"]), "structure")
             cid = f"z{zone_id}_{template}" + (f"_{f['part']}" if f["part"] else "")
             entry = {
                 "id": cid,
@@ -218,7 +269,7 @@ def build(zone_id):
             if f["linked"]:
                 entry["world_object_id"] = oid
             entry["source"] = template
-            entry["blocks_los"] = f["blocks_los"]
+            entry["blocks_los"] = blocks_los
             out.append(entry)
     return out + build_scenery(zone_id, height)
 

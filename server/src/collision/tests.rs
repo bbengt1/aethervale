@@ -377,7 +377,18 @@ fn interaction_line_of_sight_reads_blocks_los() {
     for zone in [1, 2, 3] {
         let world = CollisionWorld::for_zone(zone).unwrap();
         if zone < 3 {
-            assert!(world.colliders().iter().all(|c| !c.blocks_los));
+            let blockers: Vec<&str> = world
+                .colliders()
+                .iter()
+                .filter(|c| c.blocks_los)
+                .map(|c| c.id.as_str())
+                .collect();
+            let expected = if zone == 1 {
+                vec!["z1_sanctuary_gate_leaf", "z1_tent"]
+            } else {
+                vec!["z2_outpost_gate_leaf"]
+            };
+            assert_eq!(blockers, expected);
         } else {
             let get = |id: &str| world.colliders().iter().find(|c| c.id == id).unwrap();
             assert!(get("z3_bowyer_wall_north").blocks_los);

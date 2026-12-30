@@ -205,7 +205,7 @@
   "colliders": [
     {"id": "z2_outpost_bench", "type": "obb", "x": -3.5, "z": -7.5, "half_w": 0.85, "half_d": 0.26, "yaw_deg": 0.0, "y_min": -0.5, "y_max": 0.93, "world_object_id": 3000101, "source": "outpost_bench", "blocks_los": false},
     {"id": "z2_campfire_stool", "type": "circle", "x": 3.5, "z": -7.5, "r": 0.28, "y_min": -0.5, "y_max": 0.4, "world_object_id": 3000102, "source": "campfire_stool", "blocks_los": false},
-    {"id": "z2_outpost_gate_leaf", "type": "obb", "x": 0.0, "z": -13.5, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0.0, "y_min": -0.5, "y_max": 2.16, "world_object_id": 3000103, "source": "outpost_gate", "blocks_los": false},
+    {"id": "z2_outpost_gate_leaf", "type": "obb", "x": 0.0, "z": -13.5, "half_w": 0.96, "half_d": 0.09, "yaw_deg": 0.0, "y_min": -0.5, "y_max": 2.16, "world_object_id": 3000103, "source": "outpost_gate", "blocks_los": true},
     {"id": "z2_outpost_gate_post_left", "type": "obb", "x": -1.1, "z": -13.5, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0.0, "y_min": -0.5, "y_max": 2.54, "source": "outpost_gate", "blocks_los": false},
     {"id": "z2_outpost_gate_post_right", "type": "obb", "x": 1.1, "z": -13.5, "half_w": 0.23, "half_d": 0.23, "yaw_deg": 0.0, "y_min": -0.5, "y_max": 2.54, "source": "outpost_gate", "blocks_los": false},
     {"id": "z2_outpost_gate_fence_left", "type": "obb", "x": -1.945, "z": -13.5, "half_w": 0.615, "half_d": 0.11, "yaw_deg": 0.0, "y_min": -0.5, "y_max": 1.72, "source": "outpost_gate", "blocks_los": false},
