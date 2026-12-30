@@ -1498,6 +1498,16 @@ The error's `zone_epoch` is the server's **current** epoch. On `stale_state`, th
 
 `persistence_failed` (Rust `ErrorCode::PersistenceFailed`) means the server could not save or check the requested change. For a failed vendor transaction, inventory or equipment change, loot pickup, harvest, craft, quest turn-in, or portal transfer, nothing was applied. After a failed portal transfer, the player remains in the original zone. The client clears the pending action, shows the error, and keeps the last authoritative state. A later explicit retry of a vendor action should follow the `request_id` rules above.
 
+### Vendor `Error.request_id` (v12)
+
+An `Error` that answers `VendorBuy` or `VendorSell` includes the command's `request_id` when the server could read it. The field is optional and omitted when absent:
+
+```json
+{ "type": "Error", "zone_epoch": 0, "code": "insufficient_gold", "message": "need 8 gold, have 0", "request_id": "req-1" }
+```
+
+This applies to vendor errors including `sold_out`, `insufficient_gold`, `inventory_full`, `gold_cap`, `empty_slot`, `unknown_item`, `bad_message`, `persistence_failed`, and `stale_state`, and to gateway `bad_message` replies for a missing or invalid `zone_epoch` on those commands. The client uses `request_id` to clear the matching pending vendor request. Errors that do not answer `VendorBuy` or `VendorSell` omit `request_id`. If a vendor command cannot be decoded far enough to read `request_id`, the field is omitted.
+
 ### `EconomyResult` (New Account-Level `S -> C`)
 
 ```json

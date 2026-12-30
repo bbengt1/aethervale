@@ -1715,3 +1715,125 @@ async fn d3_vendor_request_id_dedup_survives_relog_and_zone_transfer() {
     stop_server(srv).await;
     cleanup_db(&path);
 }
+
+fn error_request_id(msgs: &[ServerMessage]) -> Option<Option<String>> {
+    msgs.iter().find_map(|m| match m {
+        ServerMessage::Error { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn vendor_error_replies_echo_request_id_over_tcp() {
+    let (path, srv, mut c, _, _char_id) = epoch_test_player("vendor-error-echo", 4.5, -3.5).await;
+
+    c.send(ClientMessage::VendorBuy {
+        npc_entity_id: 1_000_007,
+        item_id: "minor_healing_potion".into(),
+        quantity: 0,
+        request_id: "tcp-bad-qty".into(),
+    })
+    .await;
+    let msgs = c
+        .recv_until(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        msgs.last().unwrap(),
+        ServerMessage::Error {
+            code: ErrorCode::BadMessage,
+            request_id: Some(id),
+            ..
+        } if id == "tcp-bad-qty"
+    ));
+
+    c.send_raw_json(
+        r#"{"type":"VendorBuy","npc_entity_id":1000007,"item_id":"minor_healing_potion","quantity":1,"request_id":"tcp-missing-epoch"}"#,
+    )
+    .await;
+    let msgs = c
+        .recv_until(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        msgs.last().unwrap(),
+        ServerMessage::Error {
+            code: ErrorCode::BadMessage,
+            request_id: Some(id),
+            ..
+        } if id == "tcp-missing-epoch"
+    ));
+
+    c.send_raw_json(
+        r#"{"type":"VendorSell","zone_epoch":"nope","npc_entity_id":1000007,"bag_slot":0,"quantity":1,"request_id":"tcp-bad-epoch"}"#,
+    )
+    .await;
+    let msgs = c
+        .recv_until(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        msgs.last().unwrap(),
+        ServerMessage::Error {
+            code: ErrorCode::BadMessage,
+            request_id: Some(id),
+            ..
+        } if id == "tcp-bad-epoch"
+    ));
+
+    c.send_raw_json(
+        r#"{"type":"VendorBuy","zone_epoch":99,"npc_entity_id":1000007,"item_id":"minor_healing_potion","quantity":1,"request_id":"tcp-stale"}"#,
+    )
+    .await;
+    let msgs = c
+        .recv_until(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(
+        matches!(
+            msgs.last().unwrap(),
+            ServerMessage::Error {
+                code: ErrorCode::StaleState,
+                request_id: Some(id),
+                ..
+            } if id == "tcp-stale"
+        ),
+        "{:?}",
+        msgs.last()
+    );
+
+    c.send_raw_json(r#"{"type":"ItemDrop","bag_slot":0}"#).await;
+    let msgs = c
+        .recv_until(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(matches!(
+        msgs.last().unwrap(),
+        ServerMessage::Error {
+            code: ErrorCode::BadMessage,
+            request_id: None,
+            ..
+        }
+    ));
+
+    c.send(ClientMessage::VendorSell {
+        npc_entity_id: 1_000_007,
+        bag_slot: 0,
+        quantity: 1,
+        request_id: "tcp-empty".into(),
+    })
+    .await;
+    let msgs = c
+        .recv_until(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert!(
+        matches!(
+            msgs.last().unwrap(),
+            ServerMessage::Error {
+                request_id: Some(id),
+                ..
+            } if id == "tcp-empty"
+        ),
+        "{:?}",
+        msgs.last()
+    );
+    assert_eq!(error_request_id(&msgs), Some(Some("tcp-empty".into())));
+
+    stop_server(srv).await;
+    cleanup_db(&path);
+}

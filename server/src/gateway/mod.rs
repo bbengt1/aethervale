@@ -10,13 +10,14 @@ use crate::auth;
 use crate::config::ServerConfig;
 use crate::persistence::{AccountCreateError, AccountStore, CharacterCreateError, CharacterStore};
 use crate::protocol::{
-    decode_client_payload, encode_frame, extract_client_zone_epoch, is_client_gameplay_command,
-    normalize_and_validate_email, validate_chat, validate_chat_text, validate_client_version,
-    validate_display_name, validate_frame_length, validate_move_input, validate_password,
-    AuthRejectReason, CharacterAction, CharacterActionRejectReason, CharacterClass, ClientMessage,
-    DespawnReason, ErrorCode, FrameError, HelloRejectReason, MoveInputData, ServerMessage,
-    AUTH_RATE_LIMIT_WINDOW_SECS, CHAT_RATE_LIMIT_MAX, CHAT_RATE_LIMIT_WINDOW_SECS,
-    MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION, TICK_RATE_HZ,
+    client_vendor_request_id, decode_client_payload, encode_frame, extract_client_zone_epoch,
+    is_client_gameplay_command, normalize_and_validate_email, validate_chat, validate_chat_text,
+    validate_client_version, validate_display_name, validate_frame_length, validate_move_input,
+    validate_password, vendor_request_id_from_payload, AuthRejectReason, CharacterAction,
+    CharacterActionRejectReason, CharacterClass, ClientMessage, DespawnReason, ErrorCode,
+    FrameError, HelloRejectReason, MoveInputData, ServerMessage, AUTH_RATE_LIMIT_WINDOW_SECS,
+    CHAT_RATE_LIMIT_MAX, CHAT_RATE_LIMIT_WINDOW_SECS, MAX_CHARACTERS_PER_ACCOUNT, PROTOCOL_VERSION,
+    TICK_RATE_HZ,
 };
 use crate::session::{
     AccountClaim, SessionConnection, SessionId, SessionStore, WorldSessionRecord,
@@ -432,10 +433,13 @@ async fn handle_connection<S: SessionStore>(
                     last_valid_frame = Instant::now();
                     debug!(session_id, %peer_addr, %err, "invalid message payload");
                     let _ = outbound_tx
-                        .send(ServerMessage::error(
-                            ErrorCode::BadMessage,
-                            format!("invalid message: {err}"),
-                        ))
+                        .send(
+                            ServerMessage::error(
+                                ErrorCode::BadMessage,
+                                format!("invalid message: {err}"),
+                            )
+                            .with_request_id(vendor_request_id_from_payload(&payload)),
+                        )
                         .await;
                     continue;
                 }
@@ -1118,10 +1122,13 @@ async fn handle_connection<S: SessionStore>(
                 let zone = if is_client_gameplay_command(&msg) {
                     if client_zone_epoch_invalid {
                         let _ = outbound_tx
-                            .send(ServerMessage::error(
-                                ErrorCode::BadMessage,
-                                "zone_epoch must be a non-negative 64-bit integer",
-                            ))
+                            .send(
+                                ServerMessage::error(
+                                    ErrorCode::BadMessage,
+                                    "zone_epoch must be a non-negative 64-bit integer",
+                                )
+                                .with_request_id(client_vendor_request_id(&msg)),
+                            )
                             .await;
                         continue;
                     }
@@ -1131,10 +1138,13 @@ async fn handle_connection<S: SessionStore>(
                     } else {
                         if !matches!(msg, ClientMessage::MoveInput { .. }) {
                             let _ = outbound_tx
-                                .send(ServerMessage::error(
-                                    ErrorCode::BadMessage,
-                                    "gameplay command requires zone_epoch",
-                                ))
+                                .send(
+                                    ServerMessage::error(
+                                        ErrorCode::BadMessage,
+                                        "gameplay command requires zone_epoch",
+                                    )
+                                    .with_request_id(client_vendor_request_id(&msg)),
+                                )
                                 .await;
                         }
                         continue;

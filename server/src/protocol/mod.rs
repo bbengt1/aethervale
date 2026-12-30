@@ -1367,6 +1367,11 @@ pub enum ServerMessage {
         /// Present only on `sold_out` (v0.11): seconds until the item restocks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restock_seconds: Option<u32>,
+        /// Echoed on an `Error` that answers `VendorBuy` or `VendorSell` (v12).
+        /// Omitted when the error does not answer a vendor buy or sell, or when
+        /// the command's `request_id` could not be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
     },
 }
 
@@ -1402,6 +1407,7 @@ impl ServerMessage {
             code,
             message: message.into(),
             restock_seconds: None,
+            request_id: None,
         }
     }
 
@@ -1414,7 +1420,19 @@ impl ServerMessage {
             code,
             message: message.into(),
             restock_seconds: None,
+            request_id: None,
         }
+    }
+
+    /// Attaches the vendor `request_id` to an `Error`. Other messages are unchanged.
+    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
+        if let Self::Error {
+            request_id: slot, ..
+        } = &mut self
+        {
+            *slot = request_id;
+        }
+        self
     }
 
     /// Exhaustive ADR-0023 §8.4 classification of every `ServerMessage` variant.
@@ -1684,6 +1702,26 @@ pub fn update_client_zone_epoch(msg: &ServerMessage, zone_epoch: &mut u64) {
         ServerMessage::LoginOk { transfer_epoch, .. }
         | ServerMessage::ZoneTransfer { transfer_epoch, .. } => *zone_epoch = *transfer_epoch,
         _ => {}
+    }
+}
+
+/// If a raw client payload is a `VendorBuy` or `VendorSell` with a string
+/// `request_id`, returns that id so an `Error` answering it can echo it.
+pub fn vendor_request_id_from_payload(payload: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    let kind = value.get("type")?.as_str()?;
+    if kind != "VendorBuy" && kind != "VendorSell" {
+        return None;
+    }
+    value.get("request_id")?.as_str().map(str::to_string)
+}
+
+/// `request_id` carried by a decoded vendor buy or sell.
+pub fn client_vendor_request_id(msg: &ClientMessage) -> Option<String> {
+    match msg {
+        ClientMessage::VendorBuy { request_id, .. }
+        | ClientMessage::VendorSell { request_id, .. } => Some(request_id.clone()),
+        _ => None,
     }
 }
 

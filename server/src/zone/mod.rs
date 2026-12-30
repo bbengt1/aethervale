@@ -3132,6 +3132,15 @@ fn build_zone_npcs(
     }
 }
 
+fn vendor_command_request_id(cmd: &ZoneCommand) -> Option<String> {
+    match cmd {
+        ZoneCommand::VendorBuy { request_id, .. } | ZoneCommand::VendorSell { request_id, .. } => {
+            Some(request_id.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Authoritative in-memory world state for a single zone.
 struct WorldState {
     zone_id: u32,
@@ -3149,6 +3158,8 @@ struct WorldState {
     ai_talk: ai_talk::AiTalkState,
     /// Test override for the limited-stock clock (unix seconds).
     vendor_clock_unix: Option<i64>,
+    /// request_id of the VendorBuy or VendorSell currently being handled.
+    vendor_error_request_id: Option<String>,
     collision: CollisionWorld,
     leash_stuck: BTreeMap<u64, u32>,
 }
@@ -3177,6 +3188,7 @@ impl WorldState {
             terrain,
             ai_talk: ai_talk::AiTalkState::default(),
             vendor_clock_unix: None,
+            vendor_error_request_id: None,
             collision: CollisionWorld::for_zone(zone_id).unwrap_or_else(|e| panic!("{e}")),
             leash_stuck: BTreeMap::new(),
         }
@@ -5437,34 +5449,43 @@ impl WorldState {
             return Err(());
         };
         if player.state != EntityState::Alive {
-            let _ = player.outbound.try_send(ServerMessage::error(
-                ErrorCode::CasterDead,
-                "cannot interact with NPCs while dead",
-            ));
+            let _ = player.outbound.try_send(
+                ServerMessage::error(
+                    ErrorCode::CasterDead,
+                    "cannot interact with NPCs while dead",
+                )
+                .with_request_id(self.vendor_error_request_id.clone()),
+            );
             return Err(());
         }
         let Some(npc) = self.npcs.get(&npc_entity_id) else {
-            let _ = player.outbound.try_send(ServerMessage::error(
-                ErrorCode::InvalidTarget,
-                "NPC not found",
-            ));
+            let _ = player.outbound.try_send(
+                ServerMessage::error(ErrorCode::InvalidTarget, "NPC not found")
+                    .with_request_id(self.vendor_error_request_id.clone()),
+            );
             return Err(());
         };
         if npc.state != EntityState::Alive || npc.archetype != expected_archetype {
-            let _ = player.outbound.try_send(ServerMessage::error(
-                ErrorCode::InvalidTarget,
-                format!("target NPC is not a {expected_archetype}"),
-            ));
+            let _ = player.outbound.try_send(
+                ServerMessage::error(
+                    ErrorCode::InvalidTarget,
+                    format!("target NPC is not a {expected_archetype}"),
+                )
+                .with_request_id(self.vendor_error_request_id.clone()),
+            );
             return Err(());
         }
         let dx = player.position.x - npc.position.x;
         let dz = player.position.z - npc.position.z;
         if dx * dx + dz * dz > INTERACT_RANGE * INTERACT_RANGE {
             let dist = (dx * dx + dz * dz).sqrt();
-            let _ = player.outbound.try_send(ServerMessage::error(
-                ErrorCode::OutOfRange,
-                format!("NPC is out of range ({dist:.2} m > {INTERACT_RANGE:.2} m)"),
-            ));
+            let _ = player.outbound.try_send(
+                ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    format!("NPC is out of range ({dist:.2} m > {INTERACT_RANGE:.2} m)"),
+                )
+                .with_request_id(self.vendor_error_request_id.clone()),
+            );
             return Err(());
         }
         Ok(npc.name)
@@ -5705,11 +5726,10 @@ impl WorldState {
     /// Sends an error to one player.
     fn send_error_to(&self, entity_id: u64, code: ErrorCode, message: impl Into<String>) {
         if let Some(player) = self.players.get(&entity_id) {
-            let _ = player.outbound.try_send(ServerMessage::zone_error(
-                code,
-                message,
-                player.zone_epoch,
-            ));
+            let _ = player.outbound.try_send(
+                ServerMessage::zone_error(code, message, player.zone_epoch)
+                    .with_request_id(self.vendor_error_request_id.clone()),
+            );
         }
     }
 
@@ -5869,10 +5889,23 @@ impl WorldState {
         });
     }
 
+    fn handle_vendor_buy(
+        &mut self,
+        entity_id: u64,
+        npc_entity_id: u64,
+        item_id: String,
+        quantity: u32,
+        request_id: String,
+    ) {
+        self.vendor_error_request_id = Some(request_id.clone());
+        self.handle_vendor_buy_inner(entity_id, npc_entity_id, item_id, quantity, request_id);
+        self.vendor_error_request_id = None;
+    }
+
     /// Handles VendorBuy (protocol/messages.md v0.11):
     /// caster_dead -> invalid_target -> out_of_range -> bad_message -> unknown_item -> sold_out -> insufficient_gold -> inventory_full.
     /// The trade is one SQLite transaction; memory changes only after the commit.
-    fn handle_vendor_buy(
+    fn handle_vendor_buy_inner(
         &mut self,
         entity_id: u64,
         npc_entity_id: u64,
@@ -6015,6 +6048,7 @@ impl WorldState {
                         code: ErrorCode::SoldOut,
                         message: "sold out".to_string(),
                         restock_seconds: Some(secs),
+                        request_id: self.vendor_error_request_id.clone(),
                     });
                 }
                 return;
@@ -6166,10 +6200,23 @@ impl WorldState {
         }
     }
 
+    fn handle_vendor_sell(
+        &mut self,
+        entity_id: u64,
+        npc_entity_id: u64,
+        bag_slot: u8,
+        quantity: u32,
+        request_id: String,
+    ) {
+        self.vendor_error_request_id = Some(request_id.clone());
+        self.handle_vendor_sell_inner(entity_id, npc_entity_id, bag_slot, quantity, request_id);
+        self.vendor_error_request_id = None;
+    }
+
     /// Handles VendorSell (protocol/messages.md v0.11):
     /// caster_dead -> invalid_target -> out_of_range -> bad_message -> empty_slot -> bad_message -> gold_cap.
     /// Buyback is the item's sell_value. One SQLite transaction; memory changes after commit.
-    fn handle_vendor_sell(
+    fn handle_vendor_sell_inner(
         &mut self,
         entity_id: u64,
         npc_entity_id: u64,
@@ -7138,11 +7185,14 @@ pub fn spawn_zone(
                             Some(p) if p.zone_epoch == zone_epoch => *inner,
                             Some(_) => {
                                 if !matches!(*inner, ZoneCommand::MoveInput { .. }) {
+                                    world.vendor_error_request_id =
+                                        vendor_command_request_id(&inner);
                                     world.send_error_to(
                                         entity_id,
                                         ErrorCode::StaleState,
                                         "stale zone_epoch",
                                     );
+                                    world.vendor_error_request_id = None;
                                 }
                                 continue;
                             }
@@ -7364,15 +7414,18 @@ pub fn spawn_zone(
                         ZoneCommand::WithEpoch {
                             entity_id,
                             zone_epoch,
-                            ..
+                            inner,
                         } => {
                             if let Some(p) = world.players.get(&entity_id) {
                                 if p.zone_epoch != zone_epoch {
+                                    world.vendor_error_request_id =
+                                        vendor_command_request_id(&inner);
                                     world.send_error_to(
                                         entity_id,
                                         ErrorCode::StaleState,
                                         "stale zone_epoch",
                                     );
+                                    world.vendor_error_request_id = None;
                                 }
                             }
                         }
@@ -9156,11 +9209,14 @@ impl ZoneManager {
                 if let Some((_, player)) = self.find_player_by_entity_id(entity_id) {
                     if player.zone_epoch != zone_epoch {
                         if !matches!(*inner, ZoneCommand::MoveInput { .. }) {
-                            let _ = player.outbound.try_send(ServerMessage::zone_error(
-                                ErrorCode::StaleState,
-                                "stale zone_epoch",
-                                player.zone_epoch,
-                            ));
+                            let _ = player.outbound.try_send(
+                                ServerMessage::zone_error(
+                                    ErrorCode::StaleState,
+                                    "stale zone_epoch",
+                                    player.zone_epoch,
+                                )
+                                .with_request_id(vendor_command_request_id(&inner)),
+                            );
                         }
                         return;
                     }
@@ -12533,6 +12589,83 @@ mod tests {
             assert_eq!(db.bag, sync_bag, "trade {i}");
             assert_eq!(world.players[&1].gold, sync_gold);
         }
+    }
+
+    fn error_request_id(msgs: &[ServerMessage]) -> Option<Option<String>> {
+        msgs.iter().find_map(|m| match m {
+            ServerMessage::Error { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        })
+    }
+
+    #[tokio::test]
+    async fn vendor_errors_echo_request_id() {
+        let (mut world, mut rx, store, _rec) =
+            km_world("echo@test.invalid", "EchoTest", -42.0, -12.0, 5_000, vec![]).await;
+        world.vendor_clock_unix = Some(1_900_000_000);
+
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            3,
+            "sold-setup".into(),
+        );
+        km_ok(&mut rx);
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            1,
+            "sold-echo".into(),
+        );
+        let msgs = drain(&mut rx);
+        assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::SoldOut));
+        assert_eq!(error_request_id(&msgs), Some(Some("sold-echo".into())));
+
+        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".into(), 0, "bad-qty".into());
+        let msgs = drain(&mut rx);
+        assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::BadMessage));
+        assert_eq!(error_request_id(&msgs), Some(Some("bad-qty".into())));
+
+        world.players.get_mut(&1).unwrap().gold = 0;
+        world.handle_vendor_buy(1, 1_000_200, "copper_dagger".into(), 1, "poor-echo".into());
+        let msgs = drain(&mut rx);
+        assert_eq!(
+            error_code(&msgs).map(|e| e.0),
+            Some(ErrorCode::InsufficientGold)
+        );
+        assert_eq!(error_request_id(&msgs), Some(Some("poor-echo".into())));
+
+        world.handle_vendor_sell(1, 1_000_200, 15, 1, "empty-echo".into());
+        let msgs = drain(&mut rx);
+        assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::EmptySlot));
+        assert_eq!(error_request_id(&msgs), Some(Some("empty-echo".into())));
+
+        // A non-vendor error does not echo a request id.
+        world.send_error_to(1, ErrorCode::LootNotFound, "no loot");
+        let msgs = drain(&mut rx);
+        assert_eq!(error_request_id(&msgs), Some(None));
+
+        store.test_sql(
+            "CREATE TRIGGER km_echo_fail BEFORE UPDATE ON characters
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        world.players.get_mut(&1).unwrap().gold = 5_000;
+        world.handle_vendor_buy(
+            1,
+            1_000_200,
+            "copper_dagger".into(),
+            1,
+            "persist-echo".into(),
+        );
+        let msgs = drain(&mut rx);
+        assert_eq!(
+            error_code(&msgs).map(|e| e.0),
+            Some(ErrorCode::PersistenceFailed)
+        );
+        assert_eq!(error_request_id(&msgs), Some(Some("persist-echo".into())));
+        store.test_sql("DROP TRIGGER km_echo_fail;");
     }
 
     #[tokio::test]
@@ -16386,6 +16519,7 @@ mod m20_217_transfer_and_competition_tests {
         from: &CharacterRecord,
         to: &CharacterRecord,
         request: &str,
+        source_seq: i64,
     ) -> EconomyCommit {
         let mut sender = from.clone();
         let mut receiver = to.clone();
@@ -16402,7 +16536,7 @@ mod m20_217_transfer_and_competition_tests {
             now_unix: 1_700_000_000,
             characters: vec![
                 EconomyCharacterWrite {
-                    seq: store.next_save_seq(sender.id),
+                    seq: source_seq,
                     record: sender,
                     vendor_stock: None,
                 },
@@ -16437,8 +16571,12 @@ mod m20_217_transfer_and_competition_tests {
         let a = create(&store, "ReceiverA", 0, 0).await;
         let b = create(&store, "ReceiverB", 0, 0).await;
 
-        let first = transfer_commit(&store, &source, &a, "transfer-a");
-        let second = transfer_commit(&store, &source, &b, "transfer-b");
+        // Both commits are snapshots of the same pre-transfer source state, so
+        // they carry the same source save_seq. A later allocated seq would be a
+        // newer snapshot and is allowed to overwrite an earlier write.
+        let source_seq = store.next_save_seq(source.id);
+        let first = transfer_commit(&store, &source, &a, "transfer-a", source_seq);
+        let second = transfer_commit(&store, &source, &b, "transfer-b", source_seq);
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let handles: Vec<_> = [first, second]
             .into_iter()
