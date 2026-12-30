@@ -41,6 +41,8 @@ bool FAethervaleZoneBannerStateTest::RunTest(const FString& Parameters)
 	Banner.Show(1, FAethervaleMapProjection::GetZoneDisplayName(1));
 	TestTrue(TEXT("Shown on login"), Banner.IsVisible());
 	TestEqual(TEXT("Zone 1 name comes from the zone name table"), Banner.ZoneName, FAethervaleMapProjection::GetZoneDisplayName(1));
+	// Architect ruling: Zone 1's display name is "Aethervale Meadow".
+	TestEqual(TEXT("Zone 1 displays as Aethervale Meadow"), Banner.ZoneName, FString(TEXT("Aethervale Meadow")));
 	TestEqual(TEXT("Subtitle is the zone number"), Banner.Subtitle, FString(TEXT("Zone 1")));
 
 	Banner.Advance(State::FadeInSeconds + 0.5f);
@@ -51,6 +53,7 @@ bool FAethervaleZoneBannerStateTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Restart resets the clock"), Banner.ElapsedSeconds, 0.0f);
 	TestEqual(TEXT("Restart shows the new zone name"), Banner.ZoneName, FAethervaleMapProjection::GetZoneDisplayName(2));
 	TestEqual(TEXT("Restart shows the new subtitle"), Banner.Subtitle, FString(TEXT("Zone 2")));
+	TestEqual(TEXT("Zone 2 displays as Ashenwood Hollow"), Banner.ZoneName, FString(TEXT("Ashenwood Hollow")));
 	TestTrue(TEXT("Still visible after restart"), Banner.IsVisible());
 
 	// Rapid changes keep restarting; it expires TotalSeconds after the last one.

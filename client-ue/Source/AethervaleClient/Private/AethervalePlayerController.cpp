@@ -2628,9 +2628,13 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	ApplyZoneSwap(Data.ToZoneId, DisplayZoneName);
 
 	// M19.1 item 9: zone entry banner on every zone change / portal.
+	// Architect ruling: the banner names zones from the client's zone display table, so Zone 1 is
+	// always "Aethervale Meadow" even when the server's zone_name differs. The chat line is unchanged.
+	// ApplyZoneSwap clamps unknown ids the same way, so the banner matches the loaded zone.
 	if (ZoneChatWidget.IsValid())
 	{
-		ZoneChatWidget->ShowZoneBanner(Data.ToZoneId, DisplayZoneName);
+		const int32 BannerZoneId = (Data.ToZoneId == 2) ? 2 : 1;
+		ZoneChatWidget->ShowZoneBanner(BannerZoneId, FAethervaleMapProjection::GetZoneDisplayName(BannerZoneId));
 	}
 
 	if (UWorld* World = GetWorld())
