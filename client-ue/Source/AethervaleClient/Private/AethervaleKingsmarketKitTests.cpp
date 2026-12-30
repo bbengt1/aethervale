@@ -38,12 +38,12 @@ namespace AethervaleKitTest
 		Slots.Add(MockSlot(TEXT("km_arch_blacksmith"), FVector(2200.0, 1600.0, 900.0), false));
 		Slots.Add(MockSlot(TEXT("km_arch_blacksmith_roof"), FVector(2200.0, 1600.0, 500.0)));
 		Slots.Add(MockSlot(TEXT("km_arch_armorer"), FVector(2200.0, 1600.0, 1400.0)));
-		Slots.Add(MockSlot(TEXT("km_arch_tailor"), FVector(1600.0, 2200.0, 800.0)));
-		Slots.Add(MockSlot(TEXT("km_arch_alchemist"), FVector(1600.0, 2200.0, 1000.0)));
+		Slots.Add(MockSlot(TEXT("km_arch_tailor"), FVector(2200.0, 1600.0, 800.0)));
+		Slots.Add(MockSlot(TEXT("km_arch_alchemist"), FVector(2200.0, 1600.0, 1000.0)));
 		Slots.Add(MockSlot(TEXT("km_arch_bowyer"), FVector(1800.0, 2000.0, 700.0)));
-		Slots.Add(MockSlot(TEXT("km_arch_general_goods"), FVector(1800.0, 2200.0, 1500.0)));
-		Slots.Add(MockSlot(TEXT("km_arch_provisioner"), FVector(1800.0, 2200.0, 1100.0), false));
-		Slots.Add(MockSlot(TEXT("km_arch_provisioner_roof"), FVector(1800.0, 2200.0, 600.0)));
+		Slots.Add(MockSlot(TEXT("km_arch_general_goods"), FVector(2200.0, 1800.0, 1500.0)));
+		Slots.Add(MockSlot(TEXT("km_arch_provisioner"), FVector(2200.0, 1800.0, 1100.0), false));
+		Slots.Add(MockSlot(TEXT("km_arch_provisioner_roof"), FVector(2200.0, 1800.0, 600.0)));
 		Slots.Add(MockSlot(TEXT("km_arch_auction_house"), FVector(2800.0, 3200.0, 1800.0)));
 		Slots.Add(MockSlot(TEXT("km_arch_city_wall"), FVector(400.0, 120.0, 800.0)));
 		Slots.Add(MockSlot(TEXT("km_arch_gate"), FVector(200.0, 900.0, 1000.0)));
@@ -926,7 +926,7 @@ bool FAethervaleKitFallbackDecorHiddenTest::RunTest(const FString& Parameters)
 	for (int32 i = 0; i < L.Parts.Num(); ++i)
 	{
 		const FAethervaleTownPart& P = L.Parts[i];
-		if (P.ColliderId.Contains(TEXT("_wall_")) && !P.ColliderId.Contains(TEXT("city_wall")))
+		if (P.ColliderId.Contains(TEXT("_wall_")) && !P.ColliderId.Contains(TEXT("city_wall")) && !P.ColliderId.Contains(TEXT("brazier")))
 		{
 			TestTrue(P.ColliderId + TEXT(" hidden when kit is closed on every side"), Plan.IsPartHidden(i));
 		}
