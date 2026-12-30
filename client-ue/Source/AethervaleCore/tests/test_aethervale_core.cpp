@@ -1,5 +1,6 @@
 
 #include "LyraNpc.h"
+#include "NpcInteraction.h"
 #include "NpcTalkGesture.h"
 // Standalone clang++ unit test (Tier 1 CI). UBT also compiles every .cpp under
 // Source/AethervaleCore/, so the body is compiled out inside Unreal Engine builds.
@@ -535,6 +536,113 @@ void TestLocalMovementSmoother(const std::string& r16_path) {
 // ---------------------------------------------------------------------------
 // Side quest 21C (ADR-0021): Ranger Lyra client core logic
 // ---------------------------------------------------------------------------
+
+static void TestNpcInteractionM191() {
+	using namespace aethervale::interaction;
+	// E with a targeted friendly NPC in range -> interact.
+	Expect(DecideKeyInteract(true, true, 2.0) == EInteractDecision::Interact, "m19.1 interact: E, targeted friendly NPC in range");
+	Expect(DecideKeyInteract(true, true, 5.0) == EInteractDecision::Interact, "m19.1 interact: E, exactly 5.0 m is in range");
+	// E with a targeted friendly NPC out of range -> too far away.
+	Expect(DecideKeyInteract(true, true, 5.01) == EInteractDecision::TooFarAway, "m19.1 interact: E, targeted friendly NPC out of range");
+	Expect(DecideKeyInteract(true, true, 30.0) == EInteractDecision::TooFarAway, "m19.1 interact: E, targeted friendly NPC far away");
+	// E with no target, even standing next to an NPC -> no NPC interaction (no proximity interact).
+	Expect(DecideKeyInteract(false, false, 0.5) == EInteractDecision::None, "m19.1 interact: E, no target near NPC does nothing to NPCs");
+	// E with a non-friendly target (mob, player, guard) -> no interaction.
+	Expect(DecideKeyInteract(true, false, 1.0) == EInteractDecision::None, "m19.1 interact: E, non-friendly target does not interact");
+
+	// Right-click on a friendly NPC.
+	Expect(DecideRightClickInteract(true, 3.0) == EInteractDecision::Interact, "m19.1 interact: right-click friendly NPC in range");
+	Expect(DecideRightClickInteract(true, 7.5) == EInteractDecision::TooFarAway, "m19.1 interact: right-click friendly NPC out of range");
+	Expect(DecideRightClickInteract(false, 1.0) == EInteractDecision::None, "m19.1 interact: right-click elsewhere is not an interaction");
+
+	// Click vs camera drag.
+	Expect(IsRightClickNotDrag(100.0, 100.0, 104.0, 106.0), "m19.1 interact: right-click within 8 px is a click");
+	Expect(IsRightClickNotDrag(100.0, 100.0, 108.0, 100.0), "m19.1 interact: right-click exactly 8 px is a click");
+	Expect(!IsRightClickNotDrag(100.0, 100.0, 109.0, 100.0), "m19.1 interact: right-click drag over 8 px steers the camera");
+
+	// Walking close no longer shows the NPC prompt.
+	Expect(!ShouldShowFriendlyNpcProximityPrompt(true), "m19.1 interact: no proximity prompt near a friendly NPC");
+
+	// World objects (Architect's M19.1 ruling): right-click or targeted E, each with its own range.
+	Expect(DecideObjectInteract(true, true, 2.0, 2.5) == EInteractDecision::Interact, "m19.1 interact: targeted seat in range");
+	Expect(DecideObjectInteract(true, true, 2.5, 2.5) == EInteractDecision::Interact, "m19.1 interact: seat exactly at 2.5 m");
+	Expect(DecideObjectInteract(true, true, 2.6, 2.5) == EInteractDecision::TooFarAway, "m19.1 interact: targeted seat out of range");
+	Expect(DecideObjectInteract(true, true, 3.0, 3.0) == EInteractDecision::Interact, "m19.1 interact: gate at 3.0 m");
+	Expect(DecideObjectInteract(true, true, 3.5, 3.0) == EInteractDecision::TooFarAway, "m19.1 interact: gate out of range");
+	Expect(DecideObjectInteract(true, true, 4.0, 4.0) == EInteractDecision::Interact, "m19.1 interact: crafting station at 4.0 m");
+	Expect(DecideObjectInteract(true, true, 4.2, 4.0) == EInteractDecision::TooFarAway, "m19.1 interact: crafting station out of range");
+	Expect(DecideObjectInteract(true, false, 1.0, 2.5) == EInteractDecision::None, "m19.1 interact: unusable object (occupied seat, depleted node) is not used");
+	Expect(DecideObjectInteract(false, true, 1.0, 2.5) == EInteractDecision::None, "m19.1 interact: no targeted object -> no object interaction");
+	// Wire coordinates are Y-up: planar distance uses X and Z.
+	Expect(std::fabs(PlanarDistanceXZ(0.0, 0.0, 3.0, 4.0) - 5.0) < 1e-9, "m19.1 interact: planar X/Z distance");
+
+	// Architect's ruling: E with nothing targeted never interacts; it only focuses.
+	{
+		FKeyPressInput Untargeted;
+		Untargeted.bUsableWithinFocusRange = true;
+		Expect(DecideKeyPress(Untargeted) == EKeyPressAction::FocusNearest, "m19.1 interact: untargeted E near a usable thing focuses it, never interacts");
+		Expect(DecideKeyPress(Untargeted) != EKeyPressAction::Interact, "m19.1 interact: untargeted E never interacts");
+		FKeyPressInput UntargetedNothing;
+		Expect(DecideKeyPress(UntargetedNothing) == EKeyPressAction::Nothing, "m19.1 interact: untargeted E with nothing nearby does nothing");
+		// Loot drops and portals are part of the nearest-usable search, so an untargeted press near one only selects it.
+		UntargetedNothing.bUsableWithinFocusRange = true;
+		Expect(DecideKeyPress(UntargetedNothing) == EKeyPressAction::FocusNearest, "m19.1 interact: untargeted E near loot or a portal only selects it");
+		// F behaves exactly like E and uses the same decision: an untargeted F never interacts.
+		FKeyPressInput UntargetedF;
+		UntargetedF.bUsableWithinFocusRange = true;
+		Expect(DecideKeyPress(UntargetedF) == EKeyPressAction::FocusNearest, "m19.1 interact: untargeted F only selects, never interacts");
+		Expect(DecideKeyPress(UntargetedF) != EKeyPressAction::Interact, "m19.1 interact: untargeted F never interacts");
+		FKeyPressInput SecondF;
+		SecondF.bHasTarget = true;
+		SecondF.bTargetUsable = true;
+		SecondF.TargetDistanceMeters = 2.0;
+		SecondF.TargetRangeMeters = 2.5;
+		Expect(DecideKeyPress(SecondF) == EKeyPressAction::Interact, "m19.1 interact: second F uses the focused seat in range");
+
+		// Second E: the focus made it the current target, so E now interacts if in range.
+		FKeyPressInput Second;
+		Second.bHasTarget = true;
+		Second.bTargetUsable = true;
+		Second.TargetDistanceMeters = 3.0;
+		Second.TargetRangeMeters = kNpcInteractRangeMeters;
+		Expect(DecideKeyPress(Second) == EKeyPressAction::Interact, "m19.1 interact: second E interacts with the focused target in range");
+		Second.TargetDistanceMeters = 7.0;
+		Expect(DecideKeyPress(Second) == EKeyPressAction::TooFarAway, "m19.1 interact: E with a target out of range shows too far away");
+		Second.bTargetUsable = false;
+		Second.TargetDistanceMeters = 1.0;
+		Second.bUsableWithinFocusRange = true;
+		Expect(DecideKeyPress(Second) == EKeyPressAction::Nothing, "m19.1 interact: E with a non-usable target does nothing and does not refocus");
+		// Focus can pick an object up to 5 m away whose own range is smaller; the second E then reports too far.
+		FKeyPressInput Seat;
+		Seat.bHasTarget = true;
+		Seat.bTargetUsable = true;
+		Seat.TargetDistanceMeters = 4.0;
+		Seat.TargetRangeMeters = 2.5;
+		Expect(DecideKeyPress(Seat) == EKeyPressAction::TooFarAway, "m19.1 interact: second E on a focused seat beyond 2.5 m shows too far away");
+	}
+	// Prompts show only for the selected thing and always name [E].
+	{
+		const char* Actions[] = { "[E] Sit on Sanctuary Bench", "Loot #1: 5g, 1 item(s)", "Enter Runestone Portal -> Ashenwood Hollow", "Talk to Captain Aldric" };
+		for (const char* Action : Actions) {
+			Expect(BuildSelectedPrompt(false, true, Action).empty(), "m19.1 interact: no prompt for a nearby untargeted thing");
+			const std::string Shown = BuildSelectedPrompt(true, true, Action);
+			Expect(Shown.rfind("[E] ", 0) == 0 && Shown.find("[E] [E]") == std::string::npos, "m19.1 interact: selected thing shows an [E] prompt");
+			Expect(BuildSelectedPrompt(true, false, Action).empty(), "m19.1 interact: selected unusable thing shows no prompt");
+		}
+		Expect(BuildSelectedPrompt(false, true, "[E] Sit on Sanctuary Bench").empty(), "m19.1 interact: no prompt for a nearby untargeted object");
+		Expect(BuildSelectedPrompt(true, true, "[E] Sit on Sanctuary Bench") == "[E] Sit on Sanctuary Bench", "m19.1 interact: selected object prompt shows [E]");
+
+		FKeyPressInput Loot;
+		Loot.bHasTarget = true;
+		Loot.bTargetUsable = true;
+		Loot.TargetRangeMeters = kLootPickupRangeMeters;
+		Loot.TargetDistanceMeters = PlanarDistanceXZ(0.0, 0.0, 0.0, 5.5);
+		Expect(DecideKeyPress(Loot) == EKeyPressAction::TooFarAway, "m19.1 interact: loot 5.5 m away along Z is out of the server's 5 m range");
+		Loot.TargetDistanceMeters = PlanarDistanceXZ(0.0, 0.0, 0.0, 5.0);
+		Expect(DecideKeyPress(Loot) == EKeyPressAction::Interact, "m19.1 interact: loot exactly 5 m away along Z is in range");
+	}
+}
+
 static void TestNpcTalkGestureM191() {
 	using namespace aethervale::npctalk;
 	FNpcTalkInputs In;
@@ -1205,6 +1313,7 @@ int main(int argc, char** argv) {
 		"{\"type\":\"VendorSell\",\"npc_entity_id\":1000007,\"bag_slot\":0,\"quantity\":1}", "MakeVendorSell");
 
 	TestLyraNpcCore();
+	TestNpcInteractionM191();
 	TestNpcTalkGestureM191();
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
 	return 0;

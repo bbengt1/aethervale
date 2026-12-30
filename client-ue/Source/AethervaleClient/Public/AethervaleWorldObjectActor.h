@@ -38,8 +38,12 @@ public:
 	/** True if this object can currently be interacted with by LocalEntityId. */
 	bool IsInteractable(int64 LocalEntityId) const;
 
-	/** Short HUD prompt text such as "[F] Sit on Sanctuary Bench" or "[F] Gather Silverleaf Herb". */
+	/** Short HUD prompt text such as "[E] Sit on Sanctuary Bench" or "[E] Gather Silverleaf Herb". */
 	FString GetInteractPromptText(int64 LocalEntityId) const;
+
+	/** Targeted objects show "> Name <" on their label, like targeted NPCs. */
+	void SetTargeted(bool bInTargeted);
+	bool IsTargeted() const { return bTargeted; }
 
 	/** Door swing progress in [0.0 = closed, 1.0 = fully open]. */
 	float GetDoorOpenAlpha() const { return FMath::Clamp(CurrentDoorAngleDeg / 90.0f, 0.0f, 1.0f); }
@@ -73,6 +77,7 @@ private:
 	void ApplyWorldObjectLabel();
 	FString LabelString;
 	FColor LabelColor = FColor(232, 240, 255);
+	bool bTargeted = false;
 	UStaticMeshComponent* AddPart(
 		USceneComponent* ParentComp,
 		const FName& PartName,
