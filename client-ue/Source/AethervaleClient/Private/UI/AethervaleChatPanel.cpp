@@ -187,8 +187,7 @@ void SAethervaleChatPanel::AppendMessage(const FString& Line)
 
 	if (History.Num() > MaxHistoryLines)
 	{
-		History.RemoveAt(0, History.Num() - MaxHistoryLines);
-		RebuildScrollback();
+		TrimOldestAndRebuild(History.Num() - MaxHistoryLines);
 		if (LineMatchesTab(Line, ActiveTab))
 		{
 			NoteVisibleContentChanged();
@@ -214,9 +213,12 @@ void SAethervaleChatPanel::AppendColoredMessage(const FString& Line, const FLine
 
 	if (History.Num() > MaxHistoryLines)
 	{
-		History.RemoveAt(0, History.Num() - MaxHistoryLines);
+		TrimOldestAndRebuild(History.Num() - MaxHistoryLines);
 	}
-	RebuildScrollback();
+	else
+	{
+		RebuildScrollback();
+	}
 	if (LineMatchesTab(Line, ActiveTab))
 	{
 		NoteVisibleContentChanged();
@@ -361,6 +363,7 @@ void SAethervaleChatPanel::RebuildScrollback()
 		return;
 	}
 	ChatScrollBox->ClearChildren();
+	LineWidgets.Reset();
 	for (const FChatEntry& Entry : History)
 	{
 		if (LineMatchesTab(Entry.Line, ActiveTab))
@@ -370,21 +373,60 @@ void SAethervaleChatPanel::RebuildScrollback()
 	}
 }
 
+void SAethervaleChatPanel::TrimOldestAndRebuild(int32 TrimCount)
+{
+	TrimCount = FMath::Clamp(TrimCount, 0, History.Num());
+	const bool bKeepAnchor = !ScrollState.bPinnedToBottom && ChatScrollBox.IsValid();
+	const float OffsetBefore = ChatScrollBox.IsValid() ? ChatScrollBox->GetScrollOffset() : 0.0f;
+
+	// Height of the visible widgets that belong to the trimmed oldest entries (they are the first
+	// children, since the log is in history order). Includes the 1 px slot padding above and below.
+	float TrimmedHeight = 0.0f;
+	if (bKeepAnchor)
+	{
+		int32 VisibleIndex = 0;
+		for (int32 i = 0; i < TrimCount && VisibleIndex < LineWidgets.Num(); ++i)
+		{
+			if (LineMatchesTab(History[i].Line, ActiveTab))
+			{
+				const TSharedPtr<SWidget>& Widget = LineWidgets[VisibleIndex];
+				if (Widget.IsValid())
+				{
+					TrimmedHeight += static_cast<float>(Widget->GetDesiredSize().Y) + 2.0f * kChatLineSlotPadding;
+				}
+				++VisibleIndex;
+			}
+		}
+	}
+
+	History.RemoveAt(0, TrimCount);
+	RebuildScrollback();
+
+	if (bKeepAnchor)
+	{
+		// Keep the text the reader is looking at where it is instead of letting it shift up.
+		ChatScrollBox->SetScrollOffset(AethervaleChatAutoScroll::OffsetAfterTrim(OffsetBefore, TrimmedHeight));
+		bScrollToEndQueued = false;
+	}
+}
+
 void SAethervaleChatPanel::AddLineWidget(const FChatEntry& Entry)
 {
 	if (!ChatScrollBox.IsValid())
 	{
 		return;
 	}
+	TSharedPtr<STextBlock> LineWidget;
 	ChatScrollBox->AddSlot()
-		.Padding(0.0f, 1.0f)
+		.Padding(0.0f, kChatLineSlotPadding)
 		[
-			SNew(STextBlock)
+			SAssignNew(LineWidget, STextBlock)
 			.Text(FText::FromString(Entry.Line))
 			.Font(FAethervaleUITheme::MakeFont(9, false))
 			.ColorAndOpacity(FSlateColor(GetLineColor(Entry)))
 			.AutoWrapText(true)
 		];
+	LineWidgets.Add(LineWidget);
 	// Issue #178: do not call ScrollToEnd() here. SScrollBox applies it on its next Tick using the
 	// content size from the previous layout, before this new line has been measured, so the view
 	// stops short of the newest line. UpdateAutoScroll() follows to the end on later frames instead.
@@ -466,6 +508,14 @@ void SAethervaleChatPanel::HandleUserScrolled(float CurrentOffset)
 void SAethervaleChatPanel::NotifyUserScrolled(float CurrentOffset, float ScrollOffsetOfEnd)
 {
 	AethervaleChatAutoScroll::OnUserScrolled(ScrollState, CurrentOffset, ScrollOffsetOfEnd);
+	// A ScrollToEnd() queued by the previous frame would be applied by SScrollBox after this user
+	// scroll and pull the view back down once. SetScrollOffset clears SScrollBox's pending
+	// scroll-to-end (and keeps the offset the user chose), so the user's scroll wins.
+	if (bScrollToEndQueued && ChatScrollBox.IsValid())
+	{
+		ChatScrollBox->SetScrollOffset(CurrentOffset);
+	}
+	bScrollToEndQueued = false;
 }
 
 void SAethervaleChatPanel::JumpToLatest()
@@ -474,6 +524,7 @@ void SAethervaleChatPanel::JumpToLatest()
 	if (ChatScrollBox.IsValid())
 	{
 		ChatScrollBox->ScrollToEnd();
+		bScrollToEndQueued = true;
 	}
 }
 
@@ -490,6 +541,12 @@ void SAethervaleChatPanel::UpdateAutoScroll()
 		// Re-issued every frame while pinned and short of the end, so a line whose wrapped
 		// height grows after it was added is still followed to the bottom.
 		ChatScrollBox->ScrollToEnd();
+		bScrollToEndQueued = true;
+	}
+	else if (ScrollState.bPinnedToBottom)
+	{
+		// At the bottom: any queued scroll-to-end has been applied or is harmless.
+		bScrollToEndQueued = false;
 	}
 }
 
@@ -508,4 +565,24 @@ FReply SAethervaleChatPanel::HandleNewMessagesClicked()
 {
 	JumpToLatest();
 	return FReply::Handled();
+}
+
+float SAethervaleChatPanel::GetScrollOffsetForTest() const
+{
+	return ChatScrollBox.IsValid() ? ChatScrollBox->GetScrollOffset() : 0.0f;
+}
+
+void SAethervaleChatPanel::SetScrollOffsetForTest(float Offset)
+{
+	if (ChatScrollBox.IsValid())
+	{
+		ChatScrollBox->SetScrollOffset(Offset);
+	}
+}
+
+void SAethervaleChatPanel::LayoutForTest(FVector2D Size)
+{
+	SlatePrepass(1.0f);
+	const FGeometry Geometry = FGeometry::MakeRoot(Size, FSlateLayoutTransform(1.0f));
+	Tick(Geometry, FSlateApplication::IsInitialized() ? FSlateApplication::Get().GetCurrentTime() : 0.0, 0.016f);
 }

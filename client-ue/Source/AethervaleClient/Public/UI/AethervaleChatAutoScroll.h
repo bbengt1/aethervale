@@ -91,4 +91,14 @@ namespace AethervaleChatAutoScroll
 	{
 		return State.bPinnedToBottom && !IsAtBottom(ScrollOffset, ScrollOffsetOfEnd, Threshold);
 	}
+
+	/**
+	 * Scroll offset that keeps the same text in view after the oldest lines were trimmed at the
+	 * history cap: the content above the view shrank by TrimmedHeight, so move up by that much.
+	 */
+	inline float OffsetAfterTrim(float ScrollOffset, float TrimmedHeight)
+	{
+		return FMath::Max(ScrollOffset - FMath::Max(TrimmedHeight, 0.0f), 0.0f);
+	}
+
 }

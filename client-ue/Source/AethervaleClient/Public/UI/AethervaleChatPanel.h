@@ -69,6 +69,14 @@ public:
 	void JumpToLatest();
 	/** Runs the post-layout follow check once (called from Tick; exposed for tests). */
 	void UpdateAutoScroll();
+	/** True while a ScrollToEnd() we issued has not been superseded by a user scroll (tests). */
+	bool IsScrollToEndQueued() const { return bScrollToEndQueued; }
+	/** Current scroll offset of the log in Slate units (tests). */
+	float GetScrollOffsetForTest() const;
+	/** Sets the scroll offset directly, as if the reader had scrolled there (tests). */
+	void SetScrollOffsetForTest(float Offset);
+	/** Lays the panel out at the given size so line heights and scroll ranges are known (tests). */
+	void LayoutForTest(FVector2D Size);
 
 private:
 	struct FChatEntry
@@ -80,6 +88,8 @@ private:
 	};
 
 	void RebuildScrollback();
+	/** Removes the oldest TrimCount history lines and rebuilds; keeps a scrolled-up reader's text in place. */
+	void TrimOldestAndRebuild(int32 TrimCount);
 	void AddLineWidget(const FChatEntry& Entry);
 	void HandleTextCommitted(const FText& Text, ETextCommit::Type CommitType);
 	/** Issue #178: a line became visible on the active tab. */
@@ -89,6 +99,8 @@ private:
 	FLinearColor GetLineColor(const FChatEntry& Entry) const;
 
 	static constexpr int32 MaxHistoryLines = 200;
+	/** Vertical padding above and below each chat line slot (AddSlot padding and trim height math). */
+	static constexpr float kChatLineSlotPadding = 1.0f;
 
 	FAethervaleChatPanelSubmit OnChatSubmitted;
 	bool bAllowDrag = false;
@@ -96,6 +108,9 @@ private:
 	TArray<FChatEntry> History;
 
 	TSharedPtr<class SScrollBox> ChatScrollBox;
+	/** Visible line widgets in display order, parallel to the scroll box children (trim anchoring). */
+	TArray<TSharedPtr<SWidget>> LineWidgets;
+	bool bScrollToEndQueued = false;
 	FAethervaleChatScrollState ScrollState;
 	TSharedPtr<class SEditableTextBox> ChatInputBox;
 	TSharedPtr<SBorder> TabBorderAll;
