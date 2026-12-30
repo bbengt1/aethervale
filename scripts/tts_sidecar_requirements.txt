@@ -1,0 +1,7 @@
+# Python dependencies of scripts/tts_sidecar.py beyond Kokoro itself.
+# Installed into the Kokoro venv (see docs/AI-NPC-RUNBOOK.md) and by CI.
+#
+# numpy >= 2.3 carries the fix for broken temporary elision on Python 3.14
+# (numpy/numpy#28681). 2.5.5 has prebuilt wheels for Python 3.12-3.15, and
+# neither kokoro 0.9.4 nor torch 2.8.0 constrains the numpy version.
+numpy==2.5.5
