@@ -1705,6 +1705,88 @@ mod tests {
             self.inner.allocated_save_base(character_id, seq)
         }
 
+        fn allocate_tracked_save(&self, character_id: i64) -> crate::persistence::SaveTicket {
+            self.inner.allocate_tracked_save(character_id)
+        }
+
+        fn queue_tracked_save(
+            &self,
+            record: crate::persistence::CharacterRecord,
+        ) -> crate::persistence::SaveTicket {
+            self.inner.queue_tracked_save(record)
+        }
+
+        fn finish_recovered_save<'a>(
+            &'a self,
+            ticket: crate::persistence::SaveTicket,
+        ) -> crate::persistence::BoxFuture<'a, Result<(), crate::persistence::PersistenceError>>
+        {
+            self.inner.finish_recovered_save(ticket)
+        }
+
+        fn peek_restored_memory(
+            &self,
+            character_id: i64,
+        ) -> Option<crate::persistence::RestoreMemory> {
+            self.inner.peek_restored_memory(character_id)
+        }
+
+        fn take_restored_memory(
+            &self,
+            character_id: i64,
+        ) -> Option<crate::persistence::RestoreMemory> {
+            self.inner.take_restored_memory(character_id)
+        }
+
+        fn save_tracked<'a>(
+            &'a self,
+            record: crate::persistence::CharacterRecord,
+            ticket: crate::persistence::SaveTicket,
+        ) -> crate::persistence::BoxFuture<'a, Result<(), crate::persistence::PersistenceError>>
+        {
+            if let Some(gate) = self.gate.as_ref() {
+                if *gate.blocked.lock().unwrap() == Some(record.id) {
+                    use std::sync::atomic::Ordering;
+                    let gate = Arc::clone(gate);
+                    let inner = Arc::clone(&self.inner);
+                    let fail = Arc::clone(&self.fail_saves);
+                    return Box::pin(async move {
+                        let mut released = gate.release.subscribe();
+                        gate.started.fetch_add(1, Ordering::SeqCst);
+                        released
+                            .wait_for(|open| *open)
+                            .await
+                            .expect("save gate sender remains alive");
+                        let result = if fail.load(Ordering::SeqCst) {
+                            if ticket.replacement().is_none() {
+                                inner.retain_failed_save(record, ticket.seq());
+                            }
+                            Err(crate::persistence::PersistenceError::Join(
+                                "injected save_seq failure".into(),
+                            ))
+                        } else {
+                            let mut record = record;
+                            record.gold = 777;
+                            inner.save_tracked(record, ticket).await
+                        };
+                        gate.completed.fetch_add(1, Ordering::SeqCst);
+                        result
+                    });
+                }
+            }
+            if self.fail_saves.load(std::sync::atomic::Ordering::SeqCst) {
+                if ticket.replacement().is_none() {
+                    self.inner.retain_failed_save(record, ticket.seq());
+                }
+                return Box::pin(async {
+                    Err(crate::persistence::PersistenceError::Join(
+                        "injected save_seq failure".into(),
+                    ))
+                });
+            }
+            self.inner.save_tracked(record, ticket)
+        }
+
         fn save_seq<'a>(
             &'a self,
             record: crate::persistence::CharacterRecord,

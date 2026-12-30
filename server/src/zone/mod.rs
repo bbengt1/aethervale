@@ -3206,13 +3206,88 @@ impl WorldState {
         }
     }
 
-    fn spawn_save(&self, record: CharacterRecord) {
+    /// Restores live economy assets after a discarded economy commit dropped
+    /// writes that had been chained after it.
+    fn restore_discarded_economy_memory(&mut self) {
+        let zone_id = self.zone_id;
+        for player in self.players.values_mut() {
+            let Some(restore) = self.store.take_restored_memory(player.character_id) else {
+                continue;
+            };
+            let current = player.to_character_record(zone_id);
+            let mut changed = false;
+            let restored = &restore.restored;
+            if current.gold != restored.gold
+                && restore.discarded.iter().any(|d| d.gold == current.gold)
+            {
+                player.gold = restored.gold;
+                changed = true;
+            }
+            if current.bag != restored.bag && restore.discarded.iter().any(|d| d.bag == current.bag)
+            {
+                player.bag = std::array::from_fn(|_| None);
+                for entry in &restored.bag {
+                    let idx = entry.slot as usize;
+                    if idx < BAG_CAPACITY && entry.quantity > 0 {
+                        player.bag[idx] = Some(BagSlot {
+                            item_id: entry.item_id.clone(),
+                            quantity: entry.quantity,
+                        });
+                    }
+                }
+                changed = true;
+            }
+            if current.equipment != restored.equipment
+                && restore
+                    .discarded
+                    .iter()
+                    .any(|d| d.equipment == current.equipment)
+            {
+                player.equipment = restored.equipment.clone();
+                changed = true;
+            }
+            if changed {
+                player.send_inventory_sync();
+            }
+        }
+    }
+
+    fn spawn_save(&self, mut record: CharacterRecord) {
         let store = Arc::clone(&self.store);
+        // A snapshot created before the live player was restored must not
+        // reintroduce the discarded commit's assets.
+        if let Some(restore) = store.peek_restored_memory(record.id) {
+            if record.gold != restore.restored.gold
+                && restore.discarded.iter().any(|d| d.gold == record.gold)
+            {
+                record.gold = restore.restored.gold;
+            }
+            if record.bag != restore.restored.bag
+                && restore.discarded.iter().any(|d| d.bag == record.bag)
+            {
+                record.bag = restore.restored.bag.clone();
+            }
+            if record.equipment != restore.restored.equipment
+                && restore
+                    .discarded
+                    .iter()
+                    .any(|d| d.equipment == record.equipment)
+            {
+                record.equipment = restore.restored.equipment.clone();
+            }
+        }
         // Register at snapshot time so a later write applies this snapshot first.
-        let seq = store.queue_background_save(record.clone());
+        let ticket = store.queue_tracked_save(record.clone());
         tokio::spawn(async move {
-            if let Err(err) = store.save_seq(record, seq).await {
-                warn!("failed to persist character record: {err}");
+            if let Err(err) = store.save_tracked(record, ticket).await {
+                if matches!(
+                    err,
+                    crate::persistence::PersistenceError::DroppedSave { .. }
+                ) {
+                    warn!("background character save was dropped: {err}");
+                } else {
+                    warn!("failed to persist character record: {err}");
+                }
             }
         });
     }
@@ -4263,6 +4338,7 @@ impl WorldState {
                     } else {
                         // The transaction rolled back: no member received any gold.
                         // Restore the original drop, including any division remainder.
+                        self.restore_discarded_economy_memory();
                         drop_gold = gold;
                     }
                 }
@@ -5822,16 +5898,21 @@ impl WorldState {
 
     /// Commits one character asset mutation synchronously through `commit_economy`.
     /// Returns `true` on success; logs `error!` and returns `false` on failure.
-    fn commit_character_mutation(&self, record: &CharacterRecord, action: &'static str) -> bool {
+    fn commit_character_mutation(
+        &mut self,
+        record: &CharacterRecord,
+        action: &'static str,
+    ) -> bool {
         self.commit_character_mutation_with_ledger(record, action, Vec::new())
     }
 
     fn commit_character_mutation_with_ledger(
-        &self,
+        &mut self,
         record: &CharacterRecord,
         action: &'static str,
         ledger: Vec<crate::persistence::EconomyLedgerEntry>,
     ) -> bool {
+        self.restore_discarded_economy_memory();
         let seq = self.store.next_save_seq(record.id);
         let commit = crate::persistence::EconomyCommit {
             actor_character_id: Some(record.id),
@@ -5848,7 +5929,7 @@ impl WorldState {
             }],
             ledger,
         };
-        match self.store.commit_economy(&commit) {
+        let result = match self.store.commit_economy(&commit) {
             Ok(crate::persistence::EconomyCommitOutcome::Committed { .. }) => true,
             Ok(other) => {
                 tracing::error!(
@@ -5868,7 +5949,11 @@ impl WorldState {
                 );
                 false
             }
+        };
+        if !result {
+            self.restore_discarded_economy_memory();
         }
+        result
     }
 
     /// Handles VendorCatalogRequest (protocol/messages.md v0.6, v0.11):
@@ -5905,9 +5990,11 @@ impl WorldState {
         quantity: u32,
         request_id: String,
     ) {
+        self.restore_discarded_economy_memory();
         self.vendor_error_request_id = Some(request_id.clone());
         self.handle_vendor_buy_inner(entity_id, npc_entity_id, item_id, quantity, request_id);
         self.vendor_error_request_id = None;
+        self.restore_discarded_economy_memory();
     }
 
     /// Handles VendorBuy (protocol/messages.md v0.11):
@@ -6217,9 +6304,11 @@ impl WorldState {
         quantity: u32,
         request_id: String,
     ) {
+        self.restore_discarded_economy_memory();
         self.vendor_error_request_id = Some(request_id.clone());
         self.handle_vendor_sell_inner(entity_id, npc_entity_id, bag_slot, quantity, request_id);
         self.vendor_error_request_id = None;
+        self.restore_discarded_economy_memory();
     }
 
     /// Handles VendorSell (protocol/messages.md v0.11):
@@ -6480,6 +6569,7 @@ impl WorldState {
         reason: DespawnReason,
         spawn_async_save: bool,
     ) -> Option<CharacterRecord> {
+        self.restore_discarded_economy_memory();
         self.stand_up_player(entity_id);
         self.forget_ai_talk(entity_id);
         if let Some(player) = self.players.remove(&entity_id) {
@@ -6763,6 +6853,7 @@ impl WorldState {
     }
 
     fn step_tick_with_party(&mut self, parties: Option<&mut PartyManager>) {
+        self.restore_discarded_economy_memory();
         self.tick += 1;
         self.step_ai_talk();
         let tick = self.tick;
@@ -6983,6 +7074,7 @@ impl WorldState {
     /// Removes a player from this zone for a portal transfer, clearing NPC aggro
     /// and broadcasting `Despawn { reason: ZoneTransfer }` to remaining players.
     fn take_player_for_transfer(&mut self, entity_id: u64) -> Option<ZonePlayer> {
+        self.restore_discarded_economy_memory();
         self.stand_up_player(entity_id);
         self.forget_ai_talk(entity_id);
         let player = self.players.remove(&entity_id)?;
@@ -7128,6 +7220,7 @@ impl WorldState {
 
     /// Flushes all active player records synchronously on graceful server shutdown.
     async fn flush_all_on_shutdown(&mut self) {
+        self.restore_discarded_economy_memory();
         for player in self.players.values() {
             let rec = player.to_character_record(self.zone_id);
             let seq = self.store.next_save_seq(rec.id);
@@ -7186,6 +7279,7 @@ pub fn spawn_zone(
                     }
                 }
                 Some(cmd) = rx.recv() => {
+                    world.restore_discarded_economy_memory();
                     let cmd = match cmd {
                         ZoneCommand::WithEpoch {
                             entity_id,
@@ -7717,7 +7811,7 @@ impl ZoneManager {
             let dest_y = dest_zone
                 .terrain
                 .height_at(portal.arrival_x, portal.arrival_z);
-            let Some(source_zone) = self.zones.get(&from_zone_id) else {
+            let Some(source_zone) = self.zones.get_mut(&from_zone_id) else {
                 return;
             };
             let Some(player) = source_zone.players.get(&entity_id) else {
@@ -12444,6 +12538,173 @@ mod tests {
         assert_eq!(world.players[&1].gold, 1_000 - 208);
     }
 
+    fn losing_economy_commit(
+        store: &SqliteCharacterStore,
+        record: CharacterRecord,
+    ) -> crate::persistence::EconomyCommit {
+        use crate::persistence::CharacterStore;
+        let seq = store.next_save_seq(record.id);
+        crate::persistence::EconomyCommit {
+            actor_character_id: Some(record.id),
+            request_id: Some("losing-recovery-commit".into()),
+            kind: "vendor_buy".into(),
+            payload: "losing-recovery-commit".into(),
+            result_json: "{}".into(),
+            now_unix: 1_700_000_000,
+            characters: vec![crate::persistence::EconomyCharacterWrite {
+                base_seq: store.allocated_save_base(record.id, seq).unwrap(),
+                record,
+                seq,
+                vendor_stock: None,
+            }],
+            ledger: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn losing_economy_commit_drops_chained_autosave_and_restores_memory() {
+        use crate::persistence::CharacterStore;
+
+        let (mut world, _rx, store, rec) = km_world(
+            "loserrecovery@test.invalid",
+            "LoserRecovery",
+            -42.0,
+            -12.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        store.test_sql(
+            "CREATE TABLE recovery_log (gold INTEGER, save_seq INTEGER, items INTEGER);
+             CREATE TRIGGER recovery_log_insert AFTER UPDATE ON characters
+             BEGIN
+               INSERT INTO recovery_log(gold, save_seq, items)
+               VALUES (NEW.gold, NEW.save_seq, 0);
+             END;
+             CREATE TRIGGER reject_losing_commit BEFORE UPDATE ON characters
+             WHEN NEW.gold = 900
+             BEGIN SELECT RAISE(ABORT, 'economy commit rejected'); END;",
+        );
+
+        let v = store.current_save_seq(rec.id).unwrap();
+        let mut losing = world.players[&1].to_character_record(ZONE_3_ID);
+        losing.gold = 900;
+        losing.bag = vec![km_slot(0, "ashen_iron_greatsword", 1)];
+        let commit = losing_economy_commit(&store, losing.clone());
+
+        let auto = store.queue_tracked_save(losing.clone());
+        assert_eq!(store.current_save_seq(rec.id).unwrap(), v + 2);
+        {
+            let player = world.players.get_mut(&1).unwrap();
+            player.gold = 900;
+            player.bag[0] = Some(BagSlot {
+                item_id: "ashen_iron_greatsword".into(),
+                quantity: 1,
+            });
+        }
+
+        assert!(store.commit_economy(&commit).is_err());
+
+        // The dropped successor is already cancelled before its task runs.
+        assert!(auto.replacement().is_some());
+        assert_eq!(store.current_save_seq(rec.id).unwrap(), v + 1);
+        assert_eq!(store.allocated_save_base(rec.id, v + 1), Some(v));
+        world.restore_discarded_economy_memory();
+        assert_eq!(world.players[&1].gold, 1_000);
+        assert!(world.players[&1].bag_entries().is_empty());
+
+        // Reuse the dropped autosave's sequence for a fresh autosave.
+        let mut next = world.players[&1].to_character_record(ZONE_3_ID);
+        world.players.get_mut(&1).unwrap().xp += 7;
+        next.xp = world.players[&1].xp;
+        let next_ticket = store.queue_tracked_save(next.clone());
+        assert_eq!(next_ticket.seq(), auto.seq());
+
+        let dropped = store.save_tracked(losing.clone(), auto).await.unwrap_err();
+        assert!(matches!(
+            dropped,
+            crate::persistence::PersistenceError::DroppedSave { .. }
+        ));
+        store.save_tracked(next.clone(), next_ticket).await.unwrap();
+
+        let saved = reload(&store, &rec).await;
+        assert_eq!(saved.gold, 1_000);
+        assert!(saved.bag.is_empty());
+        assert_eq!(saved.xp, next.xp);
+
+        let leaving = world
+            .handle_leave(1, DespawnReason::Disconnected, false)
+            .unwrap();
+        let barriers = crate::zone::save_barrier::SaveBarriers::default();
+        let dynamic: Arc<dyn CharacterStore> = store.clone();
+        barriers.start(&dynamic, leaving);
+        barriers.flush(&dynamic).await;
+        assert!(!barriers.contains_key(&rec.id));
+
+        let db = reload(&store, &rec).await;
+        let (tx, _rx) = mpsc::channel(128);
+        world.handle_join(1, rec.name.clone(), db, false, tx);
+        assert_eq!(world.players[&1].gold, 1_000);
+        assert!(world.players[&1].bag_entries().is_empty());
+        assert_eq!(world.players[&1].xp, next.xp);
+        assert_eq!(store.current_save_seq(rec.id).unwrap(), v + 3);
+
+        let rows = store.test_recovery_rows();
+        assert_eq!(
+            rows.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+            vec![(1_000, v + 1), (1_000, v + 2), (1_000, v + 3)]
+        );
+        assert!(rows.iter().all(|r| r.0 != 900 && r.2 == 0));
+    }
+
+    #[tokio::test]
+    async fn dropped_final_save_moves_barrier_to_restored_save() {
+        use crate::persistence::CharacterStore;
+        let (mut world, _rx, store, rec) = km_world(
+            "loserbarrier@test.invalid",
+            "LoserBarrier",
+            -42.0,
+            -12.0,
+            1_000,
+            vec![],
+        )
+        .await;
+        let v = store.current_save_seq(rec.id).unwrap();
+        let mut losing = world.players[&1].to_character_record(ZONE_3_ID);
+        losing.gold = 800;
+        let commit = losing_economy_commit(&store, losing.clone());
+
+        world.players.get_mut(&1).unwrap().gold = 800;
+        let leaving = world
+            .handle_leave(1, DespawnReason::Disconnected, false)
+            .unwrap();
+        let barriers = crate::zone::save_barrier::SaveBarriers::default();
+        let dynamic: Arc<dyn CharacterStore> = store.clone();
+        barriers.start(&dynamic, leaving);
+
+        store.test_sql(
+            "CREATE TRIGGER fail_recovery BEFORE UPDATE ON characters
+             BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;",
+        );
+        assert!(store.commit_economy(&commit).is_err());
+        barriers.flush(&dynamic).await;
+        assert!(
+            barriers.contains_key(&rec.id),
+            "barrier must remain while the restored save has not committed"
+        );
+
+        store.test_sql("DROP TRIGGER fail_recovery;");
+        barriers.ensure_cleared(&dynamic, rec.id).await.unwrap();
+        assert!(!barriers.contains_key(&rec.id));
+        let db = reload(&store, &rec).await;
+        assert_eq!(db.gold, 1_000);
+        assert!(store.current_save_seq(rec.id).unwrap() > v);
+
+        let (tx, _rx) = mpsc::channel(128);
+        world.handle_join(1, rec.name.clone(), db, false, tx);
+        assert_eq!(world.players[&1].gold, 1_000);
+    }
+
     #[tokio::test]
     async fn autosave_overlapping_logout_persists_latest_state_in_order() {
         use crate::persistence::CharacterStore;
@@ -15034,6 +15295,56 @@ mod tests {
 
             fn next_save_seq(&self, character_id: i64) -> i64 {
                 self.inner.next_save_seq(character_id)
+            }
+
+            fn allocate_tracked_save(&self, character_id: i64) -> crate::persistence::SaveTicket {
+                self.inner.allocate_tracked_save(character_id)
+            }
+
+            fn queue_tracked_save(
+                &self,
+                record: crate::persistence::CharacterRecord,
+            ) -> crate::persistence::SaveTicket {
+                self.inner.queue_tracked_save(record)
+            }
+
+            fn finish_recovered_save<'a>(
+                &'a self,
+                ticket: crate::persistence::SaveTicket,
+            ) -> crate::persistence::BoxFuture<'a, Result<(), crate::persistence::PersistenceError>>
+            {
+                self.inner.finish_recovered_save(ticket)
+            }
+
+            fn peek_restored_memory(
+                &self,
+                character_id: i64,
+            ) -> Option<crate::persistence::RestoreMemory> {
+                self.inner.peek_restored_memory(character_id)
+            }
+
+            fn take_restored_memory(
+                &self,
+                character_id: i64,
+            ) -> Option<crate::persistence::RestoreMemory> {
+                self.inner.take_restored_memory(character_id)
+            }
+
+            fn save_tracked<'a>(
+                &'a self,
+                record: CharacterRecord,
+                ticket: crate::persistence::SaveTicket,
+            ) -> PersistFuture<'a, Result<(), PersistenceError>> {
+                if self.fail_commits.load(Ordering::SeqCst) {
+                    if ticket.replacement().is_some() {
+                        return self.inner.save_tracked(record, ticket);
+                    }
+                    self.inner.retain_failed_save(record, ticket.seq());
+                    return Box::pin(async {
+                        Err(PersistenceError::Join("injected save_seq failure".into()))
+                    });
+                }
+                self.inner.save_tracked(record, ticket)
             }
 
             fn queue_background_save(&self, record: crate::persistence::CharacterRecord) -> i64 {

@@ -30,7 +30,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 mod save_chain;
-use save_chain::{Chain, ChainGuard, SaveChains, SharedChains};
+use save_chain::{Chain, ChainGuard, SaveChains, SharedChains, WriteContext};
+pub use save_chain::{RestoreMemory, SaveTicket};
 
 /// Boxed future alias used by persistence traits so they stay object-safe.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -226,6 +227,12 @@ pub enum PersistenceError {
     Io(std::io::Error),
     Sqlite(rusqlite::Error),
     Join(String),
+    /// A queued write was dropped before running because an earlier economy
+    /// commit was discarded.
+    DroppedSave {
+        character_id: i64,
+        seq: i64,
+    },
     /// The character write was skipped: the sequence was not newer than the
     /// stored one, or the character row does not exist for this account.
     StaleSave {
@@ -249,6 +256,10 @@ impl std::fmt::Display for PersistenceError {
             Self::Io(e) => write!(f, "persistence I/O error: {e}"),
             Self::Sqlite(e) => write!(f, "sqlite error: {e}"),
             Self::Join(msg) => write!(f, "persistence task join error: {msg}"),
+            Self::DroppedSave { character_id, seq } => write!(
+                f,
+                "character {character_id} save sequence {seq} was dropped after a discarded economy commit"
+            ),
             Self::StaleSave { character_id, seq, .. } => write!(
                 f,
                 "character save skipped: character {character_id} save sequence {seq} is stale or the character is missing"
@@ -499,6 +510,55 @@ pub trait CharacterStore: Send + Sync {
         self.abort_save(record.id, seq);
     }
 
+    /// Allocates a write and captures its identity atomically.
+    fn allocate_tracked_save(&self, character_id: i64) -> SaveTicket {
+        SaveTicket::untracked(self.next_save_seq(character_id))
+    }
+
+    /// Registers a background snapshot and captures its identity atomically.
+    fn queue_tracked_save(&self, record: CharacterRecord) -> SaveTicket {
+        SaveTicket::untracked(self.queue_background_save(record))
+    }
+
+    /// Writes only if this exact allocation has not been dropped.
+    fn save_tracked<'a>(
+        &'a self,
+        record: CharacterRecord,
+        ticket: SaveTicket,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>> {
+        self.save_seq(record, ticket.seq())
+    }
+
+    /// Completes the fresh save replacing a dropped write.
+    fn finish_recovered_save<'a>(
+        &'a self,
+        ticket: SaveTicket,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>> {
+        let (replacement, record) = match ticket.replacement() {
+            Some(value) => value,
+            None => {
+                return Box::pin(async {
+                    Err(PersistenceError::Io(std::io::Error::other(
+                        "dropped save has no replacement",
+                    )))
+                })
+            }
+        };
+        self.save_seq(record, replacement.seq())
+    }
+
+    /// Reads a pending restoration without consuming it.
+    fn peek_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {
+        let _ = character_id;
+        None
+    }
+
+    /// Takes memory restored after an economy commit discarded queued writes.
+    fn take_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {
+        let _ = character_id;
+        None
+    }
+
     /// Starts a new session from the state currently stored for a character.
     fn reset_save_chain(&self, character_id: i64) -> Result<(), PersistenceError> {
         let _ = character_id;
@@ -721,6 +781,17 @@ pub type SqliteCharacterStore = SqliteStore;
 #[cfg(test)]
 impl SqliteStore {
     /// Runs fixture SQL (for example, to make a trade's commit fail) in tests.
+    pub(crate) fn test_recovery_rows(&self) -> Vec<(i64, i64, i64)> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT gold, save_seq, items FROM recovery_log ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     pub(crate) fn test_sql(&self, sql: &str) {
         self.conn.lock().unwrap().execute_batch(sql).unwrap();
     }
@@ -1179,6 +1250,9 @@ fn lock_ordered_writes<'a>(
 ) -> Result<std::sync::MutexGuard<'a, Connection>, PersistenceError> {
     loop {
         let mut guard = conn.lock().expect("sqlite mutex poisoned");
+        if let Some((character_id, seq)) = save_chain::active_cancelled() {
+            return Err(PersistenceError::DroppedSave { character_id, seq });
+        }
         enum Action {
             Ready,
             Wait,
@@ -1216,7 +1290,7 @@ fn lock_ordered_writes<'a>(
         match action {
             Action::Ready => return Ok(guard),
             Action::Apply(id, seq, record) => {
-                let chain_guard = ChainGuard::new(chains, vec![(id, seq)]);
+                let chain_guard = ChainGuard::internal(chains, id, seq);
                 let base = {
                     let c = chains.lock().expect("save chain mutex poisoned");
                     checked_base(&c, id, seq, None)
@@ -1258,8 +1332,105 @@ fn lock_ordered_writes<'a>(
 }
 
 fn cancel_writes(conn: &Mutex<Connection>, chains: &SharedChains, writes: Vec<(i64, i64)>) {
-    let _conn = conn.lock().expect("sqlite mutex poisoned");
-    drop(ChainGuard::new(chains, writes));
+    let guard = conn.lock().expect("sqlite mutex poisoned");
+    drop(ChainGuard::new(chains, writes).economy(&guard));
+}
+
+impl SqliteStore {
+    fn capture_writes(&self, writes: &[(i64, i64, &CharacterRecord)]) -> Vec<SaveTicket> {
+        let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
+        writes
+            .iter()
+            .map(|(id, seq, record)| {
+                let ticket = c.capture(*id, *seq, Some(*record));
+                if !ticket.is_cancelled() {
+                    if let Some(node) = c.chars.get_mut(id).and_then(|ch| ch.nodes.get_mut(seq)) {
+                        if node.snapshot.is_none() {
+                            node.snapshot = Some((*record).clone());
+                        }
+                    }
+                }
+                ticket
+            })
+            .collect()
+    }
+
+    fn save_with_ticket<'a>(
+        &'a self,
+        record: CharacterRecord,
+        ticket: SaveTicket,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        let chains = Arc::clone(&self.save_chains);
+        let seq = ticket.seq();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let _context = WriteContext::enter(vec![ticket.clone()]);
+                let result = save_seq_blocking(&conn, &chains, record.clone(), seq);
+                if ticket.is_cancelled() {
+                    save_chain::consume_dropped(&chains, &ticket);
+                    return Err(PersistenceError::DroppedSave {
+                        character_id: record.id,
+                        seq,
+                    });
+                }
+                result
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+}
+
+fn save_seq_blocking(
+    conn: &Arc<Mutex<Connection>>,
+    chains: &SharedChains,
+    record: CharacterRecord,
+    seq: i64,
+) -> Result<(), PersistenceError> {
+    let mut guard = match lock_ordered_writes(conn, chains, &[(record.id, seq)]) {
+        Ok(guard) => guard,
+        Err(err @ PersistenceError::DroppedSave { .. }) => return Err(err),
+        Err(err) => {
+            let _conn = conn.lock().expect("sqlite mutex poisoned");
+            ChainGuard::new(chains, vec![(record.id, seq)]).retry(record);
+            return Err(err);
+        }
+    };
+    {
+        let mut c = chains.lock().expect("save chain mutex poisoned");
+        if let Some(node) = c
+            .chars
+            .get_mut(&record.id)
+            .and_then(|c| c.nodes.get_mut(&seq))
+        {
+            if node.preflushed {
+                node.preflushed = false;
+                return Ok(());
+            }
+        }
+    }
+    let chain_guard = ChainGuard::new(chains, vec![(record.id, seq)]);
+    let base_seq = effective_base(chains, record.id, seq, None)?;
+    match write_character_tx(&mut guard, &record, seq, base_seq, None) {
+        Ok(true) => {
+            chain_guard.commit();
+            Ok(())
+        }
+        Ok(false) => {
+            let stored_seq = read_stored_save_seq(&guard, record.id).ok().flatten();
+            Err(PersistenceError::StaleSave {
+                character_id: record.id,
+                seq,
+                base_seq: Some(base_seq),
+                stored_seq,
+            })
+        }
+        Err(err) => {
+            chain_guard.retry(record);
+            Err(err)
+        }
+    }
 }
 
 fn checked_base(c: &SaveChains, id: i64, seq: i64, supplied: Option<i64>) -> i64 {
@@ -1578,6 +1749,130 @@ fn write_character_tx(
     Ok(true)
 }
 
+fn read_character(
+    guard: &Connection,
+    account_id: i64,
+    character_id: i64,
+) -> Result<Option<CharacterRecord>, PersistenceError> {
+    let mut existing = guard
+        .query_row(
+            "SELECT id, account_id, name, class_id, zone_id, pos_x, pos_y, pos_z, yaw,
+                    hp, max_hp, level, xp, primary_color, accent_color, gold
+             FROM characters
+             WHERE id = ?1 AND account_id = ?2 AND deleted_at IS NULL",
+            params![character_id, account_id],
+            |row| {
+                let raw_class: String = row.get(3)?;
+                let class_id = CharacterClass::parse(&raw_class).unwrap_or_default();
+                Ok(CharacterRecord {
+                    id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    name: row.get(2)?,
+                    class_id,
+                    zone_id: row.get(4)?,
+                    pos_x: row.get::<_, f64>(5)? as f32,
+                    pos_y: row.get::<_, f64>(6)? as f32,
+                    pos_z: row.get::<_, f64>(7)? as f32,
+                    yaw: row.get::<_, f64>(8)? as f32,
+                    hp: row.get(9)?,
+                    max_hp: row.get(10)?,
+                    level: row.get(11)?,
+                    xp: row.get(12)?,
+                    appearance: CharacterAppearance {
+                        primary_color: row.get::<_, u32>(13)? as u8,
+                        accent_color: row.get::<_, u32>(14)? as u8,
+                    },
+                    gold: row.get::<_, i64>(15)?.max(0) as u32,
+                    bag: Vec::new(),
+                    equipment: EquipmentLoadout::default(),
+                    quests: BTreeMap::new(),
+                })
+            },
+        )
+        .optional()?;
+
+    if let Some(ref mut rec) = existing {
+        let mut inv_stmt = guard.prepare(
+            "SELECT slot, item_id, quantity
+             FROM character_inventory
+             WHERE character_id = ?1
+             ORDER BY slot ASC",
+        )?;
+        let inv_rows = inv_stmt.query_map(params![rec.id], |row| {
+            Ok(BagSlotEntry {
+                slot: row.get::<_, u32>(0)? as u8,
+                item_id: row.get(1)?,
+                quantity: row.get::<_, i64>(2)?.max(0) as u32,
+            })
+        })?;
+        for row in inv_rows {
+            rec.bag.push(row?);
+        }
+        drop(inv_stmt);
+
+        let mut eq_stmt = guard.prepare(
+            "SELECT equip_slot, item_id
+             FROM character_equipment
+             WHERE character_id = ?1",
+        )?;
+        let eq_rows = eq_stmt.query_map(params![rec.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in eq_rows {
+            let (slot_str, item_id) = row?;
+            if let Some(slot) = EquipSlot::parse(&slot_str) {
+                rec.equipment.set(slot, Some(item_id));
+            }
+        }
+        drop(eq_stmt);
+
+        let mut quest_stmt = guard.prepare(
+            "SELECT quest_id, status, progress
+             FROM character_quests
+             WHERE character_id = ?1",
+        )?;
+        let quest_rows = quest_stmt.query_map(params![rec.id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?.max(0) as u32,
+            ))
+        })?;
+        for row in quest_rows {
+            let (quest_id, status_str, progress) = row?;
+            if let Some(status) = QuestStatus::parse(&status_str) {
+                rec.quests.insert(
+                    quest_id.clone(),
+                    PersistedQuestState {
+                        quest_id,
+                        status,
+                        progress,
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(existing.map(CharacterRecord::sanitized))
+}
+
+fn read_character_by_id(
+    conn: &Connection,
+    character_id: i64,
+) -> Result<Option<CharacterRecord>, PersistenceError> {
+    let account: Option<i64> = conn
+        .query_row(
+            "SELECT account_id FROM characters WHERE id = ?1 AND deleted_at IS NULL",
+            params![character_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match account {
+        Some(account) => read_character(conn, account, character_id),
+        None => Ok(None),
+    }
+}
+
 impl AccountStore for SqliteStore {
     fn register_account<'a>(
         &'a self,
@@ -1643,6 +1938,39 @@ impl AccountStore for SqliteStore {
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
         })
+    }
+}
+
+impl SqliteStore {
+    fn initialize_save_chain(&self, character_id: i64) {
+        if self
+            .save_chains
+            .lock()
+            .expect("save chain mutex poisoned")
+            .chars
+            .contains_key(&character_id)
+        {
+            return;
+        }
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
+        if let std::collections::btree_map::Entry::Vacant(e) = c.chars.entry(character_id) {
+            match read_stored_save_seq(&conn, character_id) {
+                Ok(stored) => {
+                    e.insert(Chain {
+                        head: stored.unwrap_or(0),
+                        ..Chain::default()
+                    });
+                }
+                Err(err) => {
+                    tracing::error!(character_id, error = %err, "failed to read save sequence base");
+                    e.insert(Chain {
+                        initialization_failed: true,
+                        ..Chain::default()
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -1941,106 +2269,7 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = conn.lock().expect("sqlite mutex poisoned");
-                let mut existing = guard
-                    .query_row(
-                        "SELECT id, account_id, name, class_id, zone_id, pos_x, pos_y, pos_z, yaw,
-                                hp, max_hp, level, xp, primary_color, accent_color, gold
-                         FROM characters
-                         WHERE id = ?1 AND account_id = ?2 AND deleted_at IS NULL",
-                        params![character_id, account_id],
-                        |row| {
-                            let raw_class: String = row.get(3)?;
-                            let class_id = CharacterClass::parse(&raw_class).unwrap_or_default();
-                            Ok(CharacterRecord {
-                                id: row.get(0)?,
-                                account_id: row.get(1)?,
-                                name: row.get(2)?,
-                                class_id,
-                                zone_id: row.get(4)?,
-                                pos_x: row.get::<_, f64>(5)? as f32,
-                                pos_y: row.get::<_, f64>(6)? as f32,
-                                pos_z: row.get::<_, f64>(7)? as f32,
-                                yaw: row.get::<_, f64>(8)? as f32,
-                                hp: row.get(9)?,
-                                max_hp: row.get(10)?,
-                                level: row.get(11)?,
-                                xp: row.get(12)?,
-                                appearance: CharacterAppearance {
-                                    primary_color: row.get::<_, u32>(13)? as u8,
-                                    accent_color: row.get::<_, u32>(14)? as u8,
-                                },
-                                gold: row.get::<_, i64>(15)?.max(0) as u32,
-                                bag: Vec::new(),
-                                equipment: EquipmentLoadout::default(),
-                                quests: BTreeMap::new(),
-                            })
-                        },
-                    )
-                    .optional()?;
-
-                if let Some(ref mut rec) = existing {
-                    let mut inv_stmt = guard.prepare(
-                        "SELECT slot, item_id, quantity
-                         FROM character_inventory
-                         WHERE character_id = ?1
-                         ORDER BY slot ASC",
-                    )?;
-                    let inv_rows = inv_stmt.query_map(params![rec.id], |row| {
-                        Ok(BagSlotEntry {
-                            slot: row.get::<_, u32>(0)? as u8,
-                            item_id: row.get(1)?,
-                            quantity: row.get::<_, i64>(2)?.max(0) as u32,
-                        })
-                    })?;
-                    for row in inv_rows {
-                        rec.bag.push(row?);
-                    }
-                    drop(inv_stmt);
-
-                    let mut eq_stmt = guard.prepare(
-                        "SELECT equip_slot, item_id
-                         FROM character_equipment
-                         WHERE character_id = ?1",
-                    )?;
-                    let eq_rows = eq_stmt.query_map(params![rec.id], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })?;
-                    for row in eq_rows {
-                        let (slot_str, item_id) = row?;
-                        if let Some(slot) = EquipSlot::parse(&slot_str) {
-                            rec.equipment.set(slot, Some(item_id));
-                        }
-                    }
-                    drop(eq_stmt);
-
-                    let mut quest_stmt = guard.prepare(
-                        "SELECT quest_id, status, progress
-                         FROM character_quests
-                         WHERE character_id = ?1",
-                    )?;
-                    let quest_rows = quest_stmt.query_map(params![rec.id], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, i64>(2)?.max(0) as u32,
-                        ))
-                    })?;
-                    for row in quest_rows {
-                        let (quest_id, status_str, progress) = row?;
-                        if let Some(status) = QuestStatus::parse(&status_str) {
-                            rec.quests.insert(
-                                quest_id.clone(),
-                                PersistedQuestState {
-                                    quest_id,
-                                    status,
-                                    progress,
-                                },
-                            );
-                        }
-                    }
-                }
-
-                Ok(existing.map(CharacterRecord::sanitized))
+                read_character(&guard, account_id, character_id)
             })
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
@@ -2048,36 +2277,11 @@ impl CharacterStore for SqliteStore {
     }
 
     fn next_save_seq(&self, character_id: i64) -> i64 {
-        {
-            let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
-            if c.chars.contains_key(&character_id) {
-                return c.allocate(character_id, None);
-            }
-        }
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
-        let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
-        if let std::collections::btree_map::Entry::Vacant(e) = c.chars.entry(character_id) {
-            match read_stored_save_seq(&conn, character_id) {
-                Ok(stored) => {
-                    let stored = stored.unwrap_or(0);
-                    e.insert(Chain {
-                        head: stored,
-                        ..Chain::default()
-                    });
-                }
-                Err(err) => {
-                    tracing::error!(character_id, error = %err, "failed to read save sequence base");
-                    e.insert(Chain::default());
-                    let seq = c.allocate(character_id, None);
-                    c.chars
-                        .get_mut(&character_id)
-                        .unwrap()
-                        .initialization_failed = true;
-                    return seq;
-                }
-            }
-        }
-        c.allocate(character_id, None)
+        self.initialize_save_chain(character_id);
+        self.save_chains
+            .lock()
+            .expect("save chain mutex poisoned")
+            .allocate(character_id, None)
     }
 
     fn allocated_save_base(&self, character_id: i64, seq: i64) -> Option<i64> {
@@ -2091,27 +2295,75 @@ impl CharacterStore for SqliteStore {
     }
 
     fn queue_background_save(&self, record: CharacterRecord) -> i64 {
+        self.queue_tracked_save(record).seq()
+    }
+
+    fn allocate_tracked_save(&self, character_id: i64) -> SaveTicket {
+        self.initialize_save_chain(character_id);
+        let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
+        let seq = c.allocate(character_id, None);
+        c.ticket(character_id, seq)
+    }
+
+    fn queue_tracked_save(&self, record: CharacterRecord) -> SaveTicket {
         let id = record.id;
-        let seq = self.next_save_seq(id);
-        if let Some(node) = self
-            .save_chains
-            .lock()
-            .expect("save chain mutex poisoned")
+        self.initialize_save_chain(id);
+        let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
+        let seq = c.allocate(id, None);
+        let node = c
             .chars
             .get_mut(&id)
             .and_then(|c| c.nodes.get_mut(&seq))
-        {
-            node.queued = Some(record);
-        }
-        seq
+            .expect("allocated save");
+        node.queued = Some(record.clone());
+        node.snapshot = Some(record);
+        node.ticket.clone()
+    }
+
+    fn save_tracked<'a>(
+        &'a self,
+        record: CharacterRecord,
+        ticket: SaveTicket,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>> {
+        self.save_with_ticket(record, ticket)
+    }
+
+    fn finish_recovered_save<'a>(
+        &'a self,
+        ticket: SaveTicket,
+    ) -> BoxFuture<'a, Result<(), PersistenceError>> {
+        let conn = Arc::clone(&self.conn);
+        let chains = Arc::clone(&self.save_chains);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                save_chain::complete_recovery(&conn, &chains, &ticket)
+            })
+            .await
+            .map_err(|e| PersistenceError::Join(e.to_string()))?
+        })
+    }
+
+    fn peek_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {
+        self.save_chains
+            .lock()
+            .expect("save chain mutex poisoned")
+            .chars
+            .get(&character_id)
+            .and_then(|c| c.restored_for_zone.clone())
+    }
+
+    fn take_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {
+        self.save_chains
+            .lock()
+            .expect("save chain mutex poisoned")
+            .chars
+            .get_mut(&character_id)
+            .and_then(|c| c.restored_for_zone.take())
     }
 
     fn abort_save(&self, character_id: i64, seq: i64) {
-        let _conn = self.conn.lock().expect("sqlite mutex poisoned");
-        drop(ChainGuard::new(
-            &self.save_chains,
-            vec![(character_id, seq)],
-        ));
+        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        drop(ChainGuard::new(&self.save_chains, vec![(character_id, seq)]).economy(&guard));
     }
 
     fn retain_failed_save(&self, record: CharacterRecord, seq: i64) {
@@ -2124,9 +2376,7 @@ impl CharacterStore for SqliteStore {
         let stored = read_stored_save_seq(&conn, character_id)?.unwrap_or(0);
         let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
         let chain = c.chars.entry(character_id).or_default();
-        chain.nodes.clear();
-        chain.head = stored;
-        chain.initialization_failed = false;
+        chain.clear_session(stored);
         c.notify();
         Ok(())
     }
@@ -2136,56 +2386,11 @@ impl CharacterStore for SqliteStore {
         record: CharacterRecord,
         seq: i64,
     ) -> BoxFuture<'a, Result<(), PersistenceError>> {
-        let conn = Arc::clone(&self.conn);
-        let chains = Arc::clone(&self.save_chains);
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let mut guard = match lock_ordered_writes(&conn, &chains, &[(record.id, seq)]) {
-                    Ok(guard) => guard,
-                    Err(err) => {
-                        let _conn = conn.lock().expect("sqlite mutex poisoned");
-                        ChainGuard::new(&chains, vec![(record.id, seq)]).retry(record);
-                        return Err(err);
-                    }
-                };
-                {
-                    let mut c = chains.lock().expect("save chain mutex poisoned");
-                    if let Some(node) = c
-                        .chars
-                        .get_mut(&record.id)
-                        .and_then(|c| c.nodes.get_mut(&seq))
-                    {
-                        if node.preflushed {
-                            node.preflushed = false;
-                            return Ok(());
-                        }
-                    }
-                }
-                let chain_guard = ChainGuard::new(&chains, vec![(record.id, seq)]);
-                let base_seq = effective_base(&chains, record.id, seq, None)?;
-                match write_character_tx(&mut guard, &record, seq, base_seq, None) {
-                    Ok(true) => {
-                        chain_guard.commit();
-                        Ok(())
-                    }
-                    Ok(false) => {
-                        let stored_seq = read_stored_save_seq(&guard, record.id).ok().flatten();
-                        Err(PersistenceError::StaleSave {
-                            character_id: record.id,
-                            seq,
-                            base_seq: Some(base_seq),
-                            stored_seq,
-                        })
-                    }
-                    Err(err) => {
-                        chain_guard.retry(record);
-                        Err(err)
-                    }
-                }
-            })
-            .await
-            .map_err(|e| PersistenceError::Join(e.to_string()))?
-        })
+        let ticket = self
+            .capture_writes(&[(record.id, seq, &record)])
+            .pop()
+            .expect("one captured write");
+        self.save_with_ticket(record, ticket)
     }
 
     fn commit_characters(
@@ -2196,14 +2401,20 @@ impl CharacterStore for SqliteStore {
             return Ok(true);
         }
         let writes: Vec<_> = records.iter().map(|(r, seq)| (r.id, *seq)).collect();
+        let captured: Vec<_> = records.iter().map(|(r, seq)| (r.id, *seq, r)).collect();
+        let _context = WriteContext::enter(self.capture_writes(&captured));
         let mut guard = match lock_ordered_writes(&self.conn, &self.save_chains, &writes) {
             Ok(guard) => guard,
+            Err(PersistenceError::DroppedSave { .. }) => {
+                cancel_writes(&self.conn, &self.save_chains, writes);
+                return Ok(false);
+            }
             Err(err) => {
                 cancel_writes(&self.conn, &self.save_chains, writes);
                 return Err(err);
             }
         };
-        let chain_guard = ChainGuard::new(&self.save_chains, writes);
+        let chain_guard = ChainGuard::new(&self.save_chains, writes).economy(&guard);
         let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (record, seq) in records {
             let base_seq = effective_base(&self.save_chains, record.id, *seq, None)?;
@@ -2223,9 +2434,11 @@ impl CharacterStore for SqliteStore {
         seq: i64,
         stock: Option<&VendorStockWrite>,
     ) -> Result<bool, PersistenceError> {
+        let _context = WriteContext::enter(self.capture_writes(&[(record.id, seq, record)]));
         let mut guard =
             match lock_ordered_writes(&self.conn, &self.save_chains, &[(record.id, seq)]) {
                 Ok(guard) => guard,
+                Err(PersistenceError::DroppedSave { .. }) => return Ok(false),
                 Err(err) => {
                     if stock.is_none() {
                         let _conn = self.conn.lock().expect("sqlite mutex poisoned");
@@ -2237,7 +2450,10 @@ impl CharacterStore for SqliteStore {
                     return Err(err);
                 }
             };
-        let chain_guard = ChainGuard::new(&self.save_chains, vec![(record.id, seq)]);
+        let mut chain_guard = ChainGuard::new(&self.save_chains, vec![(record.id, seq)]);
+        if stock.is_some() {
+            chain_guard = chain_guard.economy(&guard);
+        }
         let base_seq = effective_base(&self.save_chains, record.id, seq, None)?;
         match write_character_tx(&mut guard, record, seq, base_seq, stock) {
             Ok(true) => {
@@ -2287,16 +2503,25 @@ impl CharacterStore for SqliteStore {
         &self,
         commit: &EconomyCommit,
     ) -> Result<EconomyCommitOutcome, PersistenceError> {
+        let captured: Vec<_> = commit
+            .characters
+            .iter()
+            .map(|cw| (cw.record.id, cw.seq, &cw.record))
+            .collect();
+        let _context = WriteContext::enter(self.capture_writes(&captured));
         if commit.characters.iter().any(|cw| cw.record.gold > MAX_GOLD) {
             let _guard = self.conn.lock().expect("sqlite mutex poisoned");
-            drop(ChainGuard::new(
-                &self.save_chains,
-                commit
-                    .characters
-                    .iter()
-                    .map(|cw| (cw.record.id, cw.seq))
-                    .collect(),
-            ));
+            drop(
+                ChainGuard::new(
+                    &self.save_chains,
+                    commit
+                        .characters
+                        .iter()
+                        .map(|cw| (cw.record.id, cw.seq))
+                        .collect(),
+                )
+                .economy(&_guard),
+            );
             return Ok(EconomyCommitOutcome::GoldCap);
         }
         let writes: Vec<_> = commit
@@ -2306,6 +2531,10 @@ impl CharacterStore for SqliteStore {
             .collect();
         let mut guard = match lock_ordered_writes(&self.conn, &self.save_chains, &writes) {
             Ok(guard) => guard,
+            Err(PersistenceError::DroppedSave { .. }) => {
+                cancel_writes(&self.conn, &self.save_chains, writes);
+                return Ok(EconomyCommitOutcome::StaleSave);
+            }
             Err(err) => {
                 cancel_writes(&self.conn, &self.save_chains, writes);
                 return Err(err);
@@ -2318,7 +2547,8 @@ impl CharacterStore for SqliteStore {
                 .iter()
                 .map(|cw| (cw.record.id, cw.seq))
                 .collect(),
-        );
+        )
+        .economy(&guard);
         let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         // 1. Check idempotency record when (actor_character_id, request_id) is supplied.
@@ -2692,8 +2922,10 @@ impl CharacterStore for SqliteStore {
     ) -> BoxFuture<'a, Result<PersistedGuildRow, GuildCreateError>> {
         let conn = Arc::clone(&self.conn);
         let chains = Arc::clone(&self.save_chains);
+        let captured = self.capture_writes(&[(leader_record.id, seq, &leader_record)]);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
+                let _context = WriteContext::enter(captured);
                 let mut guard =
                     match lock_ordered_writes(&conn, &chains, &[(leader_record.id, seq)]) {
                         Ok(guard) => guard,
@@ -2702,7 +2934,8 @@ impl CharacterStore for SqliteStore {
                             return Err(GuildCreateError::Persistence(err));
                         }
                     };
-                let chain_guard = ChainGuard::new(&chains, vec![(leader_record.id, seq)]);
+                let chain_guard =
+                    ChainGuard::new(&chains, vec![(leader_record.id, seq)]).economy(&guard);
                 let base_seq = effective_base(&chains, leader_record.id, seq, None)
                     .map_err(GuildCreateError::Persistence)?;
                 let tx = guard
@@ -4159,6 +4392,62 @@ mod tests {
             .unwrap();
         assert_eq!(db.gold, 333);
         assert_eq!(store.current_save_seq(rec.id).unwrap(), seq2);
+    }
+
+    #[tokio::test]
+    async fn stale_multi_character_commit_drops_chained_saves_and_recovers() {
+        let (store, rec) = chain_fixture().await;
+        let other = store
+            .create_character(
+                rec.account_id,
+                "OtherHero".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
+            .await
+            .unwrap();
+        let mut other = store
+            .load_owned_character(rec.account_id, other.character_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let v = store.current_save_seq(rec.id).unwrap();
+        let mut losing = rec.clone();
+        losing.gold = 40;
+        let losing_seq = store.next_save_seq(rec.id);
+        other.gold = 60;
+        let other_seq = store.next_save_seq(other.id);
+
+        // Untracked generic successor, as used by the numeric sequence API.
+        let successor_seq = store.next_save_seq(rec.id);
+        // The other character's stored version moved, so the atomic commit
+        // loses compare-and-swap and must roll back this character as well.
+        store.test_sql(&format!(
+            "UPDATE characters SET save_seq = save_seq + 1 WHERE id = {};",
+            other.id
+        ));
+        assert!(!store
+            .commit_characters(&[(losing.clone(), losing_seq), (other, other_seq)])
+            .unwrap());
+
+        assert_eq!(store.current_save_seq(rec.id).unwrap(), v + 1);
+        assert!(matches!(
+            store.save_seq(losing, successor_seq).await,
+            Err(PersistenceError::DroppedSave { .. })
+        ));
+
+        let mut next = rec.clone();
+        next.gold = 10;
+        let next_seq = store.next_save_seq(rec.id);
+        assert_eq!(next_seq, v + 2);
+        store.save_seq(next, next_seq).await.unwrap();
+        let db = store
+            .load_owned_character(rec.account_id, rec.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(db.gold, 10);
     }
 
     #[tokio::test]

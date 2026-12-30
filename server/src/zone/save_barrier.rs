@@ -5,7 +5,7 @@
 //! leaving the stored state, and its barrier is released.
 
 use super::{CharacterRecord, CharacterStore};
-use crate::persistence::PersistenceError;
+use crate::persistence::{PersistenceError, SaveTicket};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -55,6 +55,30 @@ impl Drop for Completion {
         }
         let _ = self.done.send(true);
     }
+}
+
+/// Saves the final snapshot, or follows it to the restored save if an earlier
+/// economy commit dropped it. The barrier remains held until that save finishes.
+async fn save_final(
+    store: &Arc<dyn CharacterStore>,
+    record: CharacterRecord,
+    ticket: SaveTicket,
+) -> (Result<(), PersistenceError>, CharacterRecord) {
+    let mut record = record;
+    let mut result = match ticket.replacement() {
+        Some(_) => Err(PersistenceError::DroppedSave {
+            character_id: record.id,
+            seq: ticket.seq(),
+        }),
+        None => store.save_tracked(record.clone(), ticket.clone()).await,
+    };
+    let mut current = ticket;
+    while let Some((replacement, restored)) = current.replacement() {
+        record = restored;
+        result = store.finish_recovered_save(current.clone()).await;
+        current = replacement;
+    }
+    (result, record)
 }
 
 pub(super) fn final_save_error_level(err: &PersistenceError) -> tracing::Level {
@@ -126,6 +150,15 @@ impl SaveBarriers {
         self.lock().entries.remove(id);
     }
 
+    fn remember(&self, id: i64, generation: u64, record: CharacterRecord) {
+        let mut inner = self.lock();
+        if let Some(entry) = inner.entries.get_mut(&id) {
+            if entry.generation == generation {
+                entry.record = record;
+            }
+        }
+    }
+
     fn complete(&self, id: i64, generation: u64, finished: bool) {
         if finished {
             let mut inner = self.lock();
@@ -144,8 +177,8 @@ impl SaveBarriers {
         store: &Arc<dyn CharacterStore>,
         record: CharacterRecord,
     ) -> Result<(), &'static str> {
-        let seq = store.next_save_seq(record.id);
-        let result = store.save_seq(record.clone(), seq).await;
+        let ticket = store.allocate_tracked_save(record.id);
+        let (result, record) = save_final(store, record, ticket).await;
         if finish_final_save(record.id, &result) {
             self.remove(&record.id);
             Ok(())
@@ -160,7 +193,7 @@ impl SaveBarriers {
     /// acknowledge registration in the same actor step that removed the player.
     pub(super) fn start(&self, store: &Arc<dyn CharacterStore>, record: CharacterRecord) {
         let id = record.id;
-        let seq = store.next_save_seq(id);
+        let ticket = store.allocate_tracked_save(id);
         let (done, rx) = watch::channel(false);
         let generation = {
             let mut inner = self.lock();
@@ -185,7 +218,17 @@ impl SaveBarriers {
         };
         let store = Arc::clone(store);
         tokio::spawn(async move {
-            let result = store.save_seq(record, seq).await;
+            let original = record.clone();
+            let recovered = ticket.clone();
+            let (result, record) = save_final(&store, record, ticket).await;
+            if record != original || recovered.replacement().is_some() {
+                let mut inner = completion.barriers.lock();
+                if let Some(entry) = inner.entries.get_mut(&id) {
+                    if entry.generation == completion.generation {
+                        entry.record = record;
+                    }
+                }
+            }
             completion.finished = finish_final_save(id, &result);
             drop(completion);
         });
@@ -211,8 +254,9 @@ impl SaveBarriers {
         if in_flight {
             return Err("character final save in flight");
         }
-        let seq = store.next_save_seq(id);
-        let result = store.save_seq(record, seq).await;
+        let ticket = store.allocate_tracked_save(id);
+        let (result, record) = save_final(store, record, ticket).await;
+        self.remember(id, generation, record);
         let finished = finish_final_save(id, &result);
         self.complete(id, generation, finished);
         if finished {
@@ -240,8 +284,9 @@ impl SaveBarriers {
             .map(|(&id, e)| (id, e.record.clone(), e.generation))
             .collect();
         for (cid, rec, generation) in remaining {
-            let seq = store.next_save_seq(cid);
-            let result = store.save_seq(rec, seq).await;
+            let ticket = store.allocate_tracked_save(cid);
+            let (result, record) = save_final(store, rec, ticket).await;
+            self.remember(cid, generation, record);
             self.complete(cid, generation, finish_final_save(cid, &result));
         }
     }
