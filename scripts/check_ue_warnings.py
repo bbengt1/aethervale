@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when a UE build log has compiler warnings attributable to client-ue/Source.
+"""Fail when a UE build log has compiler or UnrealHeaderTool diagnostics attributable to client-ue/Source.
 
 Usage: python3 scripts/check_ue_warnings.py <build-log> [--source-prefix client-ue/Source/]
 
@@ -16,8 +16,11 @@ header but caused by our code, for example:
     .../client-ue/Source/AethervaleClient/Private/AethervaleLyraTests.cpp:882:65: note: in instantiation of ... requested here
 
 Warnings whose whole block only names engine (or other non-Source) paths pass.
-Recognized formats: clang/GCC "path:line[:col]: warning:", MSVC
-"path(line[,col]): warning C4996:", and UBT/UHT "path(line): warning:".
+Diagnostics labeled "error" count too, notably the UnrealHeaderTool/IWYU
+messages "path(1): error: Expected X.h to be first header included.", which do
+not fail the build but come from our sources.
+Recognized formats: clang/GCC "path:line[:col]: warning|error:", MSVC
+"path(line[,col]): warning|error C4996:", and UBT/UHT "path(line): warning|error:".
 Exit status: 0 clean, 1 warnings found in our sources, 2 usage or unreadable log.
 """
 
@@ -56,6 +59,17 @@ def is_warning(line: str) -> bool:
     return bool(CLANG_WARN_RE.match(line) or MSVC_WARN_RE.match(line))
 
 
+CLANG_DIAG_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+)(?::(?P<col>\d+))?:\s+(?:warning|error|fatal error):\s")
+MSVC_DIAG_RE = re.compile(
+    r"^(?P<path>.+?)\((?P<line>\d+)(?:,\s*(?P<col>\d+))?\)\s*:\s+(?:warning|error|fatal error)(?:\s+[A-Z]+\d+)?\s*:"
+)
+
+
+def is_diagnostic(line: str) -> bool:
+    """A compiler/UHT warning or error line (starts a diagnostic block)."""
+    return bool(CLANG_DIAG_RE.match(line) or MSVC_DIAG_RE.match(line))
+
+
 def is_error(line: str) -> bool:
     return bool(CLANG_ERROR_RE.match(line) or MSVC_ERROR_RE.match(line))
 
@@ -91,14 +105,14 @@ def find_warnings(lines: list[str]) -> list[Warning]:
     n = len(lines)
     while i < n:
         line = lines[i]
-        if not is_warning(line):
+        if not is_diagnostic(line):
             i += 1
             continue
         warning = Warning(line_no=i + 1, text=line)
         j = i + 1
         while j < n:
             nxt = lines[j]
-            if is_warning(nxt) or is_error(nxt):
+            if is_diagnostic(nxt):
                 break
             if not is_continuation(nxt):
                 break
@@ -131,13 +145,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     warnings, ours = check(text, args.source_prefix)
-    print(f"check_ue_warnings: {len(warnings)} compiler warning(s) in {args.log}; "
+    print(f"check_ue_warnings: {len(warnings)} compiler/UHT warning or error diagnostic(s) in {args.log}; "
           f"{len(ours)} attributable to {args.source_prefix}")
     if not ours:
-        print("check_ue_warnings: OK, no compiler warnings from our sources.")
+        print("check_ue_warnings: OK, no compiler or UHT warnings/errors from our sources.")
         return 0
 
-    print(f"check_ue_warnings: FAIL, compiler warnings attributable to {args.source_prefix}:")
+    print(f"check_ue_warnings: FAIL, compiler or UHT warnings/errors attributable to {args.source_prefix}:")
     for w in ours:
         print(f"--- log line {w.line_no} ---")
         print(w.text)

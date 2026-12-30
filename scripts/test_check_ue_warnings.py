@@ -37,15 +37,28 @@ class CheckUeWarningsTest(unittest.TestCase):
 
     def test_ci_linux_checkout_path_cast_warning_fails(self):
         warnings, ours = self.ours("ci_cast_warning_linux.txt")
-        self.assertEqual(len(warnings), 1)
-        self.assertEqual(len(ours), 1)
+        # 1 clang Cast warning + 3 UHT include-order errors.
+        self.assertEqual(len(warnings), 4)
+        self.assertEqual(len(ours), 4)
+        self.assertTrue(any("Casts.h" in w.text for w in ours))
         self.assertEqual(run_cli(FIXTURES / "ci_cast_warning_linux.txt").returncode, 1)
 
     def test_clean_ci_build_passes(self):
-        warnings, ours = self.ours("ci_clean_after_cast_fix.txt")
+        warnings, ours = self.ours("ci_clean_build.txt")
         self.assertEqual(warnings, [])
         self.assertEqual(ours, [])
-        self.assertEqual(run_cli(FIXTURES / "ci_clean_after_cast_fix.txt").returncode, 0)
+        self.assertEqual(run_cli(FIXTURES / "ci_clean_build.txt").returncode, 0)
+
+    def test_uht_include_order_errors_in_our_sources_fail(self):
+        # #183's CI build: the Cast warning is fixed, but UHT still reports 3
+        # "error: Expected X.h to be first header included." from client-ue/Source.
+        warnings, ours = self.ours("ci_clean_after_cast_fix.txt")
+        self.assertEqual(len(warnings), 3)
+        self.assertEqual(len(ours), 3)
+        self.assertTrue(all("first header included" in w.text for w in ours))
+        result = run_cli(FIXTURES / "ci_clean_after_cast_fix.txt")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("AethervaleSettingsWidget.cpp(1)", result.stdout)
 
     def test_engine_only_warning_passes(self):
         warnings, ours = self.ours("engine_only_warning.txt")
