@@ -190,16 +190,22 @@ struct Zone {
 impl Zone {
     fn load(id: u32) -> Result<Self, String> {
         let json = match id {
+            1 => ZONE_1_JSON,
             2 => ZONE_2_JSON,
             3 => ZONE_3_JSON,
-            _ => ZONE_1_JSON,
+            _ => {
+                return Err(format!(
+                    "unknown zone id {id}: no collision data (known zones: 1, 2, 3)"
+                ))
+            }
         };
         let file: ZoneFile = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let cols = file.colliders.iter().map(Col::from_def).collect();
         let terrain = match id {
+            1 => HeightmapTerrain::zone_1(),
             2 => HeightmapTerrain::zone_2(),
             3 => HeightmapTerrain::zone_3(),
-            _ => HeightmapTerrain::zone_1(),
+            _ => unreachable!("zone id {id} was rejected above"),
         };
         let mut z = Zone {
             id,
@@ -1055,9 +1061,10 @@ struct Zones([std::sync::Arc<Zone>; 3]);
 impl Zones {
     fn get(&self, id: u32) -> std::sync::Arc<Zone> {
         match id {
+            1 => self.0[0].clone(),
             2 => self.0[1].clone(),
             3 => self.0[2].clone(),
-            _ => self.0[0].clone(),
+            _ => panic!("unknown zone id {id}: no collision grid (known zones: 1, 2, 3)"),
         }
     }
 }
@@ -1126,5 +1133,63 @@ pub async fn m19_1_collision(addr: &str) -> Result<(), String> {
         let n = problems.len();
         problems.truncate(400);
         Err(format!("{n} problems:\n{}", problems.join("\n")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn zones() -> Zones {
+        let zone = |id: u32| {
+            Arc::new(Zone {
+                id,
+                cols: Vec::new(),
+                terrain: HeightmapTerrain::zone_1(),
+                grid: Vec::new(),
+            })
+        };
+        Zones([zone(1), zone(2), zone(3)])
+    }
+
+    #[test]
+    fn zones_get_returns_the_requested_zone() {
+        let zones = zones();
+        for id in 1..=3 {
+            let zone = zones.get(id);
+            assert_eq!(zone.id, id);
+            assert!(Arc::ptr_eq(&zone, &zones.0[(id - 1) as usize]));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown zone id 4: no collision grid (known zones: 1, 2, 3)")]
+    fn unknown_zone_id_panics() {
+        let _ = zones().get(4);
+    }
+
+    #[test]
+    fn unknown_zone_ids_do_not_fall_back_to_zone_1() {
+        let zones = zones();
+        for id in [0, 4, u32::MAX] {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| zones.get(id)));
+            let payload = match result {
+                Ok(zone) => panic!("unknown zone {id} returned zone {}", zone.id),
+                Err(payload) => payload,
+            };
+            let message = payload
+                .downcast_ref::<String>()
+                .expect("panic message should be a String");
+            assert_eq!(
+                message,
+                &format!("unknown zone id {id}: no collision grid (known zones: 1, 2, 3)")
+            );
+            let err = Zone::load(id).err().expect("unknown zone must not load");
+            assert_eq!(
+                err,
+                format!("unknown zone id {id}: no collision data (known zones: 1, 2, 3)")
+            );
+        }
     }
 }
