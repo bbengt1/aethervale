@@ -12855,32 +12855,43 @@ mod tests {
         ///
         /// Zone-scoped variants checked here:
         /// - ADR-0023 §8.4: Spawn, Despawn, WorldSnapshot, CombatEvent,
-        ///   LootSpawn, LootDespawn, WorldObjectSync,
-        ///   NpcVoice, and ChatBroadcast on the `zone` and `npc` channels
-        ///   (as well as any unknown chat channel).
-        /// - Also zone-scoped in the §8.4 table: WorldObjectUpdate, VendorCatalog.
-        /// - §8.4 Mixed class (zone-scoped only when it carries `zone_epoch`):
-        ///   EquipmentUpdate for another entity (the traveler's own gear is
-        ///   account-level), ChatBroadcast on say/yell/zone/npc channels,
-        ///   CraftRecipesSync answering a station interaction, and Error
-        ///   answering a zone-scoped request. Here they are checked by the
-        ///   entity or channel they refer to.
+        ///   LootSpawn, LootDespawn, WorldObjectSync, WorldObjectUpdate,
+        ///   VendorCatalog and NpcVoice.
+        /// - §8.4 Mixed class checked here: EquipmentUpdate for another entity
+        ///   (checked by entity; the traveler's own gear is account-level), and
+        ///   ChatBroadcast on say/yell/zone/npc channels, as well as any unknown
+        ///   chat channel (checked by sender entity).
+        ///
+        /// The current protocol (v11) does not carry `zone_epoch`.
+        /// CraftRecipesSync (sent at login or answering a station interaction)
+        /// and Error (including errors answering zone-scoped requests) are also
+        /// Mixed in §8.4, but are not checked by this function. The crossing
+        /// tests separately assert that the traveler received no errors.
         ///
         /// Not zone-scoped: connection, account and character messages
         /// (including AbilityCooldown, which carries over, InventorySync,
         /// QuestSync, ProgressionUpdate, PartySync,
-        /// GuildSync and WorldTimeSync), cross-zone party and guild chat, and
-        /// WhisperReceived. ZoneTransfer itself is the boundary.
+        /// GuildSync and WorldTimeSync), system chat, cross-zone party and guild
+        /// chat, and WhisperReceived. ZoneTransfer itself is the boundary.
         ///
         /// The AI NPC voice lane (`zone.voice_lane`) sends NPC replies and
         /// audio asynchronously and is out of scope for these tests; v12
         /// `zone_epoch` is what lets the client drop such late messages.
+        ///
+        /// TODO(#217): In protocol v12 (M20), check Mixed messages by
+        /// `zone_epoch`, including CraftRecipesSync and Error, and reject
+        /// Mixed messages that are missing a required epoch.
         fn zone_scoped_refs(msg: &ServerMessage) -> Option<ZoneContents> {
             let mut refs = ZoneContents::default();
             match msg {
+                ServerMessage::EquipmentUpdate { entity_id, .. } => {
+                    if *entity_id == TRAVELER {
+                        return None;
+                    }
+                    refs.entities.insert(*entity_id);
+                }
                 ServerMessage::Spawn { entity_id, .. }
-                | ServerMessage::Despawn { entity_id, .. }
-                | ServerMessage::EquipmentUpdate { entity_id, .. } => {
+                | ServerMessage::Despawn { entity_id, .. } => {
                     refs.entities.insert(*entity_id);
                 }
                 ServerMessage::WorldSnapshot { entities, .. } => {
@@ -12927,7 +12938,7 @@ mod tests {
                     from_entity_id,
                     ..
                 } => {
-                    if channel == "party" || channel == "guild" {
+                    if matches!(channel.as_str(), "party" | "guild" | "system") {
                         return None;
                     }
                     refs.entities.insert(*from_entity_id);
@@ -12961,6 +12972,39 @@ mod tests {
                 | ServerMessage::Error { .. } => return None,
             }
             Some(refs)
+        }
+
+        fn assert_post_transfer_order(
+            portal_id: &str,
+            to: u32,
+            after: &[ServerMessage],
+            old: &ZoneContents,
+            new: &ZoneContents,
+        ) {
+            for msg in after {
+                if let ServerMessage::WorldObjectSync { zone_id, .. } = msg {
+                    assert_eq!(*zone_id, to, "{portal_id}: stale WorldObjectSync");
+                }
+                let Some(refs) = zone_scoped_refs(msg) else {
+                    continue;
+                };
+                for (kind, ids, old_ids, new_ids) in [
+                    ("entity", &refs.entities, &old.entities, &new.entities),
+                    ("loot", &refs.loot, &old.loot, &new.loot),
+                    ("world object", &refs.objects, &old.objects, &new.objects),
+                ] {
+                    for id in ids {
+                        assert!(
+                            !(old_ids.contains(id) && !new_ids.contains(id)),
+                            "{portal_id}: old-zone {kind} {id} after ZoneTransfer: {msg:?}"
+                        );
+                        assert!(
+                            new_ids.contains(id),
+                            "{portal_id}: {kind} {id} not in destination zone: {msg:?}"
+                        );
+                    }
+                }
+            }
         }
 
         fn contains(msg: &[ServerMessage], pred: impl Fn(&ServerMessage) -> bool) -> bool {
@@ -13366,6 +13410,14 @@ mod tests {
                 )
                 .await;
 
+                // Talking to Lyra without a valid question produces a private
+                // system hint, which is account-level.
+                self.mgr
+                    .zones
+                    .get_mut(&to)
+                    .unwrap()
+                    .handle_talk(TRAVELER, "");
+
                 let new_patrol_start = self.mgr.zones[&to].npcs[&new_patrol].position;
                 self.activity(
                     &format!("{portal_id} after"),
@@ -13431,29 +13483,82 @@ mod tests {
                     ServerMessage::WorldSnapshot { entities, .. }
                         if entities.iter().any(|e| e.entity_id == w))));
 
-                for msg in after {
-                    if let ServerMessage::WorldObjectSync { zone_id, .. } = msg {
-                        assert_eq!(*zone_id, to, "{portal_id}: stale WorldObjectSync");
-                    }
-                    let Some(refs) = zone_scoped_refs(msg) else {
-                        continue;
-                    };
-                    for (kind, ids, old_ids, new_ids) in [
-                        ("entity", &refs.entities, &old.entities, &new.entities),
-                        ("loot", &refs.loot, &old.loot, &new.loot),
-                        ("world object", &refs.objects, &old.objects, &new.objects),
-                    ] {
-                        for id in ids {
-                            assert!(
-                                !(old_ids.contains(id) && !new_ids.contains(id)),
-                                "{portal_id}: old-zone {kind} {id} after ZoneTransfer: {msg:?}"
-                            );
-                            assert!(
-                                new_ids.contains(id),
-                                "{portal_id}: {kind} {id} not in destination zone: {msg:?}"
-                            );
-                        }
-                    }
+                assert_post_transfer_order(portal_id, to, after, old, new);
+
+                let system = after
+                    .iter()
+                    .find(|m| {
+                        matches!(m, ServerMessage::ChatBroadcast { channel, from_entity_id: 0, .. }
+                            if channel == "system")
+                    })
+                    .expect("system hint after ZoneTransfer");
+                assert!(
+                    zone_scoped_refs(system).is_none(),
+                    "system chat is account-level"
+                );
+
+                let equipment = |entity_id| ServerMessage::EquipmentUpdate {
+                    entity_id,
+                    equipment: EquipmentLoadout::default(),
+                    server_tick: 0,
+                };
+                let own_equipment = equipment(TRAVELER);
+                assert!(
+                    zone_scoped_refs(&own_equipment).is_none(),
+                    "the traveler's own EquipmentUpdate is account-level"
+                );
+                // Even without the traveler among the recorded destination
+                // entities, the traveler's own equipment must not be rejected.
+                let destination_without_traveler = ZoneContents {
+                    entities: new
+                        .entities
+                        .iter()
+                        .copied()
+                        .filter(|id| *id != TRAVELER)
+                        .collect(),
+                    loot: new.loot.clone(),
+                    objects: new.objects.clone(),
+                };
+                assert_post_transfer_order(
+                    portal_id,
+                    to,
+                    &[system.clone(), own_equipment],
+                    old,
+                    &destination_without_traveler,
+                );
+
+                // Stale zone-scoped messages from the source zone still fail.
+                let stale_chat = |channel: &str| ServerMessage::ChatBroadcast {
+                    channel: channel.into(),
+                    from_entity_id: w,
+                    from_name: name(w),
+                    text: "stale".into(),
+                    server_tick: 0,
+                    utterance_id: None,
+                };
+                let mut stale = vec![equipment(w)];
+                stale.extend(["say", "yell", "zone", "npc"].map(stale_chat));
+                for msg in &stale {
+                    let refs = zone_scoped_refs(msg).expect("stale message is zone-scoped");
+                    assert_eq!(refs.entities, BTreeSet::from([w]));
+                    let result = std::panic::catch_unwind(|| {
+                        assert_post_transfer_order(
+                            portal_id,
+                            to,
+                            std::slice::from_ref(msg),
+                            old,
+                            new,
+                        );
+                    });
+                    let panic = result.expect_err("stale message must fail the ordering check");
+                    let text = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    assert!(
+                        text.contains("old-zone entity") && text.contains("after ZoneTransfer"),
+                        "unexpected panic for stale message: {text}"
+                    );
                 }
 
                 // Destination activity reaches the traveler.
