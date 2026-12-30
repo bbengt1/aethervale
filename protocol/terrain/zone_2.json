@@ -213,6 +213,7 @@
     {"id": "z2_station_alchemy", "type": "obb", "x": -8.0, "z": -7.0, "half_w": 0.775, "half_d": 0.41, "yaw_deg": 17.1887, "y_min": -0.5, "y_max": 0.805, "world_object_id": 3000108, "source": "station_alchemy"},
     {"id": "z2_station_forge_hearth", "type": "obb", "x": 7.7293, "z": -6.9372, "half_w": 0.625, "half_d": 0.57, "yaw_deg": -17.1887, "y_min": -0.5, "y_max": 2.65, "world_object_id": 3000109, "source": "station_forge"},
     {"id": "z2_station_forge_anvil", "type": "obb", "x": 8.8652, "z": -6.9208, "half_w": 0.45, "half_d": 0.23, "yaw_deg": -17.1887, "y_min": -0.5, "y_max": 0.79, "world_object_id": 3000109, "source": "station_forge"},
+    {"id": "z2_mailbox", "type": "circle", "x": -3.0, "z": 3.0, "r": 0.175, "y_min": -0.5, "y_max": 1.39, "world_object_id": 3000110, "source": "mailbox"},
     {"id": "z2_campfire", "type": "circle", "x": 0.0, "z": 1.8, "r": 0.8, "y_min": -1.5, "y_max": 0.7, "source": "scenery:campfire"},
     {"id": "z2_crate_1", "type": "circle", "x": 7.0, "z": 2.5, "r": 0.4, "y_min": -1.5, "y_max": 0.8, "source": "scenery:crate"},
     {"id": "z2_crate_2", "type": "circle", "x": 6.72, "z": 1.58, "r": 0.33, "y_min": -1.5, "y_max": 0.65, "source": "scenery:crate"},

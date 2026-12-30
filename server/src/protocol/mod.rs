@@ -78,6 +78,51 @@ pub const HARVEST_RESPAWN_TICKS: u64 = 900;
 /// Default auto-close duration for open doors/gates in 20 Hz ticks (60 seconds).
 pub const DOOR_AUTO_CLOSE_TICKS: u64 = 1_200;
 
+/// Maximum item quantity in a single economy item entry or mail total (ADR-0023 §3.4, §5.1).
+pub const MAX_ECONOMY_ITEM_QUANTITY: u32 = 200;
+
+/// Maximum distinct item entries in a direct trade offer (ADR-0023 §4).
+pub const MAX_TRADE_ITEMS: usize = 6;
+
+/// Direct trade invitation timeout: 30 s at 20 Hz (ADR-0023 §4).
+pub const TRADE_INVITE_TIMEOUT_TICKS: u64 = 600;
+
+/// Direct trade open inactivity timeout: 120 s at 20 Hz (ADR-0023 §4).
+pub const TRADE_INACTIVITY_TIMEOUT_TICKS: u64 = 2_400;
+
+/// Interaction range for mailboxes and direct trade (ADR-0023 §4, §5.1).
+pub const MAILBOX_INTERACT_RANGE: f32 = 5.0;
+
+/// Maximum attachments per mail (ADR-0023 §5.1).
+pub const MAX_MAIL_ATTACHMENTS: usize = 5;
+
+/// Maximum total item units across all attachments of one mail (ADR-0023 §5.1).
+pub const MAX_MAIL_ATTACHMENT_UNITS: u32 = 200;
+
+/// Mail subject length bounds in Unicode scalar values (ADR-0023 §5.1).
+pub const MAX_MAIL_SUBJECT_LEN: usize = 60;
+
+/// Mail body max length in Unicode scalar values (ADR-0023 §5.1).
+pub const MAX_MAIL_BODY_LEN: usize = 1_000;
+
+/// Mail list page size (ADR-0023 §7).
+pub const MAIL_PAGE_SIZE: u32 = 10;
+
+/// Maximum open player-sent mails held by one recipient (ADR-0023 §5.2).
+pub const MAIL_RECIPIENT_OPEN_CAP: i64 = 50;
+
+/// Maximum open sent + returned mails outstanding for one sender (ADR-0023 §5.2).
+pub const MAIL_SENDER_OPEN_CAP: i64 = 30;
+
+/// Mail send rate limits (ADR-0023 §5.2).
+pub const MAIL_RATE_LIMIT_10M: i64 = 10;
+pub const MAIL_RATE_LIMIT_10M_SECS: i64 = 600;
+pub const MAIL_RATE_LIMIT_24H: i64 = 30;
+pub const MAIL_RATE_LIMIT_24H_SECS: i64 = 86_400;
+
+/// Player mail expiry in real Unix seconds: 30 days (ADR-0023 §5.2).
+pub const MAIL_EXPIRY_SECS: i64 = 30 * 86_400;
+
 /// Authoritative walking speed for patrolling guards and idle roaming wildlife (m/s).
 pub const NPC_PATROL_SPEED: f32 = 1.8;
 
@@ -801,6 +846,29 @@ pub enum WorldObjectKind {
     Door,
     HarvestNode,
     CraftingStation,
+    Mailbox,
+}
+
+/// Economy item entry used in direct trade offers and mail attachments (ADR-0023 §3.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EconomyItemEntry {
+    pub item_id: String,
+    pub quantity: u32,
+}
+
+/// Summary row inside `MailPage` (ADR-0023 §5, §7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailSummary {
+    pub mail_id: i64,
+    pub kind: String,
+    pub sender_name: String,
+    pub subject: String,
+    pub gold: u32,
+    pub attachment_count: u32,
+    pub is_read: bool,
+    pub can_return: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
 }
 
 /// Wire snapshot of a single interactive world object (`WorldObjectSync` / `WorldObjectUpdate`).
@@ -1091,6 +1159,68 @@ pub enum ClientMessage {
         channel: String,
         text: String,
     },
+    TradeRequest {
+        target_entity_id: u64,
+    },
+    TradeRespond {
+        trade_id: u64,
+        accept: bool,
+    },
+    TradeSetOffer {
+        trade_id: u64,
+        #[serde(default)]
+        items: Vec<EconomyItemEntry>,
+        #[serde(default)]
+        gold: u32,
+    },
+    TradeConfirm {
+        trade_id: u64,
+        revision: u64,
+        request_id: String,
+    },
+    TradeCancel {
+        trade_id: u64,
+    },
+    MailList {
+        #[serde(default)]
+        page: u32,
+    },
+    MailRead {
+        mail_id: i64,
+    },
+    MailSend {
+        recipient_name: String,
+        subject: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        items: Vec<EconomyItemEntry>,
+        #[serde(default)]
+        gold: u32,
+        request_id: String,
+    },
+    MailClaim {
+        mail_id: i64,
+        request_id: String,
+    },
+    MailReturn {
+        mail_id: i64,
+        request_id: String,
+    },
+    MailDelete {
+        mail_id: i64,
+        request_id: String,
+    },
+    MailBlock {
+        character_name: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    MailUnblock {
+        character_name: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     Ping {
         nonce: u64,
         client_time_ms: u64,
@@ -1362,6 +1492,62 @@ pub enum ServerMessage {
         request_id: String,
         status: String,
     },
+    /// Zone-scoped direct trade invitation (v12, ADR-0023 §4).
+    TradeInvited {
+        zone_epoch: u64,
+        trade_id: u64,
+        from_entity_id: u64,
+        from_name: String,
+        expires_in_ms: u64,
+    },
+    /// Zone-scoped direct trade window snapshot (v12, ADR-0023 §4).
+    TradeState {
+        zone_epoch: u64,
+        trade_id: u64,
+        revision: u64,
+        partner_entity_id: u64,
+        partner_name: String,
+        self_items: Vec<EconomyItemEntry>,
+        self_gold: u32,
+        self_confirmed: bool,
+        partner_items: Vec<EconomyItemEntry>,
+        partner_gold: u32,
+        partner_confirmed: bool,
+    },
+    /// Zone-scoped direct trade closure notice (v12, ADR-0023 §4).
+    TradeClosed {
+        zone_epoch: u64,
+        trade_id: u64,
+        result: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Account-level paginated mail list (v12, ADR-0023 §5, §7).
+    MailPage {
+        page: u32,
+        total_count: u32,
+        has_more: bool,
+        mails: Vec<MailSummary>,
+    },
+    /// Account-level full mail detail (v12, ADR-0023 §5, §7).
+    MailDetail {
+        mail_id: i64,
+        kind: String,
+        sender_name: String,
+        subject: String,
+        body: String,
+        gold: u32,
+        items: Vec<EconomyItemEntry>,
+        is_read: bool,
+        can_return: bool,
+        created_at: i64,
+        expires_at: i64,
+    },
+    /// Account-level mail unread/open count notice (v12, ADR-0023 §5, §7).
+    MailNotice {
+        unread_count: u32,
+        open_count: u32,
+    },
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zone_epoch: Option<u64>,
@@ -1453,7 +1639,10 @@ impl ServerMessage {
             | Self::WorldObjectSync { .. }
             | Self::WorldObjectUpdate { .. }
             | Self::VendorCatalog { .. }
-            | Self::NpcVoice { .. } => ServerMessageEpochClass::ZoneScoped,
+            | Self::NpcVoice { .. }
+            | Self::TradeInvited { .. }
+            | Self::TradeState { .. }
+            | Self::TradeClosed { .. } => ServerMessageEpochClass::ZoneScoped,
 
             Self::EquipmentUpdate { .. }
             | Self::ChatBroadcast { .. }
@@ -1483,7 +1672,10 @@ impl ServerMessage {
             | Self::FriendListSync { .. }
             | Self::GuildInviteReceived { .. }
             | Self::GuildSync { .. }
-            | Self::EconomyResult { .. } => ServerMessageEpochClass::AccountLevel,
+            | Self::EconomyResult { .. }
+            | Self::MailPage { .. }
+            | Self::MailDetail { .. }
+            | Self::MailNotice { .. } => ServerMessageEpochClass::AccountLevel,
         }
     }
 
@@ -1499,7 +1691,10 @@ impl ServerMessage {
             | Self::WorldObjectSync { zone_epoch, .. }
             | Self::WorldObjectUpdate { zone_epoch, .. }
             | Self::VendorCatalog { zone_epoch, .. }
-            | Self::NpcVoice { zone_epoch, .. } => Some(*zone_epoch),
+            | Self::NpcVoice { zone_epoch, .. }
+            | Self::TradeInvited { zone_epoch, .. }
+            | Self::TradeState { zone_epoch, .. }
+            | Self::TradeClosed { zone_epoch, .. } => Some(*zone_epoch),
 
             Self::EquipmentUpdate { zone_epoch, .. }
             | Self::ChatBroadcast { zone_epoch, .. }
@@ -1531,7 +1726,10 @@ impl ServerMessage {
             | Self::FriendListSync { .. }
             | Self::GuildInviteReceived { .. }
             | Self::GuildSync { .. }
-            | Self::EconomyResult { .. } => None,
+            | Self::EconomyResult { .. }
+            | Self::MailPage { .. }
+            | Self::MailDetail { .. }
+            | Self::MailNotice { .. } => None,
         }
     }
 
@@ -1549,7 +1747,10 @@ impl ServerMessage {
             | Self::WorldObjectSync { zone_epoch, .. }
             | Self::WorldObjectUpdate { zone_epoch, .. }
             | Self::VendorCatalog { zone_epoch, .. }
-            | Self::NpcVoice { zone_epoch, .. } => {
+            | Self::NpcVoice { zone_epoch, .. }
+            | Self::TradeInvited { zone_epoch, .. }
+            | Self::TradeState { zone_epoch, .. }
+            | Self::TradeClosed { zone_epoch, .. } => {
                 *zone_epoch = recipient_epoch;
             }
             Self::EquipmentUpdate {
@@ -1604,7 +1805,10 @@ impl ServerMessage {
             | Self::FriendListSync { .. }
             | Self::GuildInviteReceived { .. }
             | Self::GuildSync { .. }
-            | Self::EconomyResult { .. } => {}
+            | Self::EconomyResult { .. }
+            | Self::MailPage { .. }
+            | Self::MailDetail { .. }
+            | Self::MailNotice { .. } => {}
         }
         msg
     }
@@ -1674,7 +1878,18 @@ pub fn is_client_gameplay_command(msg: &ClientMessage) -> bool {
         | ClientMessage::PortalUse { .. }
         | ClientMessage::WorldObjectInteract { .. }
         | ClientMessage::EmoteSit
-        | ClientMessage::CraftRequest { .. } => true,
+        | ClientMessage::CraftRequest { .. }
+        | ClientMessage::TradeRequest { .. }
+        | ClientMessage::TradeRespond { .. }
+        | ClientMessage::TradeSetOffer { .. }
+        | ClientMessage::TradeConfirm { .. }
+        | ClientMessage::TradeCancel { .. }
+        | ClientMessage::MailList { .. }
+        | ClientMessage::MailRead { .. }
+        | ClientMessage::MailSend { .. }
+        | ClientMessage::MailClaim { .. }
+        | ClientMessage::MailReturn { .. }
+        | ClientMessage::MailDelete { .. } => true,
         ClientMessage::ChatSend { channel, .. } => {
             matches!(channel.as_str(), "say" | "yell" | "zone")
         }
@@ -1713,7 +1928,18 @@ pub fn update_client_zone_epoch(msg: &ServerMessage, zone_epoch: &mut u64) {
 pub fn vendor_request_id_from_payload(payload: &[u8]) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(payload).ok()?;
     let kind = value.get("type")?.as_str()?;
-    if kind != "VendorBuy" && kind != "VendorSell" {
+    if !matches!(
+        kind,
+        "VendorBuy"
+            | "VendorSell"
+            | "TradeConfirm"
+            | "MailSend"
+            | "MailClaim"
+            | "MailReturn"
+            | "MailDelete"
+            | "MailBlock"
+            | "MailUnblock"
+    ) {
         return None;
     }
     value.get("request_id")?.as_str().map(str::to_string)
@@ -1723,7 +1949,14 @@ pub fn vendor_request_id_from_payload(payload: &[u8]) -> Option<String> {
 pub fn client_vendor_request_id(msg: &ClientMessage) -> Option<String> {
     match msg {
         ClientMessage::VendorBuy { request_id, .. }
-        | ClientMessage::VendorSell { request_id, .. } => Some(request_id.clone()),
+        | ClientMessage::VendorSell { request_id, .. }
+        | ClientMessage::TradeConfirm { request_id, .. }
+        | ClientMessage::MailSend { request_id, .. }
+        | ClientMessage::MailClaim { request_id, .. }
+        | ClientMessage::MailReturn { request_id, .. }
+        | ClientMessage::MailDelete { request_id, .. } => Some(request_id.clone()),
+        ClientMessage::MailBlock { request_id, .. }
+        | ClientMessage::MailUnblock { request_id, .. } => request_id.clone(),
         _ => None,
     }
 }
@@ -1771,9 +2004,19 @@ pub fn decode_client_payload(payload: &[u8]) -> Result<ClientMessage, FrameError
         .map_err(|e| FrameError::MalformedJson(format!("invalid UTF-8: {e}")))?;
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| FrameError::MalformedJson(e.to_string()))?;
-    if !value.is_object() {
+    let Some(obj) = value.as_object() else {
         return Err(FrameError::MalformedJson(
             "expected JSON object".to_string(),
+        ));
+    };
+    if obj.get("type").and_then(|v| v.as_str()) == Some("MailSend")
+        && obj.keys().any(|k| {
+            let lower = k.to_ascii_lowercase();
+            lower == "cod" || lower.starts_with("cod_") || lower.ends_with("_cod")
+        })
+    {
+        return Err(FrameError::InvalidMessage(
+            "COD mail is not supported in M20".to_string(),
         ));
     }
     serde_json::from_value::<ClientMessage>(value)

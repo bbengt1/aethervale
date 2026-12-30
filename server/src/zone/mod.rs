@@ -10,8 +10,10 @@ mod ai_talk;
 pub mod collision_check;
 #[cfg(test)]
 mod collision_tests;
+mod mail;
 pub mod party;
 mod save_barrier;
+mod trade;
 
 use self::party::{PartyManager, PartyRemovalOutcome};
 use crate::collision::{Body, CollisionWorld};
@@ -24,8 +26,8 @@ use crate::persistence::{
 use crate::protocol::{
     normalize_yaw, validate_chat_text, validate_guild_motd, validate_guild_name, xp_to_next,
     zone_name, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterStats, CombatEventKind,
-    DespawnReason, EntityKind, EntityPosture, EntitySnapshot, EntityState, EquipSlot,
-    EquipmentLoadout, ErrorCode, FriendEntry, GuildInfo, GuildMemberInfo, GuildRank,
+    DespawnReason, EconomyItemEntry, EntityKind, EntityPosture, EntitySnapshot, EntityState,
+    EquipSlot, EquipmentLoadout, ErrorCode, FriendEntry, GuildInfo, GuildMemberInfo, GuildRank,
     LootDespawnReason, LootItem, MoveInputData, PartyMemberSnapshot, QuestStatus, ResourceType,
     ServerMessage, StatusEffectSnapshot, Vec3, WorldObjectEntry, WorldObjectKind,
     ABILITY_ARCANE_BARRAGE, ABILITY_ARCANE_BARRIER, ABILITY_BLESSING_OF_LIGHT, ABILITY_FIREBALL,
@@ -38,17 +40,18 @@ use crate::protocol::{
     EFFECT_ARCANE_BARRIER, EFFECT_BLESSED, EFFECT_BURNING, EFFECT_FROZEN, EFFECT_SHIELD_WALL,
     GCD_MS, GCD_TICKS, GUILD_CREATE_COST_GOLD, GUILD_INVITE_TIMEOUT_SECS,
     GUILD_INVITE_TIMEOUT_TICKS, HARVEST_INTERACT_RANGE, HARVEST_RESPAWN_TICKS, INTERACT_RANGE,
-    LOOT_DESPAWN_TICKS, LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE, MAX_FRIENDS,
-    MAX_GOLD, MAX_GUILD_MEMBERS, MAX_RESOURCE, MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS,
-    NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED, NPC_MELEE_RANGE, NPC_PATROL_SPEED,
-    OUT_OF_COMBAT_DELAY_TICKS, PARTY_SHARE_RANGE, PARTY_SYNC_INTERVAL_TICKS,
-    PARTY_XP_BONUS_PER_MEMBER_PCT, PLAYER_RESPAWN_TICKS, PORTAL_COOLDOWN_TICKS,
-    PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z1_TO_Z3, PORTAL_Z2_TO_Z1, PORTAL_Z2_TO_Z3,
-    PORTAL_Z3_TO_Z1, PORTAL_Z3_TO_Z2, REGEN_INTERVAL_TICKS, RUN_SPEED, SEAT_INTERACT_RANGE,
-    SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, STATION_ALCHEMY, STATION_BLACKSMITHING, TICK_DT,
-    TICK_INTERVAL_MS, TICK_RATE_HZ, TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED,
-    WORLD_OBJECT_ID_BASE, WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID, ZONE_3_ID, ZONE_MAX_X,
-    ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    LOOT_DESPAWN_TICKS, LOOT_ID_BASE, LOOT_OWNER_EXCLUSIVITY_TICKS, LOOT_PICKUP_RANGE,
+    MAILBOX_INTERACT_RANGE, MAX_FRIENDS, MAX_GOLD, MAX_GUILD_MEMBERS, MAX_RESOURCE,
+    MAX_VENDOR_QUANTITY, NPC_AGGRO_RADIUS, NPC_ENTITY_ID_BASE, NPC_LEASH_RADIUS, NPC_LEASH_SPEED,
+    NPC_MELEE_RANGE, NPC_PATROL_SPEED, OUT_OF_COMBAT_DELAY_TICKS, PARTY_SHARE_RANGE,
+    PARTY_SYNC_INTERVAL_TICKS, PARTY_XP_BONUS_PER_MEMBER_PCT, PLAYER_RESPAWN_TICKS,
+    PORTAL_COOLDOWN_TICKS, PORTAL_INTERACT_RANGE, PORTAL_Z1_TO_Z2, PORTAL_Z1_TO_Z3,
+    PORTAL_Z2_TO_Z1, PORTAL_Z2_TO_Z3, PORTAL_Z3_TO_Z1, PORTAL_Z3_TO_Z2, REGEN_INTERVAL_TICKS,
+    RUN_SPEED, SEAT_INTERACT_RANGE, SPAWN_OFFSET_MAX_RADIUS, STARTER_ZONE_ID, STATION_ALCHEMY,
+    STATION_BLACKSMITHING, TICK_DT, TICK_INTERVAL_MS, TICK_RATE_HZ,
+    TRAINING_DUMMY_REGEN_DELAY_TICKS, WALK_SPEED, WORLD_OBJECT_ID_BASE,
+    WORLD_TIME_SYNC_INTERVAL_TICKS, ZONE_2_ID, ZONE_3_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X,
+    ZONE_MIN_Z,
 };
 use crate::quests::{
     build_quest_sync_entries, lookup_quest, PersistedQuestState, QuestObjectiveKind, QUEST_CATALOG,
@@ -143,6 +146,69 @@ pub enum ZoneCommand {
         bag_slot: u8,
         quantity: u32,
         request_id: String,
+    },
+    TradeRequest {
+        entity_id: u64,
+        target_entity_id: u64,
+    },
+    TradeRespond {
+        entity_id: u64,
+        trade_id: u64,
+        accept: bool,
+    },
+    TradeSetOffer {
+        entity_id: u64,
+        trade_id: u64,
+        items: Vec<EconomyItemEntry>,
+        gold: u32,
+    },
+    TradeConfirm {
+        entity_id: u64,
+        trade_id: u64,
+        revision: u64,
+        request_id: String,
+    },
+    TradeCancel {
+        entity_id: u64,
+        trade_id: u64,
+    },
+    MailList {
+        entity_id: u64,
+        page: u32,
+    },
+    MailRead {
+        entity_id: u64,
+        mail_id: i64,
+    },
+    MailSend {
+        entity_id: u64,
+        recipient_name: String,
+        subject: String,
+        body: String,
+        items: Vec<EconomyItemEntry>,
+        gold: u32,
+        request_id: String,
+    },
+    MailClaim {
+        entity_id: u64,
+        mail_id: i64,
+        request_id: String,
+    },
+    MailReturn {
+        entity_id: u64,
+        mail_id: i64,
+        request_id: String,
+    },
+    MailDelete {
+        entity_id: u64,
+        mail_id: i64,
+        request_id: String,
+    },
+    MailBlock {
+        entity_id: u64,
+        character_name: String,
+        blocked: bool,
+        request_id: Option<String>,
     },
     PortalUse {
         entity_id: u64,
@@ -299,6 +365,7 @@ impl From<mpsc::Sender<ZoneCommand>> for ZoneSender {
 }
 
 impl ZoneSender {
+    #[allow(clippy::result_large_err)]
     async fn send(&self, cmd: ZoneCommand) -> Result<(), mpsc::error::SendError<ZoneCommand>> {
         let pass_through = matches!(
             cmd,
@@ -644,6 +711,28 @@ impl ZoneHandle {
             .is_err()
         {
             warn!(entity_id, "failed to forward VendorSell: zone closed");
+        }
+    }
+
+    pub async fn send_mail_block(
+        &self,
+        entity_id: u64,
+        character_name: String,
+        blocked: bool,
+        request_id: Option<String>,
+    ) {
+        if self
+            .tx
+            .send(ZoneCommand::MailBlock {
+                entity_id,
+                character_name,
+                blocked,
+                request_id,
+            })
+            .await
+            .is_err()
+        {
+            warn!(entity_id, "failed to forward MailBlock: zone closed");
         }
     }
 
@@ -1268,6 +1357,38 @@ impl TradeState {
         quantity
     }
 
+    fn count_item(&self, item_id: &str) -> u32 {
+        self.bag
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|s| s.item_id == item_id)
+            .fold(0u32, |acc, s| acc.saturating_add(s.quantity))
+    }
+
+    /// Removes `quantity` units of `item_id` from bag slots in ascending slot order
+    /// (ADR-0023 §3.4). Returns `false` without mutating if fewer units exist.
+    fn try_remove_item(&mut self, item_id: &str, mut quantity: u32) -> bool {
+        if self.count_item(item_id) < quantity {
+            return false;
+        }
+        for slot in &mut self.bag {
+            if quantity == 0 {
+                break;
+            }
+            if let Some(existing) = slot.as_mut() {
+                if existing.item_id == item_id {
+                    let take = quantity.min(existing.quantity);
+                    existing.quantity -= take;
+                    quantity -= take;
+                    if existing.quantity == 0 {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     fn to_record_like(&self, player: &ZonePlayer, zone_id: u32) -> CharacterRecord {
         let mut rec = player.to_character_record(zone_id);
         rec.gold = self.gold;
@@ -1288,6 +1409,18 @@ impl TradeState {
 }
 
 impl ZonePlayer {
+    fn is_in_combat(&self, tick: u64) -> bool {
+        self.last_combat_tick != 0 && tick < self.last_combat_tick + OUT_OF_COMBAT_DELAY_TICKS
+    }
+
+    fn count_item(&self, item_id: &str) -> u32 {
+        self.bag
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|s| s.item_id == item_id)
+            .fold(0u32, |acc, s| acc.saturating_add(s.quantity))
+    }
+
     fn clone_trade_state(&self) -> TradeState {
         TradeState {
             gold: self.gold,
@@ -2726,6 +2859,19 @@ fn build_zone_1_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             station_kind: Some(STATION_BLACKSMITHING),
             reset_at_tick: 0,
         },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 10,
+            kind: WorldObjectKind::Mailbox,
+            template_id: "mailbox",
+            name: "Mailbox",
+            position: at(0.0, 5.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: None,
+            reset_at_tick: 0,
+        },
     ];
     specs.into_iter().map(|o| (o.object_id, o)).collect()
 }
@@ -2849,6 +2995,19 @@ fn build_zone_2_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, Wor
             occupied_by: None,
             harvest_item_id: None,
             station_kind: Some(STATION_BLACKSMITHING),
+            reset_at_tick: 0,
+        },
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 110,
+            kind: WorldObjectKind::Mailbox,
+            template_id: "mailbox",
+            name: "Mailbox",
+            position: at(-3.0, 3.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: None,
             reset_at_tick: 0,
         },
     ];
@@ -3105,8 +3264,25 @@ fn build_zone_3_npcs(terrain: &dyn TerrainSampler) -> BTreeMap<u64, ZoneNpc> {
 /// Kingsmarket (Zone 3) world objects. Buildings, counters and props are client
 /// scenery with colliders in zone_3.json; the server places no interactive
 /// objects in Kingsmarket yet.
-fn build_zone_3_world_objects(_terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {
-    BTreeMap::new()
+fn build_zone_3_world_objects(terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        WORLD_OBJECT_ID_BASE + 201,
+        WorldObject {
+            object_id: WORLD_OBJECT_ID_BASE + 201,
+            kind: WorldObjectKind::Mailbox,
+            template_id: "mailbox",
+            name: "Mailbox",
+            position: Vec3::new(8.0, terrain.height_at(8.0, -32.0), -32.0),
+            yaw: 0.0,
+            state: "ready",
+            occupied_by: None,
+            harvest_item_id: None,
+            station_kind: None,
+            reset_at_tick: 0,
+        },
+    );
+    map
 }
 
 fn build_zone_world_objects(
@@ -3134,9 +3310,14 @@ fn build_zone_npcs(
 
 fn vendor_command_request_id(cmd: &ZoneCommand) -> Option<String> {
     match cmd {
-        ZoneCommand::VendorBuy { request_id, .. } | ZoneCommand::VendorSell { request_id, .. } => {
-            Some(request_id.clone())
-        }
+        ZoneCommand::VendorBuy { request_id, .. }
+        | ZoneCommand::VendorSell { request_id, .. }
+        | ZoneCommand::TradeConfirm { request_id, .. }
+        | ZoneCommand::MailSend { request_id, .. }
+        | ZoneCommand::MailClaim { request_id, .. }
+        | ZoneCommand::MailReturn { request_id, .. }
+        | ZoneCommand::MailDelete { request_id, .. } => Some(request_id.clone()),
+        ZoneCommand::MailBlock { request_id, .. } => request_id.clone(),
         _ => None,
     }
 }
@@ -3152,6 +3333,8 @@ struct WorldState {
     world_objects: BTreeMap<u64, WorldObject>,
     loot_drops: BTreeMap<u64, WorldLoot>,
     next_loot_id: u64,
+    active_trades: BTreeMap<u64, trade::ActiveTrade>,
+    next_trade_id: u64,
     pending_npc_kills: Vec<NpcKillRecord>,
     store: Arc<dyn CharacterStore>,
     terrain: Arc<dyn TerrainSampler>,
@@ -3183,6 +3366,8 @@ impl WorldState {
             world_objects,
             loot_drops: BTreeMap::new(),
             next_loot_id: LOOT_ID_BASE + 1,
+            active_trades: BTreeMap::new(),
+            next_trade_id: 1,
             pending_npc_kills: Vec::new(),
             store,
             terrain,
@@ -3814,6 +3999,7 @@ impl WorldState {
             WorldObjectKind::Door => DOOR_INTERACT_RANGE,
             WorldObjectKind::HarvestNode => HARVEST_INTERACT_RANGE,
             WorldObjectKind::CraftingStation => CRAFT_INTERACT_RANGE,
+            WorldObjectKind::Mailbox => MAILBOX_INTERACT_RANGE,
         };
         let dist = player_pos.planar_distance(obj_pos);
         if dist > max_range {
@@ -3909,6 +4095,7 @@ impl WorldState {
                     player.dirty = false;
                     player.send_inventory_sync();
                 }
+                self.on_player_assets_changed(entity_id);
                 let respawn_ticks = scale_ticks(HARVEST_RESPAWN_TICKS, self.respawn_scale);
                 if let Some(obj) = self.world_objects.get_mut(&object_id) {
                     obj.state = "depleted";
@@ -3927,6 +4114,9 @@ impl WorldState {
                         recipes: all_recipe_defs(),
                     });
                 }
+            }
+            WorldObjectKind::Mailbox => {
+                self.send_mail_notice_for_entity(entity_id);
             }
         }
     }
@@ -4169,7 +4359,9 @@ impl WorldState {
                         });
                     }
                 }
-                WorldObjectKind::Seat | WorldObjectKind::CraftingStation => {}
+                WorldObjectKind::Seat
+                | WorldObjectKind::CraftingStation
+                | WorldObjectKind::Mailbox => {}
             }
         }
         for u in updates {
@@ -4255,16 +4447,14 @@ impl WorldState {
                     let mut char_writes: Vec<crate::persistence::EconomyCharacterWrite> =
                         Vec::new();
                     let mut ledger: Vec<crate::persistence::EconomyLedgerEntry> = Vec::new();
+                    let mut system_mails: Vec<crate::persistence::SystemMailInsert> = Vec::new();
                     let mut updates: Vec<(u64, u32)> = Vec::new();
-                    let mut pending_excess: u32 = 0;
+                    let mut mailed_members: Vec<u64> = Vec::new();
                     for &(eid, _) in &eligible {
                         if let Some(member) = self.players.get(&eid) {
                             let headroom = MAX_GOLD.saturating_sub(member.gold);
                             let take = gold_share.min(headroom);
                             let excess = gold_share.checked_sub(take).expect("take <= gold_share");
-                            pending_excess = pending_excess
-                                .checked_add(excess)
-                                .expect("party gold excess fits in u32");
                             if take > 0 {
                                 let new_gold =
                                     member.gold.checked_add(take).expect("bounded by MAX_GOLD");
@@ -4287,9 +4477,24 @@ impl WorldState {
                                 });
                                 updates.push((eid, new_gold));
                             }
+                            if excess > 0 {
+                                system_mails.push(crate::persistence::SystemMailInsert {
+                                    recipient_id: member.character_id,
+                                    subject: "Excess Party Gold".to_string(),
+                                    body: "Your share of party loot exceeded the gold cap and was sent to your mailbox.".to_string(),
+                                    gold: excess,
+                                    items: Vec::new(),
+                                    source_key: format!(
+                                        "party_loot:{}:{}:{}:{}",
+                                        self.zone_id, self.tick, kill.npc_entity_id, member.character_id
+                                    ),
+                                    ledger_from: "source:loot".to_string(),
+                                });
+                                mailed_members.push(eid);
+                            }
                         }
                     }
-                    let committed = if char_writes.is_empty() {
+                    let committed = if char_writes.is_empty() && system_mails.is_empty() {
                         true
                     } else {
                         let commit = crate::persistence::EconomyCommit {
@@ -4302,7 +4507,10 @@ impl WorldState {
                             characters: char_writes,
                             ledger,
                         };
-                        match self.store.commit_economy(&commit) {
+                        match self
+                            .store
+                            .commit_economy_extended(&commit, &[], &system_mails)
+                        {
                             Ok(crate::persistence::EconomyCommitOutcome::Committed { .. }) => true,
                             Ok(other) => {
                                 tracing::error!(
@@ -4331,10 +4539,12 @@ impl WorldState {
                                 member.dirty = false;
                                 member.send_inventory_sync();
                             }
+                            self.on_player_assets_changed(eid);
                         }
-                        // Until M20.2 (#218) adds system mail delivery, preserve excess
-                        // party gold above MAX_GOLD in the loot drop rather than losing it.
-                        drop_gold = pending_excess;
+                        for eid in mailed_members {
+                            self.send_mail_notice_for_entity(eid);
+                        }
+                        drop_gold = 0;
                     } else {
                         // The transaction rolled back: no member received any gold.
                         // Restore the original drop, including any division remainder.
@@ -5199,6 +5409,7 @@ impl WorldState {
         if equipment_changed {
             self.broadcast_equipment_update(entity_id, next_equipment);
         }
+        self.on_player_assets_changed(entity_id);
     }
 
     fn broadcast_equipment_update(&self, entity_id: u64, equipment: EquipmentLoadout) {
@@ -5428,6 +5639,7 @@ impl WorldState {
         if let Some(ev) = heal_event {
             self.broadcast(&ev);
         }
+        self.on_player_assets_changed(entity_id);
     }
 
     /// Handles `ItemDrop` (`protocol/messages.md` v0.5):
@@ -5489,6 +5701,7 @@ impl WorldState {
             player.dirty = false;
             player.send_inventory_sync();
         }
+        self.on_player_assets_changed(entity_id);
     }
 
     /// Advances any active (`in_progress`) quests matching `(kind, target_archetype)` for `entity_id`.
@@ -6246,6 +6459,7 @@ impl WorldState {
                     player.send_inventory_sync();
                     player.dirty = false;
                 }
+                self.on_player_assets_changed(entity_id);
             }
             Ok(crate::persistence::EconomyCommitOutcome::Replayed { .. }) => {
                 if let Some(player) = self.players.get(&entity_id) {
@@ -6489,6 +6703,7 @@ impl WorldState {
                     player.send_inventory_sync();
                     player.dirty = false;
                 }
+                self.on_player_assets_changed(entity_id);
             }
             Ok(crate::persistence::EconomyCommitOutcome::Replayed { .. }) => {
                 if let Some(player) = self.players.get(&entity_id) {
@@ -6570,6 +6785,7 @@ impl WorldState {
         spawn_async_save: bool,
     ) -> Option<CharacterRecord> {
         self.restore_discarded_economy_memory();
+        self.cancel_trades_for_player(entity_id, "disconnect");
         self.stand_up_player(entity_id);
         self.forget_ai_talk(entity_id);
         if let Some(player) = self.players.remove(&entity_id) {
@@ -6856,6 +7072,7 @@ impl WorldState {
         self.restore_discarded_economy_memory();
         self.tick += 1;
         self.step_ai_talk();
+        self.tick_trades();
         let tick = self.tick;
         let mut respawn_events: Vec<ServerMessage> = Vec::new();
         let mut stood_up_from_move: Vec<u64> = Vec::new();
@@ -7075,6 +7292,7 @@ impl WorldState {
     /// and broadcasting `Despawn { reason: ZoneTransfer }` to remaining players.
     fn take_player_for_transfer(&mut self, entity_id: u64) -> Option<ZonePlayer> {
         self.restore_discarded_economy_memory();
+        self.cancel_trades_for_player(entity_id, "zone_transfer");
         self.stand_up_player(entity_id);
         self.forget_ai_talk(entity_id);
         let player = self.players.remove(&entity_id)?;
@@ -7403,6 +7621,101 @@ pub fn spawn_zone(
                                 quantity,
                                 request_id,
                             );
+                        }
+                        ZoneCommand::TradeRequest {
+                            entity_id,
+                            target_entity_id,
+                        } => {
+                            world.handle_trade_request(entity_id, target_entity_id);
+                        }
+                        ZoneCommand::TradeRespond {
+                            entity_id,
+                            trade_id,
+                            accept,
+                        } => {
+                            world.handle_trade_respond(entity_id, trade_id, accept);
+                        }
+                        ZoneCommand::TradeSetOffer {
+                            entity_id,
+                            trade_id,
+                            items,
+                            gold,
+                        } => {
+                            world.handle_trade_set_offer(entity_id, trade_id, items, gold);
+                        }
+                        ZoneCommand::TradeConfirm {
+                            entity_id,
+                            trade_id,
+                            revision,
+                            request_id,
+                        } => {
+                            world.handle_trade_confirm(entity_id, trade_id, revision, request_id);
+                        }
+                        ZoneCommand::TradeCancel {
+                            entity_id,
+                            trade_id,
+                        } => {
+                            world.handle_trade_cancel(entity_id, trade_id);
+                        }
+                        ZoneCommand::MailList { entity_id, page } => {
+                            world.handle_mail_list(entity_id, page);
+                        }
+                        ZoneCommand::MailRead { entity_id, mail_id } => {
+                            world.handle_mail_read(entity_id, mail_id);
+                        }
+                        ZoneCommand::MailSend {
+                            entity_id,
+                            recipient_name,
+                            subject,
+                            body,
+                            items,
+                            gold,
+                            request_id,
+                        } => {
+                            if let Some(recipient_cid) = world.handle_mail_send(
+                                entity_id,
+                                recipient_name,
+                                subject,
+                                body,
+                                items,
+                                gold,
+                                request_id,
+                            ) {
+                                world.send_mail_notice_for_character(recipient_cid);
+                            }
+                        }
+                        ZoneCommand::MailClaim {
+                            entity_id,
+                            mail_id,
+                            request_id,
+                        } => {
+                            world.handle_mail_claim(entity_id, mail_id, request_id);
+                        }
+                        ZoneCommand::MailReturn {
+                            entity_id,
+                            mail_id,
+                            request_id,
+                        } => {
+                            if let Some(orig_sender_cid) =
+                                world.handle_mail_return(entity_id, mail_id, request_id)
+                            {
+                                world.send_mail_notice_for_character(orig_sender_cid);
+                            }
+                        }
+                        ZoneCommand::MailDelete {
+                            entity_id,
+                            mail_id,
+                            request_id,
+                        } => {
+                            world.handle_mail_delete(entity_id, mail_id, request_id);
+                        }
+                        ZoneCommand::MailBlock {
+                            entity_id,
+                            character_name,
+                            blocked,
+                            request_id,
+                        } => {
+                            world.handle_mail_block(entity_id, character_name, blocked, request_id);
                         }
                         ZoneCommand::PortalUse { entity_id, .. } => {
                             if let Some(player) = world.players.get(&entity_id) {
@@ -7750,6 +8063,14 @@ impl ZoneManager {
         }
         self.send_friend_list_sync(character_id).await;
         self.notify_reverse_friends(character_id).await;
+        if let Ok(counts) = self.store.mail_counts(character_id) {
+            if counts.unread_count > 0 {
+                let _ = outbound.try_send(ServerMessage::MailNotice {
+                    unread_count: counts.unread_count,
+                    open_count: counts.open_count,
+                });
+            }
+        }
     }
 
     async fn handle_portal_use(&mut self, entity_id: u64, portal_id: String) {
@@ -9266,6 +9587,157 @@ impl ZoneManager {
                     }
                 }
             }
+            ZoneCommand::TradeRequest {
+                entity_id,
+                target_entity_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_request(entity_id, target_entity_id);
+                    }
+                }
+            }
+            ZoneCommand::TradeRespond {
+                entity_id,
+                trade_id,
+                accept,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_respond(entity_id, trade_id, accept);
+                    }
+                }
+            }
+            ZoneCommand::TradeSetOffer {
+                entity_id,
+                trade_id,
+                items,
+                gold,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_set_offer(entity_id, trade_id, items, gold);
+                    }
+                }
+            }
+            ZoneCommand::TradeConfirm {
+                entity_id,
+                trade_id,
+                revision,
+                request_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_confirm(entity_id, trade_id, revision, request_id);
+                    }
+                }
+            }
+            ZoneCommand::TradeCancel {
+                entity_id,
+                trade_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_trade_cancel(entity_id, trade_id);
+                    }
+                }
+            }
+            ZoneCommand::MailList { entity_id, page } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_list(entity_id, page);
+                    }
+                }
+            }
+            ZoneCommand::MailRead { entity_id, mail_id } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_read(entity_id, mail_id);
+                    }
+                }
+            }
+            ZoneCommand::MailSend {
+                entity_id,
+                recipient_name,
+                subject,
+                body,
+                items,
+                gold,
+                request_id,
+            } => {
+                let recipient_cid = if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    self.zones.get_mut(&zid).and_then(|z| {
+                        z.handle_mail_send(
+                            entity_id,
+                            recipient_name,
+                            subject,
+                            body,
+                            items,
+                            gold,
+                            request_id,
+                        )
+                    })
+                } else {
+                    None
+                };
+                if let Some(cid) = recipient_cid {
+                    for z in self.zones.values() {
+                        z.send_mail_notice_for_character(cid);
+                    }
+                }
+            }
+            ZoneCommand::MailClaim {
+                entity_id,
+                mail_id,
+                request_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_claim(entity_id, mail_id, request_id);
+                    }
+                }
+            }
+            ZoneCommand::MailReturn {
+                entity_id,
+                mail_id,
+                request_id,
+            } => {
+                let orig_sender_cid = if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    self.zones
+                        .get_mut(&zid)
+                        .and_then(|z| z.handle_mail_return(entity_id, mail_id, request_id))
+                } else {
+                    None
+                };
+                if let Some(cid) = orig_sender_cid {
+                    for z in self.zones.values() {
+                        z.send_mail_notice_for_character(cid);
+                    }
+                }
+            }
+            ZoneCommand::MailDelete {
+                entity_id,
+                mail_id,
+                request_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_delete(entity_id, mail_id, request_id);
+                    }
+                }
+            }
+            ZoneCommand::MailBlock {
+                entity_id,
+                character_name,
+                blocked,
+                request_id,
+            } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(z) = self.zones.get_mut(&zid) {
+                        z.handle_mail_block(entity_id, character_name, blocked, request_id);
+                    }
+                }
+            }
             ZoneCommand::ZoneTransferReady {
                 entity_id,
                 transfer_epoch,
@@ -9426,6 +9898,24 @@ impl ZoneManager {
         }
 
         #[allow(clippy::manual_is_multiple_of)]
+        if self.tick % 1_200 == 0 {
+            let now_unix = chrono::Utc::now().timestamp();
+            if let Ok(res) = self.store.process_expired_mail(now_unix, 20) {
+                for cid in res.returned_to {
+                    for z in self.zones.values() {
+                        z.send_mail_notice_for_character(cid);
+                    }
+                }
+            }
+        }
+        #[allow(clippy::manual_is_multiple_of)]
+        if self.tick % 12_000 == 0 {
+            let _ = self
+                .store
+                .purge_expired_economy_records(chrono::Utc::now().timestamp());
+        }
+
+        #[allow(clippy::manual_is_multiple_of)]
         if self.tick % WORLD_TIME_SYNC_INTERVAL_TICKS == 0 {
             let sync = ServerMessage::WorldTimeSync {
                 time_of_day_hours: self.current_world_time_hours(),
@@ -9511,7 +10001,6 @@ pub fn spawn_zone_manager_with_ai(
         }
         let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
         let mut timing = TickTiming::default();
 
         info!(
@@ -14535,6 +15024,12 @@ mod tests {
                 | ServerMessage::GuildSync { .. }
                 | ServerMessage::CraftResult { .. }
                 | ServerMessage::EconomyResult { .. }
+                | ServerMessage::TradeInvited { .. }
+                | ServerMessage::TradeState { .. }
+                | ServerMessage::TradeClosed { .. }
+                | ServerMessage::MailPage { .. }
+                | ServerMessage::MailDetail { .. }
+                | ServerMessage::MailNotice { .. }
                 | ServerMessage::Pong { .. } => return None,
             }
             Some(refs)
@@ -15431,6 +15926,24 @@ mod tests {
                 self.inner.commit_economy(commit)
             }
 
+            fn commit_economy_extended(
+                &self,
+                commit: &crate::persistence::EconomyCommit,
+                extra_operations: &[crate::persistence::EconomyExtraOperation],
+                system_mails: &[crate::persistence::SystemMailInsert],
+            ) -> Result<crate::persistence::EconomyCommitOutcome, PersistenceError> {
+                if self.fail_commits.load(Ordering::SeqCst) {
+                    for cw in &commit.characters {
+                        self.inner.abort_save(cw.record.id, cw.seq);
+                    }
+                    return Err(PersistenceError::Join(
+                        "injected commit_economy_extended failure".into(),
+                    ));
+                }
+                self.inner
+                    .commit_economy_extended(commit, extra_operations, system_mails)
+            }
+
             fn load_vendor_stock(
                 &self,
                 character_id: i64,
@@ -15792,11 +16305,22 @@ mod tests {
                 .unwrap();
             assert_eq!(db1.gold, MAX_GOLD);
             assert_eq!(db2.gold, world.players[&2].gold);
-            // PartyRich had headroom 1 while wolf gold_share >= 2, so excess > 0 is preserved in loot drop.
-            let drop_gold: u32 = world.loot_drops.values().map(|d| d.gold).sum();
+            // PartyRich had headroom 1 while wolf gold_share >= 2, so excess > 0 is delivered as
+            // system mail in the same transaction (#218).
+            let page = sqlite.list_mail(r1.id, 0).unwrap();
+            assert_eq!(
+                page.total_count, 1,
+                "excess party gold above MAX_GOLD must go to system mail"
+            );
+            assert_eq!(page.mails[0].kind, "system");
             assert!(
-                drop_gold > 0,
-                "excess party gold above MAX_GOLD must be preserved"
+                page.mails[0].gold > 0,
+                "system mail must carry the overflow gold"
+            );
+            let drop_gold: u32 = world.loot_drops.values().map(|d| d.gold).sum();
+            assert_eq!(
+                drop_gold, 0,
+                "overflow gold goes to system mail, not world loot"
             );
         }
 

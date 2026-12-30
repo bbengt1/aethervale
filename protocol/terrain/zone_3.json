@@ -1300,6 +1300,17 @@
       "y_min": 0,
       "y_max": 1.2,
       "source": "brazier"
+    },
+    {
+      "id": "z3_mailbox",
+      "type": "circle",
+      "x": 8.0,
+      "z": -32.0,
+      "r": 0.45,
+      "y_min": -2.0,
+      "y_max": 3.0,
+      "world_object_id": 3000201,
+      "source": "mailbox"
     }
   ],
   "world_origin": [

@@ -196,7 +196,12 @@ mod tests {
                 .filter(|e| e.contains("links unknown world object"))
                 .count()
         };
-        assert_eq!(unknown(ZONE_3_ID), 0);
+        let linked = world
+            .colliders()
+            .iter()
+            .filter(|c| c.world_object_id.is_some())
+            .count();
+        assert_eq!(unknown(ZONE_3_ID), linked);
         for zone in [STARTER_ZONE_ID, ZONE_2_ID, 4] {
             assert_eq!(unknown(zone), world.colliders().len(), "zone {zone}");
         }
@@ -365,6 +370,7 @@ mod tests {
                     WorldObjectKind::Door => DOOR_INTERACT_RANGE,
                     WorldObjectKind::HarvestNode => HARVEST_INTERACT_RANGE,
                     WorldObjectKind::CraftingStation => CRAFT_INTERACT_RANGE,
+                    WorldObjectKind::Mailbox => crate::protocol::MAILBOX_INTERACT_RANGE,
                 } as f64;
                 let [x, y, z] = p3(o.position);
                 let free = (0..16).any(|i| {
