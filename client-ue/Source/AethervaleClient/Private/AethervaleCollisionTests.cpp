@@ -32,6 +32,8 @@ bool FAethervaleCollisionGoldenTest::RunTest(const FString& Parameters)
 		AddError(FString(UTF8_TO_TCHAR(Failure.c_str())));
 	}
 	AddInfo(FString::Printf(TEXT("%d/%d golden collision cases passed"), Report.cases_passed, Report.cases_run));
+	// AddInfo does not reach stdout; log the count so CI can confirm it.
+	UE_LOG(LogTemp, Display, TEXT("Aethervale.Collision.Golden: %d/%d golden collision cases passed"), Report.cases_passed, Report.cases_run);
 	return true;
 }
 
