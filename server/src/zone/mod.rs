@@ -12717,7 +12717,7 @@ mod tests {
             let msgs = drain(&mut rx);
             assert!(error_code(&msgs).is_none(), "{msgs:?}");
             assert!(
-                world.players[&1].gold < 1_000,
+                world.players[&1].assets.gold() < 1_000,
                 "purchase from {} failed",
                 trip.npc
             );
@@ -12789,7 +12789,7 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, ServerMessage::VendorCatalog { .. })));
         }
-        assert_eq!(world.players[&1].gold, 1_000);
+        assert_eq!(world.players[&1].assets.gold(), 1_000);
     }
 
     fn los_assert_purchase(
@@ -12807,11 +12807,14 @@ mod tests {
         assert!(msgs
             .iter()
             .any(|m| matches!(m, ServerMessage::VendorCatalog { .. })));
-        let gold = world.players[&1].gold;
+        let gold = world.players[&1].assets.gold();
         world.handle_vendor_buy(1, npc, item.to_string(), 1, next_test_req_id());
         let msgs = drain(rx);
         assert!(error_code(&msgs).is_none(), "{msgs:?}");
-        assert!(world.players[&1].gold < gold, "purchase from {npc} failed");
+        assert!(
+            world.players[&1].assets.gold() < gold,
+            "purchase from {npc} failed"
+        );
     }
 
     #[tokio::test]
@@ -12940,16 +12943,17 @@ mod tests {
         los_assert_purchase(&mut world, &mut rx, npc, "copper_dagger");
 
         let slot = world.players[&1]
-            .bag
+            .assets
+            .bag()
             .iter()
             .position(|s| s.as_ref().is_some_and(|s| s.item_id == "copper_dagger"))
             .unwrap() as u8;
-        let gold = world.players[&1].gold;
+        let gold = world.players[&1].assets.gold();
         world.handle_vendor_sell(1, npc, slot, 1, next_test_req_id());
         let msgs = drain(&mut rx);
         assert!(error_code(&msgs).is_none(), "{msgs:?}");
         assert!(
-            world.players[&1].gold > gold,
+            world.players[&1].assets.gold() > gold,
             "sale across the counter failed"
         );
     }
@@ -13069,6 +13073,149 @@ mod tests {
         world.handle_world_object_interact(1, object_id);
         let msgs = drain(&mut rx);
         assert!(error_code(&msgs).is_none(), "{msgs:?}");
+    }
+
+    #[tokio::test]
+    async fn mailboxes_reject_use_through_walls_and_accept_open_ground() {
+        let cases = [
+            (
+                STARTER_ZONE_ID,
+                3_000_010,
+                include_str!("../../../protocol/terrain/zone_1.json"),
+            ),
+            (
+                ZONE_2_ID,
+                3_000_110,
+                include_str!("../../../protocol/terrain/zone_2.json"),
+            ),
+            (
+                ZONE_3_ID,
+                3_000_201,
+                include_str!("../../../protocol/terrain/zone_3.json"),
+            ),
+        ];
+        for (zone, mailbox, json) in cases {
+            let (_, _, sqlite, mut rec) = km_world(
+                "mailbox-los@test.invalid",
+                "MailboxLos",
+                0.0,
+                60.0,
+                0,
+                vec![],
+            )
+            .await;
+            let mut data: serde_json::Value = serde_json::from_str(json).unwrap();
+            let linked = data["colliders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["world_object_id"].as_u64() == Some(mailbox))
+                .unwrap()
+                .clone();
+            assert_eq!(linked["blocks_los"], false, "zone {zone} mailbox collider");
+
+            rec.zone_id = zone;
+            rec.pos_x = linked["x"].as_f64().unwrap() as f32;
+            rec.pos_z = linked["z"].as_f64().unwrap() as f32 + 2.0;
+            let store: Arc<dyn crate::persistence::CharacterStore> = sqlite;
+            let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+            let mut world = WorldState::new(zone, 1.0, store, terrain);
+            let (tx, mut rx) = mpsc::channel(128);
+            world.handle_join(1, "MailboxLos".to_string(), rec, false, tx);
+            drain(&mut rx);
+
+            let obj = &world.world_objects[&mailbox];
+            assert_eq!(obj.kind, WorldObjectKind::Mailbox);
+            let m = obj.position;
+            let player = Vec3::new(m.x, m.y, m.z + 2.0);
+            world.players.get_mut(&1).unwrap().position = player;
+
+            // Open ground: both interacting with the mailbox and listing mail work.
+            world.handle_world_object_interact(1, mailbox);
+            let msgs = drain(&mut rx);
+            assert!(error_code(&msgs).is_none(), "zone {zone}: {msgs:?}");
+            assert!(
+                msgs.iter()
+                    .any(|x| matches!(x, ServerMessage::MailNotice { .. })),
+                "zone {zone}: {msgs:?}"
+            );
+            world.handle_mail_list(1, 0);
+            let msgs = drain(&mut rx);
+            assert!(
+                msgs.iter()
+                    .any(|x| matches!(x, ServerMessage::MailPage { .. })),
+                "zone {zone}: {msgs:?}"
+            );
+
+            // Keep the zone's real colliders and add a wall between player and mailbox.
+            data["colliders"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id": "test_mailbox_wall",
+                    "type": "obb",
+                    "x": m.x,
+                    "z": m.z + 1.0,
+                    "half_w": 2.0,
+                    "half_d": 0.2,
+                    "yaw_deg": 0.0,
+                    "y_min": m.y - 1.0,
+                    "y_max": m.y + 4.0,
+                    "blocks_los": true
+                }));
+            world.collision = CollisionWorld::from_zone_json(&data.to_string()).unwrap();
+            assert!(player.planar_distance(m) <= crate::protocol::MAILBOX_INTERACT_RANGE);
+
+            let assert_blocked = |action: &str, msgs: Vec<ServerMessage>| {
+                assert!(
+                    msgs.iter().any(|x| matches!(x, ServerMessage::Error {
+                        code: ErrorCode::OutOfRange, message, ..
+                    } if message.contains("line of sight blocked"))),
+                    "zone {zone}, {action}: {msgs:?}"
+                );
+                assert!(
+                    !msgs.iter().any(|x| matches!(
+                        x,
+                        ServerMessage::MailPage { .. }
+                            | ServerMessage::MailNotice { .. }
+                            | ServerMessage::MailDetail { .. }
+                    )),
+                    "zone {zone}, {action}: {msgs:?}"
+                );
+            };
+            world.handle_world_object_interact(1, mailbox);
+            assert_blocked("interact", drain(&mut rx));
+            world.handle_mail_list(1, 0);
+            assert_blocked("list", drain(&mut rx));
+            world.handle_mail_read(1, 1);
+            assert_blocked("read", drain(&mut rx));
+            world.handle_mail_claim(1, 1, next_test_req_id());
+            assert_blocked("claim", drain(&mut rx));
+            world.handle_mail_return(1, 1, next_test_req_id());
+            assert_blocked("return", drain(&mut rx));
+            world.handle_mail_delete(1, 1, next_test_req_id());
+            assert_blocked("delete", drain(&mut rx));
+            world.handle_mail_send(
+                1,
+                "MailboxLos".to_string(),
+                "subject".to_string(),
+                "body".to_string(),
+                vec![],
+                0,
+                next_test_req_id(),
+            );
+            assert_blocked("send", drain(&mut rx));
+
+            // Moving back to the open side restores access.
+            world.players.get_mut(&1).unwrap().position = Vec3::new(m.x - 2.0, m.y, m.z);
+            world.handle_mail_list(1, 0);
+            let msgs = drain(&mut rx);
+            assert!(
+                msgs.iter()
+                    .any(|x| matches!(x, ServerMessage::MailPage { .. })),
+                "zone {zone}: {msgs:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -375,9 +375,9 @@ class NpcSpawnLintTest(unittest.TestCase):
 
     def test_server_world_objects_are_parsed(self):
         src = lint.SERVER_ZONE_SRC.read_text()
-        self.assertEqual(len(lint.world_objects_from_server(src, 1)), 9)
-        self.assertEqual(len(lint.world_objects_from_server(src, 2)), 9)
-        self.assertEqual(lint.world_objects_from_server(src, 3), [])
+        self.assertEqual(len(lint.world_objects_from_server(src, 1)), 10)
+        self.assertEqual(len(lint.world_objects_from_server(src, 2)), 10)
+        self.assertEqual([p.object_id for p in lint.world_objects_from_server(src, 3)], [3000201])
         mailbox = (
             "fn build_zone_3_world_objects(_terrain: &dyn TerrainSampler) -> BTreeMap<u64, WorldObject> {\n"
             "    WorldObject {\n"
@@ -547,6 +547,47 @@ class ReachabilityFixturesTest(unittest.TestCase):
         for cid in ("z3_bowyer_wall_north", "z3_blacksmith_wall_west", "z3_city_wall_north"):
             self.assertTrue(by_id[cid]["blocks_los"], cid)
 
+
+    def test_repository_mailboxes_need_reachable_visible_interaction_points(self):
+        src = lint.SERVER_ZONE_SRC.read_text()
+        expected = {1: 3000010, 2: 3000110, 3: 3000201}
+        for zone_id, object_id in expected.items():
+            with self.subTest(zone=zone_id):
+                placements = lint.ground(lint.placements_from_server(src, zone_id), lint.load_heightmap(zone_id))
+                mailboxes = [p for p in placements.interactions if p.kind == "mailbox"]
+                self.assertEqual([p.object_id for p in mailboxes], [object_id])
+                mailbox = mailboxes[0]
+                zone = json.loads((lint.TERRAIN_DIR / f"zone_{zone_id}.json").read_text())
+                x, z = mailbox.pos.x, mailbox.pos.z
+                y = 0.0 if mailbox.pos.y is None else mailbox.pos.y
+
+                def barrier(name, dx, dz, hw, hd, height, blocks):
+                    return {"id": name, "type": "obb", "x": x + dx, "z": z + dz,
+                            "half_w": hw, "half_d": hd, "yaw_deg": 0, "y_min": y - 2,
+                            "y_max": y + height, "blocks_los": blocks}
+
+                def errors():
+                    with tempfile.TemporaryDirectory() as tmp:
+                        path = Path(tmp) / f"zone_{zone_id}.json"
+                        path.write_text(json.dumps(zone))
+                        report = Report()
+                        lint.lint_zone(path, Constants(), report, lambda _: placements)
+                        return [e for e in report.errors if "mailbox 'Mailbox'" in e and "no interaction point" in e]
+
+                self.assertEqual(errors(), [])
+                original = list(zone["colliders"])
+                # A small sealed enclosure around the mailbox: players can stand
+                # within 5 m outside it, but only through its walls.
+                walls = [
+                    barrier("enclosure_n", 0, -1.5, 1.7, 0.2, 4, True),
+                    barrier("enclosure_s", 0, 1.5, 1.7, 0.2, 4, True),
+                    barrier("enclosure_w", -1.5, 0, 0.2, 1.7, 4, True),
+                    barrier("enclosure_e", 1.5, 0, 0.2, 1.7, 4, True),
+                ]
+                zone["colliders"] = original + walls
+                self.assertTrue(errors())
+                zone["colliders"] = original + walls[1:]
+                self.assertEqual(errors(), [])
 
 if __name__ == "__main__":
     unittest.main()
