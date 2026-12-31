@@ -994,6 +994,8 @@ async fn handle_connection<S: SessionStore>(
                             && char_record.level == 1
                             && char_record.xp == 0;
 
+                        zone.register_connection(world.entity_id, Arc::clone(&connection))
+                            .await;
                         if let Err(err) = zone
                             .join(
                                 world.entity_id,
@@ -1908,6 +1910,10 @@ mod tests {
             character_id: i64,
         ) -> Option<crate::persistence::RestoreMemory> {
             self.inner.peek_restored_memory(character_id)
+        }
+
+        fn economy_in_flight(&self, character_id: i64) -> bool {
+            self.inner.economy_in_flight(character_id)
         }
 
         fn take_restored_memory(

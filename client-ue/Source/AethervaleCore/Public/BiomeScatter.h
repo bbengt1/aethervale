@@ -37,6 +37,17 @@ struct TrailSegment {
 	double half_width_meters = 5.0;
 };
 
+/// Authored collider that scattered solid props must avoid.
+struct BiomeScatterObstacle {
+	double wire_x = 0.0;
+	double wire_z = 0.0;
+	bool circle = true;
+	double radius = 0.0;
+	double half_w = 0.0;
+	double half_d = 0.0;
+	double yaw_deg = 0.0;
+};
+
 struct BiomeScatterConfig {
 	uint32_t zone_id = 1;
 	uint64_t seed = 0xAE74E21501ULL;
@@ -73,6 +84,7 @@ struct BiomeScatterConfig {
 
 	std::vector<ExclusionCircle> exclusions;
 	std::vector<TrailSegment> trails;
+	std::vector<BiomeScatterObstacle> solid_obstacles;
 };
 
 struct BiomeScatterInstance {
@@ -89,6 +101,8 @@ struct BiomeScatterInstance {
 	double scale_y = 1.0;
 	double scale_z = 1.0;
 	bool has_affinity_anchor = false;
+	/// Original attempt index within this solid prop's layer, before any filtering.
+	uint32_t scatter_index = 0;
 };
 
 struct BiomeScatterResult {

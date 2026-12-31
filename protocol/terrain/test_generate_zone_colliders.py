@@ -87,7 +87,7 @@ class GenerateZoneCollidersTests(unittest.TestCase):
             text = original(path, *args, **kwargs)
             if path.name == "biome_scatter_baked.json":
                 data = json.loads(text)
-                data["1"].append(["unknown_scatter", 0.0, 0.0, 1.0, 1.0, 1.0])
+                data["1"].append(["unknown_scatter", 0.0, 0.0, 1.0, 1.0, 1.0, 9999])
                 return json.dumps(data)
             return text
 

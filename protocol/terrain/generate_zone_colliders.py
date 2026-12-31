@@ -186,10 +186,67 @@ SCENERY = {
 }
 
 
+PLAYER_RADIUS_FOR_ROADS = 0.4
+APPROACH_LENGTH = 30.0
+EAST_APPROACH_LENGTH = 50.0
+
+
+def approach_length(link_id):
+    return EAST_APPROACH_LENGTH if link_id == "z1_z2" else APPROACH_LENGTH
+
+
+def _link_roads():
+    """Road segments (world coords, half width) for corridors and their approaches."""
+    links = json.loads((TERRAIN_DIR / "zone_links.json").read_text(encoding="utf-8"))
+    origins = {}
+    for z in (1, 2, 3):
+        origins[z] = json.loads((TERRAIN_DIR / f"zone_{z}.json").read_text(encoding="utf-8"))["world_origin"]
+    roads = []
+    for link in links["links"]:
+        (sx, sz), (ex, ez) = link["start"], link["end"]
+        length = math.hypot(ex - sx, ez - sz)
+        ux, uz = (ex - sx) / length, (ez - sz) / length
+        approach = approach_length(link["id"])
+        a = (sx - ux * approach, sz - uz * approach)
+        b = (ex + ux * approach, ez + uz * approach)
+        roads.append((link["zone_ids"], a, b, link["width"] / 2.0))
+    return origins, roads
+
+
+def _seg_dist(px, pz, a, b):
+    ax, az = a
+    bx, bz = b
+    dx, dz = bx - ax, bz - az
+    t = max(0.0, min(1.0, ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz)))
+    return math.hypot(px - ax - t * dx, pz - az - t * dz)
+
+
+def cleared_border_props(zone_id, scenery):
+    """ADR-0023 section 8.2: ids of scenery blocking the approaches and mouths.
+    Written to the zone file as corridor_cleared_props; server and client drop these."""
+    origins, roads = _link_roads()
+    cleared = []
+    for e in scenery:
+        if str(e.get("source", "")).startswith("scenery:") and "r" in e:
+            ox, oz = origins[zone_id]
+            wx, wz = e["x"] + ox, e["z"] + oz
+            for zones, a, b, half in roads:
+                if zone_id in zones and _seg_dist(wx, wz, a, b) < half + e["r"] + PLAYER_RADIUS_FOR_ROADS:
+                    cleared.append(e["id"])
+                    break
+    return cleared
+
+
 def build_scenery(zone_id, height):
     items = list(SCENERY[zone_id])
     baked = json.loads((TERRAIN_DIR / "biome_scatter_baked.json").read_text(encoding="utf-8"))
-    for i, (kind, x, z, sx, sy, sz) in enumerate(baked[str(zone_id)]):
+    seen_indices = set()
+    for kind, x, z, sx, sy, sz, i in baked[str(zone_id)]:
+        if not isinstance(i, int) or isinstance(i, bool) or i < 0:
+            raise ValueError(f"zone {zone_id}: invalid original scatter index {i!r}")
+        if (kind, i) in seen_indices:
+            raise ValueError(f"zone {zone_id}: duplicate scatter index {kind}_{i:03d}")
+        seen_indices.add((kind, i))
         declared_blocks_los(SCENERY_BLOCKS_LOS, kind, "scatter")
         name = f"{kind}_{i:03d}"
         if kind == "boulder":
@@ -241,6 +298,50 @@ def rnd(v):
     return round(v, 4) + 0.0
 
 
+SCATTER_SOURCES = ("scenery:pine", "scenery:oak", "scenery:boulder")
+PLAYER_RADIUS = 0.4
+
+
+def collider_gap(a, b):
+    """Horizontal gap between two collider footprints; at least one is a circle.
+    Negative values mean the footprints overlap."""
+    if a["type"] != "circle":
+        a, b = b, a
+    if a["type"] != "circle":
+        raise ValueError("scatter overlap check requires a circular scattered collider")
+    dx, dz = a["x"] - b["x"], a["z"] - b["z"]
+    if b["type"] == "circle":
+        return math.hypot(dx, dz) - a["r"] - b["r"]
+    angle = math.radians(b["yaw_deg"])
+    c, s = math.cos(angle), math.sin(angle)
+    qx = abs(dx * c - dz * s) - b["half_w"]
+    qz = abs(dx * s + dz * c) - b["half_d"]
+    if qx <= 0.0 and qz <= 0.0:
+        return max(qx, qz) - a["r"]
+    return math.hypot(max(qx, 0.0), max(qz, 0.0)) - a["r"]
+
+
+def scatter_overlaps(a, b, radius=PLAYER_RADIUS):
+    if a.get("source") not in SCATTER_SOURCES and b.get("source") not in SCATTER_SOURCES:
+        # Authored gates, buildings and clustered landmarks may intentionally touch.
+        return False
+    return collider_gap(a, b) < radius
+
+
+def reject_overlapping_scatter(colliders):
+    """Keep authored colliders first, then scattered props in original scatter order."""
+    accepted = [c for c in colliders if c.get("source") not in SCATTER_SOURCES]
+    rejected = set()
+    for c in colliders:
+        if c.get("source") not in SCATTER_SOURCES:
+            continue
+        if any(scatter_overlaps(c, other) for other in accepted):
+            rejected.add(c["id"])
+        else:
+            accepted.append(c)
+    return [c for c in colliders if c["id"] not in rejected]
+
+
 def build(zone_id):
     height = load_height(zone_id)
     out = []
@@ -274,11 +375,20 @@ def build(zone_id):
     return out + build_scenery(zone_id, height)
 
 
+def generated_colliders(zone_id):
+    colliders = reject_overlapping_scatter(build(zone_id))
+    cleared = cleared_border_props(zone_id, colliders)
+    return colliders, cleared
+
+
 def render(zone_id, meta):
-    meta = {k: v for k, v in meta.items() if k not in ("colliders_version", "colliders")}
+    meta = {k: v for k, v in meta.items()
+            if k not in ("colliders_version", "colliders", "corridor_cleared_props")}
     meta["colliders_version"] = COLLIDERS_VERSION
+    colliders, cleared = generated_colliders(zone_id)
+    meta["corridor_cleared_props"] = cleared
     head = json.dumps(meta, indent=2)[:-2]
-    rows = ",\n".join("    " + json.dumps(c) for c in build(zone_id))
+    rows = ",\n".join("    " + json.dumps(c) for c in colliders)
     return f'{head},\n  "colliders": [\n{rows}\n  ]\n}}\n'
 
 
@@ -296,7 +406,7 @@ def main():
                 stale.append(path.name)
         elif old != new:
             path.write_text(new, encoding="utf-8")
-        print(f"{path.name}: {len(build(zone_id))} colliders")
+        print(f"{path.name}: {len(generated_colliders(zone_id)[0])} colliders")
     if stale:
         print("out of date: " + ", ".join(stale) + " (run generate_zone_colliders.py)", file=sys.stderr)
         return 1

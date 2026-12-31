@@ -20,6 +20,7 @@ pub mod session;
 pub mod terrain;
 pub mod vendors;
 pub mod zone;
+pub mod zone_links;
 
 use crate::config::ServerConfig;
 use crate::persistence::{AccountStore, CharacterStore, SqliteStore};
@@ -40,6 +41,7 @@ pub struct RunningServer {
 /// spawns the Zone worker + Gateway accept loop.
 pub async fn start_server(config: ServerConfig) -> std::io::Result<RunningServer> {
     zone::collision_check::validate_all_zones().map_err(std::io::Error::other)?;
+    zone_links::validate_zone_links().map_err(std::io::Error::other)?;
     let store_impl = Arc::new(
         SqliteStore::open(&config.db_path)
             .map_err(|e| std::io::Error::other(format!("failed to open SQLite DB: {e}")))?,

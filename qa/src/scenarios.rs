@@ -20,6 +20,7 @@ use tokio::time::Instant;
 
 mod m19_1;
 mod m19_1_collision;
+mod m20_221_borders;
 mod m20_relog_race;
 mod m20_v12;
 
@@ -6718,6 +6719,16 @@ pub async fn run_suite(addr: &str, suite: &str, idle_timeout_ms: u64) -> Vec<Sce
         let outcome = m20_relog_race::run().await;
         results.push(ScenarioResult {
             name: "m20_relog_race",
+            outcome,
+            elapsed: t.elapsed(),
+        });
+    }
+
+    if run_all || suite == "m20_221_borders" {
+        let t = Instant::now();
+        let outcome = m20_221_borders::run().await;
+        results.push(ScenarioResult {
+            name: "m20_221_borders",
             outcome,
             elapsed: t.elapsed(),
         });
