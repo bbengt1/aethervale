@@ -9,6 +9,9 @@ client-ue/Config/fab_asset_slots.json, enforces technical invariants:
   3. Forward-axis rig audit (0 deg for native UE +X / Paragon / MetaHuman, -90 deg for +Y FBX).
   4. WPO disable distance clamping (3500-4500 cm on foliage ISMs).
 
+Gate slots (km_arch_gate) also record their inner arch opening as opening_fraction and
+opening_width_cm when it is measured or overridden; see the gate inner opening notes below.
+
 Writes resolved bindings to gitignored client-ue/Saved/Config/AethervaleFabBindings.json.
 
 Usage:
@@ -43,6 +46,17 @@ DEFAULT_FAB_SEARCH_ROOTS = (
 )
 MAX_SCALE_CLAMP = 25.0
 
+# Gate inner opening. The km_arch_gate binding records:
+#   opening_fraction          inner arch width / longer horizontal mesh span, in (0, 1].
+#   opening_width_cm          the same inner width in unscaled mesh centimeters (alternative).
+#   opening_center_offset_cm  inner opening center minus mesh bounds center, along the longer axis.
+#   opening_source            "measured" or "override"; absent when the opening is unknown.
+# Set opening_fraction or opening_width_cm on the km_arch_gate slot in fab_asset_slots.json to override
+# measurement; opening_fraction wins when both are present. Otherwise the binder measures the mesh
+# triangles inside UE. Offline, or when no opening can be measured, nothing is written: the runtime keeps
+# the CC0 fallback gate instead of guessing. Otherwise the runtime scales the gate uniformly so its inner
+# opening spans the server gap.
+
 
 @dataclass(frozen=True)
 class DiscoveredAsset:
@@ -50,9 +64,132 @@ class DiscoveredAsset:
     asset_name: str
     asset_kind: str  # "static_mesh" | "skeletal_mesh" | "material"
     measured_height_cm: float = 0.0
+    bounds_min_cm: tuple[float, float, float] | None = None
+    bounds_max_cm: tuple[float, float, float] | None = None
     forward_axis: str = "+X"
     nanite_enabled: bool = False
     ism_material_flags_ok: bool = True
+    gate_opening_cm: float | None = None
+    gate_opening_center_offset_cm: float = 0.0
+
+
+def _clip_gate_polygon(poly: list[tuple[float, float]], z: float, keep_above: bool) -> list[tuple[float, float]]:
+    """Clip a (span, height) polygon to one side of a horizontal line."""
+    out: list[tuple[float, float]] = []
+    if not poly:
+        return out
+    prev = poly[-1]
+    prev_in = prev[1] >= z if keep_above else prev[1] <= z
+    for cur in poly:
+        cur_in = cur[1] >= z if keep_above else cur[1] <= z
+        if prev_in != cur_in:
+            t = (z - prev[1]) / (cur[1] - prev[1])
+            out.append((prev[0] + t * (cur[0] - prev[0]), z))
+        if cur_in:
+            out.append(cur)
+        prev, prev_in = cur, cur_in
+    return out
+
+
+def measure_gate_opening(
+    triangles: list[tuple[tuple[float, float, float], ...]],
+    bounds_min_cm: tuple[float, float, float],
+    bounds_max_cm: tuple[float, float, float],
+) -> tuple[float, float] | None:
+    """Measure (inner width, center offset) of a gate from local-space triangles, in cm.
+
+    Projects the geometry between 5% and 25% of the mesh height onto the longer horizontal axis,
+    ignoring a low threshold slab and the upper curve of the arch. Returns the empty interval between
+    material on the left and right: the one containing the mesh center, else the widest one.
+    """
+    size = [bounds_max_cm[i] - bounds_min_cm[i] for i in range(3)]
+    if min(size) <= 1e-3:
+        return None
+    axis = 0 if size[0] >= size[1] else 1
+    low = bounds_min_cm[2] + 0.05 * size[2]
+    high = bounds_min_cm[2] + 0.25 * size[2]
+    intervals: list[tuple[float, float]] = []
+    for tri in triangles:
+        poly = [(float(v[axis]), float(v[2])) for v in tri]
+        poly = _clip_gate_polygon(_clip_gate_polygon(poly, low, True), high, False)
+        if poly:
+            xs = [v[0] for v in poly]
+            intervals.append((min(xs), max(xs)))
+    if not intervals:
+        return None
+    intervals.sort()
+    merged: list[list[float]] = [list(intervals[0])]
+    tolerance = 0.002 * size[axis]
+    for lo, hi in intervals[1:]:
+        if lo <= merged[-1][1] + tolerance:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    gaps = [(merged[i][1], merged[i + 1][0]) for i in range(len(merged) - 1)]
+    if not gaps:
+        return None
+    center = 0.5 * (bounds_min_cm[axis] + bounds_max_cm[axis])
+    containing = [g for g in gaps if g[0] <= center <= g[1]]
+    gap = containing[0] if containing else max(gaps, key=lambda g: g[1] - g[0])
+    width = gap[1] - gap[0]
+    if width <= 1e-3 or width > size[axis]:
+        return None
+    return width, 0.5 * (gap[0] + gap[1]) - center
+
+
+def _triangle_id(unreal: Any, index: int) -> Any:
+    try:
+        item = unreal.TriangleID()
+        item.set_editor_property("id_value", index)
+        return item
+    except Exception:
+        return unreal.TriangleID(index)
+
+
+def read_gate_triangles(unreal: Any, mesh: Any) -> list[tuple[tuple[float, float, float], ...]]:
+    """Read LOD0 triangles of a static mesh in the editor. Returns [] when neither API can read them."""
+    def vec(v: Any) -> tuple[float, float, float]:
+        return float(v.x), float(v.y), float(v.z)
+
+    try:
+        library = getattr(unreal, "ProceduralMeshLibrary", None)
+        if library is not None:
+            triangles = []
+            for section in range(int(mesh.get_num_sections(0))):
+                data = library.get_section_from_static_mesh(mesh, 0, section)
+                vertices, indices = data[0], data[1]
+                points = [vec(v) for v in vertices]
+                idx = [int(i) for i in indices]
+                for i in range(0, len(idx) - 2, 3):
+                    triangles.append((points[idx[i]], points[idx[i + 1]], points[idx[i + 2]]))
+            if triangles:
+                return triangles
+    except Exception as err:  # measurement is best-effort; the client keeps the CC0 fallback gate
+        print(f"[WARN] Gate render geometry unavailable: {err}", file=sys.stderr)
+    try:
+        desc = mesh.get_static_mesh_description(0)
+        if desc is not None:
+            triangles = []
+            count = int(desc.get_triangle_count())
+            index = 0
+            # Triangle ids can have holes after edits; stop when all triangles are found.
+            while len(triangles) < count and index < count * 2 + 16:
+                tid = _triangle_id(unreal, index)
+                index += 1
+                if not desc.is_triangle_valid(tid):
+                    continue
+                tri = []
+                for vid in desc.get_triangle_vertices(tid):
+                    tri.append(vec(desc.get_vertex_position(vid)))
+                if len(tri) == 3:
+                    triangles.append(tuple(tri))
+                else:
+                    break
+            if len(triangles) == count and triangles:
+                return triangles
+    except Exception as err:
+        print(f"[WARN] Gate mesh description unavailable: {err}", file=sys.stderr)
+    return []
 
 
 def compute_metric_scale_multiplier(
@@ -208,6 +345,11 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
         for root in slot.get("fab_search_roots", []):
             roots.add(root.rstrip("/"))
 
+    gate_paths = {
+        str(slot.get("preferred_object_path", "")).lower()
+        for slot in slots
+        if slot.get("slot_id") == "km_arch_gate" and slot.get("preferred_object_path")
+    }
     discovered: list[DiscoveredAsset] = []
     for root in sorted(roots):
         assets = registry.get_assets_by_path(root, recursive=True) or []
@@ -229,11 +371,15 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
             measured_height = 0.0
             nanite_enabled = False
             ism_ok = True
+            bounds_min = None
+            bounds_max = None
 
             loaded = asset_data.get_asset()
             if kind == "static_mesh" and loaded is not None:
                 bounds = loaded.get_bounding_box()
                 measured_height = float(bounds.max.z - bounds.min.z)
+                bounds_min = (float(bounds.min.x), float(bounds.min.y), float(bounds.min.z))
+                bounds_max = (float(bounds.max.x), float(bounds.max.y), float(bounds.max.z))
                 nanite_settings = loaded.get_editor_property("nanite_settings")
                 if not nanite_settings.enabled:
                     nanite_settings.enabled = True
@@ -262,15 +408,29 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
                 bounds = loaded.get_imported_bounds()
                 measured_height = float(bounds.box_extent.z * 2.0)
 
+            gate_opening = None
+            if (
+                kind == "static_mesh"
+                and loaded is not None
+                and bounds_min is not None
+                and bounds_max is not None
+                and obj_path.lower() in gate_paths
+            ):
+                gate_opening = measure_gate_opening(read_gate_triangles(unreal, loaded), bounds_min, bounds_max)
+
             discovered.append(
                 DiscoveredAsset(
                     object_path=obj_path,
                     asset_name=name,
                     asset_kind=kind,
                     measured_height_cm=measured_height,
+                    bounds_min_cm=bounds_min,
+                    bounds_max_cm=bounds_max,
                     forward_axis=infer_forward_axis_from_path(obj_path),
                     nanite_enabled=nanite_enabled,
                     ism_material_flags_ok=ism_ok,
+                    gate_opening_cm=gate_opening[0] if gate_opening else None,
+                    gate_opening_center_offset_cm=gate_opening[1] if gate_opening else 0.0,
                 )
             )
     return discovered
@@ -327,6 +487,156 @@ def match_anim_clips_for_slot(
     return matched
 
 
+
+# Kingsmarket kit fitting (#240). The shared zone footprints (km_arch_* slots, zone_3.json) are
+# authoritative and never move. The binder records per-slot fit settings; the runtime applies the
+# fit from the loaded mesh bounds, because offline bindings cannot measure the kit.
+MAX_SHAPE_RATIO = 1.10
+
+
+class KitFitError(Exception):
+    """A kit piece would need a non-uniform stretch to fit its slot."""
+
+
+def kit_shape_ratio(size_x_cm: float, size_y_cm: float, target_width_cm: float, target_depth_cm: float) -> float:
+    """Ratio between the two horizontal per-axis scales needed to match the slot exactly (best orientation)."""
+    if min(size_x_cm, size_y_cm, target_width_cm, target_depth_cm) <= 1e-3:
+        return 1.0
+    ratios = []
+    for mesh_w, mesh_d in ((size_y_cm, size_x_cm), (size_x_cm, size_y_cm)):
+        sx = target_width_cm / mesh_w
+        sy = target_depth_cm / mesh_d
+        ratios.append(max(sx, sy) / min(sx, sy))
+    return min(ratios)
+
+
+def kit_uniform_scale(size_x_cm: float, size_y_cm: float, target_width_cm: float, target_depth_cm: float) -> float:
+    best = 0.0
+    for mesh_w, mesh_d in ((size_y_cm, size_x_cm), (size_x_cm, size_y_cm)):
+        best = max(best, min(target_width_cm / mesh_w, target_depth_cm / mesh_d))
+    return best
+
+
+def gate_opening_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[str, Any]:
+    """Per-slot gate opening data: config override, then measured mesh geometry; empty when unknown."""
+    slot_id = str(slot.get("slot_id", ""))
+    span = None
+    if asset.bounds_min_cm is not None and asset.bounds_max_cm is not None:
+        span = max(
+            asset.bounds_max_cm[0] - asset.bounds_min_cm[0],
+            asset.bounds_max_cm[1] - asset.bounds_min_cm[1],
+        )
+
+    def number(key: str, value: Any) -> float:
+        if isinstance(value, bool):
+            raise KitFitError(f"slot {slot_id}: {key} must be a number, got {value!r}")
+        try:
+            out = float(value)
+        except (TypeError, ValueError):
+            raise KitFitError(f"slot {slot_id}: {key} must be a number, got {value!r}") from None
+        if not math.isfinite(out):
+            raise KitFitError(f"slot {slot_id}: {key} must be finite, got {value!r}")
+        return out
+
+    if "opening_fraction" in slot:
+        fraction = number("opening_fraction", slot["opening_fraction"])
+        source = "override"
+        offset = 0.0
+    elif "opening_width_cm" in slot:
+        width = number("opening_width_cm", slot["opening_width_cm"])
+        if width <= 0.0 or (span is not None and width > span + 0.5):
+            raise KitFitError(f"slot {slot_id}: opening_width_cm {width} must be positive and within the mesh span")
+        if span is None or span <= 1e-3:
+            offset = number("opening_center_offset_cm", slot.get("opening_center_offset_cm", 0.0))
+            return {"opening_width_cm": width, "opening_center_offset_cm": offset, "opening_source": "override"}
+        # Clamp only sub-centimeter rounding differences above the span.
+        fraction = min(1.0, width / span)
+        source = "override"
+        offset = 0.0
+    elif asset.gate_opening_cm is not None and span is not None and span > 1e-3:
+        # Round down so the fitted opening is never narrower than the measured one requires.
+        fraction = math.floor(min(1.0, asset.gate_opening_cm / span) * 1_000_000) / 1_000_000
+        source = "measured"
+        offset = float(asset.gate_opening_center_offset_cm)
+    else:
+        return {}
+    if not 0.0 < fraction <= 1.0:
+        raise KitFitError(f"slot {slot_id}: opening_fraction {fraction} must be greater than 0 and at most 1")
+    if "opening_center_offset_cm" in slot:
+        offset = number("opening_center_offset_cm", slot["opening_center_offset_cm"])
+    out: dict[str, Any] = {
+        "opening_fraction": fraction,
+        "opening_center_offset_cm": round(offset, 3),
+        "opening_source": source,
+    }
+    if span is not None:
+        out["opening_width_cm"] = round(fraction * span, 4)
+    return out
+
+
+def kit_fit_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[str, Any]:
+    """Fit record for one architecture slot. Raises KitFitError when the piece needs >10% shape change."""
+    if slot.get("pillar") != "architecture":
+        return {}
+    slot_id = str(slot.get("slot_id", ""))
+    out: dict[str, Any] = {"fit_scale_mode": "uniform", "fit_applied_by": "runtime_mesh_bounds"}
+    if "kit_open_sides" in slot:
+        out["kit_open_sides"] = [str(v) for v in slot.get("kit_open_sides", [])]
+    if "door_local_offset" in slot:
+        out["door_local_offset"] = [round(float(v), 2) for v in slot["door_local_offset"]]
+    if "max_uniform_scale" in slot:
+        out["max_uniform_scale"] = float(slot["max_uniform_scale"])
+    if slot_id == "km_arch_gate":
+        gate = gate_opening_fields(slot, asset)
+        out.update(gate)
+        path = gate.get("opening_source")
+        if path == "measured" or path == "override":
+            detail = ", ".join(f"{k}={gate[k]}" for k in ("opening_fraction", "opening_width_cm") if k in gate)
+            message = f"Kingsmarket kit: slot {slot_id} gate opening {path} ({detail}); fitting the kit gate"
+        else:
+            message = f"Kingsmarket kit: slot {slot_id} gate opening unknown; fallback to the CC0 gate"
+        print(f"[KIT] {message}")
+        unreal = sys.modules.get("unreal")
+        if unreal is not None and hasattr(unreal, "log"):
+            unreal.log(message)
+    if asset.bounds_min_cm is None or asset.bounds_max_cm is None:
+        return out
+    lo, hi = asset.bounds_min_cm, asset.bounds_max_cm
+    size_x, size_y = hi[0] - lo[0], hi[1] - lo[1]
+    out["measured_bounds_min_cm"] = [round(v, 2) for v in lo]
+    out["measured_bounds_max_cm"] = [round(v, 2) for v in hi]
+    if "door_local_offset" not in out and not slot_id.endswith(("_roof", "city_wall", "_gate", "gate_tower")):
+        # Default kit door: center of the authored +X front face.
+        out["door_local_offset"] = [round(hi[0], 2), round(0.5 * (lo[1] + hi[1]), 2)]
+    target_w = float(slot.get("target_width_cm", 0.0))
+    target_d = float(slot.get("target_depth_cm", 0.0))
+    if slot_id == "km_arch_city_wall":
+        # Wall segments are repeated along the run; uniform scale from the wall thickness.
+        mesh_thick = min(size_x, size_y)
+        if mesh_thick > 1e-3 and target_w > 0.0:
+            out["fit_uniform_scale"] = round(target_w / mesh_thick, 4)
+        out["wall_segment_overlap"] = 0.02
+        return out
+    if slot_id == "km_arch_gate":
+        # Gate: uniform scale so the inner arch opening equals the server opening width (target_depth_cm).
+        span = max(size_x, size_y)
+        inner = span * float(out.get("opening_fraction", 0.0))
+        opening = max(target_w, target_d)
+        if inner > 1e-3 and opening > 0.0:
+            out["fit_uniform_scale"] = round(opening / inner, 4)
+        return out
+    if target_w > 0.0 and target_d > 0.0:
+        ratio = kit_shape_ratio(size_x, size_y, target_w, target_d)
+        out["fit_shape_ratio"] = round(ratio, 4)
+        out["fit_uniform_scale"] = round(kit_uniform_scale(size_x, size_y, target_w, target_d), 4)
+        if ratio > MAX_SHAPE_RATIO + 1e-9:
+            raise KitFitError(
+                f"slot {slot_id}: piece {asset.object_path} would need a {(ratio - 1.0) * 100.0:.0f}% shape change "
+                f"to fit its {target_w:.0f}x{target_d:.0f} cm footprint (limit {(MAX_SHAPE_RATIO - 1.0) * 100.0:.0f}%); "
+                "kit pieces are scaled uniformly only"
+            )
+    return out
+
 def footprint_fields(slot: dict[str, Any]) -> dict[str, Any]:
     """Per-slot footprint fit data for architecture slots (#240). Empty for other pillars."""
     if slot.get("pillar") != "architecture":
@@ -381,6 +691,7 @@ def resolve_bindings(
                 "ism_material_flags_ok": bool(best.ism_material_flags_ok),
                 "wpo_disable_distance_cm": int(slot.get("wpo_disable_distance_cm", 0)),
                 **footprint_fields(slot),
+                **kit_fit_fields(slot, best),
                 **(match_anim_clips_for_slot(best, slot, discovered) if slot.get("asset_kind") == "skeletal_mesh" else {}),
             }
         )
@@ -417,7 +728,11 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError:
             discovered = scan_content_dir_offline(DEFAULT_REPO_ROOT / "client-ue" / "Content")
 
-    result = resolve_bindings(slots_doc, discovered)
+    try:
+        result = resolve_bindings(slots_doc, discovered)
+    except KitFitError as err:
+        print(f"[ERROR] Kingsmarket kit fit: {err}", file=sys.stderr)
+        return 2
 
     if args.dry_run:
         print(

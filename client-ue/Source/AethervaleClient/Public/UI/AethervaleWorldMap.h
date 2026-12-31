@@ -41,6 +41,9 @@ public:
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAethervaleWalkableBordersWorldMapLinksTest;
+#endif
 	class SWorldMapCanvas;
 
 	void RefreshTitle();

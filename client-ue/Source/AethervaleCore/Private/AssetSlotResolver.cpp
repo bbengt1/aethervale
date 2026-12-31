@@ -3,7 +3,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
+#include <sstream>
+#include <string>
+#include <vector>
 
 namespace aethervale {
 
@@ -209,6 +213,106 @@ FResolvedAssetSlot ResolveAssetSlot(
 	return out;
 }
 
+
+/// Reads "key": [a, b] (two numbers). Returns false when absent or malformed.
+bool ExtractJsonNumberPairField(std::string_view Obj, std::string_view Key, double& OutA, double& OutB) {
+	const std::string needle = "\"" + std::string(Key) + "\"";
+	size_t at = Obj.find(needle);
+	if (at == std::string_view::npos) {
+		return false;
+	}
+	at = Obj.find('[', at + needle.size());
+	if (at == std::string_view::npos) {
+		return false;
+	}
+	const size_t end = Obj.find(']', at);
+	if (end == std::string_view::npos) {
+		return false;
+	}
+	const std::string body(Obj.substr(at + 1, end - at - 1));
+	const size_t comma = body.find(',');
+	if (comma == std::string::npos) {
+		return false;
+	}
+	try {
+		OutA = std::stod(body.substr(0, comma));
+		OutB = std::stod(body.substr(comma + 1));
+	} catch (...) {
+		return false;
+	}
+	return std::isfinite(OutA) && std::isfinite(OutB);
+}
+
+/// Reads "key": [a, b, c] (three numbers).
+bool ExtractJsonNumberTripleField(std::string_view Obj, std::string_view Key, double* Out) {
+	const std::string needle = "\"" + std::string(Key) + "\"";
+	size_t at = Obj.find(needle);
+	if (at == std::string_view::npos) {
+		return false;
+	}
+	at = Obj.find('[', at + needle.size());
+	if (at == std::string_view::npos) {
+		return false;
+	}
+	const size_t end = Obj.find(']', at);
+	if (end == std::string_view::npos) {
+		return false;
+	}
+	std::string body(Obj.substr(at + 1, end - at - 1));
+	for (char& c : body) {
+		if (c == ',') {
+			c = ' ';
+		}
+	}
+	std::istringstream in(body);
+	double v[3];
+	if (!(in >> v[0] >> v[1] >> v[2])) {
+		return false;
+	}
+	for (int i = 0; i < 3; ++i) {
+		if (!std::isfinite(v[i])) {
+			return false;
+		}
+		Out[i] = v[i];
+	}
+	return true;
+}
+
+
+/// Reads "key": ["a", "b"]. Sets Present when the key exists. Returns the strings.
+bool ExtractJsonStringArrayField(std::string_view Obj, std::string_view Key, std::vector<std::string>& Out, bool& Present) {
+	Present = false;
+	Out.clear();
+	const std::string needle = "\"" + std::string(Key) + "\"";
+	size_t at = Obj.find(needle);
+	if (at == std::string_view::npos) {
+		return false;
+	}
+	Present = true;
+	at = Obj.find('[', at + needle.size());
+	if (at == std::string_view::npos) {
+		return false;
+	}
+	const size_t end = Obj.find(']', at);
+	if (end == std::string_view::npos) {
+		return false;
+	}
+	size_t p = at + 1;
+	while (p < end) {
+		const size_t q1 = Obj.find('"', p);
+		if (q1 == std::string_view::npos || q1 >= end) {
+			break;
+		}
+		const size_t q2 = Obj.find('"', q1 + 1);
+		if (q2 == std::string_view::npos || q2 > end) {
+			break;
+		}
+		Out.emplace_back(Obj.substr(q1 + 1, q2 - q1 - 1));
+		p = q2 + 1;
+	}
+	return true;
+}
+
 bool ParseLocalFabBindingsJson(
 	std::string_view JsonText,
 	std::vector<FLocalFabBinding>& OutBindings) {
@@ -288,6 +392,44 @@ bool ParseLocalFabBindingsJson(
 			ExtractJsonStringField(objView, "anim_run", entry.anim_run);
 			ExtractJsonStringField(objView, "anim_attack", entry.anim_attack);
 			ExtractJsonStringField(objView, "anim_death", entry.anim_death);
+			ExtractJsonStringField(objView, "footprint_fit", entry.footprint_fit);
+			if (ExtractJsonNumberField(objView, "target_width_cm", tmpNum)) {
+				entry.target_width_cm = tmpNum;
+			}
+			if (ExtractJsonNumberField(objView, "target_depth_cm", tmpNum)) {
+				entry.target_depth_cm = tmpNum;
+			}
+			if (ExtractJsonNumberField(objView, "yaw_offset_deg", tmpNum)) {
+				entry.yaw_offset_deg = tmpNum;
+			}
+			if (ExtractJsonNumberField(objView, "max_uniform_scale", tmpNum)) {
+				entry.max_uniform_scale = tmpNum;
+			}
+			// A present but non-numeric gate value is kept as invalid, so the runtime rejects the gate.
+			if (objView.find("\"opening_fraction\"") != std::string_view::npos) {
+				entry.has_opening_fraction = true;
+				if (!ExtractJsonNumberField(objView, "opening_fraction", entry.opening_fraction)) {
+					entry.opening_fraction = -1.0;
+				}
+			}
+			if (objView.find("\"opening_width_cm\"") != std::string_view::npos) {
+				entry.has_opening_width_cm = true;
+				if (!ExtractJsonNumberField(objView, "opening_width_cm", entry.opening_width_cm)) {
+					entry.opening_width_cm = -1.0;
+				}
+			}
+			ExtractJsonStringField(objView, "opening_source", entry.opening_source);
+			if (objView.find("\"opening_center_offset_cm\"") != std::string_view::npos) {
+				if (!ExtractJsonNumberField(objView, "opening_center_offset_cm", entry.opening_center_offset_cm)) {
+					entry.opening_center_offset_cm = std::numeric_limits<double>::quiet_NaN();
+				}
+			}
+			entry.has_door_local_offset = ExtractJsonNumberPairField(
+				objView, "door_local_offset", entry.door_local_offset_x_cm, entry.door_local_offset_y_cm);
+			ExtractJsonStringArrayField(objView, "kit_open_sides", entry.kit_open_sides, entry.has_kit_open_sides);
+			entry.has_measured_bounds =
+				ExtractJsonNumberTripleField(objView, "measured_bounds_min_cm", entry.measured_bounds_min_cm) &&
+				ExtractJsonNumberTripleField(objView, "measured_bounds_max_cm", entry.measured_bounds_max_cm);
 			OutBindings.push_back(std::move(entry));
 		}
 	}

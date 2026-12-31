@@ -10,6 +10,7 @@
 #include "GraphicsPresets.h"
 #include "HeightmapSampler.h"
 #include "NpcInteraction.h"
+#include "AethervaleZoneTransferGate.h"
 #include "AethervalePlayerController.generated.h"
 
 class AAethervaleLootActor;
@@ -38,6 +39,15 @@ enum class EAethervaleFocusKind : uint8
 	WorldObject,
 	Loot,
 	Portal,
+};
+
+/** Result of the client-side /sit check, mirroring the server's EmoteSit (#264). */
+enum class EAethervaleEmoteSitCheck : uint8
+{
+	Seat,
+	Ground,
+	Blocked,
+	StandUp
 };
 
 UCLASS()
@@ -75,6 +85,7 @@ private:
 	friend class FAethervaleSelectedInteractionPromptTest;
 	friend struct FAethervaleVendorCatalogTestFixture;
 	friend struct FAethervaleKingsmarketInteractionTestAccess;
+	friend struct FAethervaleLosParityTestAccess;
 #endif
 	/** Prompt for the current target only; empty when nothing usable is targeted. */
 	FString BuildCurrentInteractionPrompt() const;
@@ -107,6 +118,16 @@ private:
 	void ClearWorldObjectTarget();
 	/** Nearest usable friendly NPC or world object within MaxRangeMeters (planar X/Z). */
 	bool FindNearestUsableWithin(double MaxRangeMeters, EAethervaleFocusKind& OutKind, int64& OutId) const;
+	/**
+	 * Line of sight for vendor, auctioneer, mailbox and NPC-talk interactions (#240): clear 2D segment
+	 * from the local player to the wire position against the shared wall and building colliders.
+	 */
+	bool HasInteractionLineOfSight(double TargetWireX, double TargetWireZ) const;
+	bool HasInteractionLineOfSight(double TargetWireX, double TargetWireZ, int64 IgnoreObjectId) const;
+	bool HasWorldObjectLineOfSight(const AAethervaleWorldObjectActor* Obj) const;
+	static bool WorldObjectNeedsLineOfSight(const FString& Kind);
+	/** Player to each unoccupied seat within 2.5 m; reports the nearest seat with line of sight. */
+	EAethervaleEmoteSitCheck CheckEmoteSit(int64* OutSeatId = nullptr) const;
 	/** Focuses the nearest usable thing within 5 m (NPC, world object, loot drop or portal). Never interacts. */
 	void FocusNearestUsable();
 	AAethervaleLootActor* GetTargetedLoot() const;
@@ -270,6 +291,7 @@ private:
 	FVector LastAudioSamplePos = FVector::ZeroVector;
 	bool bHasLastAudioSamplePos = false;
 	int32 ActiveZoneId = 1;
+	FAethervaleZoneTransferGate ZoneTransferGate;
 	/** Set when the connection drops while in the world; the next EnterWorldOk is then a reconnect. */
 	bool bReconnectPending = false;
 	/** True once the current connection has entered the world (used to classify disconnects). */

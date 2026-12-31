@@ -2115,10 +2115,16 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 
 		OnServerRequestError.Broadcast(ErrorCode, ErrorRequestId);
 
-		if (ErrorCode == TEXT("stale_state"))
+		if (ErrorCode == TEXT("stale_state") || ErrorCode == TEXT("zone_loading"))
 		{
-			// Protocol v12: handle stale_state quietly (clear pending action, no error toast/chat spam).
+			// Protocol v12: handle stale_state / zone_loading quietly (clear pending action, no chat spam).
 			OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
+			return true;
+		}
+		if (ErrorCode == TEXT("in_combat"))
+		{
+			OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
+			OnServerError.Broadcast(Message.IsEmpty() ? TEXT("You cannot do that while in combat.") : Message);
 			return true;
 		}
 		if (ErrorCode == TEXT("persistence_failed"))

@@ -516,7 +516,7 @@ def golden_cases(doc, terrain_dir=TERRAIN_DIR):
     for case in doc["cases"]:
         raw = case.get("colliders")
         if raw is None:
-            raw = json.loads((Path(terrain_dir) / f"zone_{case['zone']}.json").read_text())["colliders"]
+            raw = effective_colliders(json.loads((Path(terrain_dir) / f"zone_{case['zone']}.json").read_text()))
         opened = case.get("open_doors", [])
         shapes, errs = parse_shapes([c for c in raw if c.get("world_object_id") not in opened])
         if errs:
@@ -543,6 +543,24 @@ def check_placements(shapes, placements, consts, report, prefix="", bounds=None)
                     report.errors.append(
                         f"{prefix}patrol '{name}' segment {i} ({a.x:g}, {a.z:g}) -> ({b.x:g}, {b.z:g}) crosses {s.label}")
 
+
+def effective_colliders(zone, report=None, prefix=""):
+    """Colliders active at runtime: the colliders array minus corridor_cleared_props."""
+    raw = zone.get("colliders", [])
+    cleared = zone.get("corridor_cleared_props", [])
+    if not (isinstance(cleared, list) and all(isinstance(c, str) for c in cleared)):
+        if report is not None:
+            report.errors.append(f"{prefix}corridor_cleared_props must be an array of collider ids")
+        return raw
+    if not isinstance(raw, list):
+        return raw
+    ids = {c.get("id") for c in raw if isinstance(c, dict) and isinstance(c.get("id"), str)}
+    if report is not None:
+        for c in cleared:
+            if c not in ids:
+                report.errors.append(f"{prefix}corridor_cleared_props names unknown collider {c!r}")
+    cleared_set = set(cleared)
+    return [c for c in raw if not (isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] in cleared_set)]
 
 # --- NPC spawns in walls and reachability from the zone entry ---------------
 
@@ -738,6 +756,9 @@ def check_structure_and_reachability(shapes, placements, consts, report, prefix=
     targets = [p for p in placements.points if p.kind in INTERACTION_KINDS] + list(placements.interactions)
     for p in targets:
         for s in structures:
+            # A world object, such as a gate, may overlap its own collider.
+            if p.kind == "interaction" and p.object_id is not None and s.world_object_id == p.object_id:
+                continue
             if p.kind in ("npc", "quest_giver", "mailbox"):
                 hit = point_in_shape(s, p.pos, consts.radius, consts.height)
                 what = f"overlaps {s.label} (wall or building, grown by {consts.radius:g} m)"
@@ -789,6 +810,30 @@ def check_structure_and_reachability(shapes, placements, consts, report, prefix=
                 f"through walkable space and door gaps, with line of sight")
 
 
+def terrain_module(name):
+    terrain_src = str(REPO / "protocol" / "terrain")
+    if terrain_src not in sys.path:
+        sys.path.insert(0, terrain_src)
+    return __import__(name)
+
+
+def check_scatter_overlaps(raw, consts, report, prefix=""):
+    """Each scattered collider must leave the player radius between it and every
+    other active collider. Authored compound structures may touch each other."""
+    if not isinstance(raw, list):
+        return
+    generator = terrain_module("generate_zone_colliders")
+    valid = [c for c in raw if parse_shape(c, "collider")[0] is not None]
+    for i, a in enumerate(valid):
+        for b in valid[i + 1:]:
+            if a.get("source") not in generator.SCATTER_SOURCES and b.get("source") not in generator.SCATTER_SOURCES:
+                continue
+            if generator.scatter_overlaps(a, b, consts.radius):
+                report.errors.append(
+                    f"{prefix}overlapping colliders {a.get('id', '?')} and {b.get('id', '?')}: "
+                    f"gap {generator.collider_gap(a, b):.3f} m is less than player radius {consts.radius:g} m")
+
+
 def lint_zone(path, consts, report, get_placements):
     path = Path(path)
     prefix = f"{path.name}: "
@@ -797,7 +842,7 @@ def lint_zone(path, consts, report, get_placements):
     except (OSError, ValueError) as e:
         report.errors.append(f"{prefix}cannot read: {e}")
         return
-    raw = zone.get("colliders", [])
+    raw = effective_colliders(zone, report, prefix)
     if raw == []:
         report.notices.append(f"{prefix}no shapes defined")
         return
@@ -811,6 +856,9 @@ def lint_zone(path, consts, report, get_placements):
             if isinstance(c, dict) and not isinstance(c.get("blocks_los"), bool):
                 label = f"colliders[{i}]" + (f" ({c['id']})" if "id" in c else "")
                 report.errors.append(f"{prefix}{label}: 'blocks_los' must be a boolean, got {c.get('blocks_los')!r}")
+
+
+    check_scatter_overlaps(raw, consts, report, prefix)
     if not shapes:
         return
     try:
@@ -831,11 +879,386 @@ def find_zone_files(terrain_dir=TERRAIN_DIR):
     return sorted(p for p in Path(terrain_dir).glob("zone_*.json") if re.fullmatch(r"zone_\d+\.json", p.name))
 
 
+def _heightmap_from_meta(meta, terrain_dir):
+    data = array("H")
+    data.frombytes((Path(terrain_dir) / meta["heightmap_file"]).read_bytes())
+    if sys.byteorder != "little":
+        data.byteswap()
+    w, h, sp = meta["width"], meta["height"], meta["vertex_spacing"]
+
+    def height(x, z):
+        fx = min(max((x - meta["origin_x"]) / sp, 0.0), w - 1.0)
+        fz = min(max((z - meta["origin_z"]) / sp, 0.0), h - 1.0)
+        ix, iz = min(int(fx), w - 2), min(int(fz), h - 2)
+        tx, tz = fx - ix, fz - iz
+        g = lambda i, j: meta["min_height"] + data[j * w + i] * meta["height_scale"]
+        top = g(ix, iz) * (1 - tx) + g(ix + 1, iz) * tx
+        bot = g(ix, iz + 1) * (1 - tx) + g(ix + 1, iz + 1) * tx
+        return top * (1 - tz) + bot * tz
+
+    return height
+
+
+def _json_equal(a, b):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    return a == b
+
+
+def validate_json_schema(value, schema, root=None, path="$"):
+    """Validate the JSON Schema keywords used by zone_links.schema.json.
+    Unknown keywords fail so a schema change cannot silently weaken the lint."""
+    root = schema if root is None else root
+    known = {"$schema", "$defs", "$ref", "title", "description", "type", "const", "enum",
+             "required", "properties", "additionalProperties", "items", "minItems",
+             "maxItems", "uniqueItems", "minLength"}
+    unknown = set(schema) - known
+    if unknown:
+        return [f"{path}: unsupported schema keyword(s) {', '.join(sorted(unknown))}"]
+    errors = []
+    if "$ref" in schema:
+        ref = schema["$ref"]
+        if not ref.startswith("#/$defs/") or ref[len("#/$defs/"):] not in root.get("$defs", {}):
+            return [f"{path}: unsupported schema reference {ref!r}"]
+        errors += validate_json_schema(value, root["$defs"][ref[len("#/$defs/"):]], root, path)
+    is_num = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    types = {
+        "object": isinstance(value, dict),
+        "array": isinstance(value, list),
+        "string": isinstance(value, str),
+        "number": is_num,
+        "integer": is_num and float(value).is_integer(),
+        "boolean": isinstance(value, bool),
+        "null": value is None,
+    }
+    if "type" in schema:
+        if schema["type"] not in types:
+            return errors + [f"{path}: unsupported schema type {schema['type']!r}"]
+        if not types[schema["type"]]:
+            return errors + [f"{path}: expected {schema['type']}, got {value!r}"]
+    if "const" in schema and not _json_equal(value, schema["const"]):
+        errors.append(f"{path}: expected {schema['const']!r}, got {value!r}")
+    if "enum" in schema and not any(_json_equal(value, e) for e in schema["enum"]):
+        errors.append(f"{path}: {value!r} is not one of {schema['enum']!r}")
+    if isinstance(value, dict):
+        for k in schema.get("required", []):
+            if k not in value:
+                errors.append(f"{path}: missing required field {k!r}")
+        props = schema.get("properties", {})
+        for k, v in value.items():
+            if k in props:
+                errors += validate_json_schema(v, props[k], root, f"{path}.{k}")
+            elif schema.get("additionalProperties") is False:
+                errors.append(f"{path}: unexpected field {k!r}")
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            errors.append(f"{path}: expected at least {schema['minItems']} item(s)")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            errors.append(f"{path}: expected at most {schema['maxItems']} item(s)")
+        if schema.get("uniqueItems"):
+            if any(_json_equal(value[i], value[j]) for i in range(len(value)) for j in range(i)):
+                errors.append(f"{path}: items are not unique")
+        if "items" in schema:
+            for i, v in enumerate(value):
+                errors += validate_json_schema(v, schema["items"], root, f"{path}[{i}]")
+    if isinstance(value, str) and len(value) < schema.get("minLength", 0):
+        errors.append(f"{path}: expected at least {schema['minLength']} character(s)")
+    return errors
+
+
+def lint_zone_links(terrain_dir, consts, report):
+    """ADR-0023 section 8.2: matching halves, nonoverlapping corridors,
+    continuous heights and reachable roads."""
+    terrain_dir = Path(terrain_dir)
+    links_path = terrain_dir / "zone_links.json"
+    if not links_path.exists():
+        report.errors.append("zone_links.json: missing")
+        return
+    try:
+        doc = json.loads(links_path.read_text())
+    except (OSError, ValueError) as e:
+        report.errors.append(f"zone_links.json: cannot read: {e}")
+        return
+    schema_path = terrain_dir / "zone_links.schema.json"
+    try:
+        schema = json.loads(schema_path.read_text())
+    except (OSError, ValueError) as e:
+        report.errors.append(f"zone_links.schema.json: cannot read: {e}")
+        return
+    schema_errors = validate_json_schema(doc, schema)
+    if schema_errors:
+        report.errors += [f"zone_links.json: schema mismatch: {e}" for e in schema_errors]
+        return
+    origins = {}
+    zones = {}
+    for zid in (1, 2, 3):
+        zp = terrain_dir / f"zone_{zid}.json"
+        if not zp.exists():
+            report.errors.append(f"zone_{zid}.json: missing")
+            return
+        zdoc = json.loads(zp.read_text())
+        origin = zdoc.get("world_origin")
+        if not (isinstance(origin, list) and len(origin) == 2):
+            report.errors.append(f"zone_{zid}.json: missing world_origin")
+            return
+        origins[zid] = (float(origin[0]), float(origin[1]))
+        shapes, errors = parse_shapes(effective_colliders(zdoc))
+        report.errors += [f"zone_{zid}.json: " + e for e in errors]
+        height = load_heightmap(zid, terrain_dir)
+        if height is None and "heightmap_file" in zdoc:
+            height = _heightmap_from_meta(zdoc, terrain_dir)
+        zones[zid] = (shapes, height, zdoc)
+
+    links = []
+    for raw in doc.get("links", []):
+        lid = raw.get("id", "?")
+        try:
+            ids = [int(v) for v in raw["zone_ids"]]
+            start = (float(raw["start"][0]), float(raw["start"][1]))
+            end = (float(raw["end"][0]), float(raw["end"][1]))
+            width = float(raw["width"])
+        except (KeyError, TypeError, ValueError, IndexError):
+            report.errors.append(f"zone_links.json: link {lid!r} is malformed")
+            continue
+        if len(ids) != 2 or ids[0] == ids[1] or any(i not in origins for i in ids):
+            report.errors.append(f"zone_links.json: link {lid!r} has invalid zone ids")
+            continue
+        length = math.hypot(end[0] - start[0], end[1] - start[1])
+        if abs(length - 40.0) > 1e-3:
+            report.errors.append(f"zone_links.json: link {lid!r} length {length:.3f} is not 40 m")
+            continue
+        if abs(width - 8.0) > 1e-6:
+            report.errors.append(f"zone_links.json: link {lid!r} width {width:g} is not 8.0")
+        if any(l["id"] == lid for l in links):
+            report.errors.append(f"zone_links.json: duplicate link id {lid!r}")
+        links.append({"id": lid, "zones": ids, "start": start, "end": end, "width": width,
+                      "dir": ((end[0] - start[0]) / length, (end[1] - start[1]) / length), "length": length})
+
+    def project(link, wx, wz):
+        dx, dz = wx - link["start"][0], wz - link["start"][1]
+        ux, uz = link["dir"]
+        return dx * ux + dz * uz, -dx * uz + dz * ux
+
+    def world_at(link, u, lat):
+        ux, uz = link["dir"]
+        return (link["start"][0] + ux * u - uz * lat, link["start"][1] + uz * u + ux * lat)
+
+    def local_height(zid, wx, wz):
+        ox, oz = origins[zid]
+        height = zones[zid][1]
+        if height is None:
+            return None
+        return height(wx - ox, wz - oz)
+
+    # Nonoverlapping corridors.
+    for i, a in enumerate(links):
+        for b in links[i + 1:]:
+            hit = False
+            for k in range(81):
+                u = b["length"] * k / 80
+                for lat in (-b["width"] / 2 + 0.01, 0.0, b["width"] / 2 - 0.01):
+                    wx, wz = world_at(b, u, lat)
+                    ua, la = project(a, wx, wz)
+                    if 0.01 < ua < a["length"] - 0.01 and abs(la) < a["width"] / 2 - 0.01:
+                        hit = True
+            if hit:
+                report.errors.append(f"zone_links.json: links {a['id']!r} and {b['id']!r} overlap")
+
+    for link in links:
+        a, b = link["zones"]
+        half = link["width"] / 2
+        # Matching halves: both zones agree on height across the seam.
+        for lat_i in range(-8, 9):
+            lat = half * lat_i / 8
+            wx, wz = world_at(link, link["length"] / 2, lat)
+            ha, hb = local_height(a, wx, wz), local_height(b, wx, wz)
+            if ha is None or hb is None:
+                report.errors.append(f"zone_links.json: link {link['id']!r} has no heightmap")
+                break
+            if abs(ha - hb) > 0.05:
+                report.errors.append(
+                    f"zone_links.json: link {link['id']!r} halves differ at seam lateral {lat:.2f}: "
+                    f"zone {a} {ha:.3f} m, zone {b} {hb:.3f} m")
+        # Continuous heights along the centerline, including each zone's approach.
+        prev = None
+        u = 0.0
+        while u <= link["length"] + 1e-9:
+            wx, wz = world_at(link, u, 0.0)
+            zid = a if u < link["length"] / 2 else b
+            h = local_height(zid, wx, wz)
+            if h is not None and prev is not None and abs(h - prev) > 0.35:
+                report.errors.append(
+                    f"zone_links.json: link {link['id']!r} height jumps {abs(h - prev):.3f} m at u={u:.1f}")
+            prev = h
+            u += 0.5
+        # Reachable roads: the centerline of each half, plus 10 m of approach, is clear
+        # of colliders grown by the player radius.
+        for end_index, zid in enumerate((a, b)):
+            shapes = zones[zid][0]
+            height = zones[zid][1]
+            ox, oz = origins[zid]
+            u0, u1 = (-10.0, link["length"] / 2) if end_index == 0 else (link["length"] / 2, link["length"] + 10.0)
+            steps = max(1, int((u1 - u0) / 0.5))
+            pts = []
+            for k in range(steps + 1):
+                u = u0 + (u1 - u0) * k / steps
+                wx, wz = world_at(link, u, 0.0)
+                lx, lz = wx - ox, wz - oz
+                y = height(lx, lz) if height else None
+                pts.append(Point(lx, lz, y))
+            for p, q in zip(pts, pts[1:]):
+                for s in shapes:
+                    if segment_crosses(s, p, q, consts.radius, consts.height):
+                        report.errors.append(
+                            f"zone_links.json: link {link['id']!r} road in zone {zid} is blocked by {s.label}")
+                        break
+
+    # Every circular scenery collider on a corridor or its full graded approach
+    # must be cleared, including the east road's 50 m approach.
+    grading = terrain_module("grade_zone_borders")
+    for raw_link in doc["links"]:
+        raw_ids = raw_link["zone_ids"]
+        sx, sz = raw_link["start"]
+        ex, ez = raw_link["end"]
+        length = math.hypot(ex - sx, ez - sz)
+        ux, uz = (ex - sx) / length, (ez - sz) / length
+        approach = grading.approach_length(raw_link["id"])
+        for zid in raw_ids:
+            ox, oz = origins[zid]
+            for c in effective_colliders(zones[zid][2]):
+                if not (isinstance(c, dict) and str(c.get("source", "")).startswith("scenery:")
+                        and c.get("type") == "circle"):
+                    continue
+                shape, _ = parse_shape(c, "collider")
+                if shape is None:
+                    continue
+                dx, dz = shape.x + ox - sx, shape.z + oz - sz
+                u = max(-approach, min(length + approach, dx * ux + dz * uz))
+                dist = math.hypot(dx - ux * u, dz - uz * u)
+                if dist < raw_link["width"] / 2 + shape.r + consts.radius - EPS:
+                    report.errors.append(
+                        f"zone_links.json: link {raw_link['id']!r} in zone {zid}: "
+                        f"scenery {c.get('id', '?')} blocks the corridor or approach and is not in corridor_cleared_props")
+
+    _, slope_errors = zone_link_slopes(terrain_dir, doc, origins)
+    report.errors += slope_errors
+
+
+def zone_link_slopes(terrain_dir, doc, origins):
+    """Measure ADR-0023 section 8.2 slopes on the baked heightmap cells.
+    Every link is axis-aligned on the 1 m heightmap grid."""
+    terrain_dir = Path(terrain_dir)
+    terrain_src = str(REPO / "protocol" / "terrain")
+    if terrain_src not in sys.path:
+        sys.path.insert(0, terrain_src)
+    import grade_zone_borders as grading
+
+    grids = {}
+    result = []
+    errors = []
+    for link in doc["links"]:
+        (sx, sz), (ex, ez) = link["start"], link["end"]
+        length = math.hypot(ex - sx, ez - sz)
+        ux, uz = (ex - sx) / length, (ez - sz) / length
+        if min(abs(ux), abs(uz)) > 1e-9:
+            errors.append(f"zone_links.json: link {link['id']!r} must be axis-aligned for the slope lint")
+            continue
+        half = link["width"] / 2
+        outer = grading.BLEND_OUTER
+        alen = grading.approach_length(link["id"])
+        for end_i, zid in enumerate(link["zone_ids"]):
+            if zid not in grids:
+                meta_path = terrain_dir / f"zone_{zid}_heightmap.json"
+                if not meta_path.exists():
+                    meta_path = terrain_dir / f"zone_{zid}.json"
+                try:
+                    meta = json.loads(meta_path.read_text())
+                    data = array("H")
+                    data.frombytes((terrain_dir / meta["heightmap_file"]).read_bytes())
+                    if sys.byteorder != "little":
+                        data.byteswap()
+                    if len(data) != meta["width"] * meta["height"]:
+                        raise ValueError("unexpected heightmap size")
+                    grids[zid] = (meta, data)
+                except (OSError, KeyError, ValueError) as e:
+                    errors.append(f"zone_links.json: zone {zid} cannot read heightmap for slope lint: {e}")
+                    grids[zid] = None
+            if grids[zid] is None:
+                continue
+            meta, data = grids[zid]
+            ox, oz = origins[zid]
+            if end_i == 0:
+                parts = (("corridor", 0, length / 2), ("approach", -alen, 0))
+            else:
+                parts = (("corridor", length / 2, length), ("approach", length, length + alen))
+
+            def vertex(u, lat):
+                x = sx + ux * u - uz * lat - ox
+                z = sz + uz * u + ux * lat - oz
+                fx = (x - meta["origin_x"]) / meta["vertex_spacing"]
+                fz = (z - meta["origin_z"]) / meta["vertex_spacing"]
+                ix, iz = round(fx), round(fz)
+                if abs(fx - ix) > 1e-6 or abs(fz - iz) > 1e-6:
+                    raise ValueError("link is not aligned to the heightmap grid")
+                if not (0 <= ix < meta["width"] and 0 <= iz < meta["height"]):
+                    raise ValueError(f"point u={u}, lateral={lat} is outside the heightmap")
+                return meta["min_height"] + data[iz * meta["width"] + ix] * meta["height_scale"]
+
+            # The player-center width is the corridor width less 0.4 m on each
+            # side. Adding that 0.4 m side margin back covers the full road.
+            road_limit = doc["corridor_and_approach_max_slope_deg"]
+            side_limit = doc["side_band_max_slope_deg"]
+            try:
+                for part, lo, hi in parts:
+                    for side in (False, True):
+                        limit = side_limit if side else road_limit
+                        lats = ([v for v in range(-outer, outer) if abs(v + 0.5) > half]
+                                if side else list(range(-int(half), int(half))))
+                        worst = (0.0, lo, 0)
+                        count = 0
+                        for u in range(int(lo), int(hi)):
+                            for lat in lats:
+                                a = vertex(u, lat)
+                                b = vertex(u, lat + 1)
+                                c = vertex(u + 1, lat)
+                                d = vertex(u + 1, lat + 1)
+                                # The bilinear gradient is affine, so its largest
+                                # magnitude within a cell occurs at a corner.
+                                gradient = max(
+                                    math.hypot(b - a, c - a),
+                                    math.hypot(b - a, d - b),
+                                    math.hypot(d - c, c - a),
+                                    math.hypot(d - c, d - b),
+                                ) / meta["vertex_spacing"]
+                                angle = math.degrees(math.atan(gradient))
+                                if angle > worst[0]:
+                                    worst = (angle, u, lat)
+                                if angle > limit + 1e-6:
+                                    count += 1
+                        name = f"{part} side band" if side else part
+                        result.append({"link": link["id"], "zone": zid, "part": name,
+                                       "max_deg": worst[0], "limit_deg": limit,
+                                       "u": worst[1], "lateral": worst[2], "violations": count})
+                        if count:
+                            errors.append(
+                                f"zone_links.json: link {link['id']!r} {name} in zone {zid}: "
+                                f"{count} cell(s) exceed {limit:g}° slope; worst {worst[0]:.2f}° "
+                                f"at u={worst[1]}, lateral={worst[2]}")
+            except ValueError as e:
+                errors.append(f"zone_links.json: link {link['id']!r} slope lint in zone {zid}: {e}")
+    return result, errors
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("zones", nargs="*", type=Path)
     ap.add_argument("--golden", type=Path, default=GOLDEN_PATH)
     ap.add_argument("--placements", type=Path)
+    ap.add_argument("--slopes", action="store_true", help="print maximum slopes for each corridor, approach and side band")
     args = ap.parse_args(argv)
 
     report = Report()
@@ -855,6 +1278,18 @@ def main(argv=None):
         report.errors.append(f"no zone files in {TERRAIN_DIR}")
     for f in files:
         lint_zone(f, consts, report, get_placements)
+    if not args.zones:
+        lint_zone_links(TERRAIN_DIR, consts, report)
+    if args.slopes:
+        doc = json.loads((TERRAIN_DIR / "zone_links.json").read_text())
+        schema = json.loads((TERRAIN_DIR / "zone_links.schema.json").read_text())
+        if not validate_json_schema(doc, schema):
+            origins = {z: tuple(json.loads((TERRAIN_DIR / f"zone_{z}.json").read_text())["world_origin"])
+                       for z in (1, 2, 3)}
+            rows, _ = zone_link_slopes(TERRAIN_DIR, doc, origins)
+            for row in rows:
+                print(f"{row['link']} zone {row['zone']} {row['part']}: "
+                      f"{row['max_deg']:.2f}° (limit {row['limit_deg']:g}°)")
 
     for n in report.notices:
         print(f"NOTICE: {n}")

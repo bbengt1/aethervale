@@ -504,7 +504,22 @@ bool FAethervaleZone1TerrainAndEnvironmentTest::RunTest(const FString& Parameter
 	// 1. Load Zone 1 paths & water_level from protocol/terrain/zone_1_heightmap.json
 	double WaterLevel = 0.0;
 	const TArray<FAethervaleTerrainPath> Paths = AAethervaleTerrainActor::LoadZone1Paths(&WaterLevel);
-	TestEqual(TEXT("Loaded all 4 Zone 1 dirt paths"), Paths.Num(), 4);
+	int32 ExpectedPathCount = 0;
+	{
+		const FString Z1Path = FPaths::ConvertRelativePathToFull(
+			FPaths::Combine(FPaths::ProjectDir(), TEXT("../protocol/terrain/zone_1_heightmap.json")));
+		FString Z1Json;
+		TSharedPtr<FJsonObject> Z1Root;
+		const TArray<TSharedPtr<FJsonValue>>* PathsArr = nullptr;
+		if (TestTrue(TEXT("Read zone_1_heightmap.json"), FFileHelper::LoadFileToString(Z1Json, *Z1Path))
+			&& TestTrue(TEXT("Parse zone_1_heightmap.json"), FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Z1Json), Z1Root) && Z1Root.IsValid())
+			&& TestTrue(TEXT("zone_1_heightmap.json has paths array"), Z1Root->TryGetArrayField(TEXT("paths"), PathsArr) && PathsArr != nullptr))
+		{
+			ExpectedPathCount = PathsArr->Num();
+		}
+	}
+	TestTrue(TEXT("Zone 1 data defines at least one dirt path"), ExpectedPathCount > 0);
+	TestEqual(TEXT("Loaded all Zone 1 dirt paths from data"), Paths.Num(), ExpectedPathCount);
 	TestNearlyEqual(TEXT("Water level is -0.35 m"), WaterLevel, -0.35, 1e-4);
 
 	// 2. Verify multi-layer PBR blending (Dirt Paths, Shoreline, Meadow, Cliff Rock)

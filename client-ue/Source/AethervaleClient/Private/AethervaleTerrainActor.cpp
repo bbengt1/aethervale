@@ -1,4 +1,6 @@
 #include "AethervaleTerrainActor.h"
+#include "AethervaleCollision.h"
+#include "ZoneLinks.h"
 #include "AethervaleFabAssetRegistry.h"
 #include "AethervaleKingsmarket.h"
 
@@ -551,6 +553,29 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 	}
 
 	TerrainPaths = LoadZonePaths(ActiveZoneId, &WaterLevelMeters);
+	TArray<FAethervaleTerrainPath> ShadingPaths = TerrainPaths;
+	{
+		aethervale::FZoneLinks CorridorLinks;
+		if (FAethervaleCollision::LoadZoneLinks(CorridorLinks))
+		{
+			const uint32_t ActiveZoneU32 = static_cast<uint32_t>(FMath::Max(1, ActiveZoneId));
+			for (const aethervale::FZoneLink& Link : CorridorLinks.Links())
+			{
+				if (Link.zone_ids[0] != ActiveZoneU32 && Link.zone_ids[1] != ActiveZoneU32)
+				{
+					continue;
+				}
+				const aethervale::FZoneLinkVec2 LocalStart = CorridorLinks.ToLocal(ActiveZoneU32, Link.start_x, Link.start_z);
+				const aethervale::FZoneLinkVec2 LocalEnd = CorridorLinks.ToLocal(ActiveZoneU32, Link.end_x, Link.end_z);
+				FAethervaleTerrainPath CorridorPath;
+				CorridorPath.Name = UTF8_TO_TCHAR(Link.id.c_str());
+				CorridorPath.WidthMeters = Link.width;
+				CorridorPath.PointsWireXZ.Add(FVector2D(LocalStart.x, LocalStart.z));
+				CorridorPath.PointsWireXZ.Add(FVector2D(LocalEnd.x, LocalEnd.z));
+				ShadingPaths.Add(MoveTemp(CorridorPath));
+			}
+		}
+	}
 	TerrainMesh->ClearAllMeshSections();
 	LoadedCellCoords.Reset();
 	BuiltVertexCount = 0;
@@ -652,7 +677,8 @@ bool AAethervaleTerrainActor::BuildTerrainMesh()
 					WireHeights[Idx],
 					Normal.Z,
 					WaterLevelMeters,
-					TerrainPaths);
+					ShadingPaths,
+					ActiveZoneId);
 				VertexColors[Idx] = Layers.BlendedAlbedo;
 				UV1[Idx] = FVector2D(Layers.Meadow, Layers.DirtPath);
 				UV2[Idx] = FVector2D(Layers.Shoreline, Layers.CliffRock);

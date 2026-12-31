@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "CollisionWorld.h"
+#include "ZoneLinks.h"
 
 namespace aethervale {
 
@@ -31,13 +32,25 @@ FMoveStepResult FMovementSim::StepMovement(
 	bool run,
 	double dt,
 	const FHeightmapSampler* heightmap,
-	const FCollisionWorld* collision
+	const FCollisionWorld* collision,
+	const FZoneLinks* zone_links,
+	uint32_t zone_id
 ) noexcept {
 	const double clean_yaw = FAethervaleCoords::NormalizeRadians(yaw_rad);
 	const int32_t fwd = std::clamp(forward, -1, 1);
 	const int32_t strf = std::clamp(strafe, -1, 1);
+	const bool use_links = (zone_links != nullptr && !zone_links->IsEmpty() && zone_id != 0);
 
-	WireVec3 next_pos = ClampToZone(pos);
+	WireVec3 next_pos = pos;
+	if (use_links) {
+		const FZoneLinkVec2 clamped = zone_links->ClampPosition(zone_id, pos.x, pos.z);
+		next_pos.x = clamped.x;
+		next_pos.z = clamped.z;
+	} else {
+		next_pos = ClampToZone(pos);
+	}
+	const double prev_x = next_pos.x;
+	const double prev_z = next_pos.z;
 	double speed = 0.0;
 
 	if (fwd != 0 || strf != 0) {
@@ -62,7 +75,13 @@ FMoveStepResult FMovementSim::StepMovement(
 			next_pos.x += dx * speed * dt;
 			next_pos.z += dz * speed * dt;
 		}
-		next_pos = ClampToZone(next_pos);
+		if (use_links) {
+			const FZoneLinkVec2 constrained = zone_links->ConstrainMove(zone_id, prev_x, prev_z, next_pos.x, next_pos.z);
+			next_pos.x = constrained.x;
+			next_pos.z = constrained.z;
+		} else {
+			next_pos = ClampToZone(next_pos);
+		}
 	}
 
 	if (heightmap && heightmap->IsLoaded()) {
@@ -75,7 +94,12 @@ FMoveStepResult FMovementSim::StepMovement(
 }
 
 void FMovementPredictor::Reset(const WireVec3& pos, double yaw_rad) noexcept {
-	position_ = FMovementSim::ClampToZone(pos);
+	if (zone_links_ && !zone_links_->IsEmpty() && zone_id_ != 0) {
+		const FZoneLinkVec2 clamped = zone_links_->ClampPosition(zone_id_, pos.x, pos.z);
+		position_ = {clamped.x, pos.y, clamped.z};
+	} else {
+		position_ = FMovementSim::ClampToZone(pos);
+	}
 	yaw_rad_ = FAethervaleCoords::NormalizeRadians(yaw_rad);
 	pending_.clear();
 }
@@ -92,7 +116,9 @@ FMoveStepResult FMovementPredictor::ApplyLocalInput(
 		cmd.run,
 		cmd.dt,
 		heightmap,
-		collision_
+		collision_,
+		zone_links_,
+		zone_id_
 	);
 	position_ = step.position;
 	yaw_rad_ = step.yaw_rad;
@@ -116,7 +142,14 @@ FReconcileResult FMovementPredictor::Reconcile(
 		pending_.pop_front();
 	}
 
-	WireVec3 sim_pos = FMovementSim::ClampToZone(auth_pos);
+	WireVec3 sim_pos = auth_pos;
+	if (zone_links_ && !zone_links_->IsEmpty() && zone_id_ != 0) {
+		const FZoneLinkVec2 clamped = zone_links_->ClampPosition(zone_id_, auth_pos.x, auth_pos.z);
+		sim_pos.x = clamped.x;
+		sim_pos.z = clamped.z;
+	} else {
+		sim_pos = FMovementSim::ClampToZone(auth_pos);
+	}
 	if (heightmap && heightmap->IsLoaded()) {
 		sim_pos.y = heightmap->HeightAtWireMeters(sim_pos.x, sim_pos.z);
 	}
@@ -132,7 +165,9 @@ FReconcileResult FMovementPredictor::Reconcile(
 			cmd.run,
 			cmd.dt,
 			heightmap,
-			collision_
+			collision_,
+			zone_links_,
+			zone_id_
 		);
 		sim_pos = step.position;
 		sim_yaw = step.yaw_rad;

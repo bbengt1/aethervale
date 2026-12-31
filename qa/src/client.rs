@@ -141,7 +141,75 @@ pub struct HeadlessClient {
     dropped_by_filter: Vec<String>,
     /// Apply the §8.4 filter to inbound messages (default false; opt-in per test).
     filter_inbound: bool,
+    /// Serializes writes between this client and its keepalive thread.
+    write_gate: std::sync::Arc<std::sync::Mutex<Option<std::net::TcpStream>>>,
+    /// Send-gap tracking and the running keepalive thread, when enabled.
+    keepalive: Option<Keepalive>,
 }
+
+/// Gap between consecutive frames sent on one connection, tracked per label
+/// (the collider a collision-walk client is currently probing).
+#[derive(Default)]
+struct GapState {
+    last_send: Option<std::time::Instant>,
+    label: String,
+    /// label -> (max gap seconds, keepalive pings sent)
+    per_label: std::collections::BTreeMap<String, (f64, u64)>,
+    pings: u64,
+}
+
+struct Keepalive {
+    state: std::sync::Arc<std::sync::Mutex<GapState>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// write_all on a non-blocking socket: waits briefly while the socket would block.
+fn write_nonblocking(w: &std::net::TcpStream, mut bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    while !bytes.is_empty() {
+        match (&*w).write(bytes) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "socket write returned 0",
+                ))
+            }
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+impl GapState {
+    fn note_send(&mut self, ping: bool) {
+        let now = std::time::Instant::now();
+        if let Some(prev) = self.last_send {
+            let gap = now.duration_since(prev).as_secs_f64();
+            let e = self.per_label.entry(self.label.clone()).or_insert((0.0, 0));
+            if gap > e.0 {
+                e.0 = gap;
+            }
+        }
+        if ping {
+            self.pings += 1;
+            self.per_label
+                .entry(self.label.clone())
+                .or_insert((0.0, 0))
+                .1 += 1;
+        }
+        self.last_send = Some(now);
+    }
+}
+
+/// Idle time after which the keepalive thread sends a `Ping`.
+const KEEPALIVE_IDLE: Duration = Duration::from_millis(1000);
+/// How often the keepalive thread checks the idle time.
+const KEEPALIVE_POLL: Duration = Duration::from_millis(250);
 
 impl HeadlessClient {
     pub async fn connect(addr: &str) -> Result<Self, String> {
@@ -161,7 +229,113 @@ impl HeadlessClient {
             epoch_filter: crate::epoch_filter::EpochFilter::default(),
             dropped_by_filter: Vec::new(),
             filter_inbound: false,
+            write_gate: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            keepalive: None,
         })
+    }
+
+    /// Start a background keepalive: whenever no frame has been sent on this
+    /// connection for `KEEPALIVE_IDLE`, send a `Ping`. It runs on its own thread,
+    /// so it keeps the connection alive even while the scenario thread is busy
+    /// with synchronous work (path planning) and sends nothing. `Ping` is valid
+    /// in every state after the handshake and resets the server's idle timer;
+    /// the `Pong` replies are ignored by the scenario's receive loops.
+    pub fn start_keepalive(&mut self) -> Result<(), String> {
+        if self.keepalive.is_some() {
+            return Ok(());
+        }
+        let state = std::sync::Arc::new(std::sync::Mutex::new(GapState {
+            last_send: Some(std::time::Instant::now()),
+            ..GapState::default()
+        }));
+        {
+            let mut g = self.write_gate.lock().unwrap_or_else(|e| e.into_inner());
+            if g.is_none() {
+                // The duplicate shares file status flags with the tokio stream,
+                // so it must stay non-blocking; writes use write_nonblocking.
+                let w = duplicate_stream(&self.stream)
+                    .map_err(|e| format!("failed to start keepalive: {e}"))?;
+                *g = Some(w);
+            }
+        }
+        let gate = std::sync::Arc::clone(&self.write_gate);
+        let shared = std::sync::Arc::clone(&state);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_thread = std::sync::Arc::clone(&stop);
+        // A dedicated OS thread, not a tokio task: synchronous path planning
+        // (block_in_place) can occupy every runtime worker, which would stall
+        // a tokio keepalive task exactly when the client is silent.
+        std::thread::Builder::new()
+            .name("qa-keepalive".into())
+            .spawn(move || {
+                let mut nonce = 0x6b61_0000_u64;
+                while !stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(KEEPALIVE_POLL);
+                    let idle = {
+                        let st = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        st.last_send.map(|t| t.elapsed()).unwrap_or_default()
+                    };
+                    if idle < KEEPALIVE_IDLE {
+                        continue;
+                    }
+                    nonce += 1;
+                    let frame = match crate::protocol::encode_client_message(&ClientMessage::Ping {
+                        nonce,
+                        client_time_ms: nonce,
+                    }) {
+                        Ok(f) => f,
+                        Err(_) => continue,
+                    };
+                    let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
+                    // Re-check: the scenario may have sent while we waited for the gate.
+                    let idle = {
+                        let st = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        st.last_send.map(|t| t.elapsed()).unwrap_or_default()
+                    };
+                    if idle < KEEPALIVE_IDLE {
+                        continue;
+                    }
+                    let ok = match g.as_mut() {
+                        Some(w) => write_nonblocking(w, &frame).is_ok(),
+                        None => false,
+                    };
+                    drop(g);
+                    if !ok {
+                        break;
+                    }
+                    shared
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .note_send(true);
+                }
+            })
+            .map_err(|e| format!("failed to start keepalive thread: {e}"))?;
+        self.keepalive = Some(Keepalive { state, stop });
+        Ok(())
+    }
+
+    /// Label subsequent sends (e.g. the collider being probed) for gap logging.
+    pub fn set_gap_label(&mut self, label: &str) {
+        if let Some(k) = &self.keepalive {
+            k.state.lock().unwrap().label = label.to_string();
+        }
+    }
+
+    /// Per-label (max send gap seconds, keepalive pings), and total pings.
+    pub fn gap_report(&self) -> (Vec<(String, f64, u64)>, u64) {
+        match &self.keepalive {
+            Some(k) => {
+                let st = k.state.lock().unwrap();
+                (
+                    st.per_label
+                        .iter()
+                        .map(|(l, (g, p))| (l.clone(), *g, *p))
+                        .collect(),
+                    st.pings,
+                )
+            }
+            None => (Vec::new(), 0),
+        }
     }
 
     /// Discard already-observed messages; the load observer retains current state.
@@ -276,10 +450,33 @@ impl HeadlessClient {
 
     /// Send arbitrary raw bytes on the TCP stream (for negative framing tests).
     pub async fn send_raw_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.stream
+        if self.keepalive.is_some() {
+            let res = {
+                let mut g = self.write_gate.lock().unwrap_or_else(|e| e.into_inner());
+                match g.as_mut() {
+                    Some(w) => write_nonblocking(w, bytes),
+                    None => Err(std::io::Error::other("keepalive writer missing")),
+                }
+            }
+            .map_err(|e| format!("write_all failed: {e}"));
+            if res.is_ok() {
+                if let Some(k) = &self.keepalive {
+                    k.state.lock().unwrap().note_send(false);
+                }
+            }
+            return res;
+        }
+        let res = self
+            .stream
             .write_all(bytes)
             .await
-            .map_err(|e| format!("write_all failed: {e}"))
+            .map_err(|e| format!("write_all failed: {e}"));
+        if res.is_ok() {
+            if let Some(k) = &self.keepalive {
+                k.state.lock().unwrap().note_send(false);
+            }
+        }
+        res
     }
 
     /// Send a length-prefixed frame with an arbitrary payload (for malformed UTF-8 / JSON tests).
@@ -1547,6 +1744,9 @@ impl HeadlessClient {
 
 impl Drop for HeadlessClient {
     fn drop(&mut self) {
+        if let Some(k) = &self.keepalive {
+            k.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         if self.background.is_some() {
             // The background task owns a duplicate descriptor until it is aborted.
             #[cfg(unix)]

@@ -3,7 +3,7 @@
   "zone_id": 3,
   "name": "Kingsmarket",
   "heightmap_file": "zone_3_heightmap.r16",
-  "heightmap_sha256": "f15f18613cac7b643a8f88613de5537b8d5acc5d5704ba615cc547207a74d4c6",
+  "heightmap_sha256": "434308973b64c363ba27066064dd33424cfa6cc653f6beba5b6c031c6d1e6e60",
   "format": "u16_le",
   "width": 256,
   "height": 256,

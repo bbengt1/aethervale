@@ -377,7 +377,18 @@ fn interaction_line_of_sight_reads_blocks_los() {
     for zone in [1, 2, 3] {
         let world = CollisionWorld::for_zone(zone).unwrap();
         if zone < 3 {
-            assert!(world.colliders().iter().all(|c| !c.blocks_los));
+            let blockers: Vec<&str> = world
+                .colliders()
+                .iter()
+                .filter(|c| c.blocks_los)
+                .map(|c| c.id.as_str())
+                .collect();
+            let expected = if zone == 1 {
+                vec!["z1_sanctuary_gate_leaf", "z1_tent"]
+            } else {
+                vec!["z2_outpost_gate_leaf"]
+            };
+            assert_eq!(blockers, expected);
         } else {
             let get = |id: &str| world.colliders().iter().find(|c| c.id == id).unwrap();
             assert!(get("z3_bowyer_wall_north").blocks_los);
@@ -385,4 +396,86 @@ fn interaction_line_of_sight_reads_blocks_los() {
             assert!(!get("z3_blacksmith_forge").blocks_los);
         }
     }
+}
+
+#[test]
+fn interaction_line_of_sight_ignores_grazing_faces_and_corners() {
+    let world = CollisionWorld::from_zone_json(
+        r#"{"colliders_version":1,"colliders":[{"id":"wall","type":"obb","x":0,"z":0,"half_w":2,"half_d":0.5,"yaw_deg":0,"y_min":0,"y_max":3,"blocks_los":true}]}"#,
+    )
+    .unwrap();
+    let cases = [
+        ("long face", [-3.0, 0.0, 0.5], [3.0, 0.0, 0.5], false),
+        (
+            "opposite long face",
+            [-3.0, 0.0, -0.5],
+            [3.0, 0.0, -0.5],
+            false,
+        ),
+        ("short face", [2.0, 0.0, -2.0], [2.0, 0.0, 2.0], false),
+        ("corner", [1.0, 0.0, 1.5], [3.0, 0.0, -0.5], false),
+        (
+            "opposite corner",
+            [-1.0, 0.0, -1.5],
+            [-3.0, 0.0, 0.5],
+            false,
+        ),
+        ("interior", [0.0, 0.0, -2.0], [0.0, 0.0, 2.0], true),
+        (
+            "interior near corner",
+            [1.0, 0.0, 1.0],
+            [3.0, 0.0, -1.0],
+            true,
+        ),
+    ];
+    for (name, a, b, blocked) in cases {
+        assert_eq!(
+            world.interaction_blocker(a, b, None).is_some(),
+            blocked,
+            "{name}"
+        );
+        assert_eq!(
+            world.interaction_blocker(b, a, None).is_some(),
+            blocked,
+            "{name} reversed"
+        );
+    }
+}
+
+#[test]
+fn corridor_cleared_props_are_dropped_by_id() {
+    for zone in [1u32, 2] {
+        let json = if zone == 1 {
+            include_str!("../../../protocol/terrain/zone_1.json")
+        } else {
+            include_str!("../../../protocol/terrain/zone_2.json")
+        };
+        let doc: Value = serde_json::from_str(json).unwrap();
+        let cleared = doc["corridor_cleared_props"].as_array().unwrap();
+        assert!(!cleared.is_empty());
+        let world = CollisionWorld::for_zone(zone).unwrap();
+        assert_eq!(
+            world.colliders().len(),
+            doc["colliders"].as_array().unwrap().len() - cleared.len()
+        );
+        for id in cleared {
+            assert!(!world
+                .colliders()
+                .iter()
+                .any(|c| c.id == id.as_str().unwrap()));
+        }
+    }
+
+    let body = r#"{"id":"a","type":"circle","x":0,"z":0,"r":1,"y_min":-1,"y_max":2},
+                  {"id":"b","type":"circle","x":5,"z":0,"r":1,"y_min":-1,"y_max":2}"#;
+    let w = CollisionWorld::from_zone_json(&format!(
+        r#"{{"colliders_version":1,"corridor_cleared_props":["a"],"colliders":[{body}]}}"#
+    ))
+    .unwrap();
+    assert_eq!(w.colliders().len(), 1);
+    assert_eq!(w.colliders()[0].id, "b");
+    assert!(CollisionWorld::from_zone_json(&format!(
+        r#"{{"colliders_version":1,"corridor_cleared_props":["missing"],"colliders":[{body}]}}"#
+    ))
+    .is_err());
 }

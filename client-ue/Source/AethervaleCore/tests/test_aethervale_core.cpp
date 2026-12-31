@@ -27,6 +27,7 @@
 #include "AudioModel.h"
 #include "AssetSlotResolver.h"
 #include "BiomeScatter.h"
+#include "ZoneLinks.h"
 #include "GraphicsPresets.h"
 #include "CollisionChecks.h"
 
@@ -1971,6 +1972,82 @@ int main(int argc, char** argv) {
 	}
 	TestNpcInteractionM191();
 	TestNpcTalkGestureM191();
+	
+	// ---- M20 #222: Walkable zone borders (FZoneLinks parsing, bounds/margin, prediction) ----
+	{
+		using namespace aethervale;
+
+		// 1. Version validation: accept version 1, reject unknown/missing/non-integer versions.
+		FZoneLinks ver_test;
+		std::string err;
+		Expect(ver_test.ParseJson(R"JSON({"version":1,"links":[{"id":"z1_z2","zone_ids":[1,2],"start":[100,0],"end":[140,0],"width":8}]})JSON", &err),
+			"FZoneLinks accepts version 1");
+		Expect(ver_test.Links().size() == 1 && ver_test.Links()[0].id == "z1_z2", "Parsed z1_z2");
+		Expect(!ver_test.ParseJson(R"JSON({"version":2,"links":[]})JSON", &err), "Rejects version 2");
+		Expect(!ver_test.ParseJson(R"JSON({"version":0,"links":[]})JSON", &err), "Rejects version 0");
+		Expect(!ver_test.ParseJson(R"JSON({"version":-1,"links":[]})JSON", &err), "Rejects version -1");
+		Expect(!ver_test.ParseJson(R"JSON({"version":"1","links":[]})JSON", &err), "Rejects string version");
+		Expect(!ver_test.ParseJson(R"JSON({"version":1.5,"links":[]})JSON", &err), "Rejects fractional version");
+		Expect(!ver_test.ParseJson(R"JSON({"links":[]})JSON", &err), "Rejects missing version");
+		Expect(!ver_test.ParseJson(R"JSON({"version":1,"links":[{"id":"bad","zone_ids":[1,1],"start":[100,0],"end":[140,0],"width":8}]})JSON", &err),
+			"Rejects self-link");
+		Expect(!ver_test.ParseJson(R"JSON({"version":1,"links":[{"id":"narrow","zone_ids":[1,2],"start":[100,0],"end":[140,0],"width":0.5}]})JSON", &err),
+			"Rejects width <= 2*SIDE_MARGIN");
+
+		// 2. Load repository protocol/terrain/zone_links.json relative to r16_path.
+		std::string links_path = r16_path;
+		const auto slash = links_path.rfind('/');
+		links_path = (slash != std::string::npos) ? (links_path.substr(0, slash + 1) + "zone_links.json") : "protocol/terrain/zone_links.json";
+		FZoneLinks repo_links;
+		Expect(repo_links.LoadFromFile(links_path, &err), "Loaded repo protocol/terrain/zone_links.json: " + err);
+		Expect(repo_links.Links().size() == 3, "Repo zone_links.json has 3 links");
+		Expect(repo_links.FindLink("z1_z2") != nullptr && repo_links.FindLink("z1_z3") != nullptr && repo_links.FindLink("z2_z3") != nullptr,
+			"Repo zone_links.json contains z1_z2, z1_z3, z2_z3");
+
+		// 3. Corridor walkability & 0.4 m side margin (width 8 -> |lat| <= 3.6).
+		Expect(repo_links.IsWalkable(1, 110.0, 0.0), "Zone 1 east corridor center is walkable");
+		Expect(repo_links.IsWalkable(1, 110.0, 3.6), "Zone 1 east corridor lat=3.6 is walkable");
+		Expect(!repo_links.IsWalkable(1, 110.0, 3.65), "Zone 1 east corridor lat=3.65 violates 0.4m margin");
+		Expect(!repo_links.IsWalkable(1, 110.0, 20.0), "Closed east edge outside corridor is blocked");
+		Expect(repo_links.IsWalkable(1, 35.0, -115.0), "Zone 1 south city corridor is walkable");
+		Expect(repo_links.IsWalkable(2, -110.0, 0.0), "Zone 2 west corridor half is walkable");
+		Expect(repo_links.IsWalkable(3, -85.0, 115.0), "Zone 3 west city corridor half is walkable");
+		Expect(repo_links.IsWalkable(3, 90.0, 115.0), "Zone 3 east city corridor half is walkable");
+
+		// 4. Sliding along corridor side wall keeps center <= 3.6 and advances along X.
+		const FZoneLinkVec2 slid = repo_links.ConstrainMove(1, 105.0, 3.5, 108.0, 4.5);
+		Expect(slid.x > 107.0 && slid.z <= 3.6 + 1e-5, "Corridor side wall slides forward while clamping lateral");
+
+		// 5. FMovementPredictor allows walking past X=100 into Zone 1's east corridor and preserves corridor Reset/Reconcile.
+		FHeightmapSampler z1_hm;
+		Expect(z1_hm.LoadFromR16File(r16_path), "Loaded Zone 1 rebaked heightmap for corridor test");
+		FMovementPredictor pred;
+		pred.SetZoneLinks(&repo_links, 1);
+		pred.Reset({99.5, z1_hm.HeightAtWireMeters(99.5, 0.0), 0.0}, -FAethervaleCoords::kPi * 0.5);
+		// Facing +X (yaw = -pi/2 -> forward = (+1, 0, 0)): walk 40 ticks into corridor.
+		for (uint32_t seq = 1; seq <= 40; ++seq) {
+			pred.ApplyLocalInput({seq, 1, 0, 0, -FAethervaleCoords::kPi * 0.5, true, FMovementSim::TICK_DT}, &z1_hm);
+		}
+		Expect(pred.Position().x > 112.0, "Predictor walked into Zone 1 east corridor beyond X=100");
+		Expect(std::abs(pred.Position().z) < 0.01, "Predictor stayed on corridor centerline");
+		Expect(std::abs(pred.Position().y - z1_hm.HeightAtWireMeters(pred.Position().x, 0.0)) < 1e-4,
+			"Predictor samples rebaked corridor height");
+
+		// Reset at a corridor position (e.g. after ZoneTransfer into Zone 2 at local X=-120, Z=0) must NOT clamp to -100.
+		pred.SetZoneLinks(&repo_links, 2);
+		pred.Reset({-120.0, 14.9, 0.0}, -FAethervaleCoords::kPi * 0.5);
+		Expect(std::abs(pred.Position().x - (-120.0)) < 1e-6, "Predictor Reset preserves corridor position in Zone 2");
+
+		// 6. FCollisionWorld drops corridor_cleared_props and rejects unknown cleared IDs.
+		FCollisionWorld cw_test;
+		Expect(cw_test.LoadFromZoneJson(R"JSON({"colliders_version":1,"corridor_cleared_props":["a"],"colliders":[{"id":"a","type":"circle","x":1,"z":2,"r":0.5,"y_min":0,"y_max":2},{"id":"b","type":"circle","x":5,"z":6,"r":0.5,"y_min":0,"y_max":2}]})JSON", &err),
+			"CollisionWorld loads with corridor_cleared_props");
+		Expect(cw_test.Colliders().size() == 1 && cw_test.Colliders()[0].id == "b",
+			"CollisionWorld dropped cleared prop 'a' and kept 'b'");
+		Expect(!cw_test.LoadFromZoneJson(R"JSON({"colliders_version":1,"corridor_cleared_props":["unknown"],"colliders":[]})JSON", &err),
+			"CollisionWorld rejects unknown corridor_cleared_props id");
+	}
+
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
 	return 0;
 }

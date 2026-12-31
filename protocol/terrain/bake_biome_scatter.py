@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+TERRAIN_DIR = HERE
 CORE = HERE.parent.parent / "client-ue" / "Source" / "AethervaleCore"
 OUT = HERE / "biome_scatter_baked.json"
 
@@ -29,18 +30,18 @@ def bake():
                         str(CORE / "Private" / "BiomeScatter.cpp"), str(CORE / "Private" / "HeightmapSampler.cpp"),
                         "-o", exe], check=True)
         for zone in (1, 2):
-            meta = json.loads((HERE / f"zone_{zone}_heightmap.json").read_text(encoding="utf-8"))
+            meta = json.loads((TERRAIN_DIR / f"zone_{zone}_heightmap.json").read_text(encoding="utf-8"))
             segs = []
             for p in meta["paths"]:
                 for a, b in zip(p["points"], p["points"][1:]):
                     segs.append(f"{a[0]} {a[1]} {b[0]} {b[1]} {p['width']}")
-            res = subprocess.run([exe, str(zone), str(HERE / meta["heightmap_file"]), str(meta["water_level"])],
+            res = subprocess.run([exe, str(zone), str(TERRAIN_DIR / meta["heightmap_file"]), str(meta["water_level"])],
                                  input="\n".join(segs), capture_output=True, text=True, check=True)
             rows = []
             for row in res.stdout.split("\n"):
                 if row:
                     k, *v = row.split()
-                    rows.append("    " + json.dumps([k] + [float(n) for n in v]))
+                    rows.append("    " + json.dumps([k] + [float(n) for n in v[:5]] + [int(v[5])]))
             lines.append(f'  "{zone}": [')
             lines.append(",\n".join(rows))
             lines.append("  ]" + ("," if zone == 1 else ""))

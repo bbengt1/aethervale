@@ -42,10 +42,33 @@ struct AETHERVALECLIENT_API FAethervaleWorldZoneRect
 	bool bIsCurrentZone = false;
 };
 
+/** One walkable road corridor between two zones, loaded from protocol/terrain/zone_links.json (ADR-0023 §8.2, #222). */
+struct AETHERVALECLIENT_API FAethervaleWorldLink
+{
+	FString Id;
+	int32 ZoneIds[2] = {0, 0};
+	FVector2D StartWorldXZ = FVector2D::ZeroVector;
+	FVector2D EndWorldXZ = FVector2D::ZeroVector;
+	double WidthMeters = 8.0;
+};
+
+/** One corridor projected onto the World view canvas, in canvas pixels. */
+struct AETHERVALECLIENT_API FAethervaleWorldLinkQuad
+{
+	FString Id;
+	int32 ZoneIds[2] = {0, 0};
+	/** Closed 5-point outline: start-left, end-left, end-right, start-right, start-left. */
+	TArray<FVector2D> CornersPx;
+	FVector2D StartPx = FVector2D::ZeroVector;
+	FVector2D EndPx = FVector2D::ZeroVector;
+	FVector2D MidpointPx = FVector2D::ZeroVector;
+};
+
 /** Result of laying out every zone on the World view. */
 struct AETHERVALECLIENT_API FAethervaleWorldMapLayout
 {
 	TArray<FAethervaleWorldZoneRect> Zones;
+	TArray<FAethervaleWorldLinkQuad> Links;
 	/** Pixels per meter (uniform, so zones keep their aspect ratio). */
 	double PixelsPerMeter = 1.0;
 	FVector2D WorldMin = FVector2D::ZeroVector;
@@ -79,15 +102,25 @@ struct AETHERVALECLIENT_API FAethervaleWorldMapData
 	/** Loads the repository zone data (cached after the first successful load). */
 	static const TArray<FAethervaleWorldZone>& GetZones();
 
+	/** Parses protocol/terrain/zone_links.json via AethervaleCore::FZoneLinks (rejects unknown versions). */
+	static bool ParseLinksJson(const FString& Json, TArray<FAethervaleWorldLink>& OutLinks);
+
+	/** Loads protocol/terrain/zone_links.json under TerrainDir. */
+	static TArray<FAethervaleWorldLink> LoadLinksFromDirectory(const FString& TerrainDir);
+
+	/** Loads the repository corridor link data (cached after the first successful load). */
+	static const TArray<FAethervaleWorldLink>& GetLinks();
+
 	/** Places zones lacking "world_origin" in a row east of the placed zones (sorted by id), so new zones still show. */
 	static void AutoPlaceMissingZones(TArray<FAethervaleWorldZone>& Zones);
 
-	/** Fits all zones into CanvasSizePx with PaddingPx on each side, uniform scale, centered. */
+	/** Fits all zones (and optional corridor links) into CanvasSizePx with PaddingPx on each side, uniform scale, centered. */
 	static FAethervaleWorldMapLayout BuildLayout(
 		const TArray<FAethervaleWorldZone>& Zones,
 		int32 CurrentZoneId,
 		FVector2D CanvasSizePx,
-		double PaddingPx = 28.0);
+		double PaddingPx = 28.0,
+		const TArray<FAethervaleWorldLink>* InLinks = nullptr);
 
 	/** Player marker on the World view: the player's zone-local position mapped into CurrentZoneId's world placement. */
 	static bool ComputePlayerMarker(
@@ -96,4 +129,10 @@ struct AETHERVALECLIENT_API FAethervaleWorldMapData
 		int32 CurrentZoneId,
 		FVector2D PlayerLocalXZ,
 		FVector2D& OutPx);
+
+	/** World-view arrow yaw (Unreal degrees) including CurrentZoneId's world_rotation (N31, #222). */
+	static float ComputePlayerMarkerYawDeg(
+		const TArray<FAethervaleWorldZone>& Zones,
+		int32 CurrentZoneId,
+		float LocalUnrealYawDeg);
 };

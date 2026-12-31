@@ -71,6 +71,12 @@ use tracing::{debug, info, warn};
 
 /// Commands sent from the Gateway layer into a Zone worker.
 pub enum ZoneCommand {
+    /// Registers the gateway connection for an entity so the loading-gate
+    /// timeout can disconnect it.
+    RegisterConnection {
+        entity_id: u64,
+        connection: Arc<crate::session::SessionConnection>,
+    },
     Join {
         entity_id: u64,
         name: String,
@@ -424,6 +430,20 @@ impl ZoneHandle {
 
     pub fn current_tick(&self) -> u64 {
         self.current_tick.load(Ordering::Relaxed)
+    }
+
+    pub async fn register_connection(
+        &self,
+        entity_id: u64,
+        connection: Arc<crate::session::SessionConnection>,
+    ) {
+        let _ = self
+            .tx
+            .send(ZoneCommand::RegisterConnection {
+                entity_id,
+                connection,
+            })
+            .await;
     }
 
     pub async fn join(
@@ -1251,6 +1271,8 @@ const MAX_PENDING_MOVE_INPUTS: usize = 3;
 /// Maximum number of queued `MoveInput` frames simulated in a single 50 ms server tick
 /// to absorb TCP/Wi-Fi packet coalescing without rubber-banding.
 const MAX_MOVE_INPUTS_PER_TICK: usize = 3;
+/// 30 s at 20 Hz to acknowledge a zone transfer (ADR-0023 §8.3 step 7).
+const ZONE_LOADING_TIMEOUT_TICKS: u64 = 600;
 /// Fixed-point token-bucket scale for per-tick movement credits (1 step = 5 credits).
 const MOVE_CREDIT_SCALE: u8 = 5;
 /// Movement credits accrued per 20 Hz server tick (6/5 = 1.2 steps/tick = 24 steps/sec max).
@@ -1308,6 +1330,10 @@ struct ZonePlayer {
     zone_epoch: u64,
     dirty: bool,
     outbound: mpsc::Sender<ServerMessage>,
+    /// Manager tick by which `ZoneTransferReady` must arrive after a transfer.
+    loading_deadline_tick: Option<u64>,
+    /// Position before the movement step that entered the other zone's half.
+    border_source_pos: Option<Vec3>,
 }
 
 /// Gold and bag snapshot used to compute a trade before it is committed.
@@ -2276,7 +2302,7 @@ pub fn step_movement_on_terrain(
     input: &MoveInputData,
     terrain: &dyn TerrainSampler,
 ) {
-    step_movement_inner(position, yaw, speed, input, terrain, None);
+    step_movement_inner(position, yaw, speed, input, terrain, None, None);
 }
 
 /// Like [`step_movement_on_terrain`], resolving the move against prop
@@ -2289,7 +2315,30 @@ pub fn step_movement_with_collision(
     terrain: &dyn TerrainSampler,
     collision: &CollisionWorld,
 ) {
-    step_movement_inner(position, yaw, speed, input, terrain, Some(collision));
+    step_movement_inner(position, yaw, speed, input, terrain, Some(collision), None);
+}
+
+/// Player movement inside `zone_id`, also constrained to the core plus the
+/// zone's walkable corridor halves (ADR-0023 §8.2).
+#[allow(clippy::too_many_arguments)]
+pub fn step_player_movement(
+    position: &mut Vec3,
+    yaw: &mut f32,
+    speed: &mut f32,
+    input: &MoveInputData,
+    terrain: &dyn TerrainSampler,
+    collision: &CollisionWorld,
+    zone_id: u32,
+) {
+    step_movement_inner(
+        position,
+        yaw,
+        speed,
+        input,
+        terrain,
+        Some(collision),
+        Some(zone_id),
+    );
 }
 
 fn step_movement_inner(
@@ -2299,6 +2348,7 @@ fn step_movement_inner(
     input: &MoveInputData,
     terrain: &dyn TerrainSampler,
     collision: Option<&CollisionWorld>,
+    zone_id: Option<u32>,
 ) {
     *yaw = normalize_yaw(input.yaw);
 
@@ -2340,8 +2390,21 @@ fn step_movement_inner(
         Some(c) => resolve_move(c, *position, dx, dz, Body::PLAYER, terrain),
         None => (prev_x + dx, prev_z + dz),
     };
-    position.x = nx.clamp(ZONE_MIN_X, ZONE_MAX_X);
-    position.z = nz.clamp(ZONE_MIN_Z, ZONE_MAX_Z);
+    match zone_id {
+        Some(zone) => {
+            let (cx, cz) = crate::zone_links::zone_links().constrain_move(
+                zone,
+                (prev_x as f64, prev_z as f64),
+                (nx as f64, nz as f64),
+            );
+            position.x = cx as f32;
+            position.z = cz as f32;
+        }
+        None => {
+            position.x = nx.clamp(ZONE_MIN_X, ZONE_MAX_X);
+            position.z = nz.clamp(ZONE_MIN_Z, ZONE_MAX_Z);
+        }
+    }
     position.y = terrain.height_at(position.x, position.z);
 
     let actual_dist = (position.x - prev_x).hypot(position.z - prev_z);
@@ -2405,14 +2468,16 @@ fn push_out_of_colliders(
     pos: &mut Vec3,
     body: Body,
     terrain: &dyn TerrainSampler,
+    zone_id: u32,
 ) -> bool {
     let p = (pos.x as f64, pos.z as f64);
     let out = c.push_out(p, pos.y as f64, body);
     if out == p {
         return false;
     }
-    pos.x = (out.0 as f32).clamp(ZONE_MIN_X, ZONE_MAX_X);
-    pos.z = (out.1 as f32).clamp(ZONE_MIN_Z, ZONE_MAX_Z);
+    let (cx, cz) = crate::zone_links::zone_links().clamp_saved(zone_id, out.0, out.1);
+    pos.x = cx as f32;
+    pos.z = cz as f32;
     pos.y = terrain.height_at(pos.x, pos.z);
     true
 }
@@ -3348,6 +3413,9 @@ struct WorldState {
     vendor_error_request_id: Option<String>,
     collision: CollisionWorld,
     leash_stuck: BTreeMap<u64, u32>,
+    /// Players whose movement entered another zone's corridor half this tick.
+    pending_border_crossings: Vec<u64>,
+    deferred_border_snapshot: bool,
 }
 
 impl WorldState {
@@ -3379,6 +3447,8 @@ impl WorldState {
             vendor_error_request_id: None,
             collision: CollisionWorld::for_zone(zone_id).unwrap_or_else(|e| panic!("{e}")),
             leash_stuck: BTreeMap::new(),
+            pending_border_crossings: Vec::new(),
+            deferred_border_snapshot: false,
         }
     }
 
@@ -3509,6 +3579,7 @@ impl WorldState {
             &mut position,
             Body::PLAYER,
             self.terrain.as_ref(),
+            self.zone_id,
         );
         let yaw = normalize_yaw(record.yaw);
         let class_id = record.class_id;
@@ -3687,6 +3758,8 @@ impl WorldState {
                 zone_epoch: 0,
                 dirty: is_new_character,
                 outbound,
+                loading_deadline_tick: None,
+                border_source_pos: None,
             },
         );
     }
@@ -3900,6 +3973,7 @@ impl WorldState {
                 &mut player.position,
                 Body::PLAYER,
                 self.terrain.as_ref(),
+                self.zone_id,
             ) {
                 player.dirty = true;
             }
@@ -4305,13 +4379,31 @@ impl WorldState {
             .filter(|o| o.kind == WorldObjectKind::Seat && o.occupied_by.is_none())
             .filter_map(|o| {
                 let d = pos.planar_distance(o.position);
-                if d <= SEAT_INTERACT_RANGE {
+                if d <= SEAT_INTERACT_RANGE
+                    && self.has_interaction_line_of_sight(pos, o.position, Some(o.object_id))
+                {
                     Some((o.object_id, d))
                 } else {
                     None
                 }
             })
             .min_by(|a, b| a.1.total_cmp(&b.1));
+
+        if nearest_seat.is_none()
+            && self.world_objects.values().any(|o| {
+                o.kind == WorldObjectKind::Seat
+                    && o.occupied_by.is_none()
+                    && pos.planar_distance(o.position) <= SEAT_INTERACT_RANGE
+            })
+        {
+            if let Some(player) = self.players.get(&entity_id) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    "seat is out of range (line of sight blocked)",
+                ));
+            }
+            return;
+        }
 
         if let Some((seat_id, _)) = nearest_seat {
             self.seat_player_on_object(entity_id, seat_id);
@@ -5233,6 +5325,13 @@ impl WorldState {
                     "loot drop is out of range ({dist:.2} m > {:.2} m)",
                     LOOT_PICKUP_RANGE
                 ),
+            ));
+            return;
+        }
+        if !self.has_interaction_line_of_sight(player_pos, drop.position, None) {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::OutOfRange,
+                "loot drop is out of range (line of sight blocked)",
             ));
             return;
         }
@@ -7154,6 +7253,7 @@ impl WorldState {
         let tick = self.tick;
         let mut respawn_events: Vec<ServerMessage> = Vec::new();
         let mut stood_up_from_move: Vec<u64> = Vec::new();
+        let mut border_crossings: Vec<u64> = Vec::new();
 
         // 1. Step every player: movement, death/respawn, and out-of-combat regen.
         for player in self.players.values_mut() {
@@ -7205,8 +7305,21 @@ impl WorldState {
                 .saturating_add(MOVE_CREDIT_REFILL_PER_TICK)
                 .min(MAX_MOVE_CREDITS);
 
+            if player.loading_deadline_tick.is_some() {
+                // Loading gate (ADR-0023 §8.3 step 7): movement is ignored
+                // until the client acknowledges the transfer.
+                if let Some(last_input) = player.pending_inputs.back() {
+                    player.last_processed_seq = last_input.seq;
+                }
+                player.pending_inputs.clear();
+                player.move_input_overflowed = false;
+                player.speed = 0.0;
+            }
+
             let mut steps_this_tick = 0usize;
-            while steps_this_tick < MAX_MOVE_INPUTS_PER_TICK
+            let mut crossed_border = false;
+            while !crossed_border
+                && steps_this_tick < MAX_MOVE_INPUTS_PER_TICK
                 && player.move_credits >= MOVE_CREDIT_SCALE
                 && player.recent_move_step_ticks.len() < MAX_MOVE_STEPS_PER_WINDOW
             {
@@ -7220,18 +7333,38 @@ impl WorldState {
                 }
                 let prev_pos = player.position;
                 let prev_yaw = player.yaw;
-                step_movement_with_collision(
+                step_player_movement(
                     &mut player.position,
                     &mut player.yaw,
                     &mut player.speed,
                     &input,
                     self.terrain.as_ref(),
                     &self.collision,
+                    self.zone_id,
                 );
                 player.last_processed_seq = input.seq;
                 player.move_credits -= MOVE_CREDIT_SCALE;
                 player.recent_move_step_ticks.push_back(tick);
                 steps_this_tick += 1;
+                if crate::zone_links::zone_links()
+                    .crossing(
+                        self.zone_id,
+                        f64::from(player.position.x),
+                        f64::from(player.position.z),
+                    )
+                    .is_some()
+                {
+                    crossed_border = true;
+                    // The manager decides this crossing at the end of the tick,
+                    // after every combat and damage source has run.
+                    player.border_source_pos = Some(prev_pos);
+                    border_crossings.push(player.entity_id);
+                    // Stop consuming this player's queued movement.
+                    if let Some(last_input) = player.pending_inputs.back() {
+                        player.last_processed_seq = last_input.seq;
+                    }
+                    player.pending_inputs.clear();
+                }
                 if player.position != prev_pos || (player.yaw - prev_yaw).abs() > 1e-4 {
                     player.dirty = true;
                 }
@@ -7304,6 +7437,7 @@ impl WorldState {
             }
         }
 
+        self.pending_border_crossings.extend(border_crossings);
         for pid in stood_up_from_move {
             self.stand_up_player(pid);
         }
@@ -7330,7 +7464,15 @@ impl WorldState {
             let mut to_save = Vec::new();
             for player in self.players.values_mut() {
                 if player.dirty {
-                    to_save.push(player.to_character_record(self.zone_id));
+                    let mut record = player.to_character_record(self.zone_id);
+                    if self.pending_border_crossings.contains(&player.entity_id) {
+                        if let Some(source) = player.border_source_pos {
+                            record.pos_x = source.x;
+                            record.pos_y = source.y;
+                            record.pos_z = source.z;
+                        }
+                    }
+                    to_save.push(record);
                     player.dirty = false;
                 }
             }
@@ -7345,7 +7487,16 @@ impl WorldState {
         if self.players.is_empty() {
             return;
         }
+        if !self.pending_border_crossings.is_empty() {
+            // Publish only the final positions, after the manager decides
+            // this tick's border crossings.
+            self.deferred_border_snapshot = true;
+            return;
+        }
+        self.broadcast_world_snapshot();
+    }
 
+    fn broadcast_world_snapshot(&mut self) {
         let mut entities: Vec<EntitySnapshot> =
             Vec::with_capacity(self.players.len() + self.npcs.len());
         for p in self.players.values() {
@@ -7409,6 +7560,9 @@ impl WorldState {
         dest_yaw: f32,
         world_time_hours: f32,
         day_length_seconds: f32,
+        transfer_reason: &str,
+        link_id: Option<String>,
+        loading_deadline_tick: u64,
     ) {
         let dest_y = self.terrain.height_at(dest_x, dest_z);
         player.position = Vec3::new(dest_x, dest_y, dest_z);
@@ -7438,8 +7592,8 @@ impl WorldState {
             yaw: player.yaw,
             world_time_hours,
             day_length_seconds,
-            transfer_reason: "portal".to_string(),
-            link_id: None,
+            transfer_reason: transfer_reason.to_string(),
+            link_id,
             transfer_epoch: dest_epoch,
             last_processed_seq: player.last_processed_seq,
         });
@@ -7511,6 +7665,7 @@ impl WorldState {
         };
         self.broadcast(&newcomer_spawn);
 
+        player.loading_deadline_tick = Some(loading_deadline_tick);
         self.players.insert(player.entity_id, player);
     }
 
@@ -7880,6 +8035,7 @@ pub fn spawn_zone(
                             }
                         }
                         ZoneCommand::ZoneTransferReady { .. } => {}
+                        ZoneCommand::RegisterConnection { .. } => {}
                         ZoneCommand::DeleteCharacter {
                             account_id,
                             character_id,
@@ -8029,6 +8185,9 @@ struct ZoneManager {
     store: Arc<dyn CharacterStore>,
     save_barriers: save_barrier::SaveBarriers,
     pending_guild_invites: HashMap<i64, PendingGuildInvite>,
+    pending_guild_zone_syncs: Vec<i64>,
+    connections: HashMap<u64, Arc<crate::session::SessionConnection>>,
+    pending_friend_zone_syncs: Vec<i64>,
     tick: u64,
     world_clock: WorldClockConfig,
     world_time_hours: f32,
@@ -8097,6 +8256,9 @@ impl ZoneManager {
             store,
             save_barriers: save_barrier::SaveBarriers::default(),
             pending_guild_invites: HashMap::new(),
+            pending_guild_zone_syncs: Vec::new(),
+            connections: HashMap::new(),
+            pending_friend_zone_syncs: Vec::new(),
             tick: 0,
             world_clock,
             world_time_hours: world_clock.initial_time_hours(),
@@ -8160,6 +8322,272 @@ impl ZoneManager {
         }
     }
 
+    /// While a player is behind the loading gate, movement is ignored and
+    /// interactions are rejected with `zone_loading` (ADR-0023 §8.3 step 7).
+    fn reject_if_zone_loading(&self, cmd: &ZoneCommand) -> bool {
+        let gated = |entity_id: u64| {
+            self.find_player_by_entity_id(entity_id)
+                .is_some_and(|(_, p)| p.loading_deadline_tick.is_some())
+        };
+        let (entity_id, interaction) = match cmd {
+            ZoneCommand::MoveInput { entity_id, .. } => (*entity_id, false),
+            ZoneCommand::TargetSelect { entity_id, .. }
+            | ZoneCommand::AbilityUse { entity_id, .. }
+            | ZoneCommand::LootPickup { entity_id, .. }
+            | ZoneCommand::ItemEquip { entity_id, .. }
+            | ZoneCommand::ItemUnequip { entity_id, .. }
+            | ZoneCommand::ItemUse { entity_id, .. }
+            | ZoneCommand::ItemDrop { entity_id, .. }
+            | ZoneCommand::QuestAccept { entity_id, .. }
+            | ZoneCommand::QuestAbandon { entity_id, .. }
+            | ZoneCommand::QuestTurnIn { entity_id, .. }
+            | ZoneCommand::VendorCatalogRequest { entity_id, .. }
+            | ZoneCommand::VendorBuy { entity_id, .. }
+            | ZoneCommand::VendorSell { entity_id, .. }
+            | ZoneCommand::PortalUse { entity_id, .. }
+            | ZoneCommand::WorldObjectInteract { entity_id, .. }
+            | ZoneCommand::EmoteSit { entity_id }
+            | ZoneCommand::CraftRequest { entity_id, .. } => (*entity_id, true),
+            ZoneCommand::Chat {
+                entity_id, channel, ..
+            } if matches!(channel.as_str(), "say" | "yell" | "zone") => (*entity_id, true),
+            _ => return false,
+        };
+        if !gated(entity_id) {
+            return false;
+        }
+        if interaction {
+            if let Some((_, p)) = self.find_player_by_entity_id(entity_id) {
+                let _ = p.outbound.try_send(
+                    ServerMessage::zone_error(
+                        ErrorCode::ZoneLoading,
+                        "zone is still loading",
+                        p.zone_epoch,
+                    )
+                    .with_request_id(vendor_command_request_id(cmd)),
+                );
+            }
+        }
+        true
+    }
+
+    async fn flush_zone_syncs(&mut self) {
+        for guild_id in std::mem::take(&mut self.pending_guild_zone_syncs) {
+            self.broadcast_guild_sync(guild_id).await;
+        }
+        for cid in std::mem::take(&mut self.pending_friend_zone_syncs) {
+            self.notify_reverse_friends(cid).await;
+        }
+    }
+
+    /// Border handoffs detected during this tick's movement (ADR-0023 §8.3).
+    fn process_border_crossings(&mut self) {
+        let mut pending: Vec<(u32, u64)> = Vec::new();
+        for (&zid, zone) in self.zones.iter_mut() {
+            for eid in zone.pending_border_crossings.drain(..) {
+                pending.push((zid, eid));
+            }
+        }
+        for (from_zone_id, entity_id) in pending {
+            self.border_handoff(from_zone_id, entity_id);
+        }
+    }
+
+    fn border_handoff(&mut self, from_zone_id: u32, entity_id: u64) {
+        let links = crate::zone_links::zone_links();
+        let Some(source) = self.zones.get(&from_zone_id) else {
+            return;
+        };
+        let Some(player) = source.players.get(&entity_id) else {
+            return;
+        };
+        let Some((link, to_zone_id)) = links.crossing(
+            from_zone_id,
+            f64::from(player.position.x),
+            f64::from(player.position.z),
+        ) else {
+            if let Some(p) = self
+                .zones
+                .get_mut(&from_zone_id)
+                .and_then(|z| z.players.get_mut(&entity_id))
+            {
+                p.border_source_pos = None;
+            }
+            return;
+        };
+        let link_id = link.id.clone();
+        let in_combat = player.last_combat_tick != 0
+            && source.tick < player.last_combat_tick + OUT_OF_COMBAT_DELAY_TICKS;
+        let refusal = if player.state != EntityState::Alive || player.hp == 0 {
+            Some((ErrorCode::Dead, "cannot cross a zone border while dead"))
+        } else if in_combat {
+            Some((ErrorCode::InCombat, "cannot cross a zone border in combat"))
+        } else if source.store.economy_in_flight(player.character_id) {
+            Some((
+                ErrorCode::EconomyConflict,
+                "cannot cross a zone border while an economy operation is in flight",
+            ))
+        } else {
+            None
+        };
+        if let Some((code, message)) = refusal {
+            let target_u = if link.zones[0] == from_zone_id {
+                crate::zone_links::HANDOFF_U - 0.05
+            } else {
+                crate::zone_links::HANDOFF_U
+            };
+            let (wx, wz) = links.to_world(
+                from_zone_id,
+                f64::from(player.position.x),
+                f64::from(player.position.z),
+            );
+            let (_, lat) = link.project(wx, wz);
+            let (dx, dz) = link.direction();
+            let (fx, fz) = links.to_local(
+                from_zone_id,
+                link.start[0] + dx * target_u - dz * lat,
+                link.start[1] + dz * target_u + dx * lat,
+            );
+            if let Some(source) = self.zones.get_mut(&from_zone_id) {
+                if let Some(p) = source.players.get_mut(&entity_id) {
+                    let previous = p.border_source_pos.take().filter(|prev| {
+                        links
+                            .crossing(from_zone_id, f64::from(prev.x), f64::from(prev.z))
+                            .is_none()
+                    });
+                    p.position = previous.unwrap_or_else(|| {
+                        let (x, z) = (fx as f32, fz as f32);
+                        Vec3::new(x, source.terrain.height_at(x, z), z)
+                    });
+                    p.speed = 0.0;
+                    p.pending_inputs.clear();
+                    p.dirty = true;
+                }
+                source.send_error_to(entity_id, code, message);
+            }
+            return;
+        }
+        let (wx, wz) = links.to_world(
+            from_zone_id,
+            f64::from(player.position.x),
+            f64::from(player.position.z),
+        );
+        let (dest_x, dest_z) = links.to_local(to_zone_id, wx, wz);
+        let (dest_x, dest_z) = (dest_x as f32, dest_z as f32);
+        let yaw = player.yaw;
+
+        // Commit destination zone and position before moving the player.
+        {
+            let Some(dest_zone) = self.zones.get(&to_zone_id) else {
+                return;
+            };
+            let dest_y = dest_zone.terrain.height_at(dest_x, dest_z);
+            let Some(source_zone) = self.zones.get_mut(&from_zone_id) else {
+                return;
+            };
+            // Save and carry the restored assets if an earlier economy commit was discarded.
+            source_zone.restore_discarded_economy_memory();
+            let Some(player) = source_zone.players.get(&entity_id) else {
+                return;
+            };
+            let mut dest_rec = player.to_character_record(to_zone_id);
+            dest_rec.pos_x = dest_x;
+            dest_rec.pos_y = dest_y;
+            dest_rec.pos_z = dest_z;
+            dest_rec.yaw = yaw;
+            if !source_zone.commit_character_mutation(&dest_rec, "border_transfer") {
+                source_zone.send_error_to(
+                    entity_id,
+                    ErrorCode::PersistenceFailed,
+                    "zone transfer could not be saved",
+                );
+                // Keep the player at the last valid source position (ADR-0023 §8.3).
+                if let Some(p) = source_zone.players.get_mut(&entity_id) {
+                    if let Some(prev) = p.border_source_pos.take() {
+                        p.position = prev;
+                    }
+                    p.speed = 0.0;
+                    p.dirty = true;
+                }
+                return;
+            }
+        }
+
+        // Cancel before moving either participant or sending ZoneTransfer.
+        // Unsettled offers never moved assets, so cancellation changes no
+        // asset revision and leaves both inventories and gold balances intact.
+        if let Some(source) = self.zones.get_mut(&from_zone_id) {
+            source.cancel_trades_for_player(entity_id, "zone_transfer");
+        }
+
+        let Some(player) = self
+            .zones
+            .get_mut(&from_zone_id)
+            .and_then(|z| z.take_player_for_transfer(entity_id))
+        else {
+            return;
+        };
+        let world_time_hours = self.current_world_time_hours();
+        if let Some(dest_zone) = self.zones.get_mut(&to_zone_id) {
+            dest_zone.accept_transferred_player(
+                player,
+                from_zone_id,
+                dest_x,
+                dest_z,
+                yaw,
+                world_time_hours,
+                self.day_length_seconds,
+                "border",
+                Some(link_id.clone()),
+                self.tick + ZONE_LOADING_TIMEOUT_TICKS,
+            );
+            self.entity_zones.insert(entity_id, to_zone_id);
+            if let Some((cid, gid)) = self
+                .find_player_by_entity_id(entity_id)
+                .map(|(_, p)| (p.character_id, p.guild_id))
+            {
+                if let Some(pid) = self.parties.party_id_for(cid) {
+                    self.broadcast_party_sync(pid);
+                }
+                if let Some(guild_id) = gid {
+                    self.pending_guild_zone_syncs.push(guild_id);
+                }
+                self.pending_friend_zone_syncs.push(cid);
+            }
+            debug!(
+                entity_id,
+                from_zone_id, to_zone_id, link_id, "border handoff"
+            );
+        }
+    }
+
+    /// Disconnects clients that did not acknowledge a transfer within 30 s.
+    fn expire_loading_gates(&mut self) {
+        let now = self.tick;
+        for zone in self.zones.values_mut() {
+            let expired: Vec<u64> = zone
+                .players
+                .iter()
+                .filter(|(_, p)| p.loading_deadline_tick.is_some_and(|d| now >= d))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in expired {
+                if let Some(p) = zone.players.get_mut(&id) {
+                    debug!(
+                        entity_id = id,
+                        "zone transfer not acknowledged; disconnecting"
+                    );
+                    if let Some(conn) = self.connections.get(&id) {
+                        conn.supersede();
+                    }
+                    // Closing the outbound channel ends the writer; the gateway
+                    // also observes the superseded connection when registered.
+                    p.loading_deadline_tick = None;
+                }
+            }
+        }
+    }
+
     async fn handle_portal_use(&mut self, entity_id: u64, portal_id: String) {
         let Some(&from_zone_id) = self.entity_zones.get(&entity_id) else {
             return;
@@ -8199,6 +8627,23 @@ impl ZoneManager {
                 ));
                 return;
             }
+            let portal_pos = Vec3::new(
+                portal.portal_x,
+                source_zone
+                    .terrain
+                    .height_at(portal.portal_x, portal.portal_z),
+                portal.portal_z,
+            );
+            if !source_zone.has_interaction_line_of_sight(player.position, portal_pos, None) {
+                let _ = player.outbound.try_send(ServerMessage::error(
+                    ErrorCode::OutOfRange,
+                    format!(
+                        "portal '{}' is out of range (line of sight blocked)",
+                        portal.portal_id
+                    ),
+                ));
+                return;
+            }
             if let Some(&until_tick) = self.portal_cooldown_until_tick.get(&entity_id) {
                 if self.tick < until_tick {
                     let _ = player.outbound.try_send(ServerMessage::error(
@@ -8222,6 +8667,8 @@ impl ZoneManager {
             let Some(source_zone) = self.zones.get_mut(&from_zone_id) else {
                 return;
             };
+            // Save and carry the restored assets if an earlier economy commit was discarded.
+            source_zone.restore_discarded_economy_memory();
             let Some(player) = source_zone.players.get(&entity_id) else {
                 return;
             };
@@ -8260,6 +8707,9 @@ impl ZoneManager {
                 portal.arrival_yaw,
                 world_time_hours,
                 self.day_length_seconds,
+                "portal",
+                None,
+                self.tick + ZONE_LOADING_TIMEOUT_TICKS,
             );
             self.entity_zones.insert(entity_id, portal.to_zone_id);
             self.portal_cooldown_until_tick
@@ -9353,7 +9803,16 @@ impl ZoneManager {
 
     async fn handle_command_inner(&mut self, cmd: ZoneCommand) {
         let (cmd, background) = cmd.into_leave_mode();
+        if self.reject_if_zone_loading(&cmd) {
+            return;
+        }
         match cmd {
+            ZoneCommand::RegisterConnection {
+                entity_id,
+                connection,
+            } => {
+                self.connections.insert(entity_id, connection);
+            }
             ZoneCommand::Join {
                 entity_id,
                 name,
@@ -9836,6 +10295,19 @@ impl ZoneManager {
                 entity_id,
                 transfer_epoch,
             } => {
+                if let Some(&zid) = self.entity_zones.get(&entity_id) {
+                    if let Some(p) = self
+                        .zones
+                        .get_mut(&zid)
+                        .and_then(|z| z.players.get_mut(&entity_id))
+                    {
+                        // Only the acknowledgement for the current transfer
+                        // opens the gate; stale epochs are ignored.
+                        if p.loading_deadline_tick.is_some() && p.zone_epoch == transfer_epoch {
+                            p.loading_deadline_tick = None;
+                        }
+                    }
+                }
                 if let Some((_, p)) = self.find_player_by_entity_id(entity_id) {
                     debug!(
                         entity_id,
@@ -9907,6 +10379,7 @@ impl ZoneManager {
                 mut reply,
             } => {
                 self.portal_cooldown_until_tick.remove(&entity_id);
+                self.connections.remove(&entity_id);
                 let departing_info = self
                     .find_player_by_entity_id(entity_id)
                     .map(|(_, p)| (p.character_id, p.guild_id));
@@ -9983,6 +10456,7 @@ impl ZoneManager {
             zone.ai_talk.world_time_hours = self.world_time_hours;
             zone.step_tick_with_party(Some(&mut self.parties));
         }
+        self.expire_loading_gates();
 
         #[allow(clippy::manual_is_multiple_of)]
         if self.tick % PARTY_SYNC_INTERVAL_TICKS == 0 {
@@ -10023,6 +10497,15 @@ impl ZoneManager {
 
         if let Some(z2) = self.zones.get(&ZONE_2_ID) {
             z2.pace_ai_voice();
+        }
+
+        // Final step: all movement, status effects, NPC combat and other
+        // damage sources in every zone have completed.
+        self.process_border_crossings();
+        for zone in self.zones.values_mut() {
+            if std::mem::take(&mut zone.deferred_border_snapshot) {
+                zone.broadcast_world_snapshot();
+            }
         }
     }
 
@@ -10124,6 +10607,7 @@ pub fn spawn_zone_manager_with_ai(
                 _ = interval.tick() => {
                     let started = std::time::Instant::now();
                     manager.step_tick();
+                    manager.flush_zone_syncs().await;
                     timing.record(started.elapsed());
                     let busy_ms = timing.take_ms();
                     debug!(
@@ -11753,6 +12237,34 @@ mod tests {
             }
         ));
 
+        // A portal behind a wall cannot be used.
+        {
+            let data = serde_json::json!({
+                "colliders_version": 1,
+                "colliders": [{
+                    "id": "portal_test_wall", "type": "obb",
+                    "x": 56.5, "z": -52.0, "half_w": 0.2, "half_d": 4.0,
+                    "yaw_deg": 0.0, "y_min": -100.0, "y_max": 100.0,
+                    "blocks_los": true
+                }]
+            });
+            let zone = mgr.zones.get_mut(&STARTER_ZONE_ID).unwrap();
+            let original = std::mem::replace(
+                &mut zone.collision,
+                CollisionWorld::from_zone_json(&data.to_string()).unwrap(),
+            );
+            let player = zone.players.get_mut(&1).unwrap();
+            let original_position = player.position;
+            player.position.x = 55.0;
+            player.position.z = -52.0;
+            mgr.handle_portal_use(1, PORTAL_Z1_TO_Z2.to_string()).await;
+            followup_assert_blocked(&drain(&mut rx1));
+            assert_eq!(mgr.entity_zones[&1], STARTER_ZONE_ID);
+            let zone = mgr.zones.get_mut(&STARTER_ZONE_ID).unwrap();
+            zone.collision = original;
+            zone.players.get_mut(&1).unwrap().position = original_position;
+        }
+
         // Valid transfer Zone 1 -> Zone 2.
         mgr.handle_portal_use(1, PORTAL_Z1_TO_Z2.to_string()).await;
         assert_eq!(mgr.entity_zones[&1], ZONE_2_ID);
@@ -11805,6 +12317,11 @@ mod tests {
         assert!(watcher_saw_despawn);
 
         // Chat isolation: Traveler in Zone 2 chats; Watcher in Zone 1 must NOT receive it.
+        mgr.handle_command(ZoneCommand::ZoneTransferReady {
+            entity_id: 1,
+            transfer_epoch: 1,
+        })
+        .await;
         mgr.handle_command(ZoneCommand::Chat {
             entity_id: 1,
             channel: "zone".into(),
@@ -13216,6 +13733,234 @@ mod tests {
                 "zone {zone}: {msgs:?}"
             );
         }
+    }
+
+    async fn followup_world(
+        zone: u32,
+        bag: Vec<BagSlotEntry>,
+    ) -> (WorldState, mpsc::Receiver<ServerMessage>) {
+        let (_, _, sqlite, mut rec) =
+            km_world("followup@test.invalid", "Followup", 0.0, 60.0, 0, bag).await;
+        rec.zone_id = zone;
+        rec.pos_x = 70.0;
+        rec.pos_z = 0.0;
+        let store: Arc<dyn crate::persistence::CharacterStore> = sqlite;
+        let terrain: Arc<dyn TerrainSampler> = Arc::new(FlatTerrain);
+        let mut world = WorldState::new(zone, 1.0, store, terrain);
+        let (tx, mut rx) = mpsc::channel(128);
+        world.handle_join(1, "Followup".to_string(), rec, false, tx);
+        drain(&mut rx);
+        world.collision = followup_room(0.0, 0.0);
+        (world, rx)
+    }
+
+    /// A test room centered on (x, z), with a solid west wall and an east door.
+    fn followup_room(x: f32, z: f32) -> CollisionWorld {
+        let wall = |id: &str, dx: f32, dz: f32, hw: f32, hd: f32| {
+            serde_json::json!({
+                "id": id, "type": "obb", "x": x + dx, "z": z + dz,
+                "half_w": hw, "half_d": hd, "yaw_deg": 0.0,
+                "y_min": -1.0, "y_max": 4.0, "blocks_los": true
+            })
+        };
+        let data = serde_json::json!({
+            "colliders_version": 1,
+            "colliders": [
+                wall("west", -1.5, 0.0, 0.2, 4.0),
+                wall("north", 1.0, -4.0, 2.7, 0.2),
+                wall("south", 1.0, 4.0, 2.7, 0.2),
+                wall("east_north", 3.5, -2.6, 0.2, 1.4),
+                wall("east_south", 3.5, 2.6, 0.2, 1.4)
+            ]
+        });
+        CollisionWorld::from_zone_json(&data.to_string()).unwrap()
+    }
+
+    fn followup_assert_blocked(msgs: &[ServerMessage]) {
+        assert!(
+            msgs.iter().any(|m| matches!(m, ServerMessage::Error {
+                code: ErrorCode::OutOfRange, message, ..
+            } if message.contains("line of sight blocked"))),
+            "{msgs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn quest_accept_and_turn_in_require_line_of_sight() {
+        let (mut world, mut rx) = followup_world(STARTER_ZONE_ID, vec![]).await;
+        let giver = 1_000_006; // Captain Aldric
+        assert_eq!(world.npcs[&giver].archetype, ARCHETYPE_QUEST_GIVER);
+        world.npcs.get_mut(&giver).unwrap().position = Vec3::new(0.0, 0.0, 0.0);
+        let quest = "training_grounds".to_string();
+
+        los_set_player(&mut world, -3.0, 0.0);
+        world.handle_quest_accept(1, giver, quest.clone());
+        followup_assert_blocked(&drain(&mut rx));
+        assert!(!world.players[&1].quests.contains_key(&quest));
+
+        los_set_player(&mut world, 3.5, 0.0);
+        world.handle_quest_accept(1, giver, quest.clone());
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert_eq!(
+            world.players[&1].quests[&quest].status,
+            QuestStatus::InProgress
+        );
+
+        world
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .quests
+            .get_mut(&quest)
+            .unwrap()
+            .status = QuestStatus::Ready;
+        let gold = world.players[&1].assets.gold();
+
+        los_set_player(&mut world, -3.0, 0.0);
+        world.handle_quest_turn_in(1, giver, quest.clone());
+        followup_assert_blocked(&drain(&mut rx));
+        assert_eq!(world.players[&1].quests[&quest].status, QuestStatus::Ready);
+        assert_eq!(world.players[&1].assets.gold(), gold);
+
+        los_set_player(&mut world, 3.5, 0.0);
+        world.handle_quest_turn_in(1, giver, quest.clone());
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert_eq!(
+            world.players[&1].quests[&quest].status,
+            QuestStatus::Completed
+        );
+        assert!(world.players[&1].assets.gold() > gold);
+    }
+
+    #[tokio::test]
+    async fn crafting_stations_require_line_of_sight() {
+        let mut forge = crate::crafting::CRAFT_RECIPES
+            .iter()
+            .filter(|r| r.station_kind == STATION_BLACKSMITHING);
+        let forge = forge.next().unwrap().recipe_id;
+        for (zone, alchemy_id, forge_id) in [
+            (STARTER_ZONE_ID, 3_000_008, 3_000_009),
+            (ZONE_2_ID, 3_000_108, 3_000_109),
+        ] {
+            for (station_id, recipe_id) in [
+                (alchemy_id, "craft_minor_healing_potion"),
+                (forge_id, forge),
+            ] {
+                let recipe = crate::crafting::lookup_recipe(recipe_id).unwrap();
+                let bag = recipe
+                    .ingredients
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| BagSlotEntry {
+                        slot: i as u8,
+                        item_id: item.item_id.to_string(),
+                        quantity: item.quantity,
+                    })
+                    .collect();
+                let (mut world, mut rx) = followup_world(zone, bag).await;
+                let station = &world.world_objects[&station_id];
+                assert_eq!(station.kind, WorldObjectKind::CraftingStation);
+                let pos = station.position;
+                world.collision = followup_room(pos.x, pos.z);
+
+                world.players.get_mut(&1).unwrap().position = Vec3::new(pos.x - 3.0, pos.y, pos.z);
+                let before = world.players[&1].assets.bag().clone();
+                world.handle_world_object_interact(1, station_id);
+                let msgs = drain(&mut rx);
+                followup_assert_blocked(&msgs);
+                assert!(!msgs
+                    .iter()
+                    .any(|m| matches!(m, ServerMessage::CraftRecipesSync { .. })));
+
+                world.handle_craft_request(1, station_id, recipe_id.to_string());
+                let msgs = drain(&mut rx);
+                followup_assert_blocked(&msgs);
+                assert!(msgs
+                    .iter()
+                    .any(|m| matches!(m, ServerMessage::CraftResult { success: false, .. })));
+                assert_eq!(*world.players[&1].assets.bag(), before);
+
+                world.players.get_mut(&1).unwrap().position = Vec3::new(pos.x + 3.5, pos.y, pos.z);
+                world.handle_world_object_interact(1, station_id);
+                let msgs = drain(&mut rx);
+                assert!(error_code(&msgs).is_none(), "{msgs:?}");
+                assert!(msgs
+                    .iter()
+                    .any(|m| matches!(m, ServerMessage::CraftRecipesSync { .. })));
+
+                world.handle_craft_request(1, station_id, recipe_id.to_string());
+                let msgs = drain(&mut rx);
+                assert!(error_code(&msgs).is_none(), "{msgs:?}");
+                assert!(
+                    msgs.iter()
+                        .any(|m| matches!(m, ServerMessage::CraftResult { success: true, .. })),
+                    "zone {zone}, {recipe_id}: {msgs:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn emote_sit_requires_line_of_sight() {
+        let (mut world, mut rx) = followup_world(STARTER_ZONE_ID, vec![]).await;
+        let seat = 3_000_001;
+        let pos = Vec3::new(0.0, 0.0, 0.0);
+        world.world_objects.get_mut(&seat).unwrap().position = pos;
+
+        los_set_player(&mut world, -2.2, 0.0);
+        world.handle_emote_sit(1);
+        followup_assert_blocked(&drain(&mut rx));
+        assert_eq!(world.world_objects[&seat].occupied_by, None);
+        assert_eq!(world.players[&1].seated_object_id, None);
+        assert_eq!(world.players[&1].posture, EntityPosture::Standing);
+
+        // A farther visible seat is used instead of a nearer seat behind a wall.
+        let visible = 3_000_002;
+        world.world_objects.get_mut(&visible).unwrap().position = Vec3::new(-4.5, 0.0, 0.0);
+        world.handle_emote_sit(1);
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert_eq!(world.players[&1].seated_object_id, Some(visible));
+        assert_eq!(world.world_objects[&seat].occupied_by, None);
+        world.handle_emote_sit(1);
+        drain(&mut rx);
+
+        los_set_player(&mut world, 1.0, 0.0);
+        world.handle_emote_sit(1);
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert_eq!(world.players[&1].seated_object_id, Some(seat));
+        assert_eq!(world.world_objects[&seat].occupied_by, Some(1));
+    }
+
+    #[tokio::test]
+    async fn loot_pickup_requires_line_of_sight() {
+        let (mut world, mut rx) = followup_world(STARTER_ZONE_ID, vec![]).await;
+        let loot_id = 9_999_001;
+        world.loot_drops.insert(
+            loot_id,
+            WorldLoot {
+                loot_id,
+                owner_entity_id: 1,
+                position: Vec3::new(0.0, 0.0, 0.0),
+                gold: 5,
+                items: Vec::new(),
+                exclusive_until_tick: 0,
+                expires_at_tick: world.tick + 1000,
+            },
+        );
+        los_set_player(&mut world, -3.0, 0.0);
+        world.handle_loot_pickup(1, loot_id);
+        followup_assert_blocked(&drain(&mut rx));
+        assert!(world.loot_drops.contains_key(&loot_id));
+
+        los_set_player(&mut world, 3.5, 0.0);
+        world.handle_loot_pickup(1, loot_id);
+        let msgs = drain(&mut rx);
+        assert!(error_code(&msgs).is_none(), "{msgs:?}");
+        assert!(!world.loot_drops.contains_key(&loot_id));
     }
 
     #[tokio::test]
@@ -16234,6 +16979,17 @@ mod tests {
                         portal_id: portal_id.into(),
                     })
                     .await;
+                let epoch = self.mgr.zones[&to]
+                    .players
+                    .get(&TRAVELER)
+                    .map(|p| p.zone_epoch)
+                    .unwrap_or(0);
+                self.mgr
+                    .handle_command(ZoneCommand::ZoneTransferReady {
+                        entity_id: TRAVELER,
+                        transfer_epoch: epoch,
+                    })
+                    .await;
                 self.assert_single_location(to);
 
                 // Party chat is cross-zone and must still arrive.
@@ -18024,6 +18780,958 @@ mod tests {
             assert_eq!(world.players[&1].assets.gold(), 55);
             assert!(world.loot_drops.is_empty());
         }
+    }
+
+    // ----- M20 #221 walkable borders -----
+
+    async fn border_mgr() -> (ZoneManager, Arc<SqliteCharacterStore>) {
+        let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let mgr = ZoneManager::new(
+            1.0,
+            WorldClockConfig::Synthetic {
+                day_length_secs: 1200.0,
+                start_time_hours: 12.0,
+            },
+            store.clone(),
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        (mgr, store)
+    }
+
+    async fn border_join(
+        mgr: &mut ZoneManager,
+        store: &Arc<SqliteCharacterStore>,
+        entity: u64,
+        name: &str,
+        zone: u32,
+        x: f32,
+        z: f32,
+    ) -> mpsc::Receiver<ServerMessage> {
+        border_join_rec(mgr, store, entity, name, zone, x, z)
+            .await
+            .0
+    }
+
+    async fn border_join_rec(
+        mgr: &mut ZoneManager,
+        store: &Arc<SqliteCharacterStore>,
+        entity: u64,
+        name: &str,
+        zone: u32,
+        x: f32,
+        z: f32,
+    ) -> (mpsc::Receiver<ServerMessage>, i64, i64) {
+        let mut rec = create_test_persisted_character(
+            store,
+            &format!("{name}@test.invalid"),
+            name,
+            CharacterClass::Warrior,
+        )
+        .await;
+        rec.zone_id = zone;
+        rec.pos_x = x;
+        rec.pos_z = z;
+        let (tx, rx) = mpsc::channel(4096);
+        let ids = (rec.account_id, rec.id);
+        mgr.handle_join(entity, name.into(), rec, false, tx).await;
+        (rx, ids.0, ids.1)
+    }
+
+    fn drain_msgs(rx: &mut mpsc::Receiver<ServerMessage>) -> Vec<ServerMessage> {
+        let mut out = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            out.push(m);
+        }
+        out
+    }
+
+    async fn walk_steps(
+        mgr: &mut ZoneManager,
+        entity: u64,
+        seq: &mut u32,
+        yaw: f32,
+        n: usize,
+        run: bool,
+    ) {
+        for _ in 0..n {
+            *seq += 1;
+            mgr.handle_command(ZoneCommand::MoveInput {
+                entity_id: entity,
+                input: MoveInputData {
+                    seq: *seq,
+                    forward: 1,
+                    strafe: 0,
+                    turn: 0,
+                    yaw,
+                    run,
+                },
+            })
+            .await;
+            mgr.step_tick();
+        }
+    }
+
+    fn border_transfers(
+        msgs: &[ServerMessage],
+    ) -> Vec<(String, Option<String>, u64, u32, Vec3, f32)> {
+        msgs.iter()
+            .filter_map(|m| match m {
+                ServerMessage::ZoneTransfer {
+                    transfer_reason,
+                    link_id,
+                    transfer_epoch,
+                    to_zone_id,
+                    position,
+                    yaw,
+                    ..
+                } => Some((
+                    transfer_reason.clone(),
+                    link_id.clone(),
+                    *transfer_epoch,
+                    *to_zone_id,
+                    *position,
+                    *yaw,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const YAW_POS_X: f32 = -std::f32::consts::FRAC_PI_2;
+    const YAW_NEG_X: f32 = std::f32::consts::FRAC_PI_2;
+    const YAW_NEG_Z: f32 = 0.0;
+    const YAW_POS_Z: f32 = std::f32::consts::PI;
+
+    #[tokio::test]
+    async fn m20_221_border_crossing_transfers_with_reason_border_and_continuity() {
+        let (mut mgr, store) = border_mgr().await;
+        let mut rx = border_join(&mut mgr, &store, 1, "Walker", 1, 96.0, 0.0).await;
+        drain_msgs(&mut rx);
+        let mut seq = 0;
+        // Walk east through the z1_z2 corridor.
+        for _ in 0..200 {
+            if mgr.entity_zones[&1] != 1 {
+                break;
+            }
+            walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 1, false).await;
+        }
+        assert_eq!(mgr.entity_zones[&1], 2, "walker should reach zone 2");
+        let msgs = drain_msgs(&mut rx);
+        let transfers = border_transfers(&msgs);
+        assert_eq!(transfers.len(), 1, "{transfers:?}");
+        let (reason, link, epoch, to, pos, yaw) = transfers[0].clone();
+        assert_eq!(reason, "border");
+        assert_eq!(link.as_deref(), Some("z1_z2"));
+        assert_eq!(epoch, 1);
+        assert_eq!(to, 2);
+        // World X preserved: zone 2 local x = world - 240. Seam at world 120.
+        let world_x = pos.x + 240.0;
+        assert!((120.0..120.2).contains(&world_x), "world x {world_x}");
+        assert!(pos.z.abs() < 0.01);
+        assert!((yaw - YAW_POS_X).abs() < 1e-4, "yaw {yaw}");
+        // Destination terrain height.
+        let expect_y = HeightmapTerrain::from_zone_2_spec().height_at(pos.x, pos.z);
+        assert!((pos.y - expect_y).abs() < 1e-3);
+    }
+
+    #[tokio::test]
+    async fn m20_221_no_ping_pong_when_standing_past_seam_and_walk_back() {
+        let (mut mgr, store) = border_mgr().await;
+        let mut rx = border_join(&mut mgr, &store, 1, "Pong", 1, 96.0, 0.0).await;
+        let mut seq = 0;
+        for _ in 0..200 {
+            if mgr.entity_zones[&1] != 1 {
+                break;
+            }
+            walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 1, true).await;
+        }
+        assert_eq!(mgr.entity_zones[&1], 2);
+        mgr.handle_command(ZoneCommand::ZoneTransferReady {
+            entity_id: 1,
+            transfer_epoch: 1,
+        })
+        .await;
+        // Stand still for many ticks: no reverse transfer.
+        for _ in 0..40 {
+            mgr.step_tick();
+        }
+        assert_eq!(mgr.entity_zones[&1], 2);
+        let msgs = drain_msgs(&mut rx);
+        assert_eq!(border_transfers(&msgs).len(), 1);
+        // Walk back west: exactly one transfer back to zone 1.
+        for _ in 0..200 {
+            if mgr.entity_zones[&1] != 2 {
+                break;
+            }
+            walk_steps(&mut mgr, 1, &mut seq, YAW_NEG_X, 1, false).await;
+        }
+        assert_eq!(mgr.entity_zones[&1], 1);
+        let msgs = drain_msgs(&mut rx);
+        let t = border_transfers(&msgs);
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!(t[0].3, 1);
+        assert_eq!(t[0].2, 2);
+    }
+
+    #[tokio::test]
+    async fn m20_221_loading_gate_blocks_moves_until_matching_ready() {
+        let (mut mgr, store) = border_mgr().await;
+        let mut rx = border_join(&mut mgr, &store, 1, "Gate", 1, 96.0, 0.0).await;
+        let mut seq = 0;
+        for _ in 0..200 {
+            if mgr.entity_zones[&1] != 1 {
+                break;
+            }
+            walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 1, false).await;
+        }
+        assert_eq!(mgr.entity_zones[&1], 2);
+        let before = mgr.zones[&2].players[&1].position;
+        drain_msgs(&mut rx);
+        // Movement during the gate is not applied.
+        walk_steps(&mut mgr, 1, &mut seq, YAW_NEG_X, 10, true).await;
+        let during = mgr.zones[&2].players[&1].position;
+        assert_eq!(before, during);
+        // Interaction during the gate is rejected with zone_loading.
+        mgr.handle_command(ZoneCommand::EmoteSit { entity_id: 1 })
+            .await;
+        let msgs = drain_msgs(&mut rx);
+        assert!(
+            msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::Error {
+                    code: ErrorCode::ZoneLoading,
+                    ..
+                }
+            )),
+            "{msgs:?}"
+        );
+        // Stale epoch Ready is ignored.
+        mgr.handle_command(ZoneCommand::ZoneTransferReady {
+            entity_id: 1,
+            transfer_epoch: 0,
+        })
+        .await;
+        assert!(mgr.zones[&2].players[&1].loading_deadline_tick.is_some());
+        // Matching Ready opens the gate.
+        mgr.handle_command(ZoneCommand::ZoneTransferReady {
+            entity_id: 1,
+            transfer_epoch: 1,
+        })
+        .await;
+        assert!(mgr.zones[&2].players[&1].loading_deadline_tick.is_none());
+        walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 3, false).await;
+        assert_eq!(mgr.entity_zones[&1], 2);
+        let after = mgr.zones[&2].players[&1].position;
+        assert!(after.x > during.x, "movement resumes after Ready");
+    }
+
+    #[tokio::test]
+    async fn m20_221_loading_gate_timeout_and_disconnect_during_gate() {
+        let (mut mgr, store) = border_mgr().await;
+        let _rx = border_join(&mut mgr, &store, 1, "Timeout", 1, 96.0, 0.0).await;
+        let conn = Arc::new(crate::session::SessionConnection::new());
+        mgr.connections.insert(1, Arc::clone(&conn));
+        let mut seq = 0;
+        for _ in 0..200 {
+            if mgr.entity_zones[&1] != 1 {
+                break;
+            }
+            walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 1, false).await;
+        }
+        assert_eq!(mgr.entity_zones[&1], 2);
+        for _ in 0..599 {
+            mgr.step_tick();
+        }
+        assert!(!conn.is_superseded(), "no disconnect before 30 s");
+        for _ in 0..3 {
+            mgr.step_tick();
+        }
+        assert!(conn.is_superseded(), "disconnect after 30 s without Ready");
+
+        // Disconnect during the gate: saved character is in the destination.
+        let (mut mgr, store) = border_mgr().await;
+        let (_rx, drop_account, drop_char) =
+            border_join_rec(&mut mgr, &store, 1, "Drop", 1, 96.0, 0.0).await;
+        let mut seq = 0;
+        for _ in 0..200 {
+            if mgr.entity_zones[&1] != 1 {
+                break;
+            }
+            walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 1, false).await;
+        }
+        assert_eq!(mgr.entity_zones[&1], 2);
+        let (tx, rx) = oneshot::channel();
+        mgr.handle_command(ZoneCommand::Leave {
+            entity_id: 1,
+            reason: DespawnReason::Disconnected,
+            reply: Some(tx),
+        })
+        .await;
+        let _ = rx.await;
+        assert!(!mgr.entity_zones.contains_key(&1));
+        use crate::persistence::CharacterStore;
+        let saved = store
+            .load_owned_character(drop_account, drop_char)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.zone_id, 2, "disconnect during gate keeps destination");
+        assert!(
+            saved.pos_x < -100.0,
+            "saved in destination corridor: {}",
+            saved.pos_x
+        );
+    }
+
+    #[tokio::test]
+    async fn m20_221_corridor_sides_block_and_combat_blocks_crossing() {
+        let (mut mgr, store) = border_mgr().await;
+        let _rx = border_join(&mut mgr, &store, 1, "Side", 1, 104.0, 0.0).await;
+        // Place directly in the corridor.
+        {
+            let z = mgr.zones.get_mut(&1).unwrap();
+            let p = z.players.get_mut(&1).unwrap();
+            p.position = Vec3::new(104.0, 0.0, 0.0);
+        }
+        let mut seq = 0;
+        walk_steps(&mut mgr, 1, &mut seq, YAW_POS_Z, 40, true).await;
+        let p = mgr.zones[&1].players[&1].position;
+        assert!(p.z <= 3.6 + 1e-3, "side blocked at {}", p.z);
+        assert_eq!(mgr.entity_zones[&1], 1);
+
+        // In combat: crossing is refused.
+        let (mut mgr, store) = border_mgr().await;
+        let mut rx = border_join(&mut mgr, &store, 1, "Fight", 1, 118.0, 0.0).await;
+        {
+            let z = mgr.zones.get_mut(&1).unwrap();
+            let p = z.players.get_mut(&1).unwrap();
+            p.position.x = 119.5;
+            p.last_combat_tick = z.tick.max(1);
+        }
+        drain_msgs(&mut rx);
+        let mut seq = 0;
+        walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 20, false).await;
+        assert_eq!(mgr.entity_zones[&1], 1);
+        let p = mgr.zones[&1].players[&1].position;
+        assert!(p.x < 120.0, "kept in source half: {}", p.x);
+        let msgs = drain_msgs(&mut rx);
+        assert!(
+            border_transfers(&msgs).is_empty(),
+            "refused crossing must not send ZoneTransfer"
+        );
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::WorldSnapshot { entities, .. }
+                if entities.iter().any(|e| e.entity_id == 1 && e.position.x < 120.0)
+        )));
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::Error {
+                code: ErrorCode::InCombat,
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn m20_221_interest_management_across_border() {
+        let (mut mgr, store) = border_mgr().await;
+        let mut rx_a = border_join(&mut mgr, &store, 1, "Crosser", 1, 96.0, 0.0).await;
+        let mut rx_src = border_join(&mut mgr, &store, 2, "SrcWatch", 1, 97.0, 1.0).await;
+        let mut rx_dst = border_join(&mut mgr, &store, 3, "DstWatch", 2, -97.0, 1.0).await;
+        drain_msgs(&mut rx_a);
+        drain_msgs(&mut rx_src);
+        drain_msgs(&mut rx_dst);
+        let mut seq = 0;
+        for _ in 0..200 {
+            if mgr.entity_zones[&1] != 1 {
+                break;
+            }
+            walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 1, false).await;
+        }
+        assert_eq!(mgr.entity_zones[&1], 2);
+        let src = drain_msgs(&mut rx_src);
+        let dst = drain_msgs(&mut rx_dst);
+        let despawns = src
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m,
+                    ServerMessage::Despawn {
+                        entity_id: 1,
+                        reason: DespawnReason::ZoneTransfer,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(despawns, 1);
+        let spawns = dst
+            .iter()
+            .filter(|m| matches!(m, ServerMessage::Spawn { entity_id: 1, .. }))
+            .count();
+        assert_eq!(spawns, 1);
+        assert!(!mgr.zones[&1].players.contains_key(&1));
+        assert!(mgr.zones[&2].players.contains_key(&1));
+    }
+
+    #[tokio::test]
+    async fn m20_221_city_roads_both_directions() {
+        for (zone, x, z, yaw, dest, link) in [
+            (1u32, 35.0f32, -96.0f32, YAW_NEG_Z, 3u32, "z1_z3"),
+            (2, -30.0, -96.0, YAW_NEG_Z, 3, "z2_z3"),
+            (3, -85.0, 96.0, YAW_POS_Z, 1, "z1_z3"),
+            (3, 90.0, 96.0, YAW_POS_Z, 2, "z2_z3"),
+        ] {
+            let (mut mgr, store) = border_mgr().await;
+            let mut rx = border_join(&mut mgr, &store, 1, "City", zone, x, z).await;
+            drain_msgs(&mut rx);
+            let mut seq = 0;
+            for _ in 0..300 {
+                if mgr.entity_zones[&1] != zone {
+                    break;
+                }
+                walk_steps(&mut mgr, 1, &mut seq, yaw, 1, true).await;
+            }
+            assert_eq!(mgr.entity_zones[&1], dest, "from {zone} via {link}");
+            let t = border_transfers(&drain_msgs(&mut rx));
+            assert_eq!(t.len(), 1, "{link}: {t:?}");
+            assert_eq!(t[0].0, "border");
+            assert_eq!(t[0].1.as_deref(), Some(link));
+        }
+    }
+
+    #[tokio::test]
+    async fn m20_221_failed_handoff_commit_keeps_source_position() {
+        let (mut mgr, store) = border_mgr().await;
+        let mut rx = border_join(&mut mgr, &store, 1, "Fail", 1, 118.0, 0.0).await;
+        store.test_sql(
+            "CREATE TRIGGER fail_border BEFORE UPDATE ON characters
+             BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;",
+        );
+        drain_msgs(&mut rx);
+        let mut seq = 0;
+        let mut saw_failure = false;
+        for _ in 0..60 {
+            walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 1, false).await;
+            let msgs = drain_msgs(&mut rx);
+            if msgs.iter().any(|m| {
+                matches!(
+                    m,
+                    ServerMessage::Error {
+                        code: ErrorCode::PersistenceFailed,
+                        ..
+                    }
+                )
+            }) {
+                saw_failure = true;
+                break;
+            }
+        }
+        assert!(saw_failure, "expected persistence_failed");
+        assert_eq!(mgr.entity_zones[&1], 1);
+        let p = &mgr.zones[&1].players[&1];
+        assert!(
+            p.position.x < 120.0,
+            "kept source position: {}",
+            p.position.x
+        );
+        assert!(p.border_source_pos.is_none());
+        store.test_sql("DROP TRIGGER fail_border;");
+    }
+
+    fn watcher_events(msgs: &[ServerMessage], player: u64) -> (usize, usize) {
+        let spawns = msgs
+            .iter()
+            .filter(|m| matches!(m, ServerMessage::Spawn { entity_id, .. } if *entity_id == player))
+            .count();
+        let despawns = msgs
+            .iter()
+            .filter(
+                |m| matches!(m, ServerMessage::Despawn { entity_id, .. } if *entity_id == player),
+            )
+            .count();
+        (spawns, despawns)
+    }
+
+    async fn border_watchers(
+        mgr: &mut ZoneManager,
+        store: &Arc<SqliteCharacterStore>,
+        source_zone: u32,
+    ) -> (mpsc::Receiver<ServerMessage>, mpsc::Receiver<ServerMessage>) {
+        let dest_zone = 3 - source_zone;
+        let mut source =
+            border_join(mgr, store, 2, "BorderSourceWatch", source_zone, 0.0, 0.0).await;
+        let mut dest = border_join(mgr, store, 3, "BorderDestWatch", dest_zone, 0.0, 0.0).await;
+        for (zid, eid) in [(source_zone, 2_u64), (dest_zone, 3_u64)] {
+            let z = mgr.zones.get_mut(&zid).unwrap();
+            let x = if zid == 1 { 119.0 } else { -119.0 };
+            let y = z.terrain.height_at(x, 2.0);
+            z.players.get_mut(&eid).unwrap().position = Vec3::new(x, y, 2.0);
+        }
+        assert_eq!(watcher_events(&drain_msgs(&mut source), 1), (1, 0));
+        assert_eq!(watcher_events(&drain_msgs(&mut dest), 1), (0, 0));
+        (source, dest)
+    }
+
+    async fn assert_refused_crossing_at_seam(reason: ErrorCode, mode: &str) {
+        for (zone, start, seam, yaw) in [
+            (1_u32, 119.98_f32, 120.0_f32, YAW_POS_X),
+            (2_u32, -119.98_f32, -120.0_f32, YAW_NEG_X),
+        ] {
+            let (mut mgr, store) = border_mgr().await;
+            let (mut rx, _account, character) =
+                border_join_rec(&mut mgr, &store, 1, "Refused", zone, 0.0, 0.0).await;
+            let initial;
+            {
+                let z = mgr.zones.get_mut(&zone).unwrap();
+                initial = Vec3::new(start, z.terrain.height_at(start, 0.0), 0.0);
+                let p = z.players.get_mut(&1).unwrap();
+                p.position = initial;
+                p.hp = p.max_hp;
+                p.last_combat_tick = 0;
+                if mode == "npc" {
+                    let hostile = z
+                        .npcs
+                        .iter()
+                        .find(|(_, n)| !n.is_friendly() && n.melee_damage > 0)
+                        .map(|(id, _)| *id)
+                        .expect("hostile npc");
+                    z.npcs.retain(|id, _| *id == hostile);
+                    let n = z.npcs.get_mut(&hostile).unwrap();
+                    n.position = initial;
+                    n.home_position = initial;
+                    n.state = EntityState::Alive;
+                    n.hp = n.max_hp;
+                    n.ai = NpcAiState::Chasing;
+                    n.target_id = Some(1);
+                    n.next_attack_tick = 0;
+                    n.melee_damage = if reason == ErrorCode::Dead {
+                        100_000
+                    } else {
+                        30
+                    };
+                    n.effects.clear();
+                } else {
+                    z.npcs.clear();
+                    if mode == "combat" {
+                        z.tick = z.tick.max(1);
+                        z.players.get_mut(&1).unwrap().last_combat_tick = z.tick;
+                    }
+                }
+            }
+            let mut watchers = None;
+            if mode == "npc" || mode == "economy" {
+                mgr.zones.get_mut(&(3 - zone)).unwrap().npcs.clear();
+                watchers = Some(border_watchers(&mut mgr, &store, zone).await);
+            }
+            let economy = (reason == ErrorCode::EconomyConflict)
+                .then(|| store.test_economy_in_flight(character));
+            drain_msgs(&mut rx);
+
+            if mode == "dead_pending" {
+                // A dead player no longer moves. Exercise the final decision
+                // for a player who crossed during movement and then died.
+                let z = mgr.zones.get_mut(&zone).unwrap();
+                let p = z.players.get_mut(&1).unwrap();
+                p.border_source_pos = Some(initial);
+                p.position.x = if zone == 1 { seam + 0.1 } else { seam - 0.1 };
+                p.state = EntityState::Dead;
+                p.hp = 0;
+                p.respawn_at_tick = z.tick + 10_000;
+                z.pending_border_crossings.push(1);
+                mgr.step_tick();
+            } else {
+                let mut seq = 0;
+                walk_steps(&mut mgr, 1, &mut seq, yaw, 1, true).await;
+            }
+
+            let msgs = drain_msgs(&mut rx);
+            assert_eq!(mgr.entity_zones[&1], zone, "{mode}: {msgs:?}");
+            let p = &mgr.zones[&zone].players[&1];
+            assert_eq!(
+                p.position, initial,
+                "{mode}: restored to last source position"
+            );
+            if zone == 1 {
+                assert!(p.position.x < seam);
+            } else {
+                assert!(p.position.x >= seam);
+            }
+            assert_eq!(p.zone_epoch, 0);
+            assert!(p.loading_deadline_tick.is_none());
+            assert!(
+                msgs.iter()
+                    .all(|m| !matches!(m, ServerMessage::ZoneTransfer { .. })),
+                "{mode}: refused crossing must not send ZoneTransfer: {msgs:?}"
+            );
+            assert!(
+                msgs.iter()
+                    .any(|m| matches!(m, ServerMessage::Error { code, .. } if *code == reason)),
+                "{mode}: expected {reason:?}: {msgs:?}"
+            );
+            let corrections: Vec<Vec3> = msgs
+                .iter()
+                .filter_map(|m| match m {
+                    ServerMessage::WorldSnapshot { entities, .. } => Some(entities),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|e| e.entity_id == 1)
+                .map(|e| e.position)
+                .collect();
+            assert_eq!(corrections, vec![initial], "{mode}: normal seam correction");
+            if mode == "npc" {
+                assert!(
+                    msgs.iter().any(|m| matches!(
+                        m,
+                        ServerMessage::CombatEvent {
+                            target_id: 1,
+                            kind: CombatEventKind::Damage,
+                            ..
+                        }
+                    )),
+                    "NPC must hit the player on the crossing tick"
+                );
+                assert_eq!(p.last_combat_tick, mgr.zones[&zone].tick);
+            }
+            if reason == ErrorCode::Dead {
+                assert_eq!(p.state, EntityState::Dead);
+                assert_eq!(p.hp, 0);
+            }
+            for (other, z) in &mgr.zones {
+                if *other != zone {
+                    assert!(!z.players.contains_key(&1));
+                }
+            }
+            if let Some((source, dest)) = watchers.as_mut() {
+                let source_msgs = drain_msgs(source);
+                let dest_msgs = drain_msgs(dest);
+                assert_eq!(
+                    watcher_events(&source_msgs, 1),
+                    (0, 0),
+                    "{mode}: source watcher must see no Spawn or Despawn: {source_msgs:?}"
+                );
+                assert_eq!(
+                    watcher_events(&dest_msgs, 1),
+                    (0, 0),
+                    "{mode}: destination watcher must see no Spawn or Despawn: {dest_msgs:?}"
+                );
+            }
+            if economy.is_some() {
+                drop(economy);
+                let mut seq = 1;
+                walk_steps(&mut mgr, 1, &mut seq, yaw, 1, true).await;
+                assert_ne!(
+                    mgr.entity_zones[&1], zone,
+                    "crosses after economy commit ends"
+                );
+                assert_eq!(border_transfers(&drain_msgs(&mut rx)).len(), 1);
+                let (source, dest) = watchers.as_mut().unwrap();
+                assert_eq!(watcher_events(&drain_msgs(source), 1), (0, 1));
+                assert_eq!(watcher_events(&drain_msgs(dest), 1), (1, 0));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn m20_221_same_tick_npc_hit_refuses_crossing() {
+        assert_refused_crossing_at_seam(ErrorCode::InCombat, "npc").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_same_tick_npc_kill_keeps_corpse_in_source_zone() {
+        assert_refused_crossing_at_seam(ErrorCode::Dead, "npc").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_existing_combat_refuses_crossing_in_both_directions() {
+        assert_refused_crossing_at_seam(ErrorCode::InCombat, "combat").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_dead_pending_crossing_restores_corpse_position() {
+        assert_refused_crossing_at_seam(ErrorCode::Dead, "dead_pending").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_in_flight_economy_refuses_crossing_until_complete() {
+        assert_refused_crossing_at_seam(ErrorCode::EconomyConflict, "economy").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_successful_crossing_notifies_watchers_in_both_zones() {
+        for (zone, start, yaw) in [
+            (1_u32, 119.98_f32, YAW_POS_X),
+            (2_u32, -119.98_f32, YAW_NEG_X),
+        ] {
+            let (mut mgr, store) = border_mgr().await;
+            let mut rx = border_join(&mut mgr, &store, 1, "WatcherCrosser", zone, 0.0, 0.0).await;
+            for z in mgr.zones.values_mut() {
+                z.npcs.clear();
+            }
+            {
+                let z = mgr.zones.get_mut(&zone).unwrap();
+                let y = z.terrain.height_at(start, 0.0);
+                let p = z.players.get_mut(&1).unwrap();
+                p.position = Vec3::new(start, y, 0.0);
+                p.last_combat_tick = 0;
+            }
+            let (mut source, mut dest) = border_watchers(&mut mgr, &store, zone).await;
+            drain_msgs(&mut rx);
+
+            let mut seq = 0;
+            walk_steps(&mut mgr, 1, &mut seq, yaw, 1, true).await;
+            assert_eq!(mgr.entity_zones[&1], 3 - zone);
+            assert_eq!(border_transfers(&drain_msgs(&mut rx)).len(), 1);
+
+            let source_msgs = drain_msgs(&mut source);
+            let dest_msgs = drain_msgs(&mut dest);
+            assert_eq!(watcher_events(&source_msgs, 1), (0, 1), "{source_msgs:?}");
+            assert_eq!(watcher_events(&dest_msgs, 1), (1, 0), "{dest_msgs:?}");
+            assert!(source_msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::Despawn {
+                    entity_id: 1,
+                    reason: DespawnReason::ZoneTransfer,
+                    ..
+                }
+            )));
+
+            // Staying on the destination side must not send duplicate events.
+            mgr.step_tick();
+            assert_eq!(watcher_events(&drain_msgs(&mut source), 1), (0, 0));
+            assert_eq!(watcher_events(&drain_msgs(&mut dest), 1), (0, 0));
+            assert_eq!(mgr.entity_zones[&2], zone);
+            assert_eq!(mgr.entity_zones[&3], 3 - zone);
+        }
+    }
+
+    #[tokio::test]
+    async fn m20_221_border_handoff_cancels_trade_for_either_participant() {
+        for crossing in [1_u64, 2_u64] {
+            for refused in [false, true] {
+                let (mut mgr, store) = border_mgr().await;
+                let (mut rx1, _, c1) =
+                    border_join_rec(&mut mgr, &store, 1, "TraderOne", 1, 0.0, 0.0).await;
+                let (mut rx2, _, c2) =
+                    border_join_rec(&mut mgr, &store, 2, "TraderTwo", 1, 0.0, 0.0).await;
+                let partner = 3 - crossing;
+                let trade_id;
+                let before;
+                {
+                    let z = mgr.zones.get_mut(&1).unwrap();
+                    z.npcs.clear();
+                    for id in [1_u64, 2_u64] {
+                        let x = if id == crossing { 119.98 } else { 119.0 };
+                        let y = z.terrain.height_at(x, 0.0);
+                        let p = z.players.get_mut(&id).unwrap();
+                        p.position = Vec3::new(x, y, 0.0);
+                        p.assets.set_gold(100);
+                        p.last_combat_tick = 0;
+                    }
+                    z.flush_asset_notifications();
+                    z.handle_trade_request(1, 2);
+                    trade_id = *z.active_trades.keys().next().expect("trade invitation");
+                    z.handle_trade_respond(2, trade_id, true);
+                    z.handle_trade_set_offer(1, trade_id, vec![], 10);
+                    z.handle_trade_set_offer(2, trade_id, vec![], 20);
+                    let revision = z.active_trades[&trade_id].revision;
+                    z.handle_trade_confirm(1, trade_id, revision, "border-confirm-a".into());
+                    assert!(z.active_trades[&trade_id].confirm_a.is_some());
+                    before = [1_u64, 2_u64].map(|id| {
+                        let p = &z.players[&id];
+                        (
+                            p.assets.gold(),
+                            p.assets.bag().to_vec(),
+                            p.assets.asset_rev(),
+                        )
+                    });
+                }
+                drain_msgs(&mut rx1);
+                drain_msgs(&mut rx2);
+                let character = if crossing == 1 { c1 } else { c2 };
+                let guard = refused.then(|| store.test_economy_in_flight(character));
+                let mut seq = 0;
+                walk_steps(&mut mgr, crossing, &mut seq, YAW_POS_X, 1, true).await;
+                let m1 = drain_msgs(&mut rx1);
+                let m2 = drain_msgs(&mut rx2);
+                let closed = |msgs: &[ServerMessage]| {
+                    msgs.iter()
+                        .enumerate()
+                        .filter_map(|(i, m)| match m {
+                            ServerMessage::TradeClosed {
+                                zone_epoch,
+                                trade_id: id,
+                                result,
+                                reason,
+                            } if *id == trade_id => {
+                                Some((i, *zone_epoch, result.clone(), reason.clone()))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let (cross_msgs, partner_msgs) = if crossing == 1 {
+                    (&m1, &m2)
+                } else {
+                    (&m2, &m1)
+                };
+
+                if refused {
+                    assert_eq!(mgr.entity_zones[&crossing], 1);
+                    assert!(border_transfers(cross_msgs).is_empty());
+                    assert!(mgr.zones[&1].active_trades.contains_key(&trade_id));
+                    assert!(closed(&m1).is_empty() && closed(&m2).is_empty());
+                    // The stale/in-flight trade must not settle. The existing
+                    // #251 rule resets confirmations instead.
+                    let z = mgr.zones.get_mut(&1).unwrap();
+                    let revision = z.active_trades[&trade_id].revision;
+                    z.handle_trade_confirm(2, trade_id, revision, "border-confirm-b".into());
+                    assert!(z.active_trades.contains_key(&trade_id));
+                } else {
+                    assert_eq!(mgr.entity_zones[&crossing], 2);
+                    assert_eq!(mgr.entity_zones[&partner], 1);
+                    let transferred = cross_msgs
+                        .iter()
+                        .position(|m| matches!(m, ServerMessage::ZoneTransfer { .. }))
+                        .expect("crossing player receives ZoneTransfer");
+                    for msgs in [cross_msgs, partner_msgs] {
+                        let c = closed(msgs);
+                        assert_eq!(c.len(), 1, "{msgs:?}");
+                        assert_eq!(c[0].1, 0, "cancel is sent in the source zone epoch");
+                        assert_eq!(c[0].2, "cancelled");
+                        assert_eq!(c[0].3.as_deref(), Some("zone_transfer"));
+                    }
+                    assert!(closed(cross_msgs)[0].0 < transferred);
+                    assert!(mgr
+                        .zones
+                        .values()
+                        .all(|z| !z.active_trades.contains_key(&trade_id)));
+
+                    // A late confirmation in either zone cannot settle the trade.
+                    for zid in [1_u32, 2_u32] {
+                        mgr.zones.get_mut(&zid).unwrap().settle_trade(
+                            trade_id,
+                            if zid == 2 { crossing } else { partner },
+                            "border-late-confirm".into(),
+                        );
+                    }
+                }
+                drop(guard);
+                for (idx, id) in [1_u64, 2_u64].into_iter().enumerate() {
+                    let p = &mgr.zones[&mgr.entity_zones[&id]].players[&id];
+                    assert_eq!(
+                        (
+                            p.assets.gold(),
+                            p.assets.bag().to_vec(),
+                            p.assets.asset_rev()
+                        ),
+                        before[idx],
+                        "cancelling or refusing transfer must not change assets"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn m20_221_dead_player_and_other_edges_do_not_cross() {
+        let (mut mgr, store) = border_mgr().await;
+        let mut rx = border_join(&mut mgr, &store, 1, "Dead", 1, 119.0, 0.0).await;
+        {
+            let z = mgr.zones.get_mut(&1).unwrap();
+            let p = z.players.get_mut(&1).unwrap();
+            p.position.x = 119.5;
+            p.state = EntityState::Dead;
+            p.respawn_at_tick = z.tick + 10_000;
+        }
+        let mut seq = 0;
+        walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 20, true).await;
+        assert_eq!(mgr.entity_zones[&1], 1);
+        let msgs = drain_msgs(&mut rx);
+        assert!(border_transfers(&msgs).is_empty());
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::WorldSnapshot { entities, .. }
+                if entities.iter().any(|e| e.entity_id == 1 && e.position.x < 120.0)
+        )));
+
+        // Walking north at the east edge, away from the corridor, stays in the core.
+        let (mut mgr, store) = border_mgr().await;
+        let _rx = border_join(&mut mgr, &store, 1, "Edge", 1, 99.0, 40.0).await;
+        {
+            let z = mgr.zones.get_mut(&1).unwrap();
+            z.players.get_mut(&1).unwrap().position.x = 99.0;
+            z.players.get_mut(&1).unwrap().position.z = 40.0;
+        }
+        let mut seq = 0;
+        walk_steps(&mut mgr, 1, &mut seq, YAW_POS_X, 60, true).await;
+        assert_eq!(mgr.entity_zones[&1], 1);
+        let p = mgr.zones[&1].players[&1].position;
+        assert!(p.x <= 100.0 + 1e-3, "closed edge at {}", p.x);
+    }
+
+    #[tokio::test]
+    async fn m20_221_tick_budget_unaffected_by_border_crossings() {
+        let (mut mgr, store) = border_mgr().await;
+        let mut rxs = Vec::new();
+        for i in 0..8u64 {
+            rxs.push(border_join(&mut mgr, &store, i + 1, &format!("Tick{i}"), 1, 90.0, 0.0).await);
+        }
+        let mut seqs = [0u32; 8];
+        let mut worst = std::time::Duration::ZERO;
+        let mut crossings = 0;
+        for step in 0..400 {
+            for i in 0..8u64 {
+                let zone = mgr.entity_zones[&(i + 1)];
+                // Walk back and forth across the seam once the gate is open.
+                let yaw = if zone == 1 { YAW_POS_X } else { YAW_NEG_X };
+                seqs[i as usize] += 1;
+                mgr.handle_command(ZoneCommand::MoveInput {
+                    entity_id: i + 1,
+                    input: MoveInputData {
+                        seq: seqs[i as usize],
+                        forward: 1,
+                        strafe: 0,
+                        turn: 0,
+                        yaw,
+                        run: true,
+                    },
+                })
+                .await;
+                let epoch = mgr.zones[&zone].players[&(i + 1)].zone_epoch;
+                if mgr.zones[&zone].players[&(i + 1)]
+                    .loading_deadline_tick
+                    .is_some()
+                {
+                    mgr.handle_command(ZoneCommand::ZoneTransferReady {
+                        entity_id: i + 1,
+                        transfer_epoch: epoch,
+                    })
+                    .await;
+                }
+            }
+            let before: Vec<u32> = (1..=8).map(|e| mgr.entity_zones[&e]).collect();
+            let start = std::time::Instant::now();
+            mgr.step_tick();
+            worst = worst.max(start.elapsed());
+            for e in 1..=8u64 {
+                if mgr.entity_zones[&e] != before[(e - 1) as usize] {
+                    crossings += 1;
+                }
+            }
+            for rx in rxs.iter_mut() {
+                drain_msgs(rx);
+            }
+            let _ = step;
+        }
+        assert!(crossings >= 8, "crossings {crossings}");
+        assert!(
+            worst < std::time::Duration::from_millis(50),
+            "worst tick {worst:?}"
+        );
     }
 }
 

@@ -9,7 +9,7 @@ use crate::items::{compute_character_stats, lookup_item};
 use crate::protocol::{
     normalize_yaw, BagSlotEntry, CharacterAppearance, CharacterClass, CharacterSummary, EquipSlot,
     EquipmentLoadout, GuildRank, QuestStatus, BAG_CAPACITY, MAX_CHARACTERS_PER_ACCOUNT, MAX_GOLD,
-    PLAYER_START_LEVEL, STARTER_ZONE_ID, ZONE_MAX_X, ZONE_MAX_Z, ZONE_MIN_X, ZONE_MIN_Z,
+    PLAYER_START_LEVEL, STARTER_ZONE_ID,
 };
 
 /// Current SQLite `PRAGMA user_version` supported by this server binary (ADR-0023 §9).
@@ -204,16 +204,14 @@ impl CharacterRecord {
         if self.hp == 0 || self.hp > self.max_hp {
             self.hp = self.max_hp;
         }
-        self.pos_x = if self.pos_x.is_finite() {
-            self.pos_x.clamp(ZONE_MIN_X, ZONE_MAX_X)
-        } else {
-            0.0
-        };
-        self.pos_z = if self.pos_z.is_finite() {
-            self.pos_z.clamp(ZONE_MIN_Z, ZONE_MAX_Z)
-        } else {
-            0.0
-        };
+        // Corridor positions outside the core bounds are valid (ADR-0023 §8).
+        let (cx, cz) = crate::zone_links::zone_links().clamp_saved(
+            self.zone_id,
+            f64::from(self.pos_x),
+            f64::from(self.pos_z),
+        );
+        self.pos_x = cx as f32;
+        self.pos_z = cz as f32;
         self.pos_y = terrain.height_at(self.pos_x, self.pos_z);
         self.yaw = normalize_yaw(self.yaw);
         if !self.appearance.is_valid() {

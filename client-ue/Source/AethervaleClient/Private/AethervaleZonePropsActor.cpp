@@ -4,6 +4,7 @@
 #include "UI/AethervaleMinimap.h"
 
 #include "AethervaleTerrainActor.h"
+#include "AethervaleCollision.h"
 #include "AethervaleAtmosphereActor.h"
 #include "AethervaleFabAssetRegistry.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -1145,12 +1146,29 @@ bool AAethervaleZonePropsActor::BuildZoneProps()
 	}
 
 	const aethervale::BiomeScatterResult Scatter = aethervale::GenerateBiomeScatter(Sampler, ScatterCfg);
+	const TArray<FAethervaleClearedSceneryEntry> ClearedScenery = FAethervaleClearedScenery::LoadForZone(ActiveZoneId);
 	const UStaticMesh* BoulderStaticMesh = BoulderHism ? BoulderHism->GetStaticMesh() : nullptr;
 	const UStaticMesh* ShrubStaticMesh = ShrubHism ? ShrubHism->GetStaticMesh() : nullptr;
 	const UStaticMesh* GrassStaticMesh = GrassClumpHism ? GrassClumpHism->GetStaticMesh() : nullptr;
 
 	for (const aethervale::BiomeScatterInstance& Inst : Scatter.instances)
 	{
+		if (ClearedScenery.Num() > 0)
+		{
+			FString PropKind;
+			switch (Inst.kind)
+			{
+			case aethervale::EBiomePropKind::PineTree: PropKind = TEXT("pine"); break;
+			case aethervale::EBiomePropKind::OakTree: PropKind = TEXT("oak"); break;
+			case aethervale::EBiomePropKind::Boulder: PropKind = TEXT("boulder"); break;
+			case aethervale::EBiomePropKind::Shrub: PropKind = TEXT("shrub"); break;
+			case aethervale::EBiomePropKind::GrassClump: PropKind = TEXT("grass"); break;
+			}
+			if (FAethervaleClearedScenery::IsPropCleared(ClearedScenery, PropKind, Inst.wire_x, Inst.wire_z))
+			{
+				continue;
+			}
+		}
 		const aethervale::UnrealVec3 UePos =
 			aethervale::FAethervaleCoords::WireToUnrealPos({Inst.wire_x, Inst.wire_y, Inst.wire_z});
 		const FVector BaseLoc(UePos.x, UePos.y, UePos.z);

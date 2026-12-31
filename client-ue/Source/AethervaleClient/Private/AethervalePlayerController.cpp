@@ -1,4 +1,6 @@
 #include "AethervalePlayerController.h"
+
+#include "AethervaleCollision.h"
 #include "AethervaleLyraClient.h"
 #include "LyraNpc.h"
 #include "NpcTalkGesture.h"
@@ -363,7 +365,7 @@ bool AAethervalePlayerController::IsNearActivePortal(FString* OutPortalId, FStri
 	for (const FAethervaleTownPortal& Portal : FAethervaleKingsmarket::GetZonePortals(ActiveZoneId))
 	{
 		const double DistMeters = aethervale::interaction::PlanarDistanceXZ(WirePos.x, WirePos.z, Portal.WireXZ.X, Portal.WireXZ.Y);
-		if (DistMeters <= BestDist)
+		if (DistMeters <= BestDist && HasInteractionLineOfSight(Portal.WireXZ.X, Portal.WireXZ.Y))
 		{
 			BestDist = DistMeters;
 			Best = &Portal;
@@ -966,7 +968,7 @@ int64 AAethervalePlayerController::FindNearestLootDropId(double MaxRangeMeters) 
 			const double Dx = DropPos.X - PlayerPos.X;
 			const double Dz = DropPos.Z - PlayerPos.Z;
 			const double DistSq = Dx * Dx + Dz * Dz;
-			if (DistSq <= MaxDistSq && DistSq < BestDistSq)
+			if (DistSq <= MaxDistSq && DistSq < BestDistSq && HasInteractionLineOfSight(DropPos.X, DropPos.Z))
 			{
 				BestDistSq = DistSq;
 				BestLootId = Pair.Key;
@@ -1428,6 +1430,14 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 	}
 	if (Trimmed.Equals(TEXT("/sit"), ESearchCase::IgnoreCase))
 	{
+		if (CheckEmoteSit() == EAethervaleEmoteSitCheck::Blocked)
+		{
+			if (ZoneChatWidget.IsValid())
+			{
+				ZoneChatWidget->AppendChatMessage(TEXT("[Error] The seat is out of range (line of sight blocked)."));
+			}
+			return;
+		}
 		if (UGameInstance* GI = GetGameInstance())
 		{
 			if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -1779,16 +1789,19 @@ FString AAethervalePlayerController::BuildCurrentInteractionPrompt() const
 	if (const AAethervaleLootActor* Loot = GetTargetedLoot())
 	{
 		const FAethervaleLootDropData& Drop = Loot->GetDropData();
-		return MakePrompt(true, true, FString::Printf(TEXT("Loot #%lld: %dg, %d item(s)"), Drop.LootId, Drop.Gold, Drop.Items.Num()));
+		const FVector LootWire = Loot->GetWirePosition();
+		return MakePrompt(true, HasInteractionLineOfSight(LootWire.X, LootWire.Z), FString::Printf(TEXT("Loot #%lld: %dg, %d item(s)"), Drop.LootId, Drop.Gold, Drop.Items.Num()));
 	}
 	if (bPortalTargeted)
 	{
-		const FString DestName = FAethervaleMapProjection::GetZoneDisplayName(GetSelectedPortal().ToZoneId);
-		return MakePrompt(true, true, FString::Printf(TEXT("Enter Runestone Portal -> %s"), *DestName));
+		const FAethervaleTownPortal& Portal = GetSelectedPortal();
+		const FString DestName = FAethervaleMapProjection::GetZoneDisplayName(Portal.ToZoneId);
+		return MakePrompt(true, HasInteractionLineOfSight(Portal.WireXZ.X, Portal.WireXZ.Y), FString::Printf(TEXT("Enter Runestone Portal -> %s"), *DestName));
 	}
 	if (const AAethervaleWorldObjectActor* Obj = GetTargetedWorldObject())
 	{
-		return MakePrompt(true, Obj->IsInteractable(LocalEntityId), Obj->GetInteractPromptText(LocalEntityId));
+		const bool bLos = HasWorldObjectLineOfSight(Obj);
+		return MakePrompt(true, Obj->IsInteractable(LocalEntityId) && bLos, Obj->GetInteractPromptText(LocalEntityId));
 	}
 	if (CurrentTargetId > 0)
 	{
@@ -1800,13 +1813,15 @@ FString AAethervalePlayerController::BuildCurrentInteractionPrompt() const
 				{
 					return FString();
 				}
+				const FVector NpcWire = Npc->GetLatestWirePosition();
+				const bool bLos = HasInteractionLineOfSight(NpcWire.X, NpcWire.Z);
 				if (Npc->IsQuestGiver() || FAethervaleVendorWindowState::IsPlaceholderVendor(Npc->GetEntityId()))
 				{
-					return MakePrompt(true, true, FString::Printf(TEXT("Talk to %s"), *Npc->GetDisplayName()));
+					return MakePrompt(true, bLos, FString::Printf(TEXT("Talk to %s"), *Npc->GetDisplayName()));
 				}
 				if (Npc->IsVendor())
 				{
-					return MakePrompt(true, true, FString::Printf(TEXT("Browse %s"), *Npc->GetDisplayName()));
+					return MakePrompt(true, bLos, FString::Printf(TEXT("Browse %s"), *Npc->GetDisplayName()));
 				}
 			}
 		}
@@ -1834,21 +1849,21 @@ void AAethervalePlayerController::HandleLootNearby()
 	if (TargetedLoot)
 	{
 		In.bHasTarget = true;
-		In.bTargetUsable = true;
+		In.bTargetUsable = HasInteractionLineOfSight(TargetedLoot->GetWirePosition().X, TargetedLoot->GetWirePosition().Z);
 		In.TargetDistanceMeters = DistanceToLootMeters(TargetedLoot);
 		In.TargetRangeMeters = aethervale::interaction::kLootPickupRangeMeters;
 	}
 	else if (bPortalTargeted)
 	{
 		In.bHasTarget = true;
-		In.bTargetUsable = true;
+		In.bTargetUsable = HasInteractionLineOfSight(GetSelectedPortal().WireXZ.X, GetSelectedPortal().WireXZ.Y);
 		In.TargetDistanceMeters = DistanceToPortalMeters();
 		In.TargetRangeMeters = aethervale::interaction::kPortalInteractRangeMeters;
 	}
 	else if (TargetedObj)
 	{
 		In.bHasTarget = true;
-		In.bTargetUsable = TargetedObj->IsInteractable(LocalEntityId);
+		In.bTargetUsable = TargetedObj->IsInteractable(LocalEntityId) && HasWorldObjectLineOfSight(TargetedObj);
 		In.TargetDistanceMeters = DistanceToWorldObjectMeters(TargetedObj);
 		In.TargetRangeMeters = TargetedObj->GetInteractRangeMeters();
 	}
@@ -1860,7 +1875,8 @@ void AAethervalePlayerController::HandleLootNearby()
 			TargetNpc = Found->Get();
 		}
 		In.bTargetUsable = TargetNpc && TargetNpc->IsAlive() && (TargetNpc->IsQuestGiver() || TargetNpc->IsVendor()
-			|| FAethervaleVendorWindowState::IsPlaceholderVendor(TargetNpc->GetEntityId()));
+			|| FAethervaleVendorWindowState::IsPlaceholderVendor(TargetNpc->GetEntityId()))
+			&& HasInteractionLineOfSight(TargetNpc->GetLatestWirePosition().X, TargetNpc->GetLatestWirePosition().Z);
 		In.TargetDistanceMeters = In.bTargetUsable ? DistanceToNpcMeters(TargetNpc) : 0.0;
 		In.TargetRangeMeters = aethervale::interaction::kNpcInteractRangeMeters;
 	}
@@ -1934,7 +1950,7 @@ AAethervaleWorldObjectActor* AAethervalePlayerController::FindNearestWorldObject
 		const double Dx = ObjPos.X - PlayerPos.X;
 		const double Dz = ObjPos.Z - PlayerPos.Z;
 		const double DistSq = Dx * Dx + Dz * Dz;
-		if (DistSq <= MaxDistSq && DistSq < BestDistSq)
+		if (DistSq <= MaxDistSq && DistSq < BestDistSq && HasWorldObjectLineOfSight(Actor))
 		{
 			BestDistSq = DistSq;
 			BestObj = Actor;
@@ -1951,8 +1967,17 @@ void AAethervalePlayerController::HandleInteractWorldObject()
 
 void AAethervalePlayerController::InteractWorldObject(AAethervaleWorldObjectActor* TargetObj)
 {
-	if (!TargetObj)
+	if (!TargetObj || !ZoneTransferGate.CanAcceptInteraction())
 	{
+		return;
+	}
+	if (!HasWorldObjectLineOfSight(TargetObj))
+	{
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(FString::Printf(
+				TEXT("[Error] %s is out of range (line of sight blocked)."), *TargetObj->GetObjectEntry().Name));
+		}
 		return;
 	}
 	if (UGameInstance* GI = GetGameInstance())
@@ -3210,6 +3235,14 @@ void AAethervalePlayerController::InteractTargetedLoot()
 		}
 		return;
 	}
+	if (!HasInteractionLineOfSight(Loot->GetWirePosition().X, Loot->GetWirePosition().Z))
+	{
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(TEXT("[Error] Loot is out of range (line of sight blocked)."));
+		}
+		return;
+	}
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -3235,6 +3268,15 @@ void AAethervalePlayerController::InteractTargetedPortal()
 	const FAethervaleTownPortal& SelectedPortal = GetSelectedPortal();
 	const FString PortalId = SelectedPortal.Id;
 	const FString DestName = FAethervaleMapProjection::GetZoneDisplayName(SelectedPortal.ToZoneId);
+	// The server's PortalUse checks the portal position and excludes no collider.
+	if (!HasInteractionLineOfSight(SelectedPortal.WireXZ.X, SelectedPortal.WireXZ.Y))
+	{
+		if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(TEXT("[Error] The Runestone Portal is out of range (line of sight blocked)."));
+		}
+		return;
+	}
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
@@ -3318,6 +3360,10 @@ bool AAethervalePlayerController::FindNearestUsableWithin(double MaxRangeMeters,
 			continue;
 		}
 		const FVector NpcPos = Actor->GetLatestWirePosition();
+		if (!HasInteractionLineOfSight(NpcPos.X, NpcPos.Z))
+		{
+			continue;
+		}
 		Consider(aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, NpcPos.X, NpcPos.Z), EAethervaleFocusKind::Npc, Actor->GetEntityId());
 	}
 	for (const auto& Pair : WorldObjectActors)
@@ -3328,6 +3374,10 @@ bool AAethervalePlayerController::FindNearestUsableWithin(double MaxRangeMeters,
 			continue;
 		}
 		const FVector ObjPos = Obj->GetWirePosition();
+		if (!HasWorldObjectLineOfSight(Obj))
+		{
+			continue;
+		}
 		Consider(aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, ObjPos.X, ObjPos.Z), EAethervaleFocusKind::WorldObject, Obj->GetObjectId());
 	}
 	// Loot drops and portals are usable things too (Architect's ruling).
@@ -3339,6 +3389,10 @@ bool AAethervalePlayerController::FindNearestUsableWithin(double MaxRangeMeters,
 			continue;
 		}
 		const FVector LootPos = Loot->GetWirePosition();
+		if (!HasInteractionLineOfSight(LootPos.X, LootPos.Z))
+		{
+			continue;
+		}
 		Consider(aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, LootPos.X, LootPos.Z), EAethervaleFocusKind::Loot, Loot->GetLootId());
 	}
 	{
@@ -3346,6 +3400,10 @@ bool AAethervalePlayerController::FindNearestUsableWithin(double MaxRangeMeters,
 		for (int32 PortalIndex = 0; PortalIndex < Portals.Num(); ++PortalIndex)
 		{
 			const FVector2D PortalXZ = Portals[PortalIndex].WireXZ;
+			if (!HasInteractionLineOfSight(PortalXZ.X, PortalXZ.Y))
+			{
+				continue;
+			}
 			Consider(aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, PortalXZ.X, PortalXZ.Y), EAethervaleFocusKind::Portal, PortalIndex);
 		}
 	}
@@ -3580,6 +3638,11 @@ void AAethervalePlayerController::HandleQuestTurnIn(int64 NpcEntityId, const FSt
 
 void AAethervalePlayerController::HandleVendorBuy(int64 NpcEntityId, const FString& ItemId, int32 Quantity)
 {
+	if (!ZoneTransferGate.CanAcceptInteraction())
+	{
+		if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid()) { ZoneChatWidget->GetVendorWindow()->FailSend(); }
+		return;
+	}
 	UGameInstance* GI = GetGameInstance();
 	UAethervaleNetSubsystem* Net = GI ? GI->GetSubsystem<UAethervaleNetSubsystem>() : nullptr;
 	if (!Net || !Net->SendVendorBuy(NpcEntityId, ItemId, Quantity))
@@ -3701,7 +3764,7 @@ void AAethervalePlayerController::OnNetServerErrorCode(const FString& Code, int3
 		PendingVendorCatalogNpcId = 0;
 		return;
 	}
-	if (Code == TEXT("stale_state") || Code == TEXT("persistence_failed"))
+	if (Code == TEXT("stale_state") || Code == TEXT("persistence_failed") || Code == TEXT("zone_loading"))
 	{
 		PendingLootPickupId = 0;
 		PendingVendorCatalogNpcId = 0;
@@ -3754,6 +3817,12 @@ void AAethervalePlayerController::TickVendorWindow(float DeltaSeconds)
 
 void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransferData& Data)
 {
+	const uint64 TransferEpoch = static_cast<uint64>(FMath::Max<int64>(0, Data.TransferEpoch));
+	ZoneTransferGate.BeginTransfer(TransferEpoch, Data.TransferReason, Data.LinkId);
+	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		LocalChar->SetInputActive(false);
+	}
 	if (LyraClient)
 	{
 		LyraClient->ResetPlayback();
@@ -3827,8 +3896,13 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	{
 		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
 		{
-			Net->SendZoneTransferReady(static_cast<uint64>(FMath::Max<int64>(0, Data.TransferEpoch)));
+			Net->SendZoneTransferReady(TransferEpoch);
 		}
+	}
+	ZoneTransferGate.CompleteTransfer(TransferEpoch);
+	if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
+	{
+		LocalChar->SetInputActive(CurrentPhase == EAethervaleClientPhase::InWorld && ZoneTransferGate.CanAcceptMovementInput());
 	}
 }
 
@@ -4333,6 +4407,118 @@ void AAethervalePlayerController::TickLyra(float DeltaSeconds)
 		return;
 	}
 	LyraClient->Tick(DeltaSeconds, GetPawn(), FindLyra(), Gain);
+}
+
+bool AAethervalePlayerController::WorldObjectNeedsLineOfSight(const FString& Kind)
+{
+	// The server checks line of sight for every world object kind.
+	return Kind.Equals(TEXT("mailbox"), ESearchCase::IgnoreCase)
+		|| Kind.Equals(TEXT("door"), ESearchCase::IgnoreCase)
+		|| Kind.Equals(TEXT("seat"), ESearchCase::IgnoreCase)
+		|| Kind.Equals(TEXT("harvest_node"), ESearchCase::IgnoreCase)
+		|| Kind.Equals(TEXT("crafting_station"), ESearchCase::IgnoreCase);
+}
+
+bool AAethervalePlayerController::HasInteractionLineOfSight(double TargetWireX, double TargetWireZ) const
+{
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (!LocalChar)
+	{
+		return true;
+	}
+	const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
+	return !FAethervaleCollision::SegmentCrossesWall(const_cast<AAethervalePlayerCharacter*>(LocalChar)->GetCollisionWorld(), PlayerPos.X, PlayerPos.Z, TargetWireX, TargetWireZ);
+}
+
+bool AAethervalePlayerController::HasInteractionLineOfSight(double TargetWireX, double TargetWireZ, int64 IgnoreObjectId) const
+{
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (!LocalChar)
+	{
+		return true;
+	}
+	const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
+	return !FAethervaleCollision::SegmentCrossesWall(const_cast<AAethervalePlayerCharacter*>(LocalChar)->GetCollisionWorld(), PlayerPos.X, PlayerPos.Z, TargetWireX, TargetWireZ, IgnoreObjectId);
+}
+
+bool AAethervalePlayerController::HasWorldObjectLineOfSight(const AAethervaleWorldObjectActor* Obj) const
+{
+	if (!Obj)
+	{
+		return false;
+	}
+	const FAethervaleWorldObjectEntry& Entry = Obj->GetObjectEntry();
+	// Standing up from your own seat does not require line of sight on the server.
+	if (Entry.Kind == TEXT("seat") && LocalEntityId > 0 && Entry.OccupiedBy == LocalEntityId)
+	{
+		return true;
+	}
+	if (!WorldObjectNeedsLineOfSight(Entry.Kind))
+	{
+		return true;
+	}
+	return HasInteractionLineOfSight(Entry.WirePosition.X, Entry.WirePosition.Z, Entry.ObjectId);
+}
+
+EAethervaleEmoteSitCheck AAethervalePlayerController::CheckEmoteSit(int64* OutSeatId) const
+{
+	if (OutSeatId)
+	{
+		*OutSeatId = 0;
+	}
+	const AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+	if (!LocalChar)
+	{
+		return EAethervaleEmoteSitCheck::Ground;
+	}
+	const UAethervaleCharacterRigComponent* Rig = LocalChar->GetCharacterRig();
+	const bool bSeated = Rig ? Rig->IsSeated() : LocalSelfState.Posture == TEXT("seated");
+	if (bSeated)
+	{
+		return EAethervaleEmoteSitCheck::StandUp;
+	}
+	constexpr double SeatRangeMeters = 2.5;
+	const FVector PlayerPos = LocalChar->GetPredictedWirePosition();
+	bool bFoundVisible = false;
+	bool bFoundBlocked = false;
+	double BestDist = TNumericLimits<double>::Max();
+	for (const auto& Pair : WorldObjectActors)
+	{
+		const AAethervaleWorldObjectActor* Obj = Pair.Value.Get();
+		if (!Obj)
+		{
+			continue;
+		}
+		const FAethervaleWorldObjectEntry& Seat = Obj->GetObjectEntry();
+		if (Seat.Kind != TEXT("seat") || Seat.OccupiedBy != 0)
+		{
+			continue;
+		}
+		const double Dist = aethervale::interaction::PlanarDistanceXZ(PlayerPos.X, PlayerPos.Z, Seat.WirePosition.X, Seat.WirePosition.Z);
+		if (Dist > SeatRangeMeters)
+		{
+			continue;
+		}
+		if (!HasInteractionLineOfSight(Seat.WirePosition.X, Seat.WirePosition.Z, Seat.ObjectId))
+		{
+			bFoundBlocked = true;
+			continue;
+		}
+		if (!bFoundVisible || Dist < BestDist)
+		{
+			bFoundVisible = true;
+			BestDist = Dist;
+			if (OutSeatId)
+			{
+				*OutSeatId = Seat.ObjectId;
+			}
+		}
+	}
+	if (bFoundVisible)
+	{
+		return EAethervaleEmoteSitCheck::Seat;
+	}
+	return bFoundBlocked ? EAethervaleEmoteSitCheck::Blocked : EAethervaleEmoteSitCheck::Ground;
 }
 
 void AAethervalePlayerController::OnNetTradeInvited(const FAethervaleTradeInvitedData& Invite)
