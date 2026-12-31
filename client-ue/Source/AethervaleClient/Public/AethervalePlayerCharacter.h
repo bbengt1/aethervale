@@ -5,6 +5,7 @@
 #include "CollisionWorld.h"
 #include "HeightmapSampler.h"
 #include "MovementSim.h"
+#include "ZoneLinks.h"
 #include "AethervaleClientTypes.h"
 #include "AethervalePlayerCharacter.generated.h"
 
@@ -45,6 +46,7 @@ public:
 	void LoadZoneCollision(int32 ZoneId);
 	void ApplyWorldObjectCollision(const FAethervaleWorldObjectEntry& Entry);
 	aethervale::FCollisionWorld& GetCollisionWorld() { return CollisionWorld; }
+	const aethervale::FZoneLinks& GetZoneLinks() const { return ZoneLinks; }
 	void SetInputActive(bool bActive);
 	void ApplyCharacterAppearance(const FString& ClassId, int32 PrimaryColor, int32 AccentColor);
 	void UpdateAliveState(bool bAlive);
@@ -121,6 +123,8 @@ private:
 	const aethervale::FHeightmapSampler* HeightmapSampler = nullptr;
 	aethervale::FMovementPredictor Predictor;
 	aethervale::FCollisionWorld CollisionWorld;
+	aethervale::FZoneLinks ZoneLinks;
+	bool bZoneLinksLoaded = false;
 	aethervale::FLocalMovementSmoother VisualSmoother;
 
 	bool bInputActive = false;

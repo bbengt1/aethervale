@@ -1,6 +1,7 @@
 #include "UI/AethervaleWorldMapLayout.h"
 
 #include "UI/AethervaleMinimap.h"
+#include "ZoneLinks.h"
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -275,11 +276,64 @@ const TArray<FAethervaleWorldZone>& FAethervaleWorldMapData::GetZones()
 	return Cached;
 }
 
+bool FAethervaleWorldMapData::ParseLinksJson(const FString& Json, TArray<FAethervaleWorldLink>& OutLinks)
+{
+	OutLinks.Reset();
+	aethervale::FZoneLinks Parsed;
+	const FTCHARToUTF8 JsonUtf8(*Json);
+	if (!Parsed.ParseJson(std::string(JsonUtf8.Get(), JsonUtf8.Length())))
+	{
+		return false;
+	}
+	OutLinks.Reserve(static_cast<int32>(Parsed.Links().size()));
+	for (const aethervale::FZoneLink& L : Parsed.Links())
+	{
+		FAethervaleWorldLink Out;
+		Out.Id = UTF8_TO_TCHAR(L.id.c_str());
+		Out.ZoneIds[0] = static_cast<int32>(L.zone_ids[0]);
+		Out.ZoneIds[1] = static_cast<int32>(L.zone_ids[1]);
+		Out.StartWorldXZ = FVector2D(L.start_x, L.start_z);
+		Out.EndWorldXZ = FVector2D(L.end_x, L.end_z);
+		Out.WidthMeters = L.width;
+		OutLinks.Add(MoveTemp(Out));
+	}
+	return true;
+}
+
+TArray<FAethervaleWorldLink> FAethervaleWorldMapData::LoadLinksFromDirectory(const FString& TerrainDir)
+{
+	TArray<FAethervaleWorldLink> Links;
+	if (TerrainDir.IsEmpty() || !IFileManager::Get().DirectoryExists(*TerrainDir))
+	{
+		return Links;
+	}
+	FString Json;
+	if (!FFileHelper::LoadFileToString(Json, *FPaths::Combine(TerrainDir, TEXT("zone_links.json"))))
+	{
+		return Links;
+	}
+	ParseLinksJson(Json, Links);
+	return Links;
+}
+
+const TArray<FAethervaleWorldLink>& FAethervaleWorldMapData::GetLinks()
+{
+	static TArray<FAethervaleWorldLink> Cached;
+	static bool bLoaded = false;
+	if (!bLoaded)
+	{
+		Cached = LoadLinksFromDirectory(FindTerrainDirectory());
+		bLoaded = Cached.Num() > 0;
+	}
+	return Cached;
+}
+
 FAethervaleWorldMapLayout FAethervaleWorldMapData::BuildLayout(
 	const TArray<FAethervaleWorldZone>& Zones,
 	int32 CurrentZoneId,
 	FVector2D CanvasSizePx,
-	double PaddingPx)
+	double PaddingPx,
+	const TArray<FAethervaleWorldLink>* InLinks)
 {
 	FAethervaleWorldMapLayout Layout;
 	if (Zones.Num() == 0 || CanvasSizePx.X <= 0.0 || CanvasSizePx.Y <= 0.0)
@@ -344,6 +398,39 @@ FAethervaleWorldMapLayout FAethervaleWorldMapData::BuildLayout(
 		Rect.CenterPx = Layout.WorldToCanvas(Zone.LocalToWorld(Zone.LocalCenter()));
 		Layout.Zones.Add(Rect);
 	}
+
+	if (InLinks && InLinks->Num() > 0)
+	{
+		Layout.Links.Reserve(InLinks->Num());
+		for (const FAethervaleWorldLink& Link : *InLinks)
+		{
+			const FVector2D Delta = Link.EndWorldXZ - Link.StartWorldXZ;
+			const double Len = Delta.Size();
+			if (Len <= KINDA_SMALL_NUMBER)
+			{
+				continue;
+			}
+			const FVector2D Dir = Delta / Len;
+			const FVector2D Perp(-Dir.Y, Dir.X);
+			const double HalfW = Link.WidthMeters * 0.5;
+
+			FAethervaleWorldLinkQuad Quad;
+			Quad.Id = Link.Id;
+			Quad.ZoneIds[0] = Link.ZoneIds[0];
+			Quad.ZoneIds[1] = Link.ZoneIds[1];
+			Quad.StartPx = Layout.WorldToCanvas(Link.StartWorldXZ);
+			Quad.EndPx = Layout.WorldToCanvas(Link.EndWorldXZ);
+			Quad.MidpointPx = Layout.WorldToCanvas((Link.StartWorldXZ + Link.EndWorldXZ) * 0.5);
+			Quad.CornersPx.Reserve(5);
+			Quad.CornersPx.Add(Layout.WorldToCanvas(Link.StartWorldXZ + Perp * HalfW));
+			Quad.CornersPx.Add(Layout.WorldToCanvas(Link.EndWorldXZ + Perp * HalfW));
+			Quad.CornersPx.Add(Layout.WorldToCanvas(Link.EndWorldXZ - Perp * HalfW));
+			Quad.CornersPx.Add(Layout.WorldToCanvas(Link.StartWorldXZ - Perp * HalfW));
+			const FVector2D FirstCorner = Quad.CornersPx[0];
+			Quad.CornersPx.Add(FirstCorner);
+			Layout.Links.Add(MoveTemp(Quad));
+		}
+	}
 	return Layout;
 }
 
@@ -362,4 +449,19 @@ bool FAethervaleWorldMapData::ComputePlayerMarker(
 	}
 	OutPx = Layout.WorldToCanvas(Zone->LocalToWorld(PlayerLocalXZ));
 	return true;
+}
+
+
+float FAethervaleWorldMapData::ComputePlayerMarkerYawDeg(
+	const TArray<FAethervaleWorldZone>& Zones,
+	int32 CurrentZoneId,
+	float LocalUnrealYawDeg)
+{
+	const FAethervaleWorldZone* Zone = Zones.FindByPredicate(
+		[CurrentZoneId](const FAethervaleWorldZone& Z) { return Z.ZoneId == CurrentZoneId; });
+	if (!Zone)
+	{
+		return LocalUnrealYawDeg;
+	}
+	return LocalUnrealYawDeg + static_cast<float>(Zone->WorldRotationDeg);
 }
