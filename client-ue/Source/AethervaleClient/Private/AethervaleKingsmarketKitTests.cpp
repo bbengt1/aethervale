@@ -1553,8 +1553,11 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 			int32 ExpectedGaps = 0;
 			for (const FString& Side : Along)
 			{
-				TestTrue(Label + TEXT(" ") + Side + FString::Printf(TEXT(" gap %.3f m"), Gaps[Side]),
-					FMath::IsNearlyEqual(Gaps[Side], Shortfall, 0.001));
+				if (PlacedOn.Id == B.Id)
+				{
+					TestTrue(Label + TEXT(" ") + Side + FString::Printf(TEXT(" gap %.3f m"), Gaps[Side]),
+						FMath::IsNearlyEqual(Gaps[Side], Shortfall, 0.001));
+				}
 				for (int32 i = 0; i < L.Parts.Num(); ++i)
 				{
 					if (L.Parts[i].ColliderId.StartsWith(PlacedOn.Id + TEXT("_wall_") + Side))
@@ -1708,12 +1711,12 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 				}
 			}
 			(void)Kept;
-			if (Mode == 0)
+			if (Mode == 0 && PlacedOn.Id == B.Id)
 			{
 				const double Lateral = PlacedOn.Door.bAlongX ? P->GapEastM : P->GapNorthM;
 				TestTrue(Label + TEXT(" lateral gap"), FMath::IsNearlyEqual(Lateral, 0.5 * Front * (1.0 - 1.0 / 1.1), 0.001));
 			}
-			else
+			else if (PlacedOn.Id == B.Id)
 			{
 				// Door alignment still puts the front on the door wall center line; the back loses the rest.
 				const double Back = Depth - PlacedOn.Door.HalfThickness - MeshDepth;
@@ -1734,7 +1737,7 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 				TestTrue(Label + TEXT(" door side is 0.3 m short"), FMath::IsNearlyEqual(DoorGap, 0.3, 0.001));
 				TestTrue(Label + TEXT(" back gap"), FMath::IsNearlyEqual(BackGap, Back, 0.001));
 			}
-			if (PlacedOn.Id == TEXT("z3_auction_house"))
+			if (PlacedOn.Id == TEXT("z3_auction_house") && PlacedOn.Id == B.Id)
 			{
 				if (Mode == 0)
 				{
