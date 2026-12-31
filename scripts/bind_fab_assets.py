@@ -355,10 +355,34 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]], enforce: bool = Tru
         for slot in slots
         if slot.get("slot_id") == "km_arch_gate" and slot.get("preferred_object_path")
     }
+    # A commandlet/background editor may not have scanned the Fab folders yet; force it.
+    scan_roots = sorted(roots)
+    try:
+        registry.scan_paths_synchronous(scan_roots, True)
+    except Exception as exc:  # pragma: no cover - editor-only
+        print(f"[WARN] AssetRegistry scan_paths_synchronous failed: {exc}")
+    all_assets: list[Any] = []
+    seen_paths: set[str] = set()
+    for root in scan_roots:
+        for asset_data in registry.get_assets_by_path(root, recursive=True) or []:
+            all_assets.append(asset_data)
+            seen_paths.add(str(getattr(asset_data, "package_name", "")).lower())
+    # Fallback: look up each slot's preferred asset directly if the path scan missed it.
+    editor_lib = getattr(unreal, "EditorAssetLibrary", None)
+    for slot in slots:
+        pref = str(slot.get("preferred_object_path") or "")
+        if not pref or pref.split(".")[0].lower() in seen_paths or editor_lib is None:
+            continue
+        try:
+            data = editor_lib.find_asset_data(pref)
+        except Exception:  # pragma: no cover - editor-only
+            data = None
+        if data is not None and (not hasattr(data, "is_valid") or data.is_valid()):
+            all_assets.append(data)
+            seen_paths.add(pref.split(".")[0].lower())
     discovered: list[DiscoveredAsset] = []
-    for root in sorted(roots):
-        assets = registry.get_assets_by_path(root, recursive=True) or []
-        for asset_data in assets:
+    for _root in (None,):
+        for asset_data in all_assets:
             class_name = str(asset_data.asset_class_path.asset_name)
             if class_name == "StaticMesh":
                 kind = "static_mesh"
