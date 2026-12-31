@@ -85,48 +85,6 @@ namespace AethervaleKitDetail
 	{
 		return FMath::Abs(P.X - D.X) <= 0.5 * D.Width + 0.6 && FMath::Abs(P.Z - D.Z) <= 0.5 * D.Width + 0.6;
 	}
-	/** Side name (north, south, east, west) of a building wall collider id, or empty. */
-	FString WallSide(const FString& ColliderId)
-	{
-		const int32 At = ColliderId.Find(TEXT("_wall_"), ESearchCase::CaseSensitive);
-		if (At == INDEX_NONE)
-		{
-			return FString();
-		}
-		FString Side = ColliderId.Mid(At + 6);
-		Side.RemoveFromEnd(TEXT("_a"));
-		Side.RemoveFromEnd(TEXT("_b"));
-		return Side.ToLower();
-	}
-
-	/** Side of the building the door gap sits on. Wire +X is east, +Z is south. */
-	FString DoorSide(const FAethervaleTownBuilding& B)
-	{
-		if (!B.bHasDoor)
-		{
-			return FString();
-		}
-		const double CX = 0.5 * (B.MinX + B.MaxX);
-		const double CZ = 0.5 * (B.MinZ + B.MaxZ);
-		if (B.Door.bAlongX)
-		{
-			return B.Door.Z < CZ ? TEXT("north") : TEXT("south");
-		}
-		return B.Door.X < CX ? TEXT("west") : TEXT("east");
-	}
-
-	bool ListsSide(const TArray<FString>& Sides, const FString& Side)
-	{
-		for (const FString& S : Sides)
-		{
-			if (S.TrimStartAndEnd().ToLower() == Side)
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
 }
 
 int32 FAethervaleKitPlan::NumHidden() const
@@ -165,6 +123,19 @@ FString FAethervaleKingsmarketKit::BuildingRoofSlotId(const FString& BuildingId)
 	for (const AethervaleKitDetail::FBuildingSlot& S : AethervaleKitDetail::BuildingSlots)
 	{
 		if (BuildingId.EndsWith(S.Suffix))
+		{
+			return S.RoofSlot;
+		}
+	}
+	return FString();
+}
+
+/** Separate roof slot that belongs to a kit structure slot, or empty. */
+FString BuildingRoofSlotIdForSlot(const FString& StructureSlotId)
+{
+	for (const AethervaleKitDetail::FBuildingSlot& S : AethervaleKitDetail::BuildingSlots)
+	{
+		if (StructureSlotId == S.Slot)
 		{
 			return S.RoofSlot;
 		}
@@ -388,34 +359,6 @@ namespace AethervaleKitDetail
 		return C.X >= B.MinX - 0.01 && C.X <= B.MaxX + 0.01 && C.Z >= B.MinZ - 0.01 && C.Z <= B.MaxZ + 0.01;
 	}
 
-	/**
-	 * Whether the kit mesh visibly covers one side of a swapped building. The door side is covered only
-	 * when the kit entrance was aligned onto the server door gap. Any other side is covered only when the
-	 * binding lists the kit's open sides and does not list this one. Unknown means keep the wall visible.
-	 */
-	bool KitCoversSide(
-		const FAethervaleTownBuilding& B,
-		const FString& Side,
-		const TMap<FString, const FAethervaleKitSlot*>& SlotsByBuilding,
-		const TSet<FString>& AlignedDoors,
-		const TSet<FString>& ShortSides)
-	{
-		if (Side.IsEmpty() || ShortSides.Contains(B.Id + TEXT(":") + Side))
-		{
-			return false;
-		}
-		if (Side == DoorSide(B))
-		{
-			return AlignedDoors.Contains(B.Id);
-		}
-		const FAethervaleKitSlot* const* Slot = SlotsByBuilding.Find(B.Id);
-		if (!Slot || !*Slot || !(*Slot)->bHasOpenSides)
-		{
-			return false;
-		}
-		return !ListsSide((*Slot)->OpenSides, Side);
-	}
-
 }
 
 FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLayout& Layout, const TArray<FAethervaleKitSlot>& Slots)
@@ -426,40 +369,163 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 
 	TSet<FString> SwappedBuildings;
 	TSet<FString> BuildingsKeepingFallbackRoof;
-	TMap<FString, const FAethervaleKitSlot*> SwappedBuildingSlots;
-	TSet<FString> BuildingsWithAlignedDoor;
-	TSet<FString> ShortBuildingSides;
 
-	for (const FAethervaleTownBuilding& B : Layout.Buildings)
+	// Buildings: the server outlines are fitted to the art, not the art to the outlines.
+	// Each bound kit building keeps its authored size (uniform scale 1) and is assigned to the outline
+	// it matches best. Server Dev resizes each outline and door gap to the kit footprint.
+	struct FKitCandidate
 	{
-		const FAethervaleKitSlot* Slot = FindSlot(Slots, BuildingSlotId(B.Id));
-		if (!Slot)
+		const FAethervaleKitSlot* Slot = nullptr;
+		int32 Order = 0;
+	};
+	TArray<FKitCandidate> Candidates;
+	for (const FBuildingSlot& Def : BuildingSlots)
+	{
+		if (const FAethervaleKitSlot* Slot = FindSlot(Slots, Def.Slot))
 		{
-			continue;
+			FKitCandidate C;
+			C.Slot = Slot;
+			C.Order = Candidates.Num();
+			Candidates.Add(C);
 		}
-		const double Yaw = DoorFacingYawDeg(B, Slot->YawOffsetDeg);
-		FAethervaleKitFootprint Foot;
+	}
+
+	auto FootprintOf = [](const FAethervaleTownBuilding& B, FAethervaleKitFootprint& Foot)
+	{
 		Foot.MinX = B.MinX;
 		Foot.MaxX = B.MaxX;
 		Foot.MinZ = B.MinZ;
 		Foot.MaxZ = B.MaxZ;
+	};
+
+	// Cost of putting one kit building on one outline: how far the kit's authored footprint, turned so its
+	// door faces out of the outline's door, is from the outline, in log-size on each horizontal axis.
+	// 0 means the outline already matches the kit. Unusable bounds cost a large constant.
+	auto AssignCost = [&](const FAethervaleTownBuilding& B, const FAethervaleKitSlot& Slot) -> double
+	{
+		if (!Usable(Slot.Bounds))
+		{
+			return 1.0e6;
+		}
+		const FVector Rot = RotatedSize(Slot.Bounds, DoorFacingYawDeg(B, Slot.YawOffsetDeg));
+		const double KitW = Rot.Y / CmPerMeter;
+		const double KitD = Rot.X / CmPerMeter;
+		const double OutW = B.MaxX - B.MinX;
+		const double OutD = B.MaxZ - B.MinZ;
+		if (KitW <= FitEpsilon || KitD <= FitEpsilon || OutW <= FitEpsilon || OutD <= FitEpsilon)
+		{
+			return 1.0e6;
+		}
+		return FMath::Abs(FMath::Loge(KitW / OutW)) + FMath::Abs(FMath::Loge(KitD / OutD));
+	};
+
+	const int32 NumBuildings = Layout.Buildings.Num();
+	const int32 NumKits = Candidates.Num();
+	TArray<int32> BestAssign;
+	BestAssign.Init(INDEX_NONE, NumBuildings);
+	double BestCost = TNumericLimits<double>::Max();
+	int32 BestKept = -1;
+	TArray<int32> Current;
+	Current.Init(INDEX_NONE, NumBuildings);
+	TArray<bool> Used;
+	Used.Init(false, NumKits);
+
+	// Exhaustive search over assignments (at most 8 outlines and 8 kit buildings). Ties prefer the
+	// assignment that keeps the most original slot-to-building pairs, then the lexicographically
+	// smallest sequence of kit orders, so the result is deterministic.
+	TFunction<void(int32, double, int32)> Search = [&](int32 BuildingIndex, double Cost, int32 Kept)
+	{
+		if (BuildingIndex == NumBuildings)
+		{
+			bool bBetter = Cost < BestCost - 1e-9;
+			if (!bBetter && FMath::Abs(Cost - BestCost) <= 1e-9)
+			{
+				if (Kept > BestKept)
+				{
+					bBetter = true;
+				}
+				else if (Kept == BestKept)
+				{
+					for (int32 i = 0; i < NumBuildings; ++i)
+					{
+						const int32 A = Current[i] == INDEX_NONE ? MAX_int32 : Candidates[Current[i]].Order;
+						const int32 Bb = BestAssign[i] == INDEX_NONE ? MAX_int32 : Candidates[BestAssign[i]].Order;
+						if (A != Bb)
+						{
+							bBetter = A < Bb;
+							break;
+						}
+					}
+				}
+			}
+			if (bBetter)
+			{
+				BestCost = Cost;
+				BestKept = Kept;
+				BestAssign = Current;
+			}
+			return;
+		};
+		// Leaving this outline without a kit is allowed only when there are fewer kits than outlines.
+		if (NumKits < NumBuildings)
+		{
+			Current[BuildingIndex] = INDEX_NONE;
+			Search(BuildingIndex + 1, Cost, Kept);
+		}
+		for (int32 k = 0; k < NumKits; ++k)
+		{
+			if (Used[k])
+			{
+				continue;
+			}
+			Used[k] = true;
+			Current[BuildingIndex] = k;
+			const FAethervaleTownBuilding& B = Layout.Buildings[BuildingIndex];
+			const bool bOriginal = BuildingSlotId(B.Id) == Candidates[k].Slot->SlotId;
+			Search(BuildingIndex + 1, Cost + AssignCost(B, *Candidates[k].Slot), Kept + (bOriginal ? 1 : 0));
+			Used[k] = false;
+		}
+	};
+	if (NumKits > 0)
+	{
+		Search(0, 0.0, 0);
+	}
+
+	for (int32 BuildingIndex = 0; BuildingIndex < NumBuildings; ++BuildingIndex)
+	{
+		const FAethervaleTownBuilding& B = Layout.Buildings[BuildingIndex];
+		FAethervaleKitFitReport Report;
+		Report.BuildingId = B.Id;
+		const int32 KitIndex = BestAssign.IsValidIndex(BuildingIndex) ? BestAssign[BuildingIndex] : INDEX_NONE;
+		const FAethervaleKitSlot* Slot = KitIndex != INDEX_NONE ? Candidates[KitIndex].Slot : nullptr;
+		if (!Slot)
+		{
+			Report.bUsedKit = false;
+			Report.Reason = NumKits == 0 ? TEXT("no kit building bound") : TEXT("no kit building left for this outline");
+			Report.Line = FString::Printf(TEXT("Kingsmarket kit fit: building %s kit none fallback (%s)"), *B.Id, *Report.Reason);
+			Plan.FitReports.Add(Report);
+			continue;
+		}
+		Report.SlotId = Slot->SlotId;
+		Report.MeshName = Slot->MeshName.IsEmpty() ? Slot->SlotId : Slot->MeshName;
+		const double Yaw = DoorFacingYawDeg(B, Slot->YawOffsetDeg);
+		FAethervaleKitFootprint Foot;
+		FootprintOf(B, Foot);
 		FAethervaleKitPlacement Place;
 		if (!FitToFootprint(Slot->Bounds, Yaw, Foot, Place))
 		{
 			Reject(Plan, Slot->SlotId, B.Id, TEXT("mesh bounds unusable"));
+			Report.bUsedKit = false;
+			Report.Reason = TEXT("mesh bounds unusable");
+			Report.Line = FString::Printf(TEXT("Kingsmarket kit fit: building %s kit %s fallback (%s)"), *B.Id, *Report.MeshName, *Report.Reason);
+			Plan.FitReports.Add(Report);
 			continue;
 		}
-		if (!ShapeOk(Place.ShapeRatio))
-		{
-			Reject(Plan, Slot->SlotId, B.Id, FString::Printf(
-				TEXT("would need a %.0f%% shape change to fit its footprint (limit %.0f%%); keeping the CC0 fallback"),
-				(Place.ShapeRatio - 1.0) * 100.0, (MaxShapeRatio - 1.0) * 100.0));
-			continue;
-		}
-		RescalePlacement(Place, Slot->Bounds, CapScale(Place.Scale, Slot->MaxUniformScale), Foot.GroundY);
+		// Authored size: uniform scale 1, unless the binding caps the uniform scale below 1.
+		const double NativeScale = Slot->MaxUniformScale > 0.0 ? FMath::Min(1.0, Slot->MaxUniformScale) : 1.0;
+		RescalePlacement(Place, Slot->Bounds, NativeScale, Foot.GroundY);
 
-		// Door alignment: move the fitted mesh so its kit door lands on the collider door-gap center,
-		// and its front face sits on the gap's wall line. Footprints and colliders are not modified.
+		// Door alignment: move the kit so its door lands on the collider door-gap center.
 		if (B.bHasDoor)
 		{
 			const FVector2D DoorLocal = DoorLocalCm(*Slot);
@@ -478,42 +544,19 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		}
 		Place.SlotId = Slot->SlotId;
 		Place.OwnerId = B.Id;
-		// Fit is uniform and the mesh may slide to meet the door, so a kit side can stop short of the server wall.
 		Place.GapWestM = FMath::Max(0.0, Place.PlacedMinX - B.MinX);
 		Place.GapEastM = FMath::Max(0.0, B.MaxX - Place.PlacedMaxX);
 		Place.GapNorthM = FMath::Max(0.0, Place.PlacedMinZ - B.MinZ);
 		Place.GapSouthM = FMath::Max(0.0, B.MaxZ - Place.PlacedMaxZ);
-		{
-			const TCHAR* SideNames[4] = { TEXT("north"), TEXT("south"), TEXT("east"), TEXT("west") };
-			const double SideGaps[4] = { Place.GapNorthM, Place.GapSouthM, Place.GapEastM, Place.GapWestM };
-			for (int32 SideIndex = 0; SideIndex < 4; ++SideIndex)
-			{
-				if (SideGaps[SideIndex] > MaxCoveredSideGapM + FitEpsilon)
-				{
-					FAethervaleKitSideGap Gap;
-					Gap.BuildingId = B.Id;
-					Gap.Side = SideNames[SideIndex];
-					Gap.GapM = SideGaps[SideIndex];
-					Plan.SideGaps.Add(Gap);
-					ShortBuildingSides.Add(B.Id + TEXT(":") + Gap.Side);
-				}
-			}
-		}
 		Plan.Placements.Add(Place);
 		SwappedBuildings.Add(B.Id);
-		SwappedBuildingSlots.Add(B.Id, Slot);
-		if (B.bHasDoor && Place.DoorAlignErrorM <= 0.5 * B.Door.Width)
-		{
-			BuildingsWithAlignedDoor.Add(B.Id);
-		}
 
 		bool bRoofCovered = Slot->bIncludesRoof;
-		const FString RoofSlotId = BuildingRoofSlotId(B.Id);
+		const FString RoofSlotId = BuildingRoofSlotIdForSlot(Slot->SlotId);
 		if (!RoofSlotId.IsEmpty())
 		{
 			if (const FAethervaleKitSlot* Roof = FindSlot(Slots, RoofSlotId))
 			{
-				// The roof shares the structure's authored pivot, so reuse the structure transform.
 				FAethervaleKitPlacement RoofPlace = Place;
 				RoofPlace.SlotId = Roof->SlotId;
 				RoofPlace.bHasDoor = false;
@@ -531,11 +574,19 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 				break;
 			}
 		}
-		// Without a kit roof or an interior ceiling, keep the fallback roof so no sky shows inside.
 		if (!bRoofCovered && !bHasCeiling)
 		{
 			BuildingsKeepingFallbackRoof.Add(B.Id);
 		}
+
+		const FVector KitSize = Slot->Bounds.Size() * NativeScale / CmPerMeter;
+		Report.bUsedKit = true;
+		Report.Reason = FString::Printf(
+			TEXT("native scale %.3f, kit footprint %.2f x %.2f m (mesh x by y), outline %.2f x %.2f m, assigned by best footprint match%s"),
+			NativeScale, KitSize.X, KitSize.Y, B.MaxX - B.MinX, B.MaxZ - B.MinZ,
+			BuildingSlotId(B.Id) == Slot->SlotId ? TEXT("") : TEXT(", reassigned from its original outline"));
+		Report.Line = FString::Printf(TEXT("Kingsmarket kit fit: building %s kit %s used kit (%s)"), *B.Id, *Report.MeshName, *Report.Reason);
+		Plan.FitReports.Add(Report);
 	}
 
 	TSet<FString> SwappedCityWalls;
@@ -841,12 +892,8 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			const FAethervaleTownBuilding& B = Layout.Buildings[P.WallOf];
 			if (SwappedBuildings.Contains(B.Id))
 			{
-				FString Side = WallSide(P.ColliderId);
-				if (Side.IsEmpty())
-				{
-					Side = DoorSide(B); // door lintel
-				}
-				bHide = KitCoversSide(B, Side, SwappedBuildingSlots, BuildingsWithAlignedDoor, ShortBuildingSides);
+				// A kit building replaces the whole fallback shell: no fallback wall wraps the kit.
+				bHide = true;
 			}
 		}
 		else if (!P.ColliderId.IsEmpty())
@@ -855,8 +902,7 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			{
 				const FString BuildingId = BuildingOfWall(P.ColliderId);
 				const FAethervaleTownBuilding* B = Layout.Buildings.FindByPredicate([&BuildingId](const FAethervaleTownBuilding& O) { return O.Id == BuildingId; });
-				bHide = B && SwappedBuildings.Contains(BuildingId)
-					&& KitCoversSide(*B, WallSide(P.ColliderId), SwappedBuildingSlots, BuildingsWithAlignedDoor, ShortBuildingSides);
+				bHide = B && SwappedBuildings.Contains(BuildingId);
 			}
 			else if (SwappedCityWalls.Contains(P.ColliderId) || SwappedTowers.Contains(P.ColliderId) || SwappedDressing.Contains(P.ColliderId))
 			{
@@ -886,7 +932,9 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 					continue;
 				}
 				const bool bFloor = P.YMax <= FAethervaleKingsmarket::MaxFloorHeight + 0.001;
-				if (bFloor && P.X >= B.MinX - 0.6 && P.X <= B.MaxX + 0.6 && P.Z >= B.MinZ - 0.6 && P.Z <= B.MaxZ + 0.6)
+				const bool bInsideFootprint = P.X - P.HalfW >= B.MinX - 0.05 && P.X + P.HalfW <= B.MaxX + 0.05
+					&& P.Z - P.HalfD >= B.MinZ - 0.05 && P.Z + P.HalfD <= B.MaxZ + 0.05;
+				if (bFloor && bInsideFootprint)
 				{
 					continue; // interior floor stays, it is flat and keeps the doorway readable
 				}

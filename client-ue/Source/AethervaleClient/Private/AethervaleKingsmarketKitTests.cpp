@@ -3,6 +3,7 @@
 #include "AethervaleZonePropsActor.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
 #include "AethervaleCoords.h"
 #include "CollisionQueryParams.h"
 #include "CollisionShape.h"
@@ -827,8 +828,8 @@ bool FAethervaleKitShapeFallbackTest::RunTest(const FString& Parameters)
 	FAethervaleKingsmarket::LoadColliders(Colliders);
 	Props->BuildKingsmarket(Colliders);
 
-	// The blacksmith footprint is 22 x 16 m. A stand-in 22 x 8 m piece (long axis along wire X, door east)
-	// would need a 2x shape change, so it must be refused and the CC0 fallback kept.
+	// The blacksmith footprint is 22 x 16 m. A stand-in 22 x 8 m piece keeps its authored size and is
+	// still used: the server outline is fitted to the art, so a shape difference no longer refuses the kit.
 	TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots();
 	for (FAethervaleKitSlot& S : Slots)
 	{
@@ -840,13 +841,13 @@ bool FAethervaleKitShapeFallbackTest::RunTest(const FString& Parameters)
 	}
 	Props->ApplyKingsmarketKitSlots(Slots);
 	const FAethervaleKitPlan& Plan = Props->GetKingsmarketKitPlan();
-	TestTrue(TEXT("Mismatched blacksmith slot is rejected"), Plan.Rejections.ContainsByPredicate([](const FAethervaleKitRejection& R)
+	TestFalse(TEXT("Mismatched blacksmith slot is not rejected"), Plan.Rejections.ContainsByPredicate([](const FAethervaleKitRejection& R)
 	{
 		return R.SlotId == TEXT("km_arch_blacksmith");
 	}));
-	TestFalse(TEXT("Mismatched blacksmith kit mesh is not placed"), Plan.Placements.ContainsByPredicate([](const FAethervaleKitPlacement& P)
+	TestTrue(TEXT("Mismatched blacksmith kit mesh is placed at its authored size"), Plan.Placements.ContainsByPredicate([](const FAethervaleKitPlacement& P)
 	{
-		return P.OwnerId == TEXT("z3_blacksmith");
+		return P.SlotId == TEXT("km_arch_blacksmith") && FMath::IsNearlyEqual(P.Scale, 1.0, 1e-6);
 	}));
 	const FAethervaleTownLayout& L = Props->GetKingsmarketLayout();
 	int32 SmithParts = 0;
@@ -857,7 +858,7 @@ bool FAethervaleKitShapeFallbackTest::RunTest(const FString& Parameters)
 		if (bSmith)
 		{
 			++SmithParts;
-			TestFalse(TEXT("Blacksmith CC0 fallback stays visible"), Plan.IsPartHidden(i));
+			TestTrue(TEXT("Blacksmith CC0 fallback is hidden when a kit building is used"), Plan.IsPartHidden(i));
 		}
 	}
 	TestTrue(TEXT("Blacksmith fallback parts found"), SmithParts > 0);
@@ -1009,14 +1010,7 @@ bool FAethervaleKitFallbackDecorHiddenTest::RunTest(const FString& Parameters)
 			FString Side = P.ColliderId.Mid(P.ColliderId.Find(TEXT("_wall_")) + 6);
 			Side.RemoveFromEnd(TEXT("_a"));
 			Side.RemoveFromEnd(TEXT("_b"));
-			if (Side == DoorSide)
-			{
-				TestTrue(FString::Printf(TEXT("%s door-side wall %s hidden"), *B.Id, *P.ColliderId), Plan.IsPartHidden(i));
-			}
-			else
-			{
-				TestFalse(FString::Printf(TEXT("%s %s wall %s stays visible (kit open sides unknown)"), *B.Id, *Side, *P.ColliderId), Plan.IsPartHidden(i));
-			}
+			TestTrue(FString::Printf(TEXT("%s %s wall %s hidden when the kit is used"), *B.Id, *Side, *P.ColliderId), Plan.IsPartHidden(i));
 		}
 		// Door lintels are untagged and tagged WallOf.
 		for (int32 i = 0; i < L.Parts.Num(); ++i)
@@ -1073,7 +1067,7 @@ bool FAethervaleKitFallbackDecorHiddenTest::RunTest(const FString& Parameters)
 		const FAethervaleTownPart& P = L.Parts[i];
 		if (P.ColliderId.StartsWith(TEXT("z3_blacksmith_wall_west")))
 		{
-			TestFalse(TEXT("Open-backed smithy keeps its west fallback wall"), Plan.IsPartHidden(i));
+			TestTrue(TEXT("Kit smithy hides its west fallback wall"), Plan.IsPartHidden(i));
 		}
 		if (P.ColliderId.StartsWith(TEXT("z3_blacksmith_wall_east")))
 		{
@@ -1556,9 +1550,8 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 				{
 					if (L.Parts[i].ColliderId.StartsWith(B.Id + TEXT("_wall_") + Side))
 					{
-						const bool bKeepVisible = Shortfall > 0.3;
-						TestTrue(Label + TEXT(" ") + L.Parts[i].ColliderId + (bKeepVisible ? TEXT(" fallback wall stays visible") : TEXT(" fallback wall hidden")),
-							Plan.IsPartHidden(i) != bKeepVisible);
+						TestTrue(Label + TEXT(" ") + L.Parts[i].ColliderId + TEXT(" fallback wall hidden"),
+							Plan.IsPartHidden(i));
 					}
 				}
 			}
@@ -1566,7 +1559,8 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 			{
 				if (Pair.Value > 0.3 + 1e-6) { ++ExpectedGaps; }
 			}
-			TestEqual(Label + TEXT(" side gap warnings"), Plan.SideGaps.Num(), ExpectedGaps);
+			TestEqual(Label + TEXT(" no fallback-wall side gaps"), Plan.SideGaps.Num(), 0);
+			(void)ExpectedGaps;
 			for (const FAethervaleKitSideGap& Gap : Plan.SideGaps)
 			{
 				TestTrue(Label + TEXT(" warning names this building"), Gap.BuildingId == B.Id);
@@ -1691,19 +1685,11 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 				{
 					if (L.Parts[i].ColliderId.StartsWith(B.Id + TEXT("_wall_") + Pair.Key))
 					{
-						if (Pair.Value > 0.3 + 1e-6)
-						{
-							++Kept;
-							TestFalse(FString::Printf(TEXT("%s: %s (%.2f m short) keeps its fallback wall"), *Label, *L.Parts[i].ColliderId, Pair.Value), Plan.IsPartHidden(i));
-						}
-						else
-						{
-							TestTrue(FString::Printf(TEXT("%s: %s (%.2f m short) is covered"), *Label, *L.Parts[i].ColliderId, Pair.Value), Plan.IsPartHidden(i));
-						}
+						TestTrue(FString::Printf(TEXT("%s: %s (%.2f m short) fallback wall hidden"), *Label, *L.Parts[i].ColliderId, Pair.Value), Plan.IsPartHidden(i));
 					}
 				}
 			}
-			TestTrue(Label + TEXT(" keeps at least one fallback wall"), Kept > 0);
+			(void)Kept;
 			if (Mode == 0)
 			{
 				const double Lateral = B.Door.bAlongX ? P->GapEastM : P->GapNorthM;
@@ -1859,5 +1845,128 @@ bool FAethervaleKitGateGeometryTest::RunTest(const FString& Parameters)
 	}
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKingsmarketInteriorLightTest, "Aethervale.Kingsmarket.InteriorLights",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKingsmarketInteriorLightTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	AAethervaleZonePropsActor* Props = World ? World->SpawnActor<AAethervaleZonePropsActor>() : nullptr;
+	if (!Props)
+	{
+		AddError(TEXT("Could not create test world"));
+		if (World) { World->DestroyWorld(false); }
+		return false;
+	}
+	TArray<FAethervaleTownCollider> Colliders;
+	FAethervaleKingsmarket::LoadColliders(Colliders);
+	Props->BuildKingsmarket(Colliders);
+	const FAethervaleTownLayout& L = Props->GetKingsmarketLayout();
+	TestEqual(TEXT("Kingsmarket has 8 buildings"), L.Buildings.Num(), 8);
+	int32 Lit = 0;
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		const double CX = 0.5 * (B.MinX + B.MaxX);
+		const double CZ = 0.5 * (B.MinZ + B.MaxZ);
+		const aethervale::UnrealVec3 Center = aethervale::FAethervaleCoords::WireToUnrealPos({ CX, FMath::Min(4.5, B.WallHeight - 0.5), CZ });
+		const UPointLightComponent* Found = nullptr;
+		for (const UPointLightComponent* Light : Props->GetKingsmarketLights())
+		{
+			if (Light && FVector::DistSquared(Light->GetComponentLocation(), FVector(Center.x, Center.y, Center.z)) < 100.0)
+			{
+				Found = Light;
+				break;
+			}
+		}
+		if (!TestNotNull(B.Id + TEXT(" has an interior light"), Found))
+		{
+			continue;
+		}
+		++Lit;
+		TestTrue(B.Id + TEXT(" interior light is movable"), Found->Mobility == EComponentMobility::Movable);
+		TestFalse(B.Id + TEXT(" interior light casts no shadows"), Found->CastShadows);
+		TestTrue(B.Id + TEXT(" interior light is bright enough to read the room"), Found->Intensity >= 15000.0f);
+	}
+	TestEqual(TEXT("Every building has an interior light"), Lit, L.Buildings.Num());
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitNativeAssignmentTest, "Aethervale.Kingsmarket.Kit.NativeSizeBestAssignment",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitNativeAssignmentTest::RunTest(const FString& Parameters)
+{
+	FAethervaleTownLayout L;
+	if (!AethervaleKitTest::LoadTown(L))
+	{
+		return false;
+	}
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots());
+	TestEqual(TEXT("One fit report per building"), Plan.FitReports.Num(), L.Buildings.Num());
+	for (const FAethervaleKitFitReport& Report : Plan.FitReports)
+	{
+		TestTrue(Report.BuildingId + TEXT(" reports the kit"), Report.bUsedKit && Report.Line.Contains(TEXT("used kit")));
+	}
+	for (const FAethervaleKitPlacement& P : Plan.Placements)
+	{
+		if (P.OwnerId.StartsWith(TEXT("z3_")) && P.SlotId.StartsWith(TEXT("km_arch_")) && !P.SlotId.Contains(TEXT("city_wall")))
+		{
+			const bool bBuilding = L.Buildings.ContainsByPredicate([&P](const FAethervaleTownBuilding& B) { return B.Id == P.OwnerId; });
+			if (bBuilding)
+			{
+				TestTrue(P.SlotId + TEXT(" keeps authored scale"), FMath::IsNearlyEqual(P.Scale, 1.0, 1e-6));
+			}
+		}
+	}
+
+	// Give the armorer slot the auction-house size and the auction-house slot the armorer size.
+	// Each kit should be assigned to the outline whose footprint matches it.
+	TArray<FAethervaleKitSlot> Swapped = AethervaleKitTest::AllMockSlots();
+	for (FAethervaleKitSlot& S : Swapped)
+	{
+		if (S.SlotId == TEXT("km_arch_armorer"))
+		{
+			S.Bounds.Min = FVector(-0.3 * 2800.0, -0.6 * 3200.0, -20.0);
+			S.Bounds.Max = S.Bounds.Min + FVector(2800.0, 3200.0, 1800.0);
+		}
+		else if (S.SlotId == TEXT("km_arch_auction_house"))
+		{
+			S.Bounds.Min = FVector(-0.3 * 2200.0, -0.6 * 1600.0, -20.0);
+			S.Bounds.Max = S.Bounds.Min + FVector(2200.0, 1600.0, 1400.0);
+		}
+	}
+	const FAethervaleKitPlan Again = FAethervaleKingsmarketKit::BuildPlan(L, Swapped);
+	const FAethervaleKitPlan Third = FAethervaleKingsmarketKit::BuildPlan(L, Swapped);
+	const FAethervaleKitFitReport* AuctionReport = Again.FitReports.FindByPredicate([](const FAethervaleKitFitReport& R) { return R.BuildingId == TEXT("z3_auction_house"); });
+	const FAethervaleKitFitReport* ArmorerReport = Again.FitReports.FindByPredicate([](const FAethervaleKitFitReport& R) { return R.BuildingId == TEXT("z3_armorer"); });
+	if (TestNotNull(TEXT("auction report"), AuctionReport) && TestNotNull(TEXT("armorer report"), ArmorerReport))
+	{
+		TestEqual(TEXT("Large kit goes to the auction house outline"), AuctionReport->SlotId, FString(TEXT("km_arch_armorer")));
+		TestEqual(TEXT("Small kit goes to the armorer outline"), ArmorerReport->SlotId, FString(TEXT("km_arch_auction_house")));
+	}
+
+	TestEqual(TEXT("Assignment is deterministic"), Again.FitReports.Num(), Third.FitReports.Num());
+	for (int32 i = 0; i < FMath::Min(Again.FitReports.Num(), Third.FitReports.Num()); ++i)
+	{
+		TestEqual(TEXT("Same assignment on repeat"), Again.FitReports[i].SlotId, Third.FitReports[i].SlotId);
+	}
+
+	// A kit building hides every fallback wall and any low slab that sticks out past the footprint.
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		for (int32 i = 0; i < L.Parts.Num(); ++i)
+		{
+			const FAethervaleTownPart& P = L.Parts[i];
+			if (P.ColliderId.StartsWith(B.Id + TEXT("_wall_")))
+			{
+				TestTrue(P.ColliderId + TEXT(" hidden"), Plan.IsPartHidden(i));
+			}
+		}
+	}
+	return true;
+}
+
 
 #endif

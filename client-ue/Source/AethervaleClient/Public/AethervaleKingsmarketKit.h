@@ -110,6 +110,17 @@ struct FAethervaleKitSideGap
 	double GapM = 0.0;
 };
 
+/** One startup line per Kingsmarket building: which kit mesh it got, used kit or fallback, and why. */
+struct FAethervaleKitFitReport
+{
+	FString BuildingId;
+	FString SlotId;
+	FString MeshName;
+	bool bUsedKit = false;
+	FString Reason;
+	FString Line;
+};
+
 /** Visual swap plan. Layout colliders, footprints and doors are never modified. */
 struct FAethervaleKitPlan
 {
@@ -118,6 +129,7 @@ struct FAethervaleKitPlan
 	TArray<bool> HiddenParts;
 	TArray<FAethervaleKitRejection> Rejections;
 	TArray<FAethervaleKitSideGap> SideGaps;
+	TArray<FAethervaleKitFitReport> FitReports;
 
 	int32 NumHidden() const;
 	bool IsPartHidden(int32 PartIndex) const { return HiddenParts.IsValidIndex(PartIndex) && HiddenParts[PartIndex]; }

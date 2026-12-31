@@ -71,6 +71,7 @@ class DiscoveredAsset:
     ism_material_flags_ok: bool = True
     gate_opening_cm: float | None = None
     gate_opening_center_offset_cm: float = 0.0
+    building_triangles: tuple[tuple[tuple[float, float, float], ...], ...] | None = None
 
 
 def _clip_gate_polygon(poly: list[tuple[float, float]], z: float, keep_above: bool) -> list[tuple[float, float]]:
@@ -408,6 +409,17 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
                 bounds = loaded.get_imported_bounds()
                 measured_height = float(bounds.box_extent.z * 2.0)
 
+            building_triangles = None
+            if (
+                kind == "static_mesh"
+                and loaded is not None
+                and "/CompleteTown/" in obj_path
+                and any(token in name for token in ("House_", "Bldg_Smithy_Structure", "Bldg_Tavern_Structure"))
+                and "Roof" not in name
+            ):
+                tris = read_gate_triangles(unreal, loaded)
+                building_triangles = tuple(tris) if tris else None
+
             gate_opening = None
             if (
                 kind == "static_mesh"
@@ -431,6 +443,7 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
                     ism_material_flags_ok=ism_ok,
                     gate_opening_cm=gate_opening[0] if gate_opening else None,
                     gate_opening_center_offset_cm=gate_opening[1] if gate_opening else 0.0,
+                    building_triangles=building_triangles,
                 )
             )
     return discovered
@@ -630,12 +643,139 @@ def kit_fit_fields(slot: dict[str, Any], asset: DiscoveredAsset) -> dict[str, An
         out["fit_shape_ratio"] = round(ratio, 4)
         out["fit_uniform_scale"] = round(kit_uniform_scale(size_x, size_y, target_w, target_d), 4)
         if ratio > MAX_SHAPE_RATIO + 1e-9:
-            raise KitFitError(
-                f"slot {slot_id}: piece {asset.object_path} would need a {(ratio - 1.0) * 100.0:.0f}% shape change "
-                f"to fit its {target_w:.0f}x{target_d:.0f} cm footprint (limit {(MAX_SHAPE_RATIO - 1.0) * 100.0:.0f}%); "
-                "kit pieces are scaled uniformly only"
+            # The server outlines are fitted to the art, so a shape difference is informational.
+            # The runtime places the kit building at its authored size instead of refusing it.
+            print(
+                f"[KIT] slot {slot_id}: piece {asset.object_path} differs from its "
+                f"{target_w:.0f}x{target_d:.0f} cm outline by {(ratio - 1.0) * 100.0:.0f}% "
+                "(informational; the kit keeps its authored size)"
             )
     return out
+
+
+KIT_BUILDING_SLOTS = (
+    "km_arch_blacksmith",
+    "km_arch_armorer",
+    "km_arch_tailor",
+    "km_arch_alchemist",
+    "km_arch_bowyer",
+    "km_arch_general_goods",
+    "km_arch_provisioner",
+    "km_arch_auction_house",
+)
+
+
+def measure_building_door(
+    triangles: list[tuple[tuple[float, float, float], ...]],
+    bounds_min_cm: tuple[float, float, float],
+    bounds_max_cm: tuple[float, float, float],
+) -> dict[str, Any] | None:
+    """Best-effort door opening on the authored +X front face.
+
+    Looks at triangles near the +X face, between 5% and 45% of the mesh height, and finds the gap
+    along Y between solid geometry. Returns None when no opening is found.
+    """
+    size = [bounds_max_cm[i] - bounds_min_cm[i] for i in range(3)]
+    if min(size) <= 1e-3 or not triangles:
+        return None
+    front = bounds_max_cm[0] - 0.12 * size[0]
+    low = bounds_min_cm[2] + 0.05 * size[2]
+    high = bounds_min_cm[2] + 0.45 * size[2]
+    intervals: list[tuple[float, float]] = []
+    for tri in triangles:
+        if max(v[0] for v in tri) < front:
+            continue
+        poly = [(float(v[1]), float(v[2])) for v in tri]
+        poly = _clip_gate_polygon(_clip_gate_polygon(poly, low, True), high, False)
+        if poly:
+            ys = [v[0] for v in poly]
+            intervals.append((min(ys), max(ys)))
+    if not intervals:
+        return None
+    intervals.sort()
+    merged: list[list[float]] = [list(intervals[0])]
+    tolerance = 0.002 * size[1]
+    for lo, hi in intervals[1:]:
+        if lo <= merged[-1][1] + tolerance:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    gaps = [(merged[i][1], merged[i + 1][0]) for i in range(len(merged) - 1)]
+    if not gaps:
+        return None
+    center = 0.5 * (bounds_min_cm[1] + bounds_max_cm[1])
+    containing = [g for g in gaps if g[0] <= center <= g[1]]
+    gap = containing[0] if containing else max(gaps, key=lambda g: g[1] - g[0])
+    width = gap[1] - gap[0]
+    if width < 40.0 or width > 0.8 * size[1]:
+        return None
+    return {
+        "door_gap_width_cm": round(width, 2),
+        "door_gap_center_y_cm": round(0.5 * (gap[0] + gap[1]), 2),
+    }
+
+
+def kit_footprint_report(slots_doc: dict[str, Any], discovered: list[DiscoveredAsset]) -> dict[str, Any]:
+    """Measured HD footprint and door for each Kingsmarket kit building."""
+    slots = {str(s.get("slot_id")): s for s in slots_doc.get("slots", [])}
+    buildings = []
+    for slot_id in KIT_BUILDING_SLOTS:
+        slot = slots.get(slot_id)
+        entry: dict[str, Any] = {"slot_id": slot_id, "bound": False}
+        if slot is None:
+            entry["reason"] = "slot missing from fab_asset_slots.json"
+            buildings.append(entry)
+            continue
+        best = None
+        best_score = -1
+        for cand in discovered:
+            sc = score_candidate_for_slot(cand, slot)
+            if sc > best_score:
+                best_score = sc
+                best = cand
+        if best is None:
+            entry["reason"] = "kit mesh not found"
+            entry["preferred_object_path"] = slot.get("preferred_object_path")
+            buildings.append(entry)
+            continue
+        entry["bound"] = True
+        entry["mesh"] = best.asset_name
+        entry["asset_path"] = best.object_path
+        entry["original_outline"] = slot_id.replace("km_arch_", "")
+        if best.bounds_min_cm is None or best.bounds_max_cm is None:
+            entry["measured"] = False
+            entry["reason"] = "bounds unavailable offline; run this inside Unreal Editor"
+            buildings.append(entry)
+            continue
+        lo, hi = best.bounds_min_cm, best.bounds_max_cm
+        entry["measured"] = True
+        entry["bounds_min_cm"] = [round(v, 2) for v in lo]
+        entry["bounds_max_cm"] = [round(v, 2) for v in hi]
+        entry["size_x_m"] = round((hi[0] - lo[0]) / 100.0, 3)
+        entry["size_y_m"] = round((hi[1] - lo[1]) / 100.0, 3)
+        entry["size_z_m"] = round((hi[2] - lo[2]) / 100.0, 3)
+        entry["door_side"] = "+X"
+        if "door_local_offset" in slot:
+            door = [round(float(v), 2) for v in slot["door_local_offset"]]
+            entry["door_source"] = "override"
+        else:
+            door = [round(hi[0], 2), round(0.5 * (lo[1] + hi[1]), 2)]
+            entry["door_source"] = "default_+X_front_center"
+        entry["door_local_cm"] = door
+        door_measure = None
+        if best.gate_opening_cm is None:
+            triangles = getattr(best, "building_triangles", None)
+            if triangles:
+                door_measure = measure_building_door(triangles, lo, hi)
+        if door_measure:
+            entry.update(door_measure)
+            entry["door_gap_source"] = "measured"
+        else:
+            entry["door_gap_width_cm"] = None
+            entry["door_gap_source"] = "unknown"
+        buildings.append(entry)
+    return {"units": "metres for size_*_m; centimetres for bounds and door fields", "buildings": buildings}
+
 
 def footprint_fields(slot: dict[str, Any]) -> dict[str, Any]:
     """Per-slot footprint fit data for architecture slots (#240). Empty for other pillars."""
@@ -711,6 +851,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=pathlib.Path, default=DEFAULT_OUTPUT_FILE)
     parser.add_argument("--scan-dir", type=pathlib.Path, default=None, help="Offline Content/ dir for testing")
     parser.add_argument("--dry-run", action="store_true", help="Validate slots and print summary without writing")
+    parser.add_argument(
+        "--report-footprints",
+        action="store_true",
+        help="Print measured Kingsmarket kit building footprints and doors as JSON; do not write bindings",
+    )
     args, _ = parser.parse_known_args(argv)
 
     slots_doc = json.loads(args.slots.read_text(encoding="utf-8"))
@@ -727,6 +872,17 @@ def main(argv: list[str] | None = None) -> int:
             discovered = scan_and_enforce_ue5_assets(slots)
         except ImportError:
             discovered = scan_content_dir_offline(DEFAULT_REPO_ROOT / "client-ue" / "Content")
+
+    if args.report_footprints:
+        report = kit_footprint_report(slots_doc, discovered)
+        print(json.dumps(report, indent=2))
+        if not any(b.get("measured") for b in report["buildings"]):
+            print(
+                "[WARN] No kit bounds were measured. Run inside UE 5.9 so the editor can read mesh bounds.",
+                file=sys.stderr,
+            )
+            return 3
+        return 0
 
     try:
         result = resolve_bindings(slots_doc, discovered)

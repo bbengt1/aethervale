@@ -8,10 +8,35 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 
 #include "AethervaleCoords.h"
+
+namespace
+{
+	TArray<FString> GLastKingsmarketKitFitReport;
+
+	void PrintKingsmarketKitFitReport()
+	{
+		if (GLastKingsmarketKitFitReport.Num() == 0)
+		{
+			UE_LOG(LogTemp, Log, TEXT("Kingsmarket kit fit: no report yet (enter Kingsmarket first)"));
+			return;
+		}
+		for (const FString& Line : GLastKingsmarketKitFitReport)
+		{
+			UE_LOG(LogTemp, Log, TEXT("%s"), *Line);
+		}
+	}
+
+	FAutoConsoleCommand KingsmarketKitFitReportCommand(
+		TEXT("av.KingsmarketKitReport"),
+		TEXT("Print the last Kingsmarket kit fit report, one line per building."),
+		FConsoleCommandDelegate::CreateStatic(&PrintKingsmarketKitFitReport));
+}
+
 #include "HeightmapSampler.h"
 
 namespace AethervaleTownPropsDetail
@@ -167,9 +192,13 @@ void AAethervaleZonePropsActor::BuildKingsmarket(const TArray<FAethervaleTownCol
 		Light->SetupAttachment(PropsRoot);
 		Light->SetRelativeLocation(AethervaleTownPropsDetail::ToUnreal(Lt.X, Lt.Y, Lt.Z));
 		Light->SetLightColor(FLinearColor(1.0f, 0.72f, 0.42f));
-		Light->SetIntensity(6000.0f);
+		// Runtime-spawned lights must be movable; a stationary light has no baked data here and stays dark.
+		Light->SetMobility(EComponentMobility::Movable);
+		Light->SetIntensity(20000.0f);
 		Light->SetAttenuationRadius(static_cast<float>(Lt.RadiusMeters * 100.0));
 		Light->SetCastShadows(false);
+		Light->SetIndirectLightingIntensity(1.0f);
+		Light->ComponentTags.Add(FName(TEXT("KingsmarketInteriorLight")));
 		if (GetWorld())
 		{
 			Light->RegisterComponent();
@@ -350,6 +379,12 @@ TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots
 void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAethervaleKitSlot>& Slots)
 {
 	TownKitPlan = FAethervaleKingsmarketKit::BuildPlan(TownLayout, Slots);
+	GLastKingsmarketKitFitReport.Reset();
+	for (const FAethervaleKitFitReport& Report : TownKitPlan.FitReports)
+	{
+		GLastKingsmarketKitFitReport.Add(Report.Line);
+		UE_LOG(LogTemp, Log, TEXT("%s"), *Report.Line);
+	}
 	for (const FAethervaleKitRejection& R : TownKitPlan.Rejections)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: slot %s (%s) not used: %s"), *R.SlotId, *R.OwnerId, *R.Reason);
