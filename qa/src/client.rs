@@ -161,6 +161,8 @@ struct GapState {
 struct Keepalive {
     state: std::sync::Arc<std::sync::Mutex<GapState>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 /// write_all on a non-blocking socket: waits briefly while the socket would block.
@@ -262,15 +264,20 @@ impl HeadlessClient {
         let shared = std::sync::Arc::clone(&state);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_thread = std::sync::Arc::clone(&stop);
+        let (wake, wake_rx) = std::sync::mpsc::channel::<()>();
         // A dedicated OS thread, not a tokio task: synchronous path planning
         // (block_in_place) can occupy every runtime worker, which would stall
         // a tokio keepalive task exactly when the client is silent.
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("qa-keepalive".into())
             .spawn(move || {
                 let mut nonce = 0x6b61_0000_u64;
                 while !stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
-                    std::thread::sleep(KEEPALIVE_POLL);
+                    match wake_rx.recv_timeout(KEEPALIVE_POLL) {
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        // The client was dropped (or the sender is gone).
+                        _ => break,
+                    }
                     let idle = {
                         let st = shared.lock().unwrap_or_else(|e| e.into_inner());
                         st.last_send.map(|t| t.elapsed()).unwrap_or_default()
@@ -295,6 +302,9 @@ impl HeadlessClient {
                     if idle < KEEPALIVE_IDLE {
                         continue;
                     }
+                    if stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
                     let ok = match g.as_mut() {
                         Some(w) => write_nonblocking(w, &frame).is_ok(),
                         None => false,
@@ -310,7 +320,12 @@ impl HeadlessClient {
                 }
             })
             .map_err(|e| format!("failed to start keepalive thread: {e}"))?;
-        self.keepalive = Some(Keepalive { state, stop });
+        self.keepalive = Some(Keepalive {
+            state,
+            stop,
+            wake,
+            thread,
+        });
         Ok(())
     }
 
@@ -1747,23 +1762,21 @@ impl Drop for HeadlessClient {
         if let Some(k) = &self.keepalive {
             k.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        if self.background.is_some() {
-            // The background task owns a duplicate descriptor until it is aborted.
-            #[cfg(unix)]
-            {
-                use std::os::fd::AsFd;
-                if let Ok(fd) = self.stream.as_fd().try_clone_to_owned() {
-                    let _ = std::net::TcpStream::from(fd).shutdown(std::net::Shutdown::Both);
-                }
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::io::AsSocket;
-                if let Ok(fd) = self.stream.as_socket().try_clone_to_owned() {
-                    let _ = std::net::TcpStream::from(fd).shutdown(std::net::Shutdown::Both);
-                }
+        if self.background.is_some() || self.keepalive.is_some() {
+            // Background reader and keepalive threads own duplicate descriptors.
+            // Shut down without taking write_gate: the keepalive may be writing.
+            if let Ok(stream) = duplicate_stream(&self.stream) {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
             }
             self.background = None;
+        }
+        if let Some(k) = self.keepalive.take() {
+            let _ = k.wake.send(());
+            let _ = k.thread.join();
+            self.write_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
         }
     }
 }
@@ -2101,5 +2114,30 @@ mod tests {
             );
         }
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn dropping_keepalive_client_closes_connection_immediately() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let mut client = HeadlessClient::connect(&addr).await.expect("connect");
+        let (mut peer, _) = listener.accept().await.expect("accept");
+        client.start_keepalive().expect("start keepalive");
+        let gate = std::sync::Arc::downgrade(&client.write_gate);
+
+        drop(client);
+
+        // Deterministic regardless of CI load: the heartbeat thread must have
+        // exited and released its duplicate descriptor before drop returns.
+        assert!(
+            gate.upgrade().is_none(),
+            "keepalive thread still holds the socket after dropping the client"
+        );
+        let mut buf = [0u8; 1];
+        let n = timeout(Duration::from_secs(1), peer.read(&mut buf))
+            .await
+            .expect("peer should observe disconnect")
+            .expect("read");
+        assert_eq!(n, 0);
     }
 }
