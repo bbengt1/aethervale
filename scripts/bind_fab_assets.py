@@ -336,8 +336,12 @@ def scan_content_dir_offline(content_dir: pathlib.Path) -> list[DiscoveredAsset]
     return discovered
 
 
-def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredAsset]:
-    """Live UE 5.9 AssetRegistry scan + ADR-0017 §3.1 invariant enforcement."""
+def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]], enforce: bool = True) -> list[DiscoveredAsset]:
+    """Live UE 5.9 AssetRegistry scan + ADR-0017 §3.1 invariant enforcement.
+
+    With enforce=False the scan is read-only: it measures assets but never changes
+    Nanite or material settings, recompiles materials or saves assets (safe headless).
+    """
     import unreal  # type: ignore[import-not-found]
 
     registry = unreal.AssetRegistryHelpers.get_asset_registry()
@@ -388,14 +392,14 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
                 bounds_min = (float(bounds.min.x), float(bounds.min.y), float(bounds.min.z))
                 bounds_max = (float(bounds.max.x), float(bounds.max.y), float(bounds.max.z))
                 nanite_settings = loaded.get_editor_property("nanite_settings")
-                if not nanite_settings.enabled:
+                if enforce and not nanite_settings.enabled:
                     nanite_settings.enabled = True
                     loaded.set_editor_property("nanite_settings", nanite_settings)
                     unreal.EditorAssetLibrary.save_loaded_asset(loaded)
-                nanite_enabled = True
+                nanite_enabled = bool(nanite_settings.enabled) or enforce
 
                 # Ensure every bound material has ISM + Nanite usage flags enabled
-                for mat_slot in loaded.get_editor_property("static_materials") or []:
+                for mat_slot in (loaded.get_editor_property("static_materials") or []) if enforce else []:
                     mat_iface = mat_slot.material_interface
                     if mat_iface is None:
                         continue
@@ -875,7 +879,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         try:
             import unreal  # noqa: F401
-            discovered = scan_and_enforce_ue5_assets(slots)
+            # The footprint report only reads and measures; never modify assets for it.
+            discovered = scan_and_enforce_ue5_assets(slots, enforce=not args.report_footprints)
         except ImportError:
             discovered = scan_content_dir_offline(DEFAULT_REPO_ROOT / "client-ue" / "Content")
 

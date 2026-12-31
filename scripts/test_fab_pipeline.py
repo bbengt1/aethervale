@@ -159,6 +159,84 @@ class TestBindFabAssets(unittest.TestCase):
             "static_mesh",
         )
 
+
+class TestLiveScanReadOnly(unittest.TestCase):
+    """The in-editor scan must work on UE 5.9's AssetData API and stay read-only for reports (#271)."""
+
+    def _fake_unreal(self):
+        import types
+
+        def boom(*_a, **_k):
+            raise AssertionError("read-only scan must not modify or save assets")
+
+        class Vec:
+            def __init__(self, x, y, z):
+                self.x, self.y, self.z = x, y, z
+
+        class Box:
+            min = Vec(-500.0, -400.0, 0.0)
+            max = Vec(500.0, 400.0, 900.0)
+
+        class Material:
+            def get_editor_property(self, _name):
+                return False
+
+            def set_editor_property(self, *_a):
+                boom()
+
+        mat = Material()
+
+        class Nanite:
+            enabled = False
+
+        class Mesh:
+            def get_bounding_box(self):
+                return Box()
+
+            def get_editor_property(self, name):
+                if name == "nanite_settings":
+                    return Nanite()
+                if name == "static_materials":
+                    return [types.SimpleNamespace(material_interface=mat)]
+                return None
+
+            def set_editor_property(self, *_a):
+                boom()
+
+        class AssetData:  # UE 5.9: no get_soft_object_path()
+            asset_class_path = types.SimpleNamespace(asset_name="StaticMesh")
+            asset_name = "SM_ReadOnlyProbe"
+            package_name = "/Game/Probe/SM_ReadOnlyProbe"
+
+            def to_soft_object_path(self):
+                return "/Game/Probe/SM_ReadOnlyProbe.SM_ReadOnlyProbe"
+
+            def get_asset(self):
+                return Mesh()
+
+        registry = types.SimpleNamespace(get_assets_by_path=lambda *_a, **_k: [AssetData()])
+        return types.SimpleNamespace(
+            AssetRegistryHelpers=types.SimpleNamespace(get_asset_registry=lambda: registry),
+            Material=Material,
+            MaterialEditingLibrary=types.SimpleNamespace(recompile_material=boom),
+            EditorAssetLibrary=types.SimpleNamespace(save_loaded_asset=boom),
+        )
+
+    def test_read_only_scan_measures_without_modifying(self) -> None:
+        saved = sys.modules.get("unreal")
+        sys.modules["unreal"] = self._fake_unreal()
+        try:
+            found = bind_fab_assets.scan_and_enforce_ue5_assets([], enforce=False)
+        finally:
+            if saved is None:
+                sys.modules.pop("unreal", None)
+            else:
+                sys.modules["unreal"] = saved
+        probe = [a for a in found if a.asset_name == "SM_ReadOnlyProbe"]
+        self.assertEqual(len(probe), 1)
+        self.assertEqual(probe[0].object_path, "/Game/Probe/SM_ReadOnlyProbe.SM_ReadOnlyProbe")
+        self.assertEqual(probe[0].bounds_max_cm, (500.0, 400.0, 900.0))
+
 if __name__ == "__main__":
     unittest.main()
 
