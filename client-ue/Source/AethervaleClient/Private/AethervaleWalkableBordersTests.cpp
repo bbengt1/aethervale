@@ -7,7 +7,9 @@
 #include "Misc/AutomationTest.h"
 #include "MovementSim.h"
 #include "UI/AethervaleMinimap.h"
+#include "UI/AethervaleWorldMap.h"
 #include "UI/AethervaleWorldMapLayout.h"
+#include "UI/AethervaleWorldOverviewCanvas.h"
 #include "UObject/Package.h"
 #include "ZoneLinks.h"
 
@@ -188,8 +190,29 @@ bool FAethervaleWalkableBordersWorldMapLinksTest::RunTest(const FString& Paramet
 	TestFalse(TEXT("Found protocol/terrain"), TerrainDir.IsEmpty());
 
 	const TArray<FAethervaleWorldZone> Zones = FAethervaleWorldMapData::LoadZonesFromDirectory(TerrainDir);
-	const TArray<FAethervaleWorldLink> Links = FAethervaleWorldMapData::LoadLinksFromDirectory(TerrainDir);
-	TestEqual(TEXT("Exactly 3 links loaded from zone_links.json"), Links.Num(), 3);
+	const TArray<FAethervaleWorldLink> LoadedLinks = FAethervaleWorldMapData::LoadLinksFromDirectory(TerrainDir);
+	TestEqual(TEXT("Exactly 3 links loaded from zone_links.json"), LoadedLinks.Num(), 3);
+
+	TSharedRef<SAethervaleWorldMap::SWorldOverviewCanvas> Canvas = SNew(SAethervaleWorldMap::SWorldOverviewCanvas);
+	const TArray<FAethervaleWorldLink>& Links = Canvas->GetLinks();
+	const TArray<FAethervaleWorldLink>& ExpectedLinks = FAethervaleWorldMapData::GetLinks();
+	if (!TestTrue(TEXT("World overview canvas has corridor links"), Links.Num() > 0))
+	{
+		return false;
+	}
+	bool bMatches = Links.Num() == ExpectedLinks.Num();
+	for (int32 i = 0; bMatches && i < Links.Num(); ++i)
+	{
+		const FAethervaleWorldLink& Actual = Links[i];
+		const FAethervaleWorldLink& Expected = ExpectedLinks[i];
+		bMatches = Actual.Id == Expected.Id
+			&& Actual.ZoneIds[0] == Expected.ZoneIds[0]
+			&& Actual.ZoneIds[1] == Expected.ZoneIds[1]
+			&& Actual.StartWorldXZ == Expected.StartWorldXZ
+			&& Actual.EndWorldXZ == Expected.EndWorldXZ
+			&& Actual.WidthMeters == Expected.WidthMeters;
+	}
+	TestTrue(TEXT("World overview canvas links match FAethervaleWorldMapData::GetLinks()"), bMatches);
 
 	const FAethervaleWorldMapLayout Layout = FAethervaleWorldMapData::BuildLayout(Zones, 1, FVector2D(640.0, 480.0), 28.0, &Links);
 	TestEqual(TEXT("Layout projects all 3 links"), Layout.Links.Num(), 3);
