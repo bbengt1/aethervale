@@ -2764,6 +2764,37 @@ pub async fn loot_inventory_and_equipment(addr: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Wait for an out-of-range rejection, failing immediately on an interaction response.
+/// Ambient world messages (snapshots, spawns, chat, etc.) are ignored.
+async fn expect_friendly_npc_out_of_range(
+    client: &mut HeadlessClient,
+    action: &str,
+) -> Result<(), String> {
+    let response = client
+        .recv_until(Duration::from_secs(2), |msg| match msg {
+            ServerMessage::Error { ref code, .. } if code == "out_of_range" => Some(Ok(())),
+            // The initial quest sync may still be queued; only an accepted quest is a failure.
+            ServerMessage::QuestSync { ref quests }
+                if quests.iter().all(|q| {
+                    q.quest_id != "training_grounds"
+                        || !matches!(q.status.as_str(), "in_progress" | "ready" | "completed")
+                }) =>
+            {
+                None
+            }
+            unexpected @ (ServerMessage::Error { .. }
+            | ServerMessage::QuestSync { .. }
+            | ServerMessage::VendorCatalog { .. }
+            | ServerMessage::NpcVoice { .. }
+            | ServerMessage::EconomyResult { .. }) => Some(Err(unexpected)),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("expected out_of_range for {action} away from NPCs: {e}"))?;
+    response
+        .map_err(|msg| format!("expected out_of_range for {action} away from NPCs, got {msg:?}"))
+}
+
 /// Scenario 18 (Milestone 10): Friendly NPCs (Captain Aldric & Merchant Mara) are
 /// invulnerable to hostile abilities (`invalid_target`), reject wrong-role actions
 /// (`invalid_target`), and enforce the 5.0 m planar interact range (`out_of_range`).
@@ -2795,26 +2826,34 @@ pub async fn friendly_npcs_invulnerable_and_range(addr: &str) -> Result<(), Stri
         ));
     }
 
-    // At default spawn (0, 0), both (-4.5, -3.5) and (4.5, -3.5) are 5.70 m away (> 5.0 m).
+    // New characters spawn up to 2 m from the origin, which can put them within
+    // 5 m of an NPC. (0, 4) is about 8.75 m from both Aldric (-4.5, -3.5)
+    // and Mara (4.5, -3.5).
+    let away = Vec3 {
+        x: 0.0,
+        y: info.position.y,
+        z: 4.0,
+    };
+    let pos = client
+        .walk_within_range(info.entity_id, away, 0.5, 120)
+        .await?;
+    for npc in [aldric, mara] {
+        let dist = pos.planar_distance(&npc.position);
+        if dist < 6.0 {
+            return Err(format!(
+                "expected to be at least 6.0 m from {} before out_of_range checks, got {dist:.2} m at {pos:?}",
+                npc.archetype
+            ));
+        }
+    }
+
     client
         .quest_accept(aldric.entity_id, "training_grounds")
         .await?;
-    client
-        .recv_until(Duration::from_secs(2), |msg| match msg {
-            ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
-            _ => None,
-        })
-        .await
-        .map_err(|e| format!("expected out_of_range for QuestAccept from spawn: {e}"))?;
+    expect_friendly_npc_out_of_range(&mut client, "QuestAccept").await?;
 
     client.vendor_catalog_request(mara.entity_id).await?;
-    client
-        .recv_until(Duration::from_secs(2), |msg| match msg {
-            ServerMessage::Error { code, .. } if code == "out_of_range" => Some(()),
-            _ => None,
-        })
-        .await
-        .map_err(|e| format!("expected out_of_range for VendorCatalogRequest from spawn: {e}"))?;
+    expect_friendly_npc_out_of_range(&mut client, "VendorCatalogRequest").await?;
 
     // Walk within 3.0 m of Captain Aldric -> hostile ability rejected with invalid_target,
     // and VendorCatalogRequest on a quest_giver rejected with invalid_target.
