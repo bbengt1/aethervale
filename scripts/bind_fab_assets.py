@@ -367,7 +367,13 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]]) -> list[DiscoveredA
             else:
                 continue
 
-            obj_path = str(asset_data.get_soft_object_path())
+            # UE 5.x AssetData exposes to_soft_object_path(); older builds had object_path.
+            if hasattr(asset_data, "to_soft_object_path"):
+                obj_path = str(asset_data.to_soft_object_path())
+            elif hasattr(asset_data, "object_path"):
+                obj_path = str(asset_data.object_path)
+            else:
+                obj_path = f"{asset_data.package_name}.{asset_data.asset_name}"
             name = str(asset_data.asset_name)
             measured_height = 0.0
             nanite_enabled = False
