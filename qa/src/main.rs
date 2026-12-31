@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 fn print_usage() {
     eprintln!(
-        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|kingsmarket_reach|m20_relog_race|m20_221_borders|m20_tick_load|m20_v12|timeout] [--idle-timeout-ms MS] [--duration-secs SECS] [--server-log PATH] [--require-server-ticks] [--server-bin PATH]"
+        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|kingsmarket_reach|m20_relog_race|m20_221_borders|m20_tick_load|m20_v12|timeout] [--smoke-fixed-accounts] [--idle-timeout-ms MS] [--duration-secs SECS] [--server-log PATH] [--require-server-ticks] [--server-bin PATH]"
     );
 }
 
@@ -22,6 +22,7 @@ async fn main() -> ExitCode {
     let mut duration_secs: Option<u64> = None;
     let mut server_log: Option<std::path::PathBuf> = None;
     let mut require_server_ticks = false;
+    let mut smoke_fixed_accounts = false;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -84,6 +85,7 @@ async fn main() -> ExitCode {
                 }
             }
             "--require-server-ticks" => require_server_ticks = true,
+            "--smoke-fixed-accounts" => smoke_fixed_accounts = true,
             "-h" | "--help" => {
                 print_usage();
                 return ExitCode::SUCCESS;
@@ -94,6 +96,14 @@ async fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+
+    if smoke_fixed_accounts {
+        if suite != "smoke" {
+            eprintln!("--smoke-fixed-accounts requires --suite smoke");
+            return ExitCode::from(2);
+        }
+        scenarios::enable_fixed_smoke_accounts();
     }
 
     let load_options = duration_secs.is_some() || server_log.is_some() || require_server_ticks;

@@ -19,6 +19,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 mod m19_1;
+mod smoke_accounts;
+pub use smoke_accounts::enable as enable_fixed_smoke_accounts;
 mod m19_1_collision;
 mod m20_221_borders;
 mod m20_relog_race;
@@ -73,8 +75,8 @@ fn find_entity(entities: &[EntitySnapshot], id: u64) -> Option<&EntitySnapshot> 
 
 /// Scenario 1: Basic v0.2 handshake, login, initial stats/spawn bounds, and Ping/Pong keep-alive.
 pub async fn handshake_login_ping(addr: &str) -> Result<(), String> {
-    let name = format!("QaPing_{}", unique_suffix());
-    let (mut client, info) = HeadlessClient::connect_and_login(addr, &name).await?;
+    let name = smoke_accounts::scenario_name(smoke_accounts::PING, "QaPing_", unique_suffix());
+    let (mut client, info) = smoke_accounts::connect_and_login(addr, &name).await?;
     if info.zone_id != 1 {
         return Err(format!("expected zone_id 1, got {}", info.zone_id));
     }
@@ -122,11 +124,11 @@ pub async fn handshake_login_ping(addr: &str) -> Result<(), String> {
 /// Scenario 2: Two-client Spawn, movement snapshots, ChatBroadcast (<250ms), and Despawn (<5s).
 pub async fn two_client_walk_chat_despawn(addr: &str) -> Result<(), String> {
     let tag = unique_suffix();
-    let name_a = format!("QaA_{tag}");
-    let name_b = format!("QaB_{tag}");
+    let name_a = smoke_accounts::scenario_name(smoke_accounts::A, "QaA_", tag);
+    let name_b = smoke_accounts::scenario_name(smoke_accounts::B, "QaB_", tag);
 
-    let (mut a, info_a) = HeadlessClient::connect_and_login(addr, &name_a).await?;
-    let (mut b, info_b) = HeadlessClient::connect_and_login(addr, &name_b).await?;
+    let (mut a, info_a) = smoke_accounts::connect_and_login(addr, &name_a).await?;
+    let (mut b, info_b) = smoke_accounts::connect_and_login(addr, &name_b).await?;
 
     if info_a.entity_id == info_b.entity_id {
         return Err(format!("duplicate entity_id {}", info_a.entity_id));

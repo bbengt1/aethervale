@@ -41,10 +41,20 @@ Available `--suite` values:
 # from the repo root
 docker build -f qa/Containerfile -t aethervale-qa:latest .
 # host networking lets the container reach a server bound on the same host
-docker run --rm --network host aethervale-qa:latest --suite smoke --addr 127.0.0.1:7777
+docker run --rm --network host aethervale-qa:latest --suite smoke --smoke-fixed-accounts --addr 127.0.0.1:7777
 ```
 
-The default command is `--suite smoke --addr 127.0.0.1:7777`. The container exits non-zero if any scenario fails.
+The default command is `--suite smoke --smoke-fixed-accounts --addr 127.0.0.1:7777`. The container exits non-zero if any scenario fails.
+
+### Post-deploy smoke accounts
+
+Always use fixed accounts when running smoke tests against the live server:
+
+```bash
+aethervale-qa --addr 127.0.0.1:7777 --suite smoke --smoke-fixed-accounts
+```
+
+The flag is valid only with `--suite smoke`. It logs in as `QaSmoke_Ping`, `QaSmoke_A` and `QaSmoke_B`, registering each account only when it is missing, and reuses or recreates one same-named character per account. Later deploys, including runs after a failed scenario, reuse these rows instead of adding more. The protocol can delete characters (which leaves tombstones) but cannot delete accounts, so these three accounts intentionally remain. Without the flag, the binary generates unique account names for disposable test servers. Do not run concurrent fixed-account smoke tests against the same server.
 
 ### Milestone 5 Suites (`protocol_version = 4`)
 

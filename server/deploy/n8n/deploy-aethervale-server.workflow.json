@@ -110,7 +110,7 @@
     },
     {
       "parameters": {
-        "command": "=set -euo pipefail\n\"{{ $('Deploy Config').first().json.deploy_dir }}/qa/target/release/aethervale-qa\" --addr 127.0.0.1:7777 --suite smoke"
+        "command": "=set -euo pipefail\n\"{{ $('Deploy Config').first().json.deploy_dir }}/qa/target/release/aethervale-qa\" --addr 127.0.0.1:7777 --suite smoke --smoke-fixed-accounts"
       },
       "id": "ssh-smoke-test",
       "name": "Post-Deploy QA Smoke",
