@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 fn print_usage() {
     eprintln!(
-        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|kingsmarket_reach|m20_relog_race|m20_221_borders|m20_tick_load|m20_v12|timeout] [--smoke-fixed-accounts] [--idle-timeout-ms MS] [--duration-secs SECS] [--server-log PATH] [--require-server-ticks] [--server-bin PATH]"
+        "Usage: aethervale-qa [--addr HOST:PORT] [--suite all|smoke|movement|chat|negative|combat_negative|combat|persistence|terrain|auth|characters|character_switch|classes|combat_effects|loot_inventory|quests_vendors|m12_equipment|m14_world_expansion|m17_living_world|m18_social_crafting|m19_1_interact|m19_1_collision|kingsmarket_reach|m20_relog_race|m20_221_borders|m20_tick_load|m20_v12|timeout] [--smoke-fixed-accounts (requires env AETHERVALE_SMOKE_PASSWORD)] [--idle-timeout-ms MS] [--duration-secs SECS] [--server-log PATH] [--require-server-ticks] [--server-bin PATH]"
     );
 }
 
@@ -103,7 +103,10 @@ async fn main() -> ExitCode {
             eprintln!("--smoke-fixed-accounts requires --suite smoke");
             return ExitCode::from(2);
         }
-        scenarios::enable_fixed_smoke_accounts();
+        if let Err(error) = scenarios::enable_fixed_smoke_accounts() {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
     }
 
     let load_options = duration_secs.is_some() || server_log.is_some() || require_server_ticks;

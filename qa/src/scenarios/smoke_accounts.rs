@@ -4,22 +4,36 @@
 
 use crate::client::{AuthInfo, HeadlessClient, SessionInfo};
 use crate::protocol::{CharacterAppearance, CharacterSummary, ClientMessage, ServerMessage};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
-static FIXED: AtomicBool = AtomicBool::new(false);
+static FIXED_PASSWORD: OnceLock<String> = OnceLock::new();
+const PASSWORD_ENV: &str = "AETHERVALE_SMOKE_PASSWORD";
 
 pub(super) const PING: &str = "QaSmoke_Ping";
 pub(super) const A: &str = "QaSmoke_A";
 pub(super) const B: &str = "QaSmoke_B";
-const PASSWORD: &str = "QaPassword123!";
+fn smoke_password() -> Result<String, String> {
+    match std::env::var(PASSWORD_ENV) {
+        Ok(password) if !password.is_empty() => Ok(password),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Err(format!(
+            "--smoke-fixed-accounts requires {PASSWORD_ENV} to be set to a non-empty password"
+        )),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{PASSWORD_ENV} must contain valid Unicode"))
+        }
+    }
+}
 
-pub fn enable() {
-    FIXED.store(true, Ordering::Relaxed);
+pub fn enable() -> Result<(), String> {
+    let password = smoke_password()?;
+    FIXED_PASSWORD
+        .set(password)
+        .map_err(|_| "fixed smoke accounts already enabled".to_string())
 }
 
 pub(super) fn enabled() -> bool {
-    FIXED.load(Ordering::Relaxed)
+    FIXED_PASSWORD.get().is_some()
 }
 
 // Used only by the two smoke scenarios.
@@ -84,6 +98,10 @@ pub(super) async fn connect_and_login(
     if !enabled() {
         return HeadlessClient::connect_and_login(addr, name).await;
     }
+    let password = FIXED_PASSWORD
+        .get()
+        .map(String::as_str)
+        .ok_or_else(|| format!("{PASSWORD_ENV} is required for fixed smoke accounts"))?;
     let mut client = HeadlessClient::connect(addr).await?;
     client.handshake().await?;
     let email = email_for(name);
@@ -92,7 +110,7 @@ pub(super) async fn connect_and_login(
         client
             .send(&ClientMessage::AuthLogin {
                 email: email.clone(),
-                password: PASSWORD.to_string(),
+                password: password.to_string(),
             })
             .await?;
         let msg = client.recv(Duration::from_secs(10)).await?;
@@ -106,7 +124,7 @@ pub(super) async fn connect_and_login(
                     client
                         .send(&ClientMessage::AuthRegister {
                             email: email.clone(),
-                            password: PASSWORD.to_string(),
+                            password: password.to_string(),
                         })
                         .await?;
                     let registered = client.recv(Duration::from_secs(10)).await?;
@@ -114,7 +132,7 @@ pub(super) async fn connect_and_login(
                         Some(ServerMessage::AuthReject { reason }) if reason == "email_taken" => {
                             // A wrong password, or another run created the account concurrently.
                             // Log in once more; never create a different account.
-                            break client.login_account(&email, PASSWORD).await?;
+                            break client.login_account(&email, password).await?;
                         }
                         other => {
                             break auth_info(other, "fixed smoke account registration")?;
@@ -149,6 +167,45 @@ pub(super) async fn connect_and_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with_password_env<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = std::env::var_os(PASSWORD_ENV);
+        match value {
+            Some(v) => std::env::set_var(PASSWORD_ENV, v),
+            None => std::env::remove_var(PASSWORD_ENV),
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        match previous {
+            Some(v) => std::env::set_var(PASSWORD_ENV, v),
+            None => std::env::remove_var(PASSWORD_ENV),
+        }
+        match result {
+            Ok(v) => v,
+            Err(e) => std::panic::resume_unwind(e),
+        }
+    }
+
+    #[test]
+    fn missing_smoke_password_is_rejected() {
+        let error = with_password_env(None, smoke_password).unwrap_err();
+        assert!(error.contains("AETHERVALE_SMOKE_PASSWORD"));
+        assert!(error.contains("--smoke-fixed-accounts"));
+    }
+
+    #[test]
+    fn empty_smoke_password_is_rejected() {
+        let error = with_password_env(Some(""), smoke_password).unwrap_err();
+        assert!(error.contains("AETHERVALE_SMOKE_PASSWORD"));
+        assert!(error.contains("non-empty"));
+    }
+
+    #[test]
+    fn smoke_password_is_read_without_trimming() {
+        let password = with_password_env(Some(" local-test-value "), smoke_password).unwrap();
+        assert!(password == " local-test-value ");
+    }
 
     fn character(id: u64, name: &str) -> CharacterSummary {
         CharacterSummary {
