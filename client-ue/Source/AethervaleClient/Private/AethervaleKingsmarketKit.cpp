@@ -470,7 +470,8 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		if (NumKits < NumBuildings)
 		{
 			Current[BuildingIndex] = INDEX_NONE;
-			Search(BuildingIndex + 1, Cost, Kept);
+			// Leaving an outline empty must cost more than any real assignment, so every bound kit is used.
+			Search(BuildingIndex + 1, Cost + 1.0e5, Kept);
 		}
 		for (int32 k = 0; k < NumKits; ++k)
 		{
