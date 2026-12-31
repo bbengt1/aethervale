@@ -243,6 +243,8 @@ async fn login(addr: &str, name: &str, label: &str) -> Result<Bot, String> {
         hp: 100,
         fights: 0,
         fought: false,
+        timing_label: String::new(),
+        reply: BTreeMap::new(),
     };
     Ok(bot)
 }

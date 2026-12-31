@@ -12,7 +12,7 @@ use crate::protocol::{ServerMessage, Vec3, ZONE_2_ID};
 use crate::terrain::HeightmapTerrain;
 use serde::Deserialize;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::f64::consts::PI;
 use std::time::{Duration, Instant};
 
@@ -444,10 +444,23 @@ struct Bot {
     fights: usize,
     /// Set when `defend` moved the player since the last `step`.
     fought: bool,
+    /// Collider currently being probed (for timing logs).
+    timing_label: String,
+    /// label -> (probe moves, max reply latency ms, sum reply latency ms)
+    reply: BTreeMap<String, (u64, f64, f64)>,
 }
 
 impl Bot {
     async fn wait_seq(&mut self, seq: u32, zone: &Zone) -> Result<Vec<Me>, String> {
+        self.wait_seq_timed(seq, zone).await.map(|(seen, _)| seen)
+    }
+
+    /// Like `wait_seq`, also returning when the ack (`last_processed_seq >= seq`) arrived.
+    async fn wait_seq_timed(
+        &mut self,
+        seq: u32,
+        zone: &Zone,
+    ) -> Result<(Vec<Me>, Instant), String> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut seen = Vec::new();
         loop {
@@ -478,7 +491,7 @@ impl Bot {
                         .collect();
                     if last_processed_seq >= seq || self.me.dead {
                         // A dying player drops queued inputs without acking them.
-                        return Ok(seen);
+                        return Ok((seen, Instant::now()));
                     }
                 }
                 Some(ServerMessage::Spawn {
@@ -639,10 +652,22 @@ impl Bot {
         self.fought = false;
         self.defend(zone).await?;
         let mut seq = 0;
+        let sent = Instant::now();
         for _ in 0..burst {
             seq = self.client.send_move(1, 0, 0, yaw, run).await?;
         }
-        self.wait_seq(seq, zone).await
+        let (seen, acked) = self.wait_seq_timed(seq, zone).await?;
+        let ms = acked.duration_since(sent).as_secs_f64() * 1000.0;
+        let e = self
+            .reply
+            .entry(self.timing_label.clone())
+            .or_insert((0, 0.0, 0.0));
+        e.0 += 1;
+        e.2 += ms;
+        if ms > e.1 {
+            e.1 = ms;
+        }
+        Ok(seen)
     }
 }
 
@@ -668,18 +693,28 @@ fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
-async fn travel(bot: &mut Bot, zone: &Zone, target: (f64, f64), stop: f64) -> Result<(), String> {
+async fn travel(
+    bot: &mut Bot,
+    zone: &std::sync::Arc<Zone>,
+    target: (f64, f64),
+    stop: f64,
+) -> Result<(), String> {
     let reach = stop.max(0.45);
     for attempt in 0..6 {
         if dist(xz(bot.me.pos), target) <= reach {
             return Ok(());
         }
-        let path = blocking(|| zone.plan(xz(bot.me.pos), target)).ok_or_else(|| {
-            format!(
-                "{}: no path from ({:.2}, {:.2}) to {target:?}",
-                bot.label, bot.me.pos.x, bot.me.pos.z
-            )
-        })?;
+        let from = xz(bot.me.pos);
+        let plan_zone = std::sync::Arc::clone(zone);
+        let path = tokio::task::spawn_blocking(move || plan_zone.plan(from, target))
+            .await
+            .map_err(|e| format!("{}: path planning task failed: {e}", bot.label))?
+            .ok_or_else(|| {
+                format!(
+                    "{}: no path from ({:.2}, {:.2}) to {target:?}",
+                    bot.label, bot.me.pos.x, bot.me.pos.z
+                )
+            })?;
         let mut replan = false;
         'path: for wp in path {
             let mut guard = 0;
@@ -816,7 +851,7 @@ fn approach_dirs(zone: &Zone, c: &Col, from: (f64, f64)) -> Vec<(f64, f64)> {
 
 async fn approach(
     bot: &mut Bot,
-    zone: &Zone,
+    zone: &std::sync::Arc<Zone>,
     c: &Col,
     start: (f64, f64),
     mode: Mode,
@@ -928,7 +963,10 @@ async fn run_cluster(
 ) -> Result<ClusterReport, String> {
     let zone = zones.get(zone_id);
     let name = format!("M191C{zone_id}x{worker}n{}", unique_suffix());
-    let (client, info) = HeadlessClient::connect_and_login(&addr, &name).await?;
+    let (mut client, info) = HeadlessClient::connect_and_login(&addr, &name).await?;
+    // Keep the connection alive through long synchronous path planning, which
+    // can otherwise exceed the server's idle timeout near the long city walls.
+    client.start_keepalive()?;
     let mut bot = Bot {
         client,
         id: info.entity_id,
@@ -947,6 +985,8 @@ async fn run_cluster(
         hp: 100,
         fights: 0,
         fought: false,
+        timing_label: String::new(),
+        reply: BTreeMap::new(),
     };
     let started_at = Instant::now();
     if zone_id == ZONE_2_ID {
@@ -983,6 +1023,8 @@ async fn run_cluster(
     let mut travel_failures = Vec::new();
     for i in order {
         let c = zone.cols[i].clone();
+        bot.timing_label = c.id.clone();
+        bot.client.set_gap_label(&c.id);
         if std::env::var("QA_COLLISION_TRACE").is_ok() {
             eprintln!(
                 "{} collider {} at ({:.2}, {:.2}) from ({:.2}, {:.2}) t={:.1?}",
@@ -996,7 +1038,11 @@ async fn run_cluster(
             );
         }
         let from = xz(bot.me.pos);
-        let dirs = blocking(|| approach_dirs(&zone, &c, from));
+        let dirs_zone = std::sync::Arc::clone(&zone);
+        let dirs_col = c.clone();
+        let dirs = tokio::task::spawn_blocking(move || approach_dirs(&dirs_zone, &dirs_col, from))
+            .await
+            .map_err(|e| format!("{}: approach planning task failed: {e}", bot.label))?;
         let mut done_dirs = 0;
         for (k, &start) in dirs.iter().enumerate().take(6) {
             let mut ok = true;
@@ -1026,6 +1072,31 @@ async fn run_cluster(
             ));
         }
     }
+    let (gaps, pings) = bot.client.gap_report();
+    let gaps: BTreeMap<String, (f64, u64)> =
+        gaps.into_iter().map(|(l, g, p)| (l, (g, p))).collect();
+    let mut labels: BTreeSet<String> = gaps.keys().cloned().collect();
+    labels.extend(bot.reply.keys().cloned());
+    let (mut worst_gap, mut worst_reply) = ((0.0, String::new()), (0.0, String::new()));
+    for l in labels.iter().filter(|l| !l.is_empty()) {
+        let (gap, kp) = gaps.get(l).copied().unwrap_or((0.0, 0));
+        let (n, mx, sum) = bot.reply.get(l).copied().unwrap_or((0, 0.0, 0.0));
+        let mean = if n > 0 { sum / n as f64 } else { 0.0 };
+        println!(
+            "    timing {}: collider {l}: max send gap {gap:.3}s ({kp} keepalive pings), reply latency max {mx:.1} ms mean {mean:.1} ms over {n} probe moves",
+            bot.label
+        );
+        if gap > worst_gap.0 {
+            worst_gap = (gap, l.clone());
+        }
+        if mx > worst_reply.0 {
+            worst_reply = (mx, l.clone());
+        }
+    }
+    println!(
+        "    timing {}: max send gap {:.3}s ({}), max reply latency {:.1} ms ({}), {pings} keepalive pings",
+        bot.label, worst_gap.0, worst_gap.1, worst_reply.0, worst_reply.1
+    );
     Ok(ClusterReport {
         label: bot.label,
         total: cluster.len(),
