@@ -19241,6 +19241,40 @@ mod tests {
         store.test_sql("DROP TRIGGER fail_border;");
     }
 
+    fn watcher_events(msgs: &[ServerMessage], player: u64) -> (usize, usize) {
+        let spawns = msgs
+            .iter()
+            .filter(|m| matches!(m, ServerMessage::Spawn { entity_id, .. } if *entity_id == player))
+            .count();
+        let despawns = msgs
+            .iter()
+            .filter(
+                |m| matches!(m, ServerMessage::Despawn { entity_id, .. } if *entity_id == player),
+            )
+            .count();
+        (spawns, despawns)
+    }
+
+    async fn border_watchers(
+        mgr: &mut ZoneManager,
+        store: &Arc<SqliteCharacterStore>,
+        source_zone: u32,
+    ) -> (mpsc::Receiver<ServerMessage>, mpsc::Receiver<ServerMessage>) {
+        let dest_zone = 3 - source_zone;
+        let mut source =
+            border_join(mgr, store, 2, "BorderSourceWatch", source_zone, 0.0, 0.0).await;
+        let mut dest = border_join(mgr, store, 3, "BorderDestWatch", dest_zone, 0.0, 0.0).await;
+        for (zid, eid) in [(source_zone, 2_u64), (dest_zone, 3_u64)] {
+            let z = mgr.zones.get_mut(&zid).unwrap();
+            let x = if zid == 1 { 119.0 } else { -119.0 };
+            let y = z.terrain.height_at(x, 2.0);
+            z.players.get_mut(&eid).unwrap().position = Vec3::new(x, y, 2.0);
+        }
+        assert_eq!(watcher_events(&drain_msgs(&mut source), 1), (1, 0));
+        assert_eq!(watcher_events(&drain_msgs(&mut dest), 1), (0, 0));
+        (source, dest)
+    }
+
     async fn assert_refused_crossing_at_seam(reason: ErrorCode, mode: &str) {
         for (zone, start, seam, yaw) in [
             (1_u32, 119.98_f32, 120.0_f32, YAW_POS_X),
@@ -19286,6 +19320,11 @@ mod tests {
                         z.players.get_mut(&1).unwrap().last_combat_tick = z.tick;
                     }
                 }
+            }
+            let mut watchers = None;
+            if mode == "npc" || mode == "economy" {
+                mgr.zones.get_mut(&(3 - zone)).unwrap().npcs.clear();
+                watchers = Some(border_watchers(&mut mgr, &store, zone).await);
             }
             let economy = (reason == ErrorCode::EconomyConflict)
                 .then(|| store.test_economy_in_flight(character));
@@ -19366,6 +19405,20 @@ mod tests {
                     assert!(!z.players.contains_key(&1));
                 }
             }
+            if let Some((source, dest)) = watchers.as_mut() {
+                let source_msgs = drain_msgs(source);
+                let dest_msgs = drain_msgs(dest);
+                assert_eq!(
+                    watcher_events(&source_msgs, 1),
+                    (0, 0),
+                    "{mode}: source watcher must see no Spawn or Despawn: {source_msgs:?}"
+                );
+                assert_eq!(
+                    watcher_events(&dest_msgs, 1),
+                    (0, 0),
+                    "{mode}: destination watcher must see no Spawn or Despawn: {dest_msgs:?}"
+                );
+            }
             if economy.is_some() {
                 drop(economy);
                 let mut seq = 1;
@@ -19375,6 +19428,9 @@ mod tests {
                     "crosses after economy commit ends"
                 );
                 assert_eq!(border_transfers(&drain_msgs(&mut rx)).len(), 1);
+                let (source, dest) = watchers.as_mut().unwrap();
+                assert_eq!(watcher_events(&drain_msgs(source), 1), (0, 1));
+                assert_eq!(watcher_events(&drain_msgs(dest), 1), (1, 0));
             }
         }
     }
@@ -19402,6 +19458,54 @@ mod tests {
     #[tokio::test]
     async fn m20_221_in_flight_economy_refuses_crossing_until_complete() {
         assert_refused_crossing_at_seam(ErrorCode::EconomyConflict, "economy").await;
+    }
+
+    #[tokio::test]
+    async fn m20_221_successful_crossing_notifies_watchers_in_both_zones() {
+        for (zone, start, yaw) in [
+            (1_u32, 119.98_f32, YAW_POS_X),
+            (2_u32, -119.98_f32, YAW_NEG_X),
+        ] {
+            let (mut mgr, store) = border_mgr().await;
+            let mut rx = border_join(&mut mgr, &store, 1, "WatcherCrosser", zone, 0.0, 0.0).await;
+            for z in mgr.zones.values_mut() {
+                z.npcs.clear();
+            }
+            {
+                let z = mgr.zones.get_mut(&zone).unwrap();
+                let y = z.terrain.height_at(start, 0.0);
+                let p = z.players.get_mut(&1).unwrap();
+                p.position = Vec3::new(start, y, 0.0);
+                p.last_combat_tick = 0;
+            }
+            let (mut source, mut dest) = border_watchers(&mut mgr, &store, zone).await;
+            drain_msgs(&mut rx);
+
+            let mut seq = 0;
+            walk_steps(&mut mgr, 1, &mut seq, yaw, 1, true).await;
+            assert_eq!(mgr.entity_zones[&1], 3 - zone);
+            assert_eq!(border_transfers(&drain_msgs(&mut rx)).len(), 1);
+
+            let source_msgs = drain_msgs(&mut source);
+            let dest_msgs = drain_msgs(&mut dest);
+            assert_eq!(watcher_events(&source_msgs, 1), (0, 1), "{source_msgs:?}");
+            assert_eq!(watcher_events(&dest_msgs, 1), (1, 0), "{dest_msgs:?}");
+            assert!(source_msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::Despawn {
+                    entity_id: 1,
+                    reason: DespawnReason::ZoneTransfer,
+                    ..
+                }
+            )));
+
+            // Staying on the destination side must not send duplicate events.
+            mgr.step_tick();
+            assert_eq!(watcher_events(&drain_msgs(&mut source), 1), (0, 0));
+            assert_eq!(watcher_events(&drain_msgs(&mut dest), 1), (0, 0));
+            assert_eq!(mgr.entity_zones[&2], zone);
+            assert_eq!(mgr.entity_zones[&3], 3 - zone);
+        }
     }
 
     #[tokio::test]
