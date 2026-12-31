@@ -1521,20 +1521,29 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 			TArray<FAethervaleKitSlot> OnlySlots;
 		OnlySlots.Add(S);
 		const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, OnlySlots);
-			const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([&B, &SlotId](const FAethervaleKitPlacement& Q)
+			const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([&SlotId](const FAethervaleKitPlacement& Q)
 			{
-				return Q.OwnerId == B.Id && Q.SlotId == SlotId;
+				return Q.SlotId == SlotId;
 			});
 			const FString Label = FString::Printf(TEXT("%s shortfall %.2f m"), *B.Id, Shortfall);
 			if (!TestNotNull(Label + TEXT(" kit placed"), P))
 			{
 				continue;
 			}
+			const FAethervaleTownBuilding* Owner = L.Buildings.FindByPredicate([P](const FAethervaleTownBuilding& Candidate)
+			{
+				return Candidate.Id == P->OwnerId;
+			});
+			if (!TestNotNull(Label + TEXT(" owner building"), Owner))
+			{
+				continue;
+			}
+			const FAethervaleTownBuilding& PlacedOn = *Owner;
 			const TMap<FString, double> Gaps = {
-				{ TEXT("north"), FMath::Max(0.0, P->PlacedMinZ - B.MinZ) },
-				{ TEXT("south"), FMath::Max(0.0, B.MaxZ - P->PlacedMaxZ) },
-				{ TEXT("east"), FMath::Max(0.0, B.MaxX - P->PlacedMaxX) },
-				{ TEXT("west"), FMath::Max(0.0, P->PlacedMinX - B.MinX) },
+				{ TEXT("north"), FMath::Max(0.0, P->PlacedMinZ - PlacedOn.MinZ) },
+				{ TEXT("south"), FMath::Max(0.0, PlacedOn.MaxZ - P->PlacedMaxZ) },
+				{ TEXT("east"), FMath::Max(0.0, PlacedOn.MaxX - P->PlacedMaxX) },
+				{ TEXT("west"), FMath::Max(0.0, P->PlacedMinX - PlacedOn.MinX) },
 			};
 			TestTrue(Label + TEXT(" north gap recorded"), FMath::IsNearlyEqual(P->GapNorthM, Gaps[TEXT("north")], 1e-6));
 			TestTrue(Label + TEXT(" south gap recorded"), FMath::IsNearlyEqual(P->GapSouthM, Gaps[TEXT("south")], 1e-6));
@@ -1548,7 +1557,7 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 					FMath::IsNearlyEqual(Gaps[Side], Shortfall, 0.001));
 				for (int32 i = 0; i < L.Parts.Num(); ++i)
 				{
-					if (L.Parts[i].ColliderId.StartsWith(B.Id + TEXT("_wall_") + Side))
+					if (L.Parts[i].ColliderId.StartsWith(PlacedOn.Id + TEXT("_wall_") + Side))
 					{
 						TestTrue(Label + TEXT(" ") + L.Parts[i].ColliderId + TEXT(" fallback wall hidden"),
 							Plan.IsPartHidden(i));
@@ -1563,7 +1572,7 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 			(void)ExpectedGaps;
 			for (const FAethervaleKitSideGap& Gap : Plan.SideGaps)
 			{
-				TestTrue(Label + TEXT(" warning names this building"), Gap.BuildingId == B.Id);
+				TestTrue(Label + TEXT(" warning names this building"), Gap.BuildingId == PlacedOn.Id);
 				const double* Want = Gaps.Find(Gap.Side);
 				TestTrue(Label + TEXT(" warning records the side gap"), Want && FMath::IsNearlyEqual(*Want, Gap.GapM, 1e-6));
 			}
@@ -1575,7 +1584,7 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 				{
 					for (int32 i = 0; i < L.Parts.Num(); ++i)
 					{
-						if (L.Parts[i].ColliderId.StartsWith(B.Id + TEXT("_wall_") + Side))
+						if (L.Parts[i].ColliderId.StartsWith(PlacedOn.Id + TEXT("_wall_") + Side))
 						{
 							++DoorWalls;
 							TestTrue(Label + TEXT(" ") + L.Parts[i].ColliderId + TEXT(" hidden for an exact fit"), Plan.IsPartHidden(i));
@@ -1664,15 +1673,24 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 			TArray<FAethervaleKitSlot> Slots;
 			Slots.Add(S);
 			const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, Slots);
-			const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([&B, &SlotId](const FAethervaleKitPlacement& Q)
+			const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([&SlotId](const FAethervaleKitPlacement& Q)
 			{
-				return Q.OwnerId == B.Id && Q.SlotId == SlotId;
+				return Q.SlotId == SlotId;
 			});
 			const FString Label = FString::Printf(TEXT("%s 10%% mismatch mode %d"), *B.Id, Mode);
 			if (!TestNotNull(Label + TEXT(" placed"), P))
 			{
 				continue;
 			}
+			const FAethervaleTownBuilding* Owner = L.Buildings.FindByPredicate([P](const FAethervaleTownBuilding& Candidate)
+			{
+				return Candidate.Id == P->OwnerId;
+			});
+			if (!TestNotNull(Label + TEXT(" owner building"), Owner))
+			{
+				continue;
+			}
+			const FAethervaleTownBuilding& PlacedOn = *Owner;
 			++Checked;
 			const TMap<FString, double> Gaps = {
 				{ TEXT("north"), P->GapNorthM }, { TEXT("south"), P->GapSouthM },
@@ -1683,7 +1701,7 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 			{
 				for (int32 i = 0; i < L.Parts.Num(); ++i)
 				{
-					if (L.Parts[i].ColliderId.StartsWith(B.Id + TEXT("_wall_") + Pair.Key))
+					if (L.Parts[i].ColliderId.StartsWith(PlacedOn.Id + TEXT("_wall_") + Pair.Key))
 					{
 						TestTrue(FString::Printf(TEXT("%s: %s (%.2f m short) fallback wall hidden"), *Label, *L.Parts[i].ColliderId, Pair.Value), Plan.IsPartHidden(i));
 					}
@@ -1692,31 +1710,31 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 			(void)Kept;
 			if (Mode == 0)
 			{
-				const double Lateral = B.Door.bAlongX ? P->GapEastM : P->GapNorthM;
+				const double Lateral = PlacedOn.Door.bAlongX ? P->GapEastM : P->GapNorthM;
 				TestTrue(Label + TEXT(" lateral gap"), FMath::IsNearlyEqual(Lateral, 0.5 * Front * (1.0 - 1.0 / 1.1), 0.001));
 			}
 			else
 			{
 				// Door alignment still puts the front on the door wall center line; the back loses the rest.
-				const double Back = Depth - B.Door.HalfThickness - MeshDepth;
+				const double Back = Depth - PlacedOn.Door.HalfThickness - MeshDepth;
 				double BackGap = 0.0;
 				double DoorGap = 0.0;
-				const double CX = 0.5 * (B.MinX + B.MaxX);
-				const double CZ = 0.5 * (B.MinZ + B.MaxZ);
-				if (B.Door.bAlongX)
+				const double CX = 0.5 * (PlacedOn.MinX + PlacedOn.MaxX);
+				const double CZ = 0.5 * (PlacedOn.MinZ + PlacedOn.MaxZ);
+				if (PlacedOn.Door.bAlongX)
 				{
-					DoorGap = B.Door.Z < CZ ? P->GapNorthM : P->GapSouthM;
-					BackGap = B.Door.Z < CZ ? P->GapSouthM : P->GapNorthM;
+					DoorGap = PlacedOn.Door.Z < CZ ? P->GapNorthM : P->GapSouthM;
+					BackGap = PlacedOn.Door.Z < CZ ? P->GapSouthM : P->GapNorthM;
 				}
 				else
 				{
-					DoorGap = B.Door.X < CX ? P->GapWestM : P->GapEastM;
-					BackGap = B.Door.X < CX ? P->GapEastM : P->GapWestM;
+					DoorGap = PlacedOn.Door.X < CX ? P->GapWestM : P->GapEastM;
+					BackGap = PlacedOn.Door.X < CX ? P->GapEastM : P->GapWestM;
 				}
 				TestTrue(Label + TEXT(" door side is 0.3 m short"), FMath::IsNearlyEqual(DoorGap, 0.3, 0.001));
 				TestTrue(Label + TEXT(" back gap"), FMath::IsNearlyEqual(BackGap, Back, 0.001));
 			}
-			if (B.Id == TEXT("z3_auction_house"))
+			if (PlacedOn.Id == TEXT("z3_auction_house"))
 			{
 				if (Mode == 0)
 				{
