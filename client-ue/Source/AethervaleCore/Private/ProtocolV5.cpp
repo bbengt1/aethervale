@@ -340,7 +340,8 @@ EServerMessageEpochClass FProtocolV5::ClassifyServerMessageEpoch(std::string_vie
 		|| msg_type == "EconomyResult"
 		|| msg_type == "MailPage"
 		|| msg_type == "MailDetail"
-		|| msg_type == "MailNotice") {
+		|| msg_type == "MailNotice"
+		|| msg_type == "MailBlockList") {
 		return EServerMessageEpochClass::AccountLevel;
 	}
 	return EServerMessageEpochClass::Unknown;
@@ -748,6 +749,227 @@ std::string FProtocolV5::MakeCraftRequest(uint64_t station_object_id, std::strin
 	oss << "{\"type\":\"CraftRequest\",\"zone_epoch\":" << zone_epoch
 		<< ",\"station_object_id\":" << station_object_id
 		<< ",\"recipe_id\":\"" << EscapeJsonString(recipe_id) << "\"}";
+	return oss.str();
+}
+
+namespace {
+void AppendEconomyItemsJson(std::ostringstream& oss, const std::vector<FEconomyItemEntry>& items) {
+	oss << "[";
+	for (size_t i = 0; i < items.size(); ++i) {
+		if (i > 0) {
+			oss << ",";
+		}
+		oss << "{\"item_id\":\"" << FProtocolV5::EscapeJsonString(items[i].item_id)
+			<< "\",\"quantity\":" << items[i].quantity << "}";
+	}
+	oss << "]";
+}
+} // namespace
+
+std::string FEconomyRequestTracker::AcquireRequestId(std::string_view action_key) {
+	for (auto& e : entries_) {
+		if (e.action_key == action_key) {
+			e.retryable = false;
+			return e.request_id;
+		}
+	}
+	FEntry entry;
+	entry.action_key = std::string(action_key);
+	entry.request_id = FProtocolV5::GenerateEconomyRequestId();
+	entry.retryable = false;
+	entries_.push_back(entry);
+	return entry.request_id;
+}
+
+void FEconomyRequestTracker::MarkRetryableFailure() {
+	for (auto& e : entries_) {
+		e.retryable = true;
+	}
+}
+
+void FEconomyRequestTracker::OnEnterWorld(int64_t character_id) {
+	if (character_id_.has_value() && *character_id_ != character_id) {
+		entries_.clear();
+	}
+	character_id_ = character_id;
+}
+
+void FEconomyRequestTracker::Complete(std::string_view request_id) {
+	if (request_id.empty()) {
+		return;
+	}
+	entries_.erase(
+		std::remove_if(entries_.begin(), entries_.end(),
+			[request_id](const FEntry& e) { return e.request_id == request_id; }),
+		entries_.end());
+}
+
+void FEconomyRequestTracker::OnError(std::string_view request_id, std::string_view code) {
+	if (request_id.empty()) {
+		return;
+	}
+	const bool retryable = (code == "persistence_failed" || code == "economy_conflict");
+	for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+		if (it->request_id == request_id) {
+			if (retryable) {
+				it->retryable = true;
+			} else {
+				entries_.erase(it);
+			}
+			return;
+		}
+	}
+}
+
+void FEconomyRequestTracker::Clear() {
+	entries_.clear();
+}
+
+bool FEconomyRequestTracker::HasPending(std::string_view request_id) const {
+	for (const auto& e : entries_) {
+		if (e.request_id == request_id) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FEconomyRequestTracker::IsRetryable(std::string_view request_id) const {
+	for (const auto& e : entries_) {
+		if (e.request_id == request_id) {
+			return e.retryable;
+		}
+	}
+	return false;
+}
+
+std::string FProtocolV5::MakeTradeRequest(uint64_t target_entity_id, uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"TradeRequest\",\"zone_epoch\":" << zone_epoch
+		<< ",\"target_entity_id\":" << target_entity_id << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeTradeRespond(uint64_t trade_id, bool accept, uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"TradeRespond\",\"zone_epoch\":" << zone_epoch
+		<< ",\"trade_id\":" << trade_id
+		<< ",\"accept\":" << (accept ? "true" : "false") << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeTradeSetOffer(
+	uint64_t trade_id,
+	const std::vector<FEconomyItemEntry>& items,
+	uint32_t gold,
+	uint64_t zone_epoch
+) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"TradeSetOffer\",\"zone_epoch\":" << zone_epoch
+		<< ",\"trade_id\":" << trade_id
+		<< ",\"items\":";
+	AppendEconomyItemsJson(oss, items);
+	oss << ",\"gold\":" << gold << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeTradeConfirm(
+	uint64_t trade_id,
+	uint64_t revision,
+	std::string_view request_id,
+	uint64_t zone_epoch
+) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"TradeConfirm\",\"zone_epoch\":" << zone_epoch
+		<< ",\"trade_id\":" << trade_id
+		<< ",\"revision\":" << revision
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeTradeCancel(uint64_t trade_id, uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"TradeCancel\",\"zone_epoch\":" << zone_epoch
+		<< ",\"trade_id\":" << trade_id << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeMailList(uint32_t page, uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"MailList\",\"zone_epoch\":" << zone_epoch
+		<< ",\"page\":" << page << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeMailRead(int64_t mail_id, uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"MailRead\",\"zone_epoch\":" << zone_epoch
+		<< ",\"mail_id\":" << mail_id << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeMailSend(
+	std::string_view recipient_name,
+	std::string_view subject,
+	std::string_view body,
+	const std::vector<FEconomyItemEntry>& items,
+	uint32_t gold,
+	std::string_view request_id,
+	uint64_t zone_epoch
+) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"MailSend\",\"zone_epoch\":" << zone_epoch
+		<< ",\"recipient_name\":\"" << EscapeJsonString(recipient_name)
+		<< "\",\"subject\":\"" << EscapeJsonString(subject)
+		<< "\",\"body\":\"" << EscapeJsonString(body)
+		<< "\",\"items\":";
+	AppendEconomyItemsJson(oss, items);
+	oss << ",\"gold\":" << gold
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeMailClaim(int64_t mail_id, std::string_view request_id, uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"MailClaim\",\"zone_epoch\":" << zone_epoch
+		<< ",\"mail_id\":" << mail_id
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeMailReturn(int64_t mail_id, std::string_view request_id, uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"MailReturn\",\"zone_epoch\":" << zone_epoch
+		<< ",\"mail_id\":" << mail_id
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeMailDelete(int64_t mail_id, std::string_view request_id, uint64_t zone_epoch) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"MailDelete\",\"zone_epoch\":" << zone_epoch
+		<< ",\"mail_id\":" << mail_id
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeMailBlock(std::string_view character_name, std::string_view request_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"MailBlock\",\"character_name\":\"" << EscapeJsonString(character_name) << "\"";
+	if (!request_id.empty()) {
+		oss << ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"";
+	}
+	oss << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeMailUnblock(std::string_view character_name, std::string_view request_id) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"MailUnblock\",\"character_name\":\"" << EscapeJsonString(character_name) << "\"";
+	if (!request_id.empty()) {
+		oss << ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"";
+	}
+	oss << "}";
 	return oss.str();
 }
 

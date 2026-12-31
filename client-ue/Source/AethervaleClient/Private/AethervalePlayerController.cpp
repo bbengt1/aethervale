@@ -198,6 +198,23 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 		{
 			ZoneChatWidget->TickSpellCast(DeltaTime);
 			ZoneChatWidget->TickPartyInvite(DeltaTime);
+			ZoneChatWidget->TickTradeInvite(DeltaTime);
+			if (ZoneChatWidget->IsMailWindowOpen() && ZoneChatWidget->GetMailWindow().IsValid())
+			{
+				const TSharedPtr<SAethervaleMailWidget> MailWin = ZoneChatWidget->GetMailWindow();
+				const int64 MailboxId = MailWin->GetState().GetMailboxObjectId();
+				const TWeakObjectPtr<AAethervaleWorldObjectActor>* FoundBox = WorldObjectActors.Find(MailboxId);
+				AAethervaleWorldObjectActor* BoxActor = FoundBox ? FoundBox->Get() : nullptr;
+				AAethervalePlayerCharacter* MailChar = Cast<AAethervalePlayerCharacter>(GetPawn());
+				if (!BoxActor || !MailChar || FAethervaleMailWindowState::ShouldAutoClose(true, MailChar->GetPredictedWirePosition(), BoxActor->GetWirePosition()))
+				{
+					ZoneChatWidget->CloseMailWindow();
+				}
+				else if (MailWin->ConsumeRefreshNeeded())
+				{
+					HandleMailRequestPage(MailWin->GetState().GetCurrentPage());
+				}
+			}
 			ZoneChatWidget->TickGuildInvite(DeltaTime);
 			ZoneChatWidget->TickSettings(RealDelta);
 			if (ZoneChatWidget->IsCraftingOpen())
@@ -390,6 +407,14 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnServerErrorCode.AddUObject(this, &AAethervalePlayerController::OnNetServerErrorCode);
 	Net->OnZoneTransfer.AddUObject(this, &AAethervalePlayerController::OnNetZoneTransfer);
 	Net->OnEconomyResult.AddUObject(this, &AAethervalePlayerController::OnNetEconomyResult);
+	Net->OnServerRequestError.AddUObject(this, &AAethervalePlayerController::OnNetServerRequestError);
+	Net->OnTradeInvited.AddUObject(this, &AAethervalePlayerController::OnNetTradeInvited);
+	Net->OnTradeState.AddUObject(this, &AAethervalePlayerController::OnNetTradeState);
+	Net->OnTradeClosed.AddUObject(this, &AAethervalePlayerController::OnNetTradeClosed);
+	Net->OnMailPage.AddUObject(this, &AAethervalePlayerController::OnNetMailPage);
+	Net->OnMailDetail.AddUObject(this, &AAethervalePlayerController::OnNetMailDetail);
+	Net->OnMailNotice.AddUObject(this, &AAethervalePlayerController::OnNetMailNotice);
+	Net->OnMailBlockList.AddUObject(this, &AAethervalePlayerController::OnNetMailBlockList);
 	Net->OnWorldTimeSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldTimeSync);
 	Net->OnWorldObjectSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectSync);
 	Net->OnWorldObjectUpdate.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectUpdate);
@@ -501,7 +526,19 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			.OnQuestAbandonClicked_UObject(this, &AAethervalePlayerController::HandleQuestAbandon)
 			.OnQuestTurnInClicked_UObject(this, &AAethervalePlayerController::HandleQuestTurnIn)
 			.OnVendorBuyClicked_UObject(this, &AAethervalePlayerController::HandleVendorBuy)
-			.OnVendorSellClicked_UObject(this, &AAethervalePlayerController::HandleVendorSell);
+			.OnVendorSellClicked_UObject(this, &AAethervalePlayerController::HandleVendorSell)
+			.OnTradeInviteResponded_UObject(this, &AAethervalePlayerController::HandleTradeInviteResponded)
+			.OnTradeSetOffer_UObject(this, &AAethervalePlayerController::HandleTradeSetOffer)
+			.OnTradeConfirm_UObject(this, &AAethervalePlayerController::HandleTradeConfirm)
+			.OnTradeCancel_UObject(this, &AAethervalePlayerController::HandleTradeCancel)
+			.OnMailRequestPage_UObject(this, &AAethervalePlayerController::HandleMailRequestPage)
+			.OnMailRead_UObject(this, &AAethervalePlayerController::HandleMailRead)
+			.OnMailClaim_UObject(this, &AAethervalePlayerController::HandleMailClaim)
+			.OnMailReturn_UObject(this, &AAethervalePlayerController::HandleMailReturn)
+			.OnMailDelete_UObject(this, &AAethervalePlayerController::HandleMailDelete)
+			.OnMailSend_UObject(this, &AAethervalePlayerController::HandleMailSend)
+			.OnMailBlock_UObject(this, &AAethervalePlayerController::HandleMailBlock)
+			.OnMailUnblock_UObject(this, &AAethervalePlayerController::HandleMailUnblock);
 		ZoneChatWidget->SetMouseSensitivityScale(AAethervalePlayerCharacter::LoadMouseSensitivityScale());
 		AttachSettings();
 		ActiveViewportWidget = ZoneChatWidget;
@@ -648,6 +685,18 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsQuestDialogOpen())
 		{
 			ZoneChatWidget->CloseQuestDialog();
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsTradeWindowOpen())
+		{
+			if (ZoneChatWidget->GetTradeWindow().IsValid())
+			{
+				HandleTradeCancel(ZoneChatWidget->GetTradeWindow()->GetState().GetTradeId());
+			}
+			ZoneChatWidget->CloseTradeWindow();
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsMailWindowOpen())
+		{
+			ZoneChatWidget->CloseMailWindow();
 		}
 		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsVendorPanelOpen())
 		{
@@ -1112,6 +1161,9 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 	{
 		ZoneChatWidget->UpdatePartyState(CachedPartyState, 0, ActiveZoneId);
 		ZoneChatWidget->DismissPartyInvite();
+		ZoneChatWidget->DismissTradeInvite();
+		ZoneChatWidget->CloseTradeWindow();
+		ZoneChatWidget->ResetMailAccountState();
 		ZoneChatWidget->DismissGuildInvite();
 		ZoneChatWidget->CloseCraftingStation();
 		ZoneChatWidget->SetSocialPanelOpen(false);
@@ -1299,6 +1351,44 @@ void AAethervalePlayerController::HandleChatSubmit(const FString& Text)
 					Net->SendChatSend(PartyMsg, TEXT("party"));
 				}
 			}
+		}
+		return;
+	}
+	if (Trimmed.Equals(TEXT("/trade"), ESearchCase::IgnoreCase) || Trimmed.StartsWith(TEXT("/trade "), ESearchCase::IgnoreCase))
+	{
+		int64 TargetEntityId = 0;
+		const FString ArgName = Trimmed.Len() > 6 ? Trimmed.Mid(6).TrimStartAndEnd() : FString();
+		if (!ArgName.IsEmpty())
+		{
+			for (const auto& Pair : RemoteEntities)
+			{
+				if (AAethervaleRemoteCharacter* Remote = Pair.Value.Get())
+				{
+					if (Remote->GetEntityKind() == TEXT("player") && Remote->GetDisplayName().Equals(ArgName, ESearchCase::IgnoreCase))
+					{
+						TargetEntityId = Remote->GetEntityId();
+						break;
+					}
+				}
+			}
+		}
+		else if (CurrentTargetId > 0)
+		{
+			TargetEntityId = CurrentTargetId;
+		}
+		if (TargetEntityId > 0)
+		{
+			if (UGameInstance* GI = GetGameInstance())
+			{
+				if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+				{
+					Net->SendTradeRequest(TargetEntityId);
+				}
+			}
+		}
+		else if (ZoneChatWidget.IsValid())
+		{
+			ZoneChatWidget->AppendChatMessage(TEXT("[Trade] Target a nearby player or use /trade <name>."));
 		}
 		return;
 	}
@@ -1901,6 +1991,11 @@ void AAethervalePlayerController::InteractWorldObject(AAethervaleWorldObjectActo
 				const TArray<FAethervaleCraftRecipe>& RecipesToUse =
 					CachedCraftRecipes.Num() > 0 ? CachedCraftRecipes : Net->GetCachedCraftRecipes();
 				ZoneChatWidget->OpenCraftingStation(ObjEntry.ObjectId, ObjEntry.Name, ObjEntry.StationKind, RecipesToUse);
+			}
+			else if (ObjEntry.Kind == TEXT("mailbox") && ZoneChatWidget.IsValid())
+			{
+				ZoneChatWidget->OpenMailWindowAtMailbox(ObjEntry.ObjectId, ObjEntry.Name);
+				Net->SendMailList(0);
 			}
 			if (AAethervalePlayerCharacter* LocalChar = Cast<AAethervalePlayerCharacter>(GetPawn()))
 			{
@@ -3623,9 +3718,37 @@ void AAethervalePlayerController::OnNetVendorCatalog(const FAethervaleVendorCata
 
 void AAethervalePlayerController::OnNetEconomyResult(const FAethervaleEconomyResultData& Result)
 {
-	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetVendorWindow().IsValid())
+	if (!ZoneChatWidget.IsValid())
+	{
+		return;
+	}
+	if (ZoneChatWidget->GetVendorWindow().IsValid())
 	{
 		ZoneChatWidget->GetVendorWindow()->ApplyEconomyResult(Result.RequestId, Result.Status);
+	}
+	if (ZoneChatWidget->GetTradeWindow().IsValid())
+	{
+		ZoneChatWidget->GetTradeWindow()->ApplyEconomyResult(Result.RequestId, Result.Status);
+	}
+	if (ZoneChatWidget->GetMailWindow().IsValid())
+	{
+		ZoneChatWidget->GetMailWindow()->ApplyEconomyResult(Result.RequestId, Result.Status);
+	}
+}
+
+void AAethervalePlayerController::OnNetServerRequestError(const FString& Code, const FString& RequestId)
+{
+	if (!ZoneChatWidget.IsValid())
+	{
+		return;
+	}
+	if (ZoneChatWidget->GetTradeWindow().IsValid())
+	{
+		ZoneChatWidget->GetTradeWindow()->ApplyError(Code, RequestId);
+	}
+	if (ZoneChatWidget->GetMailWindow().IsValid())
+	{
+		ZoneChatWidget->GetMailWindow()->ApplyError(Code, RequestId);
 	}
 }
 
@@ -3719,6 +3842,9 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 	{
 		ZoneChatWidget->CloseVendorPanel();
 		ZoneChatWidget->CloseCraftingStation();
+		ZoneChatWidget->DismissTradeInvite();
+		ZoneChatWidget->CloseTradeWindow();
+		ZoneChatWidget->CloseMailWindow();
 	}
 
 	LocalSelfState.ZoneId = Data.ToZoneId;
@@ -4393,4 +4519,241 @@ EAethervaleEmoteSitCheck AAethervalePlayerController::CheckEmoteSit(int64* OutSe
 		return EAethervaleEmoteSitCheck::Seat;
 	}
 	return bFoundBlocked ? EAethervaleEmoteSitCheck::Blocked : EAethervaleEmoteSitCheck::Ground;
+}
+
+void AAethervalePlayerController::OnNetTradeInvited(const FAethervaleTradeInvitedData& Invite)
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ShowTradeInvite(Invite);
+	}
+}
+
+void AAethervalePlayerController::OnNetTradeState(const FAethervaleTradeStateData& InState)
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->OpenTradeState(InState);
+	}
+}
+
+void AAethervalePlayerController::OnNetTradeClosed(const FAethervaleTradeClosedData& InClosed)
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		FString Summary;
+		if (ZoneChatWidget->HandleTradeClosed(InClosed, Summary) && !Summary.IsEmpty())
+		{
+			ZoneChatWidget->AppendChatMessage(TEXT("[Trade] ") + Summary);
+		}
+	}
+}
+
+void AAethervalePlayerController::OnNetMailPage(const FAethervaleMailPageData& PageData)
+{
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetMailWindow().IsValid())
+	{
+		ZoneChatWidget->GetMailWindow()->ApplyMailPage(PageData);
+	}
+}
+
+void AAethervalePlayerController::OnNetMailDetail(const FAethervaleMailDetailData& Detail)
+{
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetMailWindow().IsValid())
+	{
+		ZoneChatWidget->GetMailWindow()->ApplyMailDetail(Detail);
+	}
+}
+
+void AAethervalePlayerController::OnNetMailNotice(const FAethervaleMailNoticeData& Notice)
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		ZoneChatWidget->ApplyMailNotice(Notice);
+	}
+}
+
+void AAethervalePlayerController::OnNetMailBlockList(const FAethervaleMailBlockListData& BlockList)
+{
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetMailWindow().IsValid())
+	{
+		ZoneChatWidget->GetMailWindow()->ApplyBlockList(BlockList);
+	}
+}
+
+void AAethervalePlayerController::HandleTradeInviteResponded(int64 TradeId, bool bAccept)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendTradeRespond(TradeId, bAccept);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleTradeSetOffer(int64 TradeId, const TArray<FAethervaleEconomyItemEntry>& Items, int32 Gold)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendTradeSetOffer(TradeId, Items, Gold);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleTradeConfirm(int64 TradeId, int64 Revision)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			const bool bSent = Net->SendTradeConfirm(TradeId, Revision);
+			if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetTradeWindow().IsValid())
+			{
+				ZoneChatWidget->GetTradeWindow()->BeginConfirm(Net->GetLastEconomyRequestId());
+				if (!bSent)
+				{
+					ZoneChatWidget->GetTradeWindow()->FailConfirmSend();
+				}
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleTradeCancel(int64 TradeId)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendTradeCancel(TradeId);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleMailRequestPage(int32 Page)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendMailList(Page);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleMailRead(int64 MailId)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendMailRead(MailId);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleMailClaim(int64 MailId)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			const bool bSent = Net->SendMailClaim(MailId);
+			if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetMailWindow().IsValid())
+			{
+				ZoneChatWidget->GetMailWindow()->BeginMutation(EAethervaleMailPendingAction::Claim, Net->GetLastEconomyRequestId());
+				if (!bSent)
+				{
+					ZoneChatWidget->GetMailWindow()->FailMutationSend();
+				}
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleMailReturn(int64 MailId)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			const bool bSent = Net->SendMailReturn(MailId);
+			if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetMailWindow().IsValid())
+			{
+				ZoneChatWidget->GetMailWindow()->BeginMutation(EAethervaleMailPendingAction::Return, Net->GetLastEconomyRequestId());
+				if (!bSent)
+				{
+					ZoneChatWidget->GetMailWindow()->FailMutationSend();
+				}
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleMailDelete(int64 MailId)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			const bool bSent = Net->SendMailDelete(MailId);
+			if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetMailWindow().IsValid())
+			{
+				ZoneChatWidget->GetMailWindow()->BeginMutation(EAethervaleMailPendingAction::Delete, Net->GetLastEconomyRequestId());
+				if (!bSent)
+				{
+					ZoneChatWidget->GetMailWindow()->FailMutationSend();
+				}
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleMailSend(
+	const FString& Recipient,
+	const FString& Subject,
+	const FString& Body,
+	const TArray<FAethervaleEconomyItemEntry>& Items,
+	int32 Gold)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			const bool bSent = Net->SendMailSend(Recipient, Subject, Body, Items, Gold);
+			if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetMailWindow().IsValid())
+			{
+				ZoneChatWidget->GetMailWindow()->BeginMutation(EAethervaleMailPendingAction::Send, Net->GetLastEconomyRequestId());
+				if (!bSent)
+				{
+					ZoneChatWidget->GetMailWindow()->FailMutationSend();
+				}
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleMailBlock(const FString& CharacterName)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendMailBlock(CharacterName);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleMailUnblock(const FString& CharacterName)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendMailUnblock(CharacterName);
+		}
+	}
 }

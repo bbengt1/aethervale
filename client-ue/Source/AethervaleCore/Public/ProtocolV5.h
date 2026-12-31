@@ -100,6 +100,49 @@ private:
 	std::optional<int64_t> character_id_;
 };
 
+struct FEconomyItemEntry {
+	std::string item_id;
+	uint32_t quantity = 1;
+
+	bool operator==(const FEconomyItemEntry& other) const = default;
+};
+
+/// Tracks idempotency request_id values for TradeConfirm and Mail mutations (protocol v12).
+/// Unresolved requests survive disconnects and relogs of the same character.
+class AETHERVALECORE_API FEconomyRequestTracker {
+public:
+	/// Returns a request_id for `action_key`, reusing the id of an unresolved request with the
+	/// exact same action_key. A different action_key always gets a fresh id.
+	std::string AcquireRequestId(std::string_view action_key);
+
+	/// Marks all in-flight requests retryable (disconnect, timeout, etc.), retaining their ids.
+	void MarkRetryableFailure();
+
+	/// Clears all unresolved requests only when a different character enters the world.
+	void OnEnterWorld(int64_t character_id);
+
+	/// Marks a specific request complete on its EconomyResult. An empty id does nothing.
+	void Complete(std::string_view request_id);
+
+	/// Applies a server Error only to the entry with the same request_id.
+	/// persistence_failed and economy_conflict keep the entry retryable; other errors drop it.
+	void OnError(std::string_view request_id, std::string_view code);
+
+	void Clear();
+	bool HasPending(std::string_view request_id) const;
+	bool IsRetryable(std::string_view request_id) const;
+	size_t Size() const { return entries_.size(); }
+
+private:
+	struct FEntry {
+		std::string action_key;
+		std::string request_id;
+		bool retryable = false;
+	};
+	std::vector<FEntry> entries_;
+	std::optional<int64_t> character_id_;
+};
+
 /// Pure C++20 implementation of Aethervale protocol/messages.md framing, v12 epoch filtering & C->S builders.
 class AETHERVALECORE_API FProtocolV5 {
 public:
@@ -222,6 +265,39 @@ public:
 	static std::string MakeGuildSetMotd(std::string_view motd);
 	static std::string MakeGuildDisband();
 	static std::string MakeCraftRequest(uint64_t station_object_id, std::string_view recipe_id, uint64_t zone_epoch = 0);
+
+	// --- Canonical C -> S v12 Direct Trade & Mail JSON builders (ADR-0023 §7) ---
+	static std::string MakeTradeRequest(uint64_t target_entity_id, uint64_t zone_epoch = 0);
+	static std::string MakeTradeRespond(uint64_t trade_id, bool accept, uint64_t zone_epoch = 0);
+	static std::string MakeTradeSetOffer(
+		uint64_t trade_id,
+		const std::vector<FEconomyItemEntry>& items,
+		uint32_t gold,
+		uint64_t zone_epoch = 0
+	);
+	static std::string MakeTradeConfirm(
+		uint64_t trade_id,
+		uint64_t revision,
+		std::string_view request_id,
+		uint64_t zone_epoch = 0
+	);
+	static std::string MakeTradeCancel(uint64_t trade_id, uint64_t zone_epoch = 0);
+	static std::string MakeMailList(uint32_t page, uint64_t zone_epoch = 0);
+	static std::string MakeMailRead(int64_t mail_id, uint64_t zone_epoch = 0);
+	static std::string MakeMailSend(
+		std::string_view recipient_name,
+		std::string_view subject,
+		std::string_view body,
+		const std::vector<FEconomyItemEntry>& items,
+		uint32_t gold,
+		std::string_view request_id,
+		uint64_t zone_epoch = 0
+	);
+	static std::string MakeMailClaim(int64_t mail_id, std::string_view request_id, uint64_t zone_epoch = 0);
+	static std::string MakeMailReturn(int64_t mail_id, std::string_view request_id, uint64_t zone_epoch = 0);
+	static std::string MakeMailDelete(int64_t mail_id, std::string_view request_id, uint64_t zone_epoch = 0);
+	static std::string MakeMailBlock(std::string_view character_name, std::string_view request_id = {});
+	static std::string MakeMailUnblock(std::string_view character_name, std::string_view request_id = {});
 };
 
 } // namespace aethervale

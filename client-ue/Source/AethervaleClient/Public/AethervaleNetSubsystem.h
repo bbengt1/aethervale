@@ -48,6 +48,14 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleGuildInviteReceivedEvent, const F
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleGuildSyncEvent, const FAethervaleGuildInfo&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleCraftRecipesSyncEvent, const TArray<FAethervaleCraftRecipe>&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleCraftResultEvent, const FAethervaleCraftResult&);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FAethervaleServerRequestErrorEvent, const FString& /*Code*/, const FString& /*RequestId*/);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleTradeInvitedEvent, const FAethervaleTradeInvitedData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleTradeStateEvent, const FAethervaleTradeStateData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleTradeClosedEvent, const FAethervaleTradeClosedData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleMailPageEvent, const FAethervaleMailPageData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleMailDetailEvent, const FAethervaleMailDetailData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleMailNoticeEvent, const FAethervaleMailNoticeData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleMailBlockListEvent, const FAethervaleMailBlockListData&);
 
 /**
  * Non-blocking TCP framed transport wired to AethervaleCore::FProtocolV5.
@@ -116,6 +124,20 @@ public:
 	bool SendGuildSetMotd(const FString& Motd);
 	bool SendGuildDisband();
 	bool SendCraftRequest(int64 StationObjectId, const FString& RecipeId);
+	// --- Canonical C -> S v12 Direct Trade & Mail senders (ADR-0023 §7) ---
+	bool SendTradeRequest(int64 TargetEntityId);
+	bool SendTradeRespond(int64 TradeId, bool bAccept);
+	bool SendTradeSetOffer(int64 TradeId, const TArray<FAethervaleEconomyItemEntry>& Items, int32 Gold);
+	bool SendTradeConfirm(int64 TradeId, int64 Revision);
+	bool SendTradeCancel(int64 TradeId);
+	bool SendMailList(int32 Page);
+	bool SendMailRead(int64 MailId);
+	bool SendMailSend(const FString& RecipientName, const FString& Subject, const FString& Body, const TArray<FAethervaleEconomyItemEntry>& Items, int32 Gold);
+	bool SendMailClaim(int64 MailId);
+	bool SendMailReturn(int64 MailId);
+	bool SendMailDelete(int64 MailId);
+	bool SendMailBlock(const FString& CharacterName);
+	bool SendMailUnblock(const FString& CharacterName);
 	bool SendChatSend(const FString& Text, const FString& Channel = TEXT("zone"));
 	bool SendPing();
 
@@ -171,6 +193,14 @@ public:
 	FAethervaleCraftRecipesSyncEvent OnCraftRecipesSync;
 	FAethervaleCraftResultEvent OnCraftResult;
 	FAethervaleEconomyResultEvent OnEconomyResult;
+	FAethervaleServerRequestErrorEvent OnServerRequestError;
+	FAethervaleTradeInvitedEvent OnTradeInvited;
+	FAethervaleTradeStateEvent OnTradeState;
+	FAethervaleTradeClosedEvent OnTradeClosed;
+	FAethervaleMailPageEvent OnMailPage;
+	FAethervaleMailDetailEvent OnMailDetail;
+	FAethervaleMailNoticeEvent OnMailNotice;
+	FAethervaleMailBlockListEvent OnMailBlockList;
 
 	double GetLastRttMs() const { return LastRttMs; }
 	uint64 GetCurrentZoneEpoch() const { return CurrentZoneEpoch; }
@@ -178,6 +208,8 @@ public:
 	uint64 GetProtocolWarningCount() const { return ProtocolWarningCount; }
 	uint64 GetStaleEpochDropCount() const { return StaleEpochDropCount; }
 	const FString& GetLastVendorRequestId() const { return LastVendorRequestId; }
+	const FString& GetLastEconomyRequestId() const { return LastEconomyRequestId; }
+	const aethervale::FEconomyRequestTracker& GetEconomyRequestTracker() const { return EconomyRequestTracker; }
 	const aethervale::FVendorRequestTracker& GetVendorRequestTracker() const { return VendorRequestTracker; }
 	void MarkVendorRequestRetryable();
 	const TArray<FAethervaleCraftRecipe>& GetCachedCraftRecipes() const { return CachedCraftRecipes; }
@@ -206,4 +238,6 @@ private:
 	uint64 StaleEpochDropCount = 0;
 	aethervale::FVendorRequestTracker VendorRequestTracker;
 	FString LastVendorRequestId;
+	aethervale::FEconomyRequestTracker EconomyRequestTracker;
+	FString LastEconomyRequestId;
 };

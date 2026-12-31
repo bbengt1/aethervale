@@ -832,6 +832,217 @@ struct AETHERVALECLIENT_API FAethervaleCraftResult
 	FString Error;
 };
 
+/** v12 Economy item entry used in direct trade offers and mail attachments (ADR-0023 §3.4, §7). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleEconomyItemEntry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ItemId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Quantity = 1;
+
+	bool operator==(const FAethervaleEconomyItemEntry& Other) const
+	{
+		return ItemId == Other.ItemId && Quantity == Other.Quantity;
+	}
+};
+
+/** v12 S -> C TradeInvited payload (zone-scoped, ADR-0023 §4, §7). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleTradeInvitedData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 TradeId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 FromEntityId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString FromName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 ExpiresInMs = 30000;
+};
+
+/** v12 S -> C TradeState payload (zone-scoped, ADR-0023 §4, §7). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleTradeStateData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 TradeId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 Revision = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 PartnerEntityId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString PartnerName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleEconomyItemEntry> SelfItems;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 SelfGold = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bSelfConfirmed = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleEconomyItemEntry> PartnerItems;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 PartnerGold = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bPartnerConfirmed = false;
+};
+
+/** v12 S -> C TradeClosed payload (zone-scoped, ADR-0023 §4, §7). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleTradeClosedData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 TradeId = 0;
+
+	/** "completed" | "cancelled" | "declined" | "expired" | "failed" */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Result;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Reason;
+};
+
+/** v12 S -> C single mail summary row inside MailPage (ADR-0023 §5, §7). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleMailSummary
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 MailId = 0;
+
+	/** "player" | "returned" | "system" */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Kind;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString SenderName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Subject;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Gold = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 AttachmentCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bIsRead = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bCanReturn = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 CreatedAt = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 ExpiresAt = 0;
+};
+
+/** v12 S -> C MailPage payload (account-level, ADR-0023 §5, §7). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleMailPageData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Page = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 TotalCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bHasMore = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleMailSummary> Mails;
+};
+
+/** v12 S -> C MailDetail payload (account-level, ADR-0023 §5, §7). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleMailDetailData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 MailId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Kind;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString SenderName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Subject;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Body;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Gold = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleEconomyItemEntry> Items;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bIsRead = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bCanReturn = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 CreatedAt = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 ExpiresAt = 0;
+};
+
+/** v12 S -> C MailNotice payload (account-level, ADR-0023 §5, §7). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleMailNoticeData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 UnreadCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 OpenCount = 0;
+};
+
+/** v12 S -> C MailBlockList payload (account-level, full authoritative block list). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleMailBlockListData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FString> BlockedNames;
+};
+
 namespace AethervalePalettes
 {
 	inline FLinearColor GetPaletteColor(int32 PaletteIndex)

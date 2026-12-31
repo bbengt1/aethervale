@@ -120,6 +120,7 @@ void UAethervaleNetSubsystem::Disconnect()
 	// The server may have committed a vendor request whose result never arrived.
 	// Keep it for an identical retry by the same character.
 	VendorRequestTracker.MarkRetryableFailure();
+	EconomyRequestTracker.MarkRetryableFailure();
 	RecvBuffer.clear();
 
 	if (Socket)
@@ -482,6 +483,7 @@ bool UAethervaleNetSubsystem::SendVendorRequest(const aethervale::FVendorRequest
 	if (!bSent)
 	{
 		VendorRequestTracker.MarkRetryableFailure();
+		EconomyRequestTracker.MarkRetryableFailure();
 	}
 	return bSent;
 }
@@ -647,6 +649,256 @@ bool UAethervaleNetSubsystem::SendCraftRequest(int64 StationObjectId, const FStr
 		std::string_view(RecipeUtf8.Get(), RecipeUtf8.Length()),
 		CurrentZoneEpoch
 	));
+}
+
+namespace
+{
+	std::vector<aethervale::FEconomyItemEntry> ToCoreEconomyItems(const TArray<FAethervaleEconomyItemEntry>& Items)
+	{
+		std::vector<aethervale::FEconomyItemEntry> Out;
+		Out.reserve(static_cast<size_t>(Items.Num()));
+		for (const FAethervaleEconomyItemEntry& Entry : Items)
+		{
+			const FTCHARToUTF8 IdUtf8(*Entry.ItemId);
+			aethervale::FEconomyItemEntry CoreItem;
+			CoreItem.item_id = std::string(IdUtf8.Get(), static_cast<size_t>(IdUtf8.Length()));
+			CoreItem.quantity = static_cast<uint32_t>(FMath::Max(1, Entry.Quantity));
+			Out.push_back(std::move(CoreItem));
+		}
+		return Out;
+	}
+
+	TArray<FAethervaleEconomyItemEntry> ParseEconomyItemsArray(const TSharedPtr<FJsonObject>& Obj, const TCHAR* FieldName)
+	{
+		TArray<FAethervaleEconomyItemEntry> Out;
+		const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+		if (!Obj.IsValid() || !Obj->TryGetArrayField(FieldName, Arr) || !Arr)
+		{
+			return Out;
+		}
+		for (const TSharedPtr<FJsonValue>& Val : *Arr)
+		{
+			const TSharedPtr<FJsonObject> ItemObj = Val.IsValid() ? Val->AsObject() : nullptr;
+			if (!ItemObj.IsValid())
+			{
+				continue;
+			}
+			FAethervaleEconomyItemEntry Entry;
+			ItemObj->TryGetStringField(TEXT("item_id"), Entry.ItemId);
+			double QtyNum = 1.0;
+			ItemObj->TryGetNumberField(TEXT("quantity"), QtyNum);
+			Entry.Quantity = static_cast<int32>(FMath::Clamp(QtyNum, 1.0, 200.0));
+			Out.Add(MoveTemp(Entry));
+		}
+		return Out;
+	}
+}
+
+bool UAethervaleNetSubsystem::SendTradeRequest(int64 TargetEntityId)
+{
+	if (TargetEntityId <= 0)
+	{
+		return false;
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakeTradeRequest(
+		static_cast<uint64_t>(TargetEntityId),
+		CurrentZoneEpoch));
+}
+
+bool UAethervaleNetSubsystem::SendTradeRespond(int64 TradeId, bool bAccept)
+{
+	if (TradeId <= 0)
+	{
+		return false;
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakeTradeRespond(
+		static_cast<uint64_t>(TradeId),
+		bAccept,
+		CurrentZoneEpoch));
+}
+
+bool UAethervaleNetSubsystem::SendTradeSetOffer(int64 TradeId, const TArray<FAethervaleEconomyItemEntry>& Items, int32 Gold)
+{
+	if (TradeId <= 0)
+	{
+		return false;
+	}
+	const std::vector<aethervale::FEconomyItemEntry> CoreItems = ToCoreEconomyItems(Items);
+	const uint32_t SafeGold = static_cast<uint32_t>(FMath::Clamp(Gold, 0, 9999999));
+	return SendJsonPayload(aethervale::FProtocolV5::MakeTradeSetOffer(
+		static_cast<uint64_t>(TradeId),
+		CoreItems,
+		SafeGold,
+		CurrentZoneEpoch));
+}
+
+bool UAethervaleNetSubsystem::SendTradeConfirm(int64 TradeId, int64 Revision)
+{
+	if (TradeId <= 0 || Revision < 0)
+	{
+		return false;
+	}
+	const std::string ActionKey = "trade_confirm:" + std::to_string(TradeId) + ":" + std::to_string(Revision);
+	const std::string RequestId = EconomyRequestTracker.AcquireRequestId(ActionKey);
+	LastEconomyRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeTradeConfirm(
+		static_cast<uint64_t>(TradeId),
+		static_cast<uint64_t>(Revision),
+		RequestId,
+		CurrentZoneEpoch));
+	if (!bSent)
+	{
+		EconomyRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
+}
+
+bool UAethervaleNetSubsystem::SendTradeCancel(int64 TradeId)
+{
+	if (TradeId <= 0)
+	{
+		return false;
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakeTradeCancel(
+		static_cast<uint64_t>(TradeId),
+		CurrentZoneEpoch));
+}
+
+bool UAethervaleNetSubsystem::SendMailList(int32 Page)
+{
+	return SendJsonPayload(aethervale::FProtocolV5::MakeMailList(
+		static_cast<uint32_t>(FMath::Max(0, Page)),
+		CurrentZoneEpoch));
+}
+
+bool UAethervaleNetSubsystem::SendMailRead(int64 MailId)
+{
+	if (MailId <= 0)
+	{
+		return false;
+	}
+	return SendJsonPayload(aethervale::FProtocolV5::MakeMailRead(MailId, CurrentZoneEpoch));
+}
+
+bool UAethervaleNetSubsystem::SendMailSend(
+	const FString& RecipientName,
+	const FString& Subject,
+	const FString& Body,
+	const TArray<FAethervaleEconomyItemEntry>& Items,
+	int32 Gold)
+{
+	const FTCHARToUTF8 RecipientUtf8(*RecipientName);
+	const FTCHARToUTF8 SubjectUtf8(*Subject);
+	const FTCHARToUTF8 BodyUtf8(*Body);
+	const std::vector<aethervale::FEconomyItemEntry> CoreItems = ToCoreEconomyItems(Items);
+	const uint32_t SafeGold = static_cast<uint32_t>(FMath::Clamp(Gold, 0, 9999999));
+
+	std::string ActionKey = "mail_send:";
+	ActionKey.append(RecipientUtf8.Get(), static_cast<size_t>(RecipientUtf8.Length()));
+	ActionKey.push_back('|');
+	ActionKey.append(SubjectUtf8.Get(), static_cast<size_t>(SubjectUtf8.Length()));
+	ActionKey.push_back('|');
+	ActionKey.append(BodyUtf8.Get(), static_cast<size_t>(BodyUtf8.Length()));
+	ActionKey.push_back('|');
+	ActionKey += std::to_string(SafeGold);
+	for (const aethervale::FEconomyItemEntry& Item : CoreItems)
+	{
+		ActionKey.push_back('|');
+		ActionKey += Item.item_id;
+		ActionKey.push_back(':');
+		ActionKey += std::to_string(Item.quantity);
+	}
+
+	const std::string RequestId = EconomyRequestTracker.AcquireRequestId(ActionKey);
+	LastEconomyRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeMailSend(
+		std::string_view(RecipientUtf8.Get(), static_cast<size_t>(RecipientUtf8.Length())),
+		std::string_view(SubjectUtf8.Get(), static_cast<size_t>(SubjectUtf8.Length())),
+		std::string_view(BodyUtf8.Get(), static_cast<size_t>(BodyUtf8.Length())),
+		CoreItems,
+		SafeGold,
+		RequestId,
+		CurrentZoneEpoch));
+	if (!bSent)
+	{
+		EconomyRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
+}
+
+bool UAethervaleNetSubsystem::SendMailClaim(int64 MailId)
+{
+	if (MailId <= 0)
+	{
+		return false;
+	}
+	const std::string ActionKey = "mail_claim:" + std::to_string(MailId);
+	const std::string RequestId = EconomyRequestTracker.AcquireRequestId(ActionKey);
+	LastEconomyRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeMailClaim(MailId, RequestId, CurrentZoneEpoch));
+	if (!bSent)
+	{
+		EconomyRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
+}
+
+bool UAethervaleNetSubsystem::SendMailReturn(int64 MailId)
+{
+	if (MailId <= 0)
+	{
+		return false;
+	}
+	const std::string ActionKey = "mail_return:" + std::to_string(MailId);
+	const std::string RequestId = EconomyRequestTracker.AcquireRequestId(ActionKey);
+	LastEconomyRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeMailReturn(MailId, RequestId, CurrentZoneEpoch));
+	if (!bSent)
+	{
+		EconomyRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
+}
+
+bool UAethervaleNetSubsystem::SendMailDelete(int64 MailId)
+{
+	if (MailId <= 0)
+	{
+		return false;
+	}
+	const std::string ActionKey = "mail_delete:" + std::to_string(MailId);
+	const std::string RequestId = EconomyRequestTracker.AcquireRequestId(ActionKey);
+	LastEconomyRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeMailDelete(MailId, RequestId, CurrentZoneEpoch));
+	if (!bSent)
+	{
+		EconomyRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
+}
+
+bool UAethervaleNetSubsystem::SendMailBlock(const FString& CharacterName)
+{
+	const FString Trimmed = CharacterName.TrimStartAndEnd();
+	if (Trimmed.IsEmpty())
+	{
+		return false;
+	}
+	const FTCHARToUTF8 NameUtf8(*Trimmed);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeMailBlock(
+		std::string_view(NameUtf8.Get(), static_cast<size_t>(NameUtf8.Length()))));
+}
+
+bool UAethervaleNetSubsystem::SendMailUnblock(const FString& CharacterName)
+{
+	const FString Trimmed = CharacterName.TrimStartAndEnd();
+	if (Trimmed.IsEmpty())
+	{
+		return false;
+	}
+	const FTCHARToUTF8 NameUtf8(*Trimmed);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeMailUnblock(
+		std::string_view(NameUtf8.Get(), static_cast<size_t>(NameUtf8.Length()))));
 }
 
 bool UAethervaleNetSubsystem::SendChatSend(const FString& Text, const FString& Channel)
@@ -1081,6 +1333,7 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		double CharacterIdNum = 0.0;
 		Root->TryGetNumberField(TEXT("character_id"), CharacterIdNum);
 		VendorRequestTracker.OnEnterWorld(static_cast<int64_t>(CharacterIdNum));
+		EconomyRequestTracker.OnEnterWorld(static_cast<int64_t>(CharacterIdNum));
 		const FAethervaleEntityState SelfState = ParseEntityJson(Root);
 		LocalEntityId = SelfState.EntityId;
 		OnEnterWorldOk.Broadcast(SelfState.EntityId, SelfState);
@@ -1666,6 +1919,160 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		return true;
 	}
 
+	if (MsgType == TEXT("TradeInvited"))
+	{
+		FAethervaleTradeInvitedData Data;
+		double TradeIdNum = 0.0;
+		double FromIdNum = 0.0;
+		double ExpiresNum = 30000.0;
+		Root->TryGetNumberField(TEXT("trade_id"), TradeIdNum);
+		Root->TryGetNumberField(TEXT("from_entity_id"), FromIdNum);
+		Root->TryGetStringField(TEXT("from_name"), Data.FromName);
+		Root->TryGetNumberField(TEXT("expires_in_ms"), ExpiresNum);
+		Data.TradeId = static_cast<int64>(TradeIdNum);
+		Data.FromEntityId = static_cast<int64>(FromIdNum);
+		Data.ExpiresInMs = static_cast<int64>(FMath::Max(0.0, ExpiresNum));
+		OnTradeInvited.Broadcast(Data);
+		return true;
+	}
+
+	if (MsgType == TEXT("TradeState"))
+	{
+		FAethervaleTradeStateData Data;
+		double TradeIdNum = 0.0;
+		double RevNum = 0.0;
+		double PartnerIdNum = 0.0;
+		double SelfGoldNum = 0.0;
+		double PartnerGoldNum = 0.0;
+		Root->TryGetNumberField(TEXT("trade_id"), TradeIdNum);
+		Root->TryGetNumberField(TEXT("revision"), RevNum);
+		Root->TryGetNumberField(TEXT("partner_entity_id"), PartnerIdNum);
+		Root->TryGetStringField(TEXT("partner_name"), Data.PartnerName);
+		Root->TryGetNumberField(TEXT("self_gold"), SelfGoldNum);
+		Root->TryGetBoolField(TEXT("self_confirmed"), Data.bSelfConfirmed);
+		Root->TryGetNumberField(TEXT("partner_gold"), PartnerGoldNum);
+		Root->TryGetBoolField(TEXT("partner_confirmed"), Data.bPartnerConfirmed);
+		Data.TradeId = static_cast<int64>(TradeIdNum);
+		Data.Revision = static_cast<int64>(FMath::Max(0.0, RevNum));
+		Data.PartnerEntityId = static_cast<int64>(PartnerIdNum);
+		Data.SelfItems = ParseEconomyItemsArray(Root, TEXT("self_items"));
+		Data.SelfGold = static_cast<int32>(FMath::Clamp(SelfGoldNum, 0.0, 9999999.0));
+		Data.PartnerItems = ParseEconomyItemsArray(Root, TEXT("partner_items"));
+		Data.PartnerGold = static_cast<int32>(FMath::Clamp(PartnerGoldNum, 0.0, 9999999.0));
+		OnTradeState.Broadcast(Data);
+		return true;
+	}
+
+	if (MsgType == TEXT("TradeClosed"))
+	{
+		FAethervaleTradeClosedData Data;
+		double TradeIdNum = 0.0;
+		Root->TryGetNumberField(TEXT("trade_id"), TradeIdNum);
+		Root->TryGetStringField(TEXT("result"), Data.Result);
+		Root->TryGetStringField(TEXT("reason"), Data.Reason);
+		Data.TradeId = static_cast<int64>(TradeIdNum);
+		OnTradeClosed.Broadcast(Data);
+		return true;
+	}
+
+	if (MsgType == TEXT("MailPage"))
+	{
+		FAethervaleMailPageData Data;
+		double PageNum = 0.0;
+		double TotalNum = 0.0;
+		Root->TryGetNumberField(TEXT("page"), PageNum);
+		Root->TryGetNumberField(TEXT("total_count"), TotalNum);
+		Root->TryGetBoolField(TEXT("has_more"), Data.bHasMore);
+		Data.Page = static_cast<int32>(FMath::Max(0.0, PageNum));
+		Data.TotalCount = static_cast<int32>(FMath::Max(0.0, TotalNum));
+		const TArray<TSharedPtr<FJsonValue>>* MailsArr = nullptr;
+		if (Root->TryGetArrayField(TEXT("mails"), MailsArr) && MailsArr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *MailsArr)
+			{
+				const TSharedPtr<FJsonObject> MailObj = Val.IsValid() ? Val->AsObject() : nullptr;
+				if (!MailObj.IsValid())
+				{
+					continue;
+				}
+				FAethervaleMailSummary Row;
+				double IdNum = 0.0, GoldNum = 0.0, AttachNum = 0.0, CreatedNum = 0.0, ExpiresNum = 0.0;
+				MailObj->TryGetNumberField(TEXT("mail_id"), IdNum);
+				MailObj->TryGetStringField(TEXT("kind"), Row.Kind);
+				MailObj->TryGetStringField(TEXT("sender_name"), Row.SenderName);
+				MailObj->TryGetStringField(TEXT("subject"), Row.Subject);
+				MailObj->TryGetNumberField(TEXT("gold"), GoldNum);
+				MailObj->TryGetNumberField(TEXT("attachment_count"), AttachNum);
+				MailObj->TryGetBoolField(TEXT("is_read"), Row.bIsRead);
+				MailObj->TryGetBoolField(TEXT("can_return"), Row.bCanReturn);
+				MailObj->TryGetNumberField(TEXT("created_at"), CreatedNum);
+				MailObj->TryGetNumberField(TEXT("expires_at"), ExpiresNum);
+				Row.MailId = static_cast<int64>(IdNum);
+				Row.Gold = static_cast<int32>(FMath::Clamp(GoldNum, 0.0, 9999999.0));
+				Row.AttachmentCount = static_cast<int32>(FMath::Max(0.0, AttachNum));
+				Row.CreatedAt = static_cast<int64>(CreatedNum);
+				Row.ExpiresAt = static_cast<int64>(ExpiresNum);
+				Data.Mails.Add(MoveTemp(Row));
+			}
+		}
+		OnMailPage.Broadcast(Data);
+		return true;
+	}
+
+	if (MsgType == TEXT("MailDetail"))
+	{
+		FAethervaleMailDetailData Data;
+		double IdNum = 0.0, GoldNum = 0.0, CreatedNum = 0.0, ExpiresNum = 0.0;
+		Root->TryGetNumberField(TEXT("mail_id"), IdNum);
+		Root->TryGetStringField(TEXT("kind"), Data.Kind);
+		Root->TryGetStringField(TEXT("sender_name"), Data.SenderName);
+		Root->TryGetStringField(TEXT("subject"), Data.Subject);
+		Root->TryGetStringField(TEXT("body"), Data.Body);
+		Root->TryGetNumberField(TEXT("gold"), GoldNum);
+		Root->TryGetBoolField(TEXT("is_read"), Data.bIsRead);
+		Root->TryGetBoolField(TEXT("can_return"), Data.bCanReturn);
+		Root->TryGetNumberField(TEXT("created_at"), CreatedNum);
+		Root->TryGetNumberField(TEXT("expires_at"), ExpiresNum);
+		Data.MailId = static_cast<int64>(IdNum);
+		Data.Gold = static_cast<int32>(FMath::Clamp(GoldNum, 0.0, 9999999.0));
+		Data.Items = ParseEconomyItemsArray(Root, TEXT("items"));
+		Data.CreatedAt = static_cast<int64>(CreatedNum);
+		Data.ExpiresAt = static_cast<int64>(ExpiresNum);
+		OnMailDetail.Broadcast(Data);
+		return true;
+	}
+
+	if (MsgType == TEXT("MailNotice"))
+	{
+		FAethervaleMailNoticeData Data;
+		double UnreadNum = 0.0, OpenNum = 0.0;
+		Root->TryGetNumberField(TEXT("unread_count"), UnreadNum);
+		Root->TryGetNumberField(TEXT("open_count"), OpenNum);
+		Data.UnreadCount = static_cast<int32>(FMath::Max(0.0, UnreadNum));
+		Data.OpenCount = static_cast<int32>(FMath::Max(0.0, OpenNum));
+		OnMailNotice.Broadcast(Data);
+		return true;
+	}
+
+	if (MsgType == TEXT("MailBlockList"))
+	{
+		FAethervaleMailBlockListData Data;
+		const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+		Root->TryGetArrayField(TEXT("blocked_characters"), Arr);
+		if (Arr)
+		{
+			for (const TSharedPtr<FJsonValue>& Val : *Arr)
+			{
+				if (Val.IsValid() && Val->Type == EJson::String)
+				{
+					Data.BlockedNames.Add(Val->AsString());
+				}
+			}
+		}
+		OnMailBlockList.Broadcast(Data);
+		return true;
+	}
+
 	if (MsgType == TEXT("EconomyResult"))
 	{
 		FAethervaleEconomyResultData Result;
@@ -1673,6 +2080,7 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetStringField(TEXT("status"), Result.Status);
 		const FTCHARToUTF8 ReqIdUtf8(*Result.RequestId);
 		VendorRequestTracker.Complete(std::string_view(ReqIdUtf8.Get(), static_cast<size_t>(ReqIdUtf8.Length())));
+		EconomyRequestTracker.Complete(std::string_view(ReqIdUtf8.Get(), static_cast<size_t>(ReqIdUtf8.Length())));
 		OnEconomyResult.Broadcast(Result);
 		return true;
 	}
@@ -1697,10 +2105,15 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 			VendorRequestTracker.OnError(
 				std::string_view(ErrorRequestIdUtf8.Get(), static_cast<size_t>(ErrorRequestIdUtf8.Length())),
 				std::string_view(ErrorCodeUtf8.Get(), static_cast<size_t>(ErrorCodeUtf8.Length())));
+			EconomyRequestTracker.OnError(
+				std::string_view(ErrorRequestIdUtf8.Get(), static_cast<size_t>(ErrorRequestIdUtf8.Length())),
+				std::string_view(ErrorCodeUtf8.Get(), static_cast<size_t>(ErrorCodeUtf8.Length())));
 		}
 		double RestockNum = 0.0;
 		Root->TryGetNumberField(TEXT("restock_seconds"), RestockNum);
 		const int32 RestockSecs = static_cast<int32>(FMath::Clamp(RestockNum, 0.0, 1000000.0));
+
+		OnServerRequestError.Broadcast(ErrorCode, ErrorRequestId);
 
 		if (ErrorCode == TEXT("stale_state") || ErrorCode == TEXT("zone_loading"))
 		{

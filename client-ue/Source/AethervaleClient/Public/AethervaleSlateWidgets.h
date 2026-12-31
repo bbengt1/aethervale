@@ -5,6 +5,8 @@
 #include "UI/AethervalePerfWidgets.h"
 #include "Widgets/SCompoundWidget.h"
 #include "AethervaleClientTypes.h"
+#include "UI/AethervaleTradeWidget.h"
+#include "UI/AethervaleMailWidget.h"
 #include "AethervaleLoginStore.h"
 #include "Types/SlateEnums.h"
 #include "UI/AethervaleActionBar.h"
@@ -190,6 +192,18 @@ public:
 		SLATE_EVENT(FAethervaleSimpleAction, OnGuildLeaveClicked)
 		SLATE_EVENT(FAethervaleSimpleAction, OnGuildDisbandClicked)
 		SLATE_EVENT(FAethervaleCraftSubmitAction, OnCraftClicked)
+		SLATE_EVENT(FAethervaleTradeInviteResponse, OnTradeInviteResponded)
+		SLATE_EVENT(FAethervaleTradeSetOfferAction, OnTradeSetOffer)
+		SLATE_EVENT(FAethervaleTradeConfirmAction, OnTradeConfirm)
+		SLATE_EVENT(FAethervaleTradeCancelAction, OnTradeCancel)
+		SLATE_EVENT(FAethervaleMailListRequest, OnMailRequestPage)
+		SLATE_EVENT(FAethervaleMailIdAction, OnMailRead)
+		SLATE_EVENT(FAethervaleMailIdAction, OnMailClaim)
+		SLATE_EVENT(FAethervaleMailIdAction, OnMailReturn)
+		SLATE_EVENT(FAethervaleMailIdAction, OnMailDelete)
+		SLATE_EVENT(FAethervaleMailSendAction, OnMailSend)
+		SLATE_EVENT(FAethervaleMailBlockAction, OnMailBlock)
+		SLATE_EVENT(FAethervaleMailBlockAction, OnMailUnblock)
 		/** Overrides AethervaleHudLayout.json (automation tests). */
 		SLATE_ARGUMENT(FString, LayoutFilePath)
 	SLATE_END_ARGS()
@@ -283,6 +297,24 @@ public:
 	void CloseVendorPanel();
 	bool IsVendorPanelOpen() const { return bVendorPanelOpen; }
 	TSharedPtr<SAethervaleVendorWidget> GetVendorWindow() const { return VendorWindow; }
+
+	// Phase 20.4 Direct Trade & Mail UI (#220, ADR-0023 §4, §5, §7)
+	void ShowTradeInvite(const FAethervaleTradeInvitedData& Invite);
+	void DismissTradeInvite();
+	void TickTradeInvite(float DeltaSeconds);
+	void OpenTradeState(const FAethervaleTradeStateData& InState);
+	bool HandleTradeClosed(const FAethervaleTradeClosedData& InClosed, FString& OutSummary);
+	void CloseTradeWindow();
+	bool IsTradeWindowOpen() const;
+	TSharedPtr<SAethervaleTradeWidget> GetTradeWindow() const { return TradeWindow; }
+
+	void OpenMailWindowAtMailbox(int64 MailboxObjectId, const FString& MailboxName);
+	void CloseMailWindow();
+	bool IsMailWindowOpen() const;
+	void ResetMailAccountState();
+	void ApplyMailNotice(const FAethervaleMailNoticeData& Notice);
+	int32 GetUnreadMailCount() const;
+	TSharedPtr<SAethervaleMailWidget> GetMailWindow() const { return MailWindow; }
 	bool IsChatInputFocused() const;
 
 private:
@@ -384,6 +416,9 @@ private:
 	TSharedPtr<STextBlock> QuestDialogHeaderBlock;
 	TSharedPtr<SVerticalBox> QuestDialogListBox;
 	TSharedPtr<SAethervaleVendorWidget> VendorWindow;
+	TSharedPtr<SAethervaleTradeInviteModal> TradeInviteModal;
+	TSharedPtr<SAethervaleTradeWidget> TradeWindow;
+	TSharedPtr<SAethervaleMailWidget> MailWindow;
 
 	TArray<FAethervaleQuestEntry> CachedQuests;
 	int64 ActiveQuestNpcId = 0;
