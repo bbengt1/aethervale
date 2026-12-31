@@ -110,9 +110,11 @@
     },
     {
       "parameters": {
-        "command": "=set -euo pipefail\n\"{{ $('Deploy Config').first().json.deploy_dir }}/qa/target/release/aethervale-qa\" --addr 127.0.0.1:7777 --suite smoke"
+        "command": "=set -euo pipefail\nAETHERVALE_SMOKE_PASSWORD=\"$(printf '%s' '{{ Buffer.from($env.AETHERVALE_SMOKE_PASSWORD || \"\", \"utf8\").toString(\"base64\") }}' | base64 --decode)\"\nexport AETHERVALE_SMOKE_PASSWORD\n\"{{ $('Deploy Config').first().json.deploy_dir }}/qa/target/release/aethervale-qa\" --addr 127.0.0.1:7777 --suite smoke --smoke-fixed-accounts"
       },
       "id": "ssh-smoke-test",
+      "notes": "Requires AETHERVALE_SMOKE_PASSWORD. Supply it from the secret AETHERVALE_SMOKE_PASSWORD environment variable on the n8n host; never commit or paste the value into this workflow. Stored execution data may contain the resolved command, so disable saving successful and failed execution data for this workflow.",
+      "notesInFlow": true,
       "name": "Post-Deploy QA Smoke",
       "type": "n8n-nodes-base.ssh",
       "typeVersion": 1,
@@ -186,6 +188,8 @@
     }
   },
   "settings": {
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
     "executionOrder": "v1"
   }
 }
