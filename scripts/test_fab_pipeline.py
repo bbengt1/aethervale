@@ -241,6 +241,36 @@ class TestLiveScanReadOnly(unittest.TestCase):
         self.assertEqual(probe[0].object_path, "/Game/Probe/SM_ReadOnlyProbe.SM_ReadOnlyProbe")
         self.assertEqual(probe[0].bounds_max_cm, (500.0, 400.0, 900.0))
 
+
+class TestDoorOpeningsAllSides(unittest.TestCase):
+    @staticmethod
+    def _wall_x(x, y0, y1, z0=0.0, z1=300.0):
+        return [((x, y0, z0), (x, y1, z0), (x, y1, z1)), ((x, y0, z0), (x, y1, z1), (x, y0, z1))]
+
+    @staticmethod
+    def _wall_y(y, x0, x1, z0=0.0, z1=300.0):
+        return [((x0, y, z0), (x1, y, z0), (x1, y, z1)), ((x0, y, z0), (x1, y, z1), (x0, y, z1))]
+
+    def test_finds_door_on_minus_x_and_ignores_windows(self) -> None:
+        tris = []
+        # -X wall (x=0) with a 240 cm door from y=280 to y=520 (wall runs 0..800).
+        tris += self._wall_x(0.0, 0.0, 280.0)
+        tris += self._wall_x(0.0, 520.0, 800.0)
+        tris += self._wall_x(0.0, 280.0, 520.0, 220.0, 300.0)  # lintel above the band
+        # +X wall (x=1000) with only a window (100..200 cm high) from y=300 to y=400.
+        tris += self._wall_x(1000.0, 0.0, 300.0)
+        tris += self._wall_x(1000.0, 400.0, 800.0)
+        tris += self._wall_x(1000.0, 300.0, 400.0, 0.0, 100.0)
+        tris += self._wall_x(1000.0, 300.0, 400.0, 200.0, 300.0)
+        tris += self._wall_y(0.0, 0.0, 1000.0)
+        tris += self._wall_y(800.0, 0.0, 1000.0)
+        found = bind_fab_assets.measure_door_openings_all_sides(tris, (0.0, 0.0, 0.0), (1000.0, 800.0, 300.0))
+        self.assertTrue(found)
+        self.assertEqual(found[0]["side"], "-X")
+        self.assertAlmostEqual(found[0]["gap_width_cm"], 240.0, places=1)
+        self.assertAlmostEqual(found[0]["gap_offset_from_wall_center_cm"], 0.0, places=1)
+        self.assertNotIn("+X", {d["side"] for d in found})
+
 if __name__ == "__main__":
     unittest.main()
 

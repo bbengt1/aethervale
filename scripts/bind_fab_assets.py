@@ -761,6 +761,79 @@ def measure_building_door(
     }
 
 
+DOOR_BAND_LOW_CM = 30.0
+DOOR_BAND_HIGH_CM = 180.0
+DOOR_MIN_WIDTH_CM = 70.0
+DOOR_MAX_WIDTH_CM = 350.0
+
+
+def measure_door_openings_all_sides(
+    triangles: Any,
+    bounds_min_cm: tuple[float, float, float],
+    bounds_max_cm: tuple[float, float, float],
+    slab_fraction: float = 0.25,
+) -> list[dict[str, Any]]:
+    """Ground-floor openings on each of the four outer walls (+X, -X, +Y, -Y), in mesh space.
+
+    For each side, keeps triangles within slab_fraction of the building depth from that face,
+    clips them to a band 0.3-1.8 m above the floor (doors reach the floor, windows don't),
+    projects onto the wall's long axis and returns the gaps in solid geometry that are door-sized.
+    The slab is deep enough to reach a ground floor recessed under a jettied upper storey.
+    """
+    size = [bounds_max_cm[i] - bounds_min_cm[i] for i in range(3)]
+    if min(size) <= 1e-3 or not triangles:
+        return []
+    low = bounds_min_cm[2] + DOOR_BAND_LOW_CM
+    high = bounds_min_cm[2] + DOOR_BAND_HIGH_CM
+    found: list[dict[str, Any]] = []
+    for side, depth_axis, along_axis, positive in (
+        ("+X", 0, 1, True),
+        ("-X", 0, 1, False),
+        ("+Y", 1, 0, True),
+        ("-Y", 1, 0, False),
+    ):
+        slab = slab_fraction * size[depth_axis]
+        intervals: list[tuple[float, float]] = []
+        for tri in triangles:
+            depths = [float(v[depth_axis]) for v in tri]
+            if positive and max(depths) < bounds_max_cm[depth_axis] - slab:
+                continue
+            if not positive and min(depths) > bounds_min_cm[depth_axis] + slab:
+                continue
+            poly = [(float(v[along_axis]), float(v[2])) for v in tri]
+            poly = _clip_gate_polygon(_clip_gate_polygon(poly, low, True), high, False)
+            if poly:
+                spans = [v[0] for v in poly]
+                intervals.append((min(spans), max(spans)))
+        if not intervals:
+            continue
+        intervals.sort()
+        merged: list[list[float]] = [list(intervals[0])]
+        tolerance = 0.002 * size[along_axis]
+        for lo, hi in intervals[1:]:
+            if lo <= merged[-1][1] + tolerance:
+                merged[-1][1] = max(merged[-1][1], hi)
+            else:
+                merged.append([lo, hi])
+        along_center = 0.5 * (bounds_min_cm[along_axis] + bounds_max_cm[along_axis])
+        for i in range(len(merged) - 1):
+            g0, g1 = merged[i][1], merged[i + 1][0]
+            width = g1 - g0
+            if DOOR_MIN_WIDTH_CM <= width <= DOOR_MAX_WIDTH_CM:
+                mid = 0.5 * (g0 + g1)
+                found.append(
+                    {
+                        "side": side,
+                        "gap_width_cm": round(width, 2),
+                        "gap_center_along_cm": round(mid, 2),
+                        "gap_offset_from_wall_center_cm": round(mid - along_center, 2),
+                        "along_axis": "Y" if along_axis == 1 else "X",
+                    }
+                )
+    found.sort(key=lambda d: -d["gap_width_cm"])
+    return found
+
+
 def kit_footprint_report(slots_doc: dict[str, Any], discovered: list[DiscoveredAsset]) -> dict[str, Any]:
     """Measured HD footprint and door for each Kingsmarket kit building."""
     slots = {str(s.get("slot_id")): s for s in slots_doc.get("slots", [])}
@@ -819,6 +892,17 @@ def kit_footprint_report(slots_doc: dict[str, Any], discovered: list[DiscoveredA
         else:
             entry["door_gap_width_cm"] = None
             entry["door_gap_source"] = "unknown"
+        triangles = getattr(best, "building_triangles", None)
+        entry["triangles_read"] = len(triangles) if triangles else 0
+        candidates = measure_door_openings_all_sides(triangles, lo, hi) if triangles else []
+        entry["door_candidates"] = candidates
+        if candidates and "door_local_offset" not in slot:
+            pick = candidates[0]
+            entry["door_side"] = pick["side"]
+            entry["door_source"] = "measured_widest_ground_floor_gap"
+            entry["door_gap_width_cm"] = pick["gap_width_cm"]
+            entry["door_gap_offset_from_wall_center_cm"] = pick["gap_offset_from_wall_center_cm"]
+            entry["door_gap_source"] = "measured"
         buildings.append(entry)
     return {"units": "metres for size_*_m; centimetres for bounds and door fields", "buildings": buildings}
 
