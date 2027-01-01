@@ -183,6 +183,7 @@ public:
 	/// Applies an explicit slot table (automation tests pass mock bindings).
 	void ApplyKingsmarketKitSlots(const TArray<FAethervaleKitSlot>& Slots);
 	TArray<FAethervaleKitSlot> ResolveKingsmarketKitSlots() const;
+	const TArray<TObjectPtr<UPointLightComponent>>& GetKingsmarketLights() const { return TownLights; }
 	const FAethervaleKitPlan& GetKingsmarketKitPlan() const { return TownKitPlan; }
 	int32 GetKingsmarketKitMeshCount() const { return TownKitMeshes.Num(); }
 	bool IsKingsmarketFallbackPartHidden(int32 PartIndex) const;

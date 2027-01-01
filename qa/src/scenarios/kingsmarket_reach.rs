@@ -22,12 +22,12 @@ const VISITS: [Visit; 8] = [
     Visit {
         id: 1_000_200,
         name: "Garrick Ironhand",
-        npc: (-42.0, -14.0),
-        outside: (-24.0, -14.0),
-        door: (-26.3, -14.0),
-        inside: (-28.5, -14.0),
-        customer: (-38.0, -14.0),
-        bounds: (-48.0, -26.0, -22.0, -6.0),
+        npc: (-33.0, -17.2),
+        outside: (-24.0, -18.92),
+        door: (-26.3, -18.92),
+        inside: (-28.2, -18.92),
+        customer: (-29.0, -17.2),
+        bounds: (-35.3, -26.0, -20.505, -13.895),
         auctioneer: false,
     },
     Visit {
@@ -77,12 +77,12 @@ const VISITS: [Visit; 8] = [
     Visit {
         id: 1_000_205,
         name: "Hobb Barrelwick",
-        npc: (28.0, 39.0),
-        outside: (10.0, 39.0),
-        door: (12.3, 39.0),
-        inside: (14.5, 39.0),
-        customer: (24.0, 39.0),
-        bounds: (12.0, 34.0, 30.0, 48.0),
+        npc: (20.0, 39.0),
+        outside: (10.0, 38.54),
+        door: (12.3, 38.54),
+        inside: (14.3, 38.54),
+        customer: (16.0, 39.0),
+        bounds: (12.0, 21.823, 34.41, 43.59),
         auctioneer: false,
     },
     Visit {
@@ -99,12 +99,12 @@ const VISITS: [Visit; 8] = [
     Visit {
         id: 1_000_207,
         name: "Aldous Goldquill",
-        npc: (-4.0, -46.0),
-        outside: (0.0, -22.0),
-        door: (0.0, -24.3),
-        inside: (0.0, -26.5),
-        customer: (-4.0, -42.0),
-        bounds: (-16.0, 16.0, -52.0, -24.0),
+        npc: (0.0, -31.5),
+        outside: (-0.46, -22.0),
+        door: (-0.46, -24.3),
+        inside: (-0.46, -26.3),
+        customer: (0.0, -27.5),
+        bounds: (-4.59, 4.59, -33.823, -24.0),
         auctioneer: true,
     },
 ];
@@ -239,6 +239,7 @@ async fn login(addr: &str, name: &str, label: &str) -> Result<Bot, String> {
         skipped: Vec::new(),
         hostile: BTreeSet::new(),
         bosses: BTreeSet::new(),
+        ravager_home_warned: false,
         ents: Vec::new(),
         hp: 100,
         fights: 0,
@@ -261,10 +262,11 @@ async fn visit(addr: String, index: usize, zones: Zones) -> Result<(), String> {
     travel(&mut bot, &z3, (0.0, 60.0), 0.0).await?;
     let start = Instant::now();
 
-    // Reproduce approaching the blacksmith away from its door.
+    // Reproduce approaching the blacksmith away from its door: from the north,
+    // straight at the solid north wall of the refitted smithy.
     if index == 0 {
-        travel(&mut bot, &z3, (-24.0, -17.0), 0.0).await?;
-        straight(&mut bot, &z3, (-42.0, -17.0), 20, false).await?;
+        travel(&mut bot, &z3, (-30.65, -22.5), 0.0).await?;
+        straight(&mut bot, &z3, (-30.65, -17.2), 20, false).await?;
         let p = xz(bot.me.pos);
         let reply = interact(&mut bot, v, false).await?;
         println!(
@@ -463,13 +465,13 @@ async fn visit_mailbox(addr: String, index: usize, zones: Zones) -> Result<(), S
     }
 
     if m.zone == 3 {
-        // Enter through the Auction House's centered south door.
+        // The mailbox stands outside, east of the refitted Auction House.
         straight(&mut bot, &zone, (0.0, -22.0), 30, true).await?;
-        for wp in [(0.0, -24.3), (0.0, -26.5), (0.0, -32.0), m.stand] {
+        for wp in [(6.5, -22.0), (6.5, -32.0), m.stand] {
             straight(&mut bot, &zone, wp, 100, true).await?;
         }
-        if !inside(&VISITS[7], xz(bot.me.pos)) {
-            return Err(format!("{label}: did not enter the Auction House"));
+        if inside(&VISITS[7], xz(bot.me.pos)) {
+            return Err(format!("{label}: ended up inside the Auction House"));
         }
     } else {
         travel(&mut bot, &zone, m.stand, 0.0).await?;

@@ -53,6 +53,11 @@ struct AETHERVALECORE_API FLocalFabBinding {
 	bool has_door_local_offset = false;
 	double door_local_offset_x_cm = 0.0;
 	double door_local_offset_y_cm = 0.0;
+	/// Optional mesh-space door side and signed along-wall offset from the wall center.
+	std::string kit_door_side;
+	double kit_door_offset_cm = 0.0;
+	/// Optional reason to keep the CC0 building instead of placing a kit mesh.
+	std::string kit_hold;
 	/// Gate inner opening: fraction of the longer horizontal mesh span, or width in unscaled mesh cm.
 	/// opening_fraction wins when both are present; when neither is present the runtime uses its default.
 	bool has_opening_fraction = false;

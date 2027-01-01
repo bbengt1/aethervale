@@ -2098,7 +2098,11 @@ async fn d1_external_item_drop_during_open_trade_cancels_when_offered_asset_gone
         .await;
 
     // A drops the offered potion -> trade automatically cancels!
-    a.send(&ClientMessage::ItemDrop { bag_slot: 0 }).await;
+    a.send(&ClientMessage::ItemDrop {
+        bag_slot: 0,
+        request_id: None,
+    })
+    .await;
     let (res, reason) = b
         .recv_until(|m| match m {
             ServerMessage::TradeClosed { result, reason, .. } => Some((result, reason)),
@@ -3255,26 +3259,39 @@ async fn asset_action_invalidates_trade(action: ExternalAssetAction) {
     .await;
 
     let command = match action {
-        ExternalAssetAction::Loot => ClientMessage::LootPickup { loot_id },
+        ExternalAssetAction::Loot => ClientMessage::LootPickup {
+            loot_id,
+            request_id: None,
+        },
         ExternalAssetAction::QuestTurnIn => ClientMessage::QuestTurnIn {
             npc_entity_id: 1_000_006,
             quest_id: "training_grounds".into(),
+            request_id: None,
         },
         ExternalAssetAction::Craft => ClientMessage::CraftRequest {
             station_object_id: 3_000_008,
             recipe_id: "craft_minor_healing_potion".into(),
+            request_id: None,
         },
         ExternalAssetAction::Unequip => ClientMessage::ItemUnequip {
             equip_slot: "chest".into(),
+            request_id: None,
         },
         ExternalAssetAction::GuildCreate => ClientMessage::GuildCreate {
             name: "Asset Guild".into(),
         },
-        ExternalAssetAction::Drop => ClientMessage::ItemDrop { bag_slot: 0 },
+        ExternalAssetAction::Drop => ClientMessage::ItemDrop {
+            bag_slot: 0,
+            request_id: None,
+        },
         ExternalAssetAction::Harvest => ClientMessage::WorldObjectInteract {
             object_id: 3_000_005,
+            request_id: None,
         },
-        ExternalAssetAction::Equip => ClientMessage::ItemEquip { bag_slot: 0 },
+        ExternalAssetAction::Equip => ClientMessage::ItemEquip {
+            bag_slot: 0,
+            request_id: None,
+        },
     };
     a.send(&command).await;
 

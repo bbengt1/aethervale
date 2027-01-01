@@ -1057,18 +1057,28 @@ pub enum ClientMessage {
         target_id: Option<u64>,
     },
     LootPickup {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         loot_id: u64,
     },
     ItemEquip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         bag_slot: u8,
     },
     ItemUnequip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         equip_slot: String,
     },
     ItemUse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         bag_slot: u8,
     },
     ItemDrop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         bag_slot: u8,
     },
     QuestAccept {
@@ -1079,6 +1089,8 @@ pub enum ClientMessage {
         quest_id: String,
     },
     QuestTurnIn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         npc_entity_id: u64,
         quest_id: String,
     },
@@ -1104,6 +1116,8 @@ pub enum ClientMessage {
         transfer_epoch: u64,
     },
     WorldObjectInteract {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         object_id: u64,
     },
     EmoteSit,
@@ -1152,6 +1166,8 @@ pub enum ClientMessage {
     },
     GuildDisband,
     CraftRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         station_object_id: u64,
         recipe_id: String,
     },
@@ -1565,6 +1581,9 @@ pub enum ServerMessage {
         /// the command's `request_id` could not be read.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
+        /// Exact protocol type of an inventory command rejected with economy_conflict.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
 }
 
@@ -1601,6 +1620,7 @@ impl ServerMessage {
             message: message.into(),
             restock_seconds: None,
             request_id: None,
+            command: None,
         }
     }
 
@@ -1614,7 +1634,21 @@ impl ServerMessage {
             message: message.into(),
             restock_seconds: None,
             request_id: None,
+            command: None,
         }
+    }
+
+    /// Attaches the rejected inventory command to an economy_conflict error.
+    pub fn with_inventory_command(mut self, command_name: &'static str) -> Self {
+        if let Self::Error {
+            code: ErrorCode::EconomyConflict,
+            command,
+            ..
+        } = &mut self
+        {
+            *command = Some(command_name.to_string());
+        }
+        self
     }
 
     /// Attaches the vendor `request_id` to an `Error`. Other messages are unchanged.
@@ -1964,6 +1998,20 @@ pub fn client_vendor_request_id(msg: &ClientMessage) -> Option<String> {
         | ClientMessage::MailDelete { request_id, .. } => Some(request_id.clone()),
         ClientMessage::MailBlock { request_id, .. }
         | ClientMessage::MailUnblock { request_id, .. } => request_id.clone(),
+        _ => None,
+    }
+}
+
+pub fn inventory_request_id(msg: &ClientMessage) -> Option<String> {
+    match msg {
+        ClientMessage::LootPickup { request_id, .. }
+        | ClientMessage::ItemEquip { request_id, .. }
+        | ClientMessage::ItemUnequip { request_id, .. }
+        | ClientMessage::ItemUse { request_id, .. }
+        | ClientMessage::ItemDrop { request_id, .. }
+        | ClientMessage::WorldObjectInteract { request_id, .. }
+        | ClientMessage::CraftRequest { request_id, .. }
+        | ClientMessage::QuestTurnIn { request_id, .. } => request_id.clone(),
         _ => None,
     }
 }
@@ -2435,6 +2483,7 @@ mod tests {
 
         let pickup = ClientMessage::LootPickup {
             loot_id: LOOT_ID_BASE + 1,
+            request_id: None,
         };
         let encoded = encode_frame(&pickup).unwrap();
         let decoded = decode_client_payload(&encoded[4..]).unwrap();
@@ -2490,6 +2539,7 @@ mod tests {
             ClientMessage::QuestTurnIn {
                 npc_entity_id: 1_000_006,
                 quest_id: "training_grounds".to_string(),
+                request_id: None,
             },
             ClientMessage::VendorCatalogRequest {
                 npc_entity_id: 1_000_007,
@@ -2643,6 +2693,7 @@ mod tests {
         let cm = ClientMessage::CraftRequest {
             station_object_id: WORLD_OBJECT_ID_BASE + 8,
             recipe_id: "craft_minor_healing_potion".to_string(),
+            request_id: None,
         };
         let frame = encode_frame(&cm).unwrap();
         assert_eq!(decode_client_payload(&frame[4..]).unwrap(), cm);

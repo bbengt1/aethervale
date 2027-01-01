@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
 import subprocess
 import sys
@@ -132,6 +133,13 @@ def validate_fab_slots_schema(slots_path: pathlib.Path) -> list[str]:
         if kind not in VALID_ASSET_KINDS:
             errors.append(f"slots[{idx}] ({sid}) has invalid asset_kind: {kind!r}")
 
+        if "kit_hold" in slot:
+            hold = slot["kit_hold"]
+            if not isinstance(hold, str) or not hold.strip() or "\n" in hold or "\r" in hold:
+                errors.append(f"slots[{idx}] ({sid}) kit_hold must be a non-empty single-line string")
+            if pillar != "architecture":
+                errors.append(f"slots[{idx}] ({sid}) kit_hold is only supported for architecture slots")
+
         for req_key in ("cc0_baseline_path", "engine_fallback_path"):
             val = slot.get(req_key)
             if not isinstance(val, str) or not val.startswith("/"):
@@ -151,6 +159,16 @@ def validate_fab_slots_schema(slots_path: pathlib.Path) -> list[str]:
                     errors.append(f"slots[{idx}] ({sid}) architecture slot needs numeric {key}")
                 elif key != "yaw_offset_deg" and val < 0:
                     errors.append(f"slots[{idx}] ({sid}) {key} must be >= 0")
+            if "kit_door_side" in slot:
+                side = slot["kit_door_side"]
+                if not isinstance(side, str) or side not in ("+X", "-X", "+Y", "-Y"):
+                    errors.append(f"slots[{idx}] ({sid}) kit_door_side must be one of +X, -X, +Y, -Y")
+            if "kit_door_offset_cm" in slot:
+                offset = slot["kit_door_offset_cm"]
+                if not isinstance(offset, (int, float)) or isinstance(offset, bool) or not math.isfinite(offset):
+                    errors.append(f"slots[{idx}] ({sid}) kit_door_offset_cm must be a finite number")
+                if "kit_door_side" not in slot:
+                    errors.append(f"slots[{idx}] ({sid}) kit_door_offset_cm requires kit_door_side")
             preferred = slot.get("preferred_object_path")
             if not isinstance(preferred, str) or not preferred.startswith("/Game/"):
                 errors.append(f"slots[{idx}] ({sid}) architecture slot needs a /Game/... preferred_object_path")

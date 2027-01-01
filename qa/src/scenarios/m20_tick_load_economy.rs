@@ -63,9 +63,9 @@ enum Round {
 
 #[derive(Default)]
 pub(super) struct Pair {
-    barrier: [u64; 2],
+    pub(super) barrier: [u64; 2],
     round: Round,
-    failed: Option<usize>,
+    pub(super) failed: Option<usize>,
 }
 
 pub(super) fn enabled(index: usize) -> bool {
@@ -171,11 +171,23 @@ impl Player {
         mut take: impl FnMut(&ServerMessage) -> Option<T>,
     ) -> Res<T> {
         let deadline = Instant::now() + REPLY;
+        let trace = Arc::clone(&lock(&self.world).trace);
+        trace.step(what);
         loop {
+            self.retry_inventory_conflict().await?;
             {
                 let mut w = lock(&self.world);
+                if let Some(e) = trace.fatal() {
+                    return Err(e);
+                }
+                if trace.has_pending_retry() {
+                    continue;
+                }
                 if let Some(e) = w.action_error.take() {
-                    return Err(format!("{what}: {e}"));
+                    return Err(format!(
+                        "player {}: unexpected Error {e}; step: {what}",
+                        self.index + 1
+                    ));
                 }
                 for (i, msg) in w.economy_events.iter().enumerate() {
                     if let Some(v) = take(msg) {
@@ -191,14 +203,14 @@ impl Player {
                 }
             }
             if Instant::now() >= deadline {
-                return Err(format!("timed out waiting for {what}"));
+                return Err(trace.timeout(what, REPLY));
             }
             self.client.drain_background();
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
-    async fn econ_barrier(&mut self) -> Res<()> {
+    pub(super) async fn econ_barrier(&mut self) -> Res<()> {
         let pair = (self.index - FIRST) / 2;
         let side = (self.index - FIRST) % 2;
         let target = {
@@ -207,6 +219,8 @@ impl Player {
             g.econ_pairs[pair].barrier[side]
         };
         let deadline = Instant::now() + Duration::from_secs(10);
+        let trace = Arc::clone(&lock(&self.world).trace);
+        trace.step("trade/mail partner barrier");
         loop {
             {
                 let g = lock(&self.shared.global);
@@ -218,8 +232,15 @@ impl Player {
                     return Ok(());
                 }
             }
+            self.retry_inventory_conflict().await?;
+            if lock(&self.world).disconnected {
+                return Err(trace.context(
+                    "disconnected".into(),
+                    "waiting for trade/mail partner barrier",
+                ));
+            }
             if Instant::now() >= deadline {
-                return Err("timed out waiting for trade/mail partner".into());
+                return Err(trace.timeout("trade/mail partner barrier", Duration::from_secs(10)));
             }
             self.client.drain_background();
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -257,10 +278,7 @@ impl Player {
             self.walk(vendor.position, 3.0).await?;
             self.clear_error();
             self.client.vendor_catalog_request(vendor.entity_id).await?;
-            let (_, catalog) = self
-                .client
-                .expect_vendor_catalog(vendor.entity_id, REPLY)
-                .await?;
+            let (_, catalog) = self.catalog(vendor.entity_id).await?;
             let entry = catalog
                 .iter()
                 .find(|i| i.item_id == ITEM)

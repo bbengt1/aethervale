@@ -732,7 +732,10 @@ async fn drop_herb(client: &mut HeadlessClient, ledger: &mut Ledger) -> Res<()> 
     acknowledged(client, ledger, &Trade::Buy(HERB, 1)).await?;
     let slot = ledger.slot_of(HERB).ok_or("ledger: herb missing")?;
     client
-        .send(&ClientMessage::ItemDrop { bag_slot: slot })
+        .send(&ClientMessage::ItemDrop {
+            bag_slot: slot,
+            request_id: None,
+        })
         .await?;
     ledger.bag.remove(&slot);
     let part = inventory_response(client, "drop herb").await?;

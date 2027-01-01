@@ -7,6 +7,18 @@ Twenty fresh warriors complete the training quest during setup. Then 16 play in 
 Four Zone 1 players (players 13–16, two pairs) are dedicated to trade and mail next to the Zone 1 mailbox. The other 16 players continue the existing movement, combat, harvesting, crafting and vendor load. Each pair completes a trade in which both players offer gold and, if they have one, a potion, and both confirm. Every 3 seconds after an operation the pair starts another. On alternating opportunities the pair sends mail with gold and a potion to its partner, who lists, reads and claims it. Each sender sends at most 8 mails per run, at least 70 seconds apart, so the mail rate limits are not reached. The gate fails if any pair has no successful trade or is missing a successful mail send, list, read or claim, or if any of the four players did not offer and confirm a trade. Any server error during these operations, including a rate-limit rejection, fails the gate.
 
 
+## Load bot errors and timeouts
+
+If a load bot receives an unexpected server `Error`, it stops immediately, including during setup, walking, combat and trade/mail barriers. The failure names the player, the error code and text, and the step the bot was on. Its trade/mail partner is also told that it failed.
+
+Only these contention errors are expected and allow the bot to continue: `loot_not_found`, `object_unavailable`, `invalid_target` with `target NPC is dead`, and `out_of_range` with a message starting `target is out of range`. The only additional exemption is the first `economy_conflict` whose top-level `request_id` matches one of this bot's in-flight inventory actions: `LootPickup`, `ItemEquip`, `ItemUnequip`, `ItemUse`, `ItemDrop`, `WorldObjectInteract`, `CraftRequest` or `QuestTurnIn`. The bot resends that same command once after 250 ms. A missing or mismatched ID, a second conflict, and other unexpected errors remain fatal.
+
+Trade and mail operations still reject any other received error.
+
+Every in-world load bot sends a background `Ping` after one second without sending a frame (checked every 250 ms), including while waiting for its trade/mail partner. This keeps the connection active under the gate's 5 second idle timeout without extending any wait.
+
+Each load-bot message wait is limited to at most 30 seconds; normal action replies use 5 seconds. A timeout names the player, what the bot was waiting for, its last command, and the last message received.
+
 ## VM procedure
 
 Run the following from an existing Aethervale git checkout on the VM. It creates two separate detached worktrees: the server at the #233 merge commit (or the commit to be deployed), and the harness from `main`. Run the harness on the same machine as the test server so it can read the server log.

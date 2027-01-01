@@ -620,12 +620,17 @@ pub(super) fn complete_recovery(
 
 /// Marks economy commits as active until they return, including on failure.
 /// Ordinary background saves and autosaves do not use this marker.
-pub(crate) struct EconomyInFlight {
+pub struct EconomyInFlight {
     chains: SharedChains,
     ids: Vec<i64>,
 }
 
 impl EconomyInFlight {
+    /// Keeps the same characters marked in flight if the worker must recover a panicked job.
+    pub(crate) fn duplicate_for_recovery(&self) -> Self {
+        Self::new(&self.chains, self.ids.iter().copied())
+    }
+
     pub(super) fn new(chains: &SharedChains, ids: impl IntoIterator<Item = i64>) -> Self {
         let ids: Vec<i64> = ids.into_iter().collect();
         {

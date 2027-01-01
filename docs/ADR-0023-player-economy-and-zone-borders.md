@@ -10,7 +10,7 @@
 
 ## 1. Context
 
-[ROADMAP.md](ROADMAP.md) lists M20 as Player Economy: a two-party trade window with mutual confirmation, asynchronous item and gold mail, cross-zone Auction House listings with buyouts, the city zone, and walkable borders between zones. ADR-0019 and ADR-0022 deferred the same work. No earlier document defines its details. Kingsmarket's seven vendors are being built from the Zone 3 spec; M20 finishes the city by opening its eighth building. Aldous Goldquill (`1000207`, Zone 3 `(-4, -46)`) stops saying "The Auction House opens soon" and runs bids and buyouts.
+[ROADMAP.md](ROADMAP.md) lists M20 as Player Economy: a two-party trade window with mutual confirmation, asynchronous item and gold mail, cross-zone Auction House listings with buyouts, the city zone, and walkable borders between zones. ADR-0019 and ADR-0022 deferred the same work. No earlier document defines its details. Kingsmarket's seven vendors are being built from the Zone 3 spec; M20 finishes the city by opening its eighth building. Aldous Goldquill (`1000207`, Zone 3 `(0.00, -31.50)`, inside the Auction House) stops saying "The Auction House opens soon" and runs bids and buyouts.
 
 | Area | Current behavior | Consequence for M20 |
 | --- | --- | --- |

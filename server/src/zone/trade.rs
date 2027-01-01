@@ -14,6 +14,7 @@ use crate::protocol::{
     TRADE_INVITE_TIMEOUT_TICKS,
 };
 
+use super::economy_worker::EconomyJob;
 use super::WorldState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub(super) struct ActiveTrade {
     pub confirm_a: Option<TradeConfirmation>,
     pub confirm_b: Option<TradeConfirmation>,
     pub last_activity_tick: u64,
+    pub committing: bool,
 }
 
 impl ActiveTrade {
@@ -145,7 +147,7 @@ impl WorldState {
         let ids: Vec<u64> = self
             .active_trades
             .iter()
-            .filter(|(_, t)| t.involves(entity_id))
+            .filter(|(_, t)| t.involves(entity_id) && !t.committing)
             .map(|(&id, _)| id)
             .collect();
         for id in ids {
@@ -178,7 +180,7 @@ impl WorldState {
         let trade_id = self
             .active_trades
             .iter()
-            .find(|(_, t)| t.phase == TradePhase::Open && t.involves(entity_id))
+            .find(|(_, t)| t.phase == TradePhase::Open && !t.committing && t.involves(entity_id))
             .map(|(&id, _)| id);
         let Some(trade_id) = trade_id else {
             return;
@@ -230,6 +232,9 @@ impl WorldState {
         let tick = self.tick;
         let mut to_close: Vec<(u64, &'static str, Option<&'static str>)> = Vec::new();
         for (&trade_id, trade) in &self.active_trades {
+            if trade.committing {
+                continue;
+            }
             let (Some(pa), Some(pb)) = (
                 self.players.get(&trade.player_a),
                 self.players.get(&trade.player_b),
@@ -371,6 +376,7 @@ impl WorldState {
                 confirm_a: None,
                 confirm_b: None,
                 last_activity_tick: self.tick,
+                committing: false,
             },
         );
 
@@ -466,6 +472,15 @@ impl WorldState {
             self.send_trade_error(entity_id, ErrorCode::TradeNotFound, "trade not found", None);
             return;
         };
+        if trade.committing {
+            self.send_trade_error(
+                entity_id,
+                ErrorCode::EconomyConflict,
+                "trade commit is already in flight",
+                None,
+            );
+            return;
+        }
         if trade.phase != TradePhase::Open || !trade.involves(entity_id) {
             self.send_trade_error(entity_id, ErrorCode::TradeNotFound, "trade not found", None);
             return;
@@ -578,6 +593,15 @@ impl WorldState {
             self.send_trade_error(entity_id, ErrorCode::TradeNotFound, "trade not found", None);
             return;
         }
+        if trade.committing {
+            self.send_trade_error(
+                entity_id,
+                ErrorCode::EconomyConflict,
+                "trade commit is already in flight",
+                None,
+            );
+            return;
+        }
         self.close_trade_with(trade_id, "cancelled", Some("cancelled"));
     }
 
@@ -600,57 +624,31 @@ impl WorldState {
         }
 
         let payload = trade_confirm_payload(trade_id, revision);
-
-        // 1. Check idempotency record first (ADR-0023 §3.1, §3.4).
-        if let Some(player) = self.players.get(&entity_id) {
-            match self
-                .store
-                .lookup_economy_request(player.character_id, &request_id, &payload)
-            {
-                Ok(Some(EconomyCommitOutcome::Replayed { .. })) => {
-                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
-                        request_id,
-                        status: "ok".to_string(),
-                    });
-                    player.send_inventory_sync();
-                    return;
-                }
-                Ok(Some(EconomyCommitOutcome::ConflictingRequestId)) => {
-                    self.send_trade_error(
-                        entity_id,
-                        ErrorCode::BadMessage,
-                        "request_id reused with different payload",
-                        Some(request_id),
-                    );
-                    return;
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(
-                        character_id = player.character_id,
-                        error = %err,
-                        "failed to check trade_confirm request_id"
-                    );
-                    self.send_trade_error(
-                        entity_id,
-                        ErrorCode::PersistenceFailed,
-                        "trade could not be checked",
-                        Some(request_id),
-                    );
-                    return;
-                }
-            }
-        }
+        let Some(char_id) = self.players.get(&entity_id).map(|p| p.character_id) else {
+            return;
+        };
 
         let Some(trade) = self.active_trades.get(&trade_id) else {
+            self.submit_economy_job(EconomyJob::IdempotencyFallback {
+                zone_id: self.zone_id,
+                entity_id,
+                character_id: char_id,
+                request_id,
+                payload,
+                fallback_code: ErrorCode::TradeNotFound,
+                fallback_message: "trade not found".to_string(),
+            });
+            return;
+        };
+        if trade.committing {
             self.send_trade_error(
                 entity_id,
-                ErrorCode::TradeNotFound,
-                "trade not found",
+                ErrorCode::EconomyConflict,
+                "trade commit is already in flight",
                 Some(request_id),
             );
             return;
-        };
+        }
         if trade.phase != TradePhase::Open || !trade.involves(entity_id) {
             self.send_trade_error(
                 entity_id,
@@ -798,8 +796,8 @@ impl WorldState {
             return;
         };
 
-        let in_flight = self.store.economy_in_flight(pa.character_id)
-            || self.store.economy_in_flight(pb.character_id);
+        let in_flight = self.is_economy_in_flight(pa.character_id)
+            || self.is_economy_in_flight(pb.character_id);
         let current = (pa.assets.asset_rev(), pb.assets.asset_rev());
         let changed = [&trade.confirm_a, &trade.confirm_b]
             .into_iter()
@@ -1027,15 +1025,59 @@ impl WorldState {
             result_json: "{\"status\":\"ok\"}".to_string(),
         };
 
-        match self.store.commit_economy_extended(&commit, &[extra], &[]) {
+        if let Some(active) = self.active_trades.get_mut(&trade_id) {
+            active.committing = true;
+        }
+        let in_flight = self.mark_economy_in_flight(&[cid_a, cid_b]);
+        self.submit_economy_job(EconomyJob::TradeSettle {
+            zone_id: self.zone_id,
+            trade_id,
+            player_a: trade.player_a,
+            player_b: trade.player_b,
+            cid_a,
+            cid_b,
+            conf_a_req_id: conf_a.request_id,
+            conf_b_req_id: conf_b.request_id,
+            settling_eid,
+            settling_req_id,
+            next_a_gold: next_a.gold,
+            next_a_bag: next_a.bag,
+            next_b_gold: next_b.gold,
+            next_b_bag: next_b.bag,
+            commit,
+            extra,
+            in_flight,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_trade_settle_result(
+        &mut self,
+        trade_id: u64,
+        player_a: u64,
+        player_b: u64,
+        cid_a: i64,
+        cid_b: i64,
+        conf_a_req_id: String,
+        conf_b_req_id: String,
+        settling_eid: u64,
+        settling_req_id: String,
+        next_a_gold: u32,
+        next_a_bag: [Option<super::BagSlot>; super::BAG_CAPACITY],
+        next_b_gold: u32,
+        next_b_bag: [Option<super::BagSlot>; super::BAG_CAPACITY],
+        outcome: Result<EconomyCommitOutcome, crate::persistence::PersistenceError>,
+    ) -> Vec<(i64, u32, [Option<super::BagSlot>; super::BAG_CAPACITY])> {
+        let mut committed_updates = Vec::new();
+        match outcome {
             Ok(EconomyCommitOutcome::Committed { .. }) => {
                 self.active_trades.remove(&trade_id);
-                if let Some(pa) = self.players.get_mut(&trade.player_a) {
-                    pa.assets.set_gold(next_a.gold);
-                    pa.assets.set_bag(next_a.bag);
-                    pa.dirty = false;
+                if let Some(pa) = self.players.get_mut(&player_a) {
+                    pa.assets.set_gold(next_a_gold);
+                    pa.assets.set_bag(next_a_bag.clone());
+                    pa.dirty.clear_economy();
                     let _ = pa.outbound.try_send(ServerMessage::EconomyResult {
-                        request_id: conf_a.request_id,
+                        request_id: conf_a_req_id,
                         status: "ok".to_string(),
                     });
                     let _ = pa.outbound.try_send(ServerMessage::TradeClosed {
@@ -1045,13 +1087,15 @@ impl WorldState {
                         reason: None,
                     });
                     pa.send_inventory_sync();
+                } else {
+                    committed_updates.push((cid_a, next_a_gold, next_a_bag));
                 }
-                if let Some(pb) = self.players.get_mut(&trade.player_b) {
-                    pb.assets.set_gold(next_b.gold);
-                    pb.assets.set_bag(next_b.bag);
-                    pb.dirty = false;
+                if let Some(pb) = self.players.get_mut(&player_b) {
+                    pb.assets.set_gold(next_b_gold);
+                    pb.assets.set_bag(next_b_bag.clone());
+                    pb.dirty.clear_economy();
                     let _ = pb.outbound.try_send(ServerMessage::EconomyResult {
-                        request_id: conf_b.request_id,
+                        request_id: conf_b_req_id,
                         status: "ok".to_string(),
                     });
                     let _ = pb.outbound.try_send(ServerMessage::TradeClosed {
@@ -1061,6 +1105,8 @@ impl WorldState {
                         reason: None,
                     });
                     pb.send_inventory_sync();
+                } else {
+                    committed_updates.push((cid_b, next_b_gold, next_b_bag));
                 }
             }
             Ok(EconomyCommitOutcome::StaleSave) => {
@@ -1115,5 +1161,7 @@ impl WorldState {
                 self.close_trade_with(trade_id, "failed", Some("persistence_failed"));
             }
         }
+        self.clear_economy_in_flight(&[cid_a, cid_b]);
+        committed_updates
     }
 }

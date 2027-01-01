@@ -34,6 +34,12 @@ struct FAethervaleKitSlot
 	/** Door position in mesh-local cm. When unset, the center of the mesh's +X front face is used. */
 	bool bHasDoorLocalOffset = false;
 	FVector2D DoorLocalOffsetCm = FVector2D::ZeroVector;
+	/** Optional kit_hold reason. A held building slot keeps its CC0 building and takes no part in kit assignment. */
+	FString KitHold;
+	/** Optional kit_door_side: mesh-space side of the door ("+X", "-X", "+Y", "-Y"). Takes precedence over door_local_offset and yaw offsets. */
+	FString KitDoorSide;
+	/** kit_door_offset_cm: door minus wall center along the positive mesh axis of that wall (X for Y-walls, Y for X-walls). */
+	double KitDoorOffsetCm = 0.0;
 	/** Optional cap on the uniform scale (0 = uncapped). */
 	/** Binding kit_open_sides: sides where the kit piece has no wall (north, south, east, west). */
 	bool bHasOpenSides = false;
@@ -110,6 +116,17 @@ struct FAethervaleKitSideGap
 	double GapM = 0.0;
 };
 
+/** One startup line per Kingsmarket building: which kit mesh it got, used kit or fallback, and why. */
+struct FAethervaleKitFitReport
+{
+	FString BuildingId;
+	FString SlotId;
+	FString MeshName;
+	bool bUsedKit = false;
+	FString Reason;
+	FString Line;
+};
+
 /** Visual swap plan. Layout colliders, footprints and doors are never modified. */
 struct FAethervaleKitPlan
 {
@@ -118,6 +135,7 @@ struct FAethervaleKitPlan
 	TArray<bool> HiddenParts;
 	TArray<FAethervaleKitRejection> Rejections;
 	TArray<FAethervaleKitSideGap> SideGaps;
+	TArray<FAethervaleKitFitReport> FitReports;
 
 	int32 NumHidden() const;
 	bool IsPartHidden(int32 PartIndex) const { return HiddenParts.IsValidIndex(PartIndex) && HiddenParts[PartIndex]; }
@@ -146,6 +164,8 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 	static constexpr double MaxGateHeightToWall = 2.0;
 	/** Largest expected raw door shift; larger shifts are warned about at runtime and fail the door test. */
 	static constexpr double MaxDoorShiftM = 1.0;
+	/** Along-wall slide above this means the server door gap does not match the kit door; warned at runtime, fails DoorSlideKeepsKitOnOutline. */
+	static constexpr double MaxAlignedDoorShiftM = 0.05;
 	/** Largest shortfall between a kit building and a server footprint edge before the fallback wall is kept. */
 	static constexpr double MaxCoveredSideGapM = 0.30;
 
@@ -173,6 +193,23 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 
 	/** Gate inner opening in unscaled mesh cm, or zero when the binding has no known valid opening. */
 	static double GateOpeningLocalCm(const FAethervaleKitSlot& Slot);
+
+	/** True for "+X", "-X", "+Y" and "-Y" (case-sensitive). */
+	static bool IsValidKitDoorSide(const FString& Side);
+	/** Server outline door side: north, south, east or west; empty when the building has no door. */
+	static FString OutlineDoorSide(const FAethervaleTownBuilding& Building);
+	/** Unreal yaw (0, 90, 180 or 270) turning a mesh-space door side toward an outline door side. */
+	static bool KitDoorSideYawDeg(const FString& KitSide, const FString& OutlineSide, double& OutYawDeg);
+	/** Yaw used for both assignment and placement of a kit building. */
+	static double BuildingKitYawDeg(const FAethervaleTownBuilding& Building, const FAethervaleKitSlot& Slot);
+	/** Axis-aligned Unreal-space size, in cm, of the mesh bounds after a yaw rotation. */
+	static FVector KitRotatedSizeCm(const FAethervaleKitMeshBounds& Bounds, double YawDeg);
+	/** Footprint mismatch between a kit and an outline after the door-facing rotation. */
+	static double BuildingAssignmentCost(const FAethervaleTownBuilding& Building, const FAethervaleKitSlot& Slot);
+	/** Component location that puts the scaled, rotated mesh bounds center on TargetUe, with bounds min Z on TargetUe.Z. */
+	static FVector CenteredKitLocation(const FAethervaleKitMeshBounds& Bounds, double YawDeg, double Scale, const FVector& TargetUe);
+	/** Wire-space (X, Z) shift, in meters, that moves a placed kit door to the server door-gap center along the wall only. */
+	static FVector2D DoorShiftAlongWallM(const FAethervaleTownBuilding& Building, const FVector& KitDoorUe);
 
 	/** Mesh-local door point (cm) for a slot: its door_local_offset, or the center of the +X front face. */
 	static FVector2D DoorLocalCm(const FAethervaleKitSlot& Slot);

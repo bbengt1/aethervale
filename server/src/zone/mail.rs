@@ -1,11 +1,12 @@
-//! Mail command handlers on `WorldState` (ADR-0023 §5, M20.2 #218).
+//! Mail command handlers on `WorldState` (ADR-0023 §5, M20.2 #218, #253).
 
 use std::collections::HashSet;
 
 use crate::items::lookup_item;
 use crate::persistence::{
-    EconomyCharacterWrite, EconomyCommitOutcome, MailBlockOutcome, MailClaimOutcome,
-    MailClaimRequest, MailDeleteOutcome, MailReturnOutcome, MailSendOutcome, MailSendRequest,
+    EconomyCharacterWrite, MailBlockOutcome, MailClaimOutcome, MailCounts, MailDeleteOutcome,
+    MailDetailRow, MailListPage, MailReturnOutcome, MailSendOutcome, MailSendRequest,
+    PersistenceError,
 };
 use crate::protocol::{
     is_valid_request_id, EconomyItemEntry, EntityState, ErrorCode, ServerMessage, WorldObjectKind,
@@ -13,6 +14,7 @@ use crate::protocol::{
     MAX_MAIL_ATTACHMENTS, MAX_MAIL_ATTACHMENT_UNITS, MAX_MAIL_BODY_LEN, MAX_MAIL_SUBJECT_LEN,
 };
 
+use super::economy_worker::{EconomyJob, MailClaimWorkerOutcome};
 use super::WorldState;
 
 fn validate_mail_text(subject: &str, body: &str) -> Result<(), &'static str> {
@@ -33,7 +35,7 @@ fn validate_mail_text(subject: &str, body: &str) -> Result<(), &'static str> {
 }
 
 impl WorldState {
-    fn send_mail_error(
+    pub(super) fn send_mail_error(
         &self,
         entity_id: u64,
         code: ErrorCode,
@@ -47,11 +49,20 @@ impl WorldState {
         }
     }
 
-    pub(super) fn send_mail_notice_for_entity(&self, entity_id: u64) {
-        let Some(p) = self.players.get(&entity_id) else {
+    pub(super) fn deliver_mail_notice_for_character(
+        &self,
+        character_id: i64,
+        counts: MailCounts,
+        only_if_unread: bool,
+    ) {
+        if only_if_unread && counts.unread_count == 0 {
             return;
-        };
-        if let Ok(counts) = self.store.mail_counts(p.character_id) {
+        }
+        if let Some(p) = self
+            .players
+            .values()
+            .find(|p| p.character_id == character_id)
+        {
             let _ = p.outbound.try_send(ServerMessage::MailNotice {
                 unread_count: counts.unread_count,
                 open_count: counts.open_count,
@@ -59,19 +70,15 @@ impl WorldState {
         }
     }
 
-    pub(super) fn send_mail_notice_for_character(&self, character_id: i64) {
-        if let Some(p) = self
-            .players
-            .values()
-            .find(|p| p.character_id == character_id)
-        {
-            if let Ok(counts) = self.store.mail_counts(character_id) {
-                let _ = p.outbound.try_send(ServerMessage::MailNotice {
-                    unread_count: counts.unread_count,
-                    open_count: counts.open_count,
-                });
-            }
-        }
+    pub(super) fn send_mail_notice_for_entity(&mut self, entity_id: u64) {
+        let Some(char_id) = self.players.get(&entity_id).map(|p| p.character_id) else {
+            return;
+        };
+        self.submit_economy_job(EconomyJob::MailCounts {
+            zone_id: Some(self.zone_id),
+            character_id: char_id,
+            only_if_unread: false,
+        });
     }
 
     fn require_mailbox_access(
@@ -124,7 +131,22 @@ impl WorldState {
         let Ok(char_id) = self.require_mailbox_access(entity_id, None) else {
             return;
         };
-        match self.store.list_mail(char_id, page) {
+        self.submit_economy_job(EconomyJob::MailList {
+            zone_id: self.zone_id,
+            entity_id,
+            character_id: char_id,
+            page,
+        });
+    }
+
+    pub(super) fn apply_mail_list_result(
+        &self,
+        entity_id: u64,
+        char_id: i64,
+        page: u32,
+        outcome: Result<MailListPage, PersistenceError>,
+    ) {
+        match outcome {
             Ok(list) => {
                 let shown_end = page.saturating_add(1).saturating_mul(MAIL_PAGE_SIZE);
                 let has_more = shown_end < list.total_count;
@@ -153,7 +175,23 @@ impl WorldState {
         let Ok(char_id) = self.require_mailbox_access(entity_id, None) else {
             return;
         };
-        match self.store.read_mail(char_id, mail_id) {
+        self.submit_economy_job(EconomyJob::MailRead {
+            zone_id: self.zone_id,
+            entity_id,
+            character_id: char_id,
+            mail_id,
+        });
+    }
+
+    pub(super) fn apply_mail_read_result(
+        &self,
+        entity_id: u64,
+        char_id: i64,
+        mail_id: i64,
+        outcome: Result<Option<MailDetailRow>, PersistenceError>,
+        actor_counts: Option<MailCounts>,
+    ) {
+        match outcome {
             Ok(Some(row)) => {
                 if let Some(p) = self.players.get(&entity_id) {
                     let _ = p.outbound.try_send(ServerMessage::MailDetail {
@@ -174,7 +212,9 @@ impl WorldState {
                         expires_at: row.expires_at,
                     });
                 }
-                self.send_mail_notice_for_entity(entity_id);
+                if let Some(counts) = actor_counts {
+                    self.deliver_mail_notice_for_character(char_id, counts, false);
+                }
             }
             Ok(None) => {
                 self.send_mail_error(entity_id, ErrorCode::MailNotFound, "mail not found", None);
@@ -191,8 +231,6 @@ impl WorldState {
         }
     }
 
-    /// Returns `Some(recipient_character_id)` on success so `ZoneManager` can push
-    /// `MailNotice` to an online recipient in any zone.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_mail_send(
         &mut self,
@@ -203,7 +241,7 @@ impl WorldState {
         items: Vec<EconomyItemEntry>,
         gold: u32,
         request_id: String,
-    ) -> Option<i64> {
+    ) {
         self.restore_discarded_economy_memory();
         if !is_valid_request_id(&request_id) {
             self.send_mail_error(
@@ -212,7 +250,20 @@ impl WorldState {
                 "request_id must be 1..=64 non-control ASCII characters",
                 Some(request_id),
             );
-            return None;
+            return;
+        }
+
+        let Some(char_id) = self.players.get(&entity_id).map(|p| p.character_id) else {
+            return;
+        };
+        if self.is_economy_in_flight(char_id) {
+            self.send_mail_error(
+                entity_id,
+                ErrorCode::EconomyConflict,
+                "economy operation already in flight; retry with the same request_id",
+                Some(request_id),
+            );
+            return;
         }
 
         let recipient_lower = recipient_name.trim().to_ascii_lowercase();
@@ -226,52 +277,11 @@ impl WorldState {
         })
         .to_string();
 
-        // Check idempotency record first (ADR-0023 §3.1, §3.4).
-        if let Some(player) = self.players.get(&entity_id) {
-            match self
-                .store
-                .lookup_economy_request(player.character_id, &request_id, &payload)
-            {
-                Ok(Some(EconomyCommitOutcome::Replayed { .. })) => {
-                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
-                        request_id,
-                        status: "ok".to_string(),
-                    });
-                    player.send_inventory_sync();
-                    return None;
-                }
-                Ok(Some(EconomyCommitOutcome::ConflictingRequestId)) => {
-                    self.send_mail_error(
-                        entity_id,
-                        ErrorCode::BadMessage,
-                        "request_id reused with different payload",
-                        Some(request_id),
-                    );
-                    return None;
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(
-                        character_id = player.character_id,
-                        error = %err,
-                        "failed to check mail_send request_id"
-                    );
-                    self.send_mail_error(
-                        entity_id,
-                        ErrorCode::PersistenceFailed,
-                        "mail could not be checked",
-                        Some(request_id),
-                    );
-                    return None;
-                }
-            }
-        }
-
         if self
             .require_mailbox_access(entity_id, Some(request_id.clone()))
             .is_err()
         {
-            return None;
+            return;
         }
 
         if recipient_lower.is_empty() {
@@ -281,11 +291,11 @@ impl WorldState {
                 "recipient_name is required",
                 Some(request_id),
             );
-            return None;
+            return;
         }
         if let Err(msg) = validate_mail_text(&subject, &body) {
             self.send_mail_error(entity_id, ErrorCode::BadMessage, msg, Some(request_id));
-            return None;
+            return;
         }
         if gold > MAX_GOLD {
             self.send_mail_error(
@@ -294,7 +304,7 @@ impl WorldState {
                 format!("mail gold must be 0..={MAX_GOLD}"),
                 Some(request_id),
             );
-            return None;
+            return;
         }
         if items.len() > MAX_MAIL_ATTACHMENTS {
             self.send_mail_error(
@@ -303,7 +313,7 @@ impl WorldState {
                 format!("at most {MAX_MAIL_ATTACHMENTS} attachments allowed"),
                 Some(request_id),
             );
-            return None;
+            return;
         }
         let mut seen = HashSet::with_capacity(items.len());
         let mut total_units: u32 = 0;
@@ -316,7 +326,7 @@ impl WorldState {
                     format!("item quantity must be 1..={MAX_ECONOMY_ITEM_QUANTITY}"),
                     Some(request_id),
                 );
-                return None;
+                return;
             }
             if !seen.insert(entry.item_id.as_str()) {
                 self.send_mail_error(
@@ -325,7 +335,7 @@ impl WorldState {
                     format!("duplicate item_id '{}' in mail attachments", entry.item_id),
                     Some(request_id),
                 );
-                return None;
+                return;
             }
             let Some(next_total) = total_units.checked_add(entry.quantity) else {
                 self.send_mail_error(
@@ -334,7 +344,7 @@ impl WorldState {
                     format!("at most {MAX_MAIL_ATTACHMENT_UNITS} total item units allowed"),
                     Some(request_id),
                 );
-                return None;
+                return;
             };
             if next_total > MAX_MAIL_ATTACHMENT_UNITS {
                 self.send_mail_error(
@@ -343,7 +353,7 @@ impl WorldState {
                     format!("at most {MAX_MAIL_ATTACHMENT_UNITS} total item units allowed"),
                     Some(request_id),
                 );
-                return None;
+                return;
             }
             total_units = next_total;
             let Some(def) = lookup_item(&entry.item_id) else {
@@ -353,7 +363,7 @@ impl WorldState {
                     format!("unknown item '{}'", entry.item_id),
                     Some(request_id),
                 );
-                return None;
+                return;
             };
             if !def.tradable {
                 self.send_mail_error(
@@ -362,33 +372,42 @@ impl WorldState {
                     format!("item '{}' is not tradable", entry.item_id),
                     Some(request_id),
                 );
-                return None;
+                return;
             }
             item_pairs.push((entry.item_id.clone(), entry.quantity));
         }
 
         let (next, record) = {
-            let player = self.players.get(&entity_id)?;
+            let Some(player) = self.players.get(&entity_id) else {
+                return;
+            };
             if player.assets.gold() < gold {
-                self.send_mail_error(
+                let have = player.assets.gold();
+                self.submit_economy_job(EconomyJob::IdempotencyFallback {
+                    zone_id: self.zone_id,
                     entity_id,
-                    ErrorCode::InsufficientGold,
-                    format!("need {gold} gold, have {}", player.assets.gold()),
-                    Some(request_id),
-                );
-                return None;
+                    character_id: char_id,
+                    request_id,
+                    payload,
+                    fallback_code: ErrorCode::InsufficientGold,
+                    fallback_message: format!("need {gold} gold, have {have}"),
+                });
+                return;
             }
             let mut next = player.clone_trade_state();
             next.gold = next.gold.checked_sub(gold).expect("checked above");
             for (item_id, qty) in &item_pairs {
                 if !next.try_remove_item(item_id, *qty) {
-                    self.send_mail_error(
+                    self.submit_economy_job(EconomyJob::IdempotencyFallback {
+                        zone_id: self.zone_id,
                         entity_id,
-                        ErrorCode::InsufficientItems,
-                        format!("insufficient '{item_id}' in bag"),
-                        Some(request_id),
-                    );
-                    return None;
+                        character_id: char_id,
+                        request_id,
+                        payload,
+                        fallback_code: ErrorCode::InsufficientItems,
+                        fallback_message: format!("insufficient '{item_id}' in bag"),
+                    });
+                    return;
                 }
             }
             let rec = next.to_record_like(player, self.zone_id);
@@ -397,6 +416,7 @@ impl WorldState {
 
         let seq = self.store.next_save_seq(record.id);
         let base_seq = self.store.allocated_save_base(record.id, seq).unwrap_or(-1);
+        let assets_changed = gold > 0 || !item_pairs.is_empty();
         let req = MailSendRequest {
             sender_write: EconomyCharacterWrite {
                 record,
@@ -414,22 +434,49 @@ impl WorldState {
             now_unix: self.vendor_now_unix(),
         };
 
-        let notify_recipient = match self.store.commit_mail_send(&req) {
-            Ok(MailSendOutcome::Sent { recipient_id, .. }) => {
+        let in_flight = self.mark_economy_in_flight(&[char_id]);
+        self.submit_economy_job(EconomyJob::MailSend {
+            zone_id: self.zone_id,
+            entity_id,
+            sender_id: char_id,
+            request_id,
+            next_gold: next.gold,
+            next_bag: next.bag,
+            assets_changed,
+            req,
+            in_flight,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_mail_send_result(
+        &mut self,
+        entity_id: u64,
+        sender_id: i64,
+        request_id: String,
+        next_gold: u32,
+        next_bag: [Option<super::BagSlot>; super::BAG_CAPACITY],
+        assets_changed: bool,
+        outcome: Result<MailSendOutcome, PersistenceError>,
+    ) -> Option<(i64, u32, [Option<super::BagSlot>; super::BAG_CAPACITY])> {
+        let mut offline_update = None;
+        match outcome {
+            Ok(MailSendOutcome::Sent { .. }) => {
                 if let Some(player) = self.players.get_mut(&entity_id) {
-                    player.assets.set_gold(next.gold);
-                    player.assets.set_bag(next.bag);
-                    player.dirty = false;
+                    player.assets.set_gold(next_gold);
+                    player.assets.set_bag(next_bag);
+                    player.dirty.clear_economy();
                     let _ = player.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,
                         status: "ok".to_string(),
                     });
                     player.send_inventory_sync();
+                } else {
+                    offline_update = Some((sender_id, next_gold, next_bag));
                 }
-                if gold > 0 || !req.items.is_empty() {
+                if assets_changed {
                     self.on_player_assets_changed(entity_id);
                 }
-                Some(recipient_id)
             }
             Ok(MailSendOutcome::Replayed) => {
                 if let Some(player) = self.players.get(&entity_id) {
@@ -439,7 +486,6 @@ impl WorldState {
                     });
                     player.send_inventory_sync();
                 }
-                None
             }
             Ok(MailSendOutcome::ConflictingRequestId) => {
                 self.send_mail_error(
@@ -448,7 +494,6 @@ impl WorldState {
                     "request_id reused with different payload",
                     Some(request_id),
                 );
-                None
             }
             Ok(MailSendOutcome::RecipientNotFound) => {
                 self.send_mail_error(
@@ -457,7 +502,6 @@ impl WorldState {
                     "recipient not found",
                     Some(request_id),
                 );
-                None
             }
             Ok(MailSendOutcome::SelfMail) => {
                 self.send_mail_error(
@@ -466,7 +510,6 @@ impl WorldState {
                     "cannot send mail to yourself",
                     Some(request_id),
                 );
-                None
             }
             Ok(MailSendOutcome::Blocked) => {
                 self.send_mail_error(
@@ -475,7 +518,6 @@ impl WorldState {
                     "cannot send mail to this character",
                     Some(request_id),
                 );
-                None
             }
             Ok(MailSendOutcome::RecipientMailboxFull) => {
                 self.send_mail_error(
@@ -484,25 +526,30 @@ impl WorldState {
                     "recipient mailbox is full",
                     Some(request_id),
                 );
-                None
             }
             Ok(MailSendOutcome::SenderMailboxFull) => {
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::MailboxFull,
-                    "sender outstanding mail limit reached",
+                    "your mailbox is full; clear mail before sending",
                     Some(request_id),
                 );
-                None
             }
             Ok(MailSendOutcome::RateLimited) => {
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::RateLimited,
-                    "mail send rate limit exceeded",
+                    "mail send rate limit reached",
                     Some(request_id),
                 );
-                None
+            }
+            Ok(MailSendOutcome::GoldCap) => {
+                self.send_mail_error(
+                    entity_id,
+                    ErrorCode::GoldCap,
+                    "gold cap exceeded",
+                    Some(request_id),
+                );
             }
             Ok(MailSendOutcome::StaleSave) => {
                 self.send_mail_error(
@@ -511,30 +558,20 @@ impl WorldState {
                     "mail send conflicted with a concurrent character change; please retry",
                     Some(request_id),
                 );
-                None
-            }
-            Ok(MailSendOutcome::GoldCap) => {
-                self.send_mail_error(
-                    entity_id,
-                    ErrorCode::GoldCap,
-                    format!("mail gold exceeds cap of {MAX_GOLD}"),
-                    Some(request_id),
-                );
-                None
             }
             Err(err) => {
-                tracing::error!(entity_id, error = %err, "mail_send commit failed");
+                tracing::error!(character_id = sender_id, error = %err, "mail_send failed");
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::PersistenceFailed,
                     "mail could not be sent",
                     Some(request_id),
                 );
-                None
             }
-        };
+        }
         self.restore_discarded_economy_memory();
-        notify_recipient
+        self.clear_economy_in_flight(&[sender_id]);
+        offline_update
     }
 
     pub(super) fn handle_mail_claim(&mut self, entity_id: u64, mail_id: i64, request_id: String) {
@@ -548,145 +585,85 @@ impl WorldState {
             );
             return;
         }
-        let payload = format!("{{\"kind\":\"mail_claim\",\"mail_id\":{mail_id}}}");
-
-        if let Some(player) = self.players.get(&entity_id) {
-            match self
-                .store
-                .lookup_economy_request(player.character_id, &request_id, &payload)
-            {
-                Ok(Some(EconomyCommitOutcome::Replayed { .. })) => {
-                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
-                        request_id,
-                        status: "ok".to_string(),
-                    });
-                    player.send_inventory_sync();
-                    return;
-                }
-                Ok(Some(EconomyCommitOutcome::ConflictingRequestId)) => {
-                    self.send_mail_error(
-                        entity_id,
-                        ErrorCode::BadMessage,
-                        "request_id reused with different payload",
-                        Some(request_id),
-                    );
-                    return;
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(
-                        character_id = player.character_id,
-                        error = %err,
-                        "failed to check mail_claim request_id"
-                    );
-                    self.send_mail_error(
-                        entity_id,
-                        ErrorCode::PersistenceFailed,
-                        "mail claim could not be checked",
-                        Some(request_id),
-                    );
-                    return;
-                }
-            }
-        }
-
         let Ok(char_id) = self.require_mailbox_access(entity_id, Some(request_id.clone())) else {
             return;
         };
-
-        let mail = match self.store.peek_open_mail(char_id, mail_id) {
-            Ok(Some(m)) => m,
-            Ok(None) => {
-                self.send_mail_error(
-                    entity_id,
-                    ErrorCode::MailNotFound,
-                    "mail not found",
-                    Some(request_id),
-                );
-                return;
-            }
-            Err(err) => {
-                tracing::error!(character_id = char_id, mail_id, error = %err, "failed to peek mail");
-                self.send_mail_error(
-                    entity_id,
-                    ErrorCode::PersistenceFailed,
-                    "mail could not be read",
-                    Some(request_id),
-                );
-                return;
-            }
-        };
-
-        let (next, record) = {
+        if self.is_economy_in_flight(char_id) {
+            self.send_mail_error(
+                entity_id,
+                ErrorCode::EconomyConflict,
+                "economy operation already in flight; retry with the same request_id",
+                Some(request_id),
+            );
+            return;
+        }
+        let payload = format!("{{\"kind\":\"mail_claim\",\"mail_id\":{mail_id}}}");
+        let base_record = {
             let Some(player) = self.players.get(&entity_id) else {
                 return;
             };
-            let Some(new_gold) = player
-                .assets
-                .gold()
-                .checked_add(mail.gold)
-                .filter(|&g| g <= MAX_GOLD)
-            else {
-                self.send_mail_error(
-                    entity_id,
-                    ErrorCode::GoldCap,
-                    format!("claiming mail would exceed the gold cap of {MAX_GOLD}"),
-                    Some(request_id),
-                );
-                return;
-            };
-            let mut next = player.clone_trade_state();
-            next.gold = new_gold;
-            for (item_id, qty) in &mail.items {
-                if next.try_add_item(item_id, *qty) != 0 {
-                    self.send_mail_error(
-                        entity_id,
-                        ErrorCode::InventoryFull,
-                        "not enough bag space to claim mail",
-                        Some(request_id),
-                    );
-                    return;
-                }
-            }
-            let rec = next.to_record_like(player, self.zone_id);
-            (next, rec)
+            player
+                .clone_trade_state()
+                .to_record_like(player, self.zone_id)
         };
-
-        let seq = self.store.next_save_seq(record.id);
-        let base_seq = self.store.allocated_save_base(record.id, seq).unwrap_or(-1);
-        let req = MailClaimRequest {
+        let seq = self.store.next_save_seq(base_record.id);
+        let base_seq = self
+            .store
+            .allocated_save_base(base_record.id, seq)
+            .unwrap_or(-1);
+        let in_flight = self.mark_economy_in_flight(&[char_id]);
+        self.submit_economy_job(EconomyJob::MailClaim {
+            zone_id: self.zone_id,
+            entity_id,
+            recipient_id: char_id,
             mail_id,
-            recipient_write: EconomyCharacterWrite {
-                record,
-                seq,
-                base_seq,
-                vendor_stock: None,
-            },
-            expected_gold: mail.gold,
-            expected_items: mail.items,
-            request_id: request_id.clone(),
+            request_id,
             payload,
             now_unix: self.vendor_now_unix(),
-        };
+            base_record,
+            seq,
+            base_seq,
+            in_flight,
+        });
+    }
 
-        match self.store.commit_mail_claim(&req) {
-            Ok(MailClaimOutcome::Claimed { .. }) => {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_mail_claim_result(
+        &mut self,
+        entity_id: u64,
+        recipient_id: i64,
+        mail_id: i64,
+        request_id: String,
+        next_gold: u32,
+        next_bag: [Option<super::BagSlot>; super::BAG_CAPACITY],
+        assets_changed: bool,
+        outcome: MailClaimWorkerOutcome,
+        actor_counts: Option<MailCounts>,
+    ) -> Option<(i64, u32, [Option<super::BagSlot>; super::BAG_CAPACITY])> {
+        let mut offline_update = None;
+        match outcome {
+            MailClaimWorkerOutcome::Commit(Ok(MailClaimOutcome::Claimed { .. })) => {
                 if let Some(player) = self.players.get_mut(&entity_id) {
-                    player.assets.set_gold(next.gold);
-                    player.assets.set_bag(next.bag);
-                    player.dirty = false;
+                    player.assets.set_gold(next_gold);
+                    player.assets.set_bag(next_bag);
+                    player.dirty.clear_economy();
                     let _ = player.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,
                         status: "ok".to_string(),
                     });
                     player.send_inventory_sync();
+                } else {
+                    offline_update = Some((recipient_id, next_gold, next_bag));
                 }
-                self.send_mail_notice_for_entity(entity_id);
-                if req.expected_gold > 0 || !req.expected_items.is_empty() {
+                if let Some(counts) = actor_counts {
+                    self.deliver_mail_notice_for_character(recipient_id, counts, false);
+                }
+                if assets_changed {
                     self.on_player_assets_changed(entity_id);
                 }
             }
-            Ok(MailClaimOutcome::Replayed) => {
+            MailClaimWorkerOutcome::Replayed
+            | MailClaimWorkerOutcome::Commit(Ok(MailClaimOutcome::Replayed)) => {
                 if let Some(player) = self.players.get(&entity_id) {
                     let _ = player.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,
@@ -695,7 +672,8 @@ impl WorldState {
                     player.send_inventory_sync();
                 }
             }
-            Ok(MailClaimOutcome::ConflictingRequestId) => {
+            MailClaimWorkerOutcome::ConflictingRequestId
+            | MailClaimWorkerOutcome::Commit(Ok(MailClaimOutcome::ConflictingRequestId)) => {
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::BadMessage,
@@ -703,7 +681,8 @@ impl WorldState {
                     Some(request_id),
                 );
             }
-            Ok(MailClaimOutcome::MailNotFound) => {
+            MailClaimWorkerOutcome::MailNotFound
+            | MailClaimWorkerOutcome::Commit(Ok(MailClaimOutcome::MailNotFound)) => {
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::MailNotFound,
@@ -711,15 +690,8 @@ impl WorldState {
                     Some(request_id),
                 );
             }
-            Ok(MailClaimOutcome::StaleSave) => {
-                self.send_mail_error(
-                    entity_id,
-                    ErrorCode::EconomyConflict,
-                    "mail claim conflicted with a concurrent character change; please retry",
-                    Some(request_id),
-                );
-            }
-            Ok(MailClaimOutcome::GoldCap) => {
+            MailClaimWorkerOutcome::GoldCap
+            | MailClaimWorkerOutcome::Commit(Ok(MailClaimOutcome::GoldCap)) => {
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::GoldCap,
@@ -727,8 +699,33 @@ impl WorldState {
                     Some(request_id),
                 );
             }
-            Err(err) => {
-                tracing::error!(character_id = char_id, mail_id, error = %err, "mail_claim failed");
+            MailClaimWorkerOutcome::InventoryFull => {
+                self.send_mail_error(
+                    entity_id,
+                    ErrorCode::InventoryFull,
+                    "not enough bag space to claim mail",
+                    Some(request_id),
+                );
+            }
+            MailClaimWorkerOutcome::Commit(Ok(MailClaimOutcome::StaleSave)) => {
+                self.send_mail_error(
+                    entity_id,
+                    ErrorCode::EconomyConflict,
+                    "mail claim conflicted with a concurrent character change; please retry",
+                    Some(request_id),
+                );
+            }
+            MailClaimWorkerOutcome::LookupFailed(err) => {
+                tracing::error!(character_id = recipient_id, mail_id, error = %err, "failed to read mail for claim");
+                self.send_mail_error(
+                    entity_id,
+                    ErrorCode::PersistenceFailed,
+                    "mail could not be read",
+                    Some(request_id),
+                );
+            }
+            MailClaimWorkerOutcome::Commit(Err(err)) => {
+                tracing::error!(character_id = recipient_id, mail_id, error = %err, "mail_claim failed");
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::PersistenceFailed,
@@ -738,15 +735,11 @@ impl WorldState {
             }
         }
         self.restore_discarded_economy_memory();
+        self.clear_economy_in_flight(&[recipient_id]);
+        offline_update
     }
 
-    /// Returns `Some(original_sender_id)` on success so `ZoneManager` can push `MailNotice`.
-    pub(super) fn handle_mail_return(
-        &mut self,
-        entity_id: u64,
-        mail_id: i64,
-        request_id: String,
-    ) -> Option<i64> {
+    pub(super) fn handle_mail_return(&mut self, entity_id: u64, mail_id: i64, request_id: String) {
         if !is_valid_request_id(&request_id) {
             self.send_mail_error(
                 entity_id,
@@ -754,67 +747,54 @@ impl WorldState {
                 "request_id must be 1..=64 non-control ASCII characters",
                 Some(request_id),
             );
-            return None;
+            return;
+        }
+        let Ok(char_id) = self.require_mailbox_access(entity_id, Some(request_id.clone())) else {
+            return;
+        };
+        if self.is_economy_in_flight(char_id) {
+            self.send_mail_error(
+                entity_id,
+                ErrorCode::EconomyConflict,
+                "economy operation already in flight; retry with the same request_id",
+                Some(request_id),
+            );
+            return;
         }
         let payload = format!("{{\"kind\":\"mail_return\",\"mail_id\":{mail_id}}}");
-        if let Some(player) = self.players.get(&entity_id) {
-            match self
-                .store
-                .lookup_economy_request(player.character_id, &request_id, &payload)
-            {
-                Ok(Some(EconomyCommitOutcome::Replayed { .. })) => {
-                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
-                        request_id,
-                        status: "ok".to_string(),
-                    });
-                    return None;
-                }
-                Ok(Some(EconomyCommitOutcome::ConflictingRequestId)) => {
-                    self.send_mail_error(
-                        entity_id,
-                        ErrorCode::BadMessage,
-                        "request_id reused with different payload",
-                        Some(request_id),
-                    );
-                    return None;
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(
-                        character_id = player.character_id,
-                        error = %err,
-                        "failed to check mail_return request_id"
-                    );
-                    self.send_mail_error(
-                        entity_id,
-                        ErrorCode::PersistenceFailed,
-                        "mail return could not be checked",
-                        Some(request_id),
-                    );
-                    return None;
-                }
-            }
-        }
+        let in_flight = self.mark_economy_in_flight(&[char_id]);
+        self.submit_economy_job(EconomyJob::MailReturn {
+            zone_id: self.zone_id,
+            entity_id,
+            actor_id: char_id,
+            mail_id,
+            request_id,
+            payload,
+            now_unix: self.vendor_now_unix(),
+            in_flight,
+        });
+    }
 
-        let Ok(char_id) = self.require_mailbox_access(entity_id, Some(request_id.clone())) else {
-            return None;
-        };
-        let now = self.vendor_now_unix();
-        match self
-            .store
-            .commit_mail_return(char_id, mail_id, &request_id, &payload, now)
-        {
-            Ok(MailReturnOutcome::Returned {
-                original_sender_id, ..
-            }) => {
+    pub(super) fn apply_mail_return_result(
+        &mut self,
+        entity_id: u64,
+        actor_id: i64,
+        mail_id: i64,
+        request_id: String,
+        outcome: Result<MailReturnOutcome, PersistenceError>,
+        actor_counts: Option<MailCounts>,
+    ) {
+        match outcome {
+            Ok(MailReturnOutcome::Returned { .. }) => {
                 if let Some(p) = self.players.get(&entity_id) {
                     let _ = p.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,
                         status: "ok".to_string(),
                     });
                 }
-                self.send_mail_notice_for_entity(entity_id);
-                Some(original_sender_id)
+                if let Some(counts) = actor_counts {
+                    self.deliver_mail_notice_for_character(actor_id, counts, false);
+                }
             }
             Ok(MailReturnOutcome::Replayed) => {
                 if let Some(p) = self.players.get(&entity_id) {
@@ -823,7 +803,6 @@ impl WorldState {
                         status: "ok".to_string(),
                     });
                 }
-                None
             }
             Ok(MailReturnOutcome::ConflictingRequestId) => {
                 self.send_mail_error(
@@ -832,7 +811,6 @@ impl WorldState {
                     "request_id reused with different payload",
                     Some(request_id),
                 );
-                None
             }
             Ok(MailReturnOutcome::MailNotFound) => {
                 self.send_mail_error(
@@ -841,7 +819,6 @@ impl WorldState {
                     "mail not found",
                     Some(request_id),
                 );
-                None
             }
             Ok(MailReturnOutcome::NotReturnable) => {
                 self.send_mail_error(
@@ -850,19 +827,18 @@ impl WorldState {
                     "mail cannot be returned",
                     Some(request_id),
                 );
-                None
             }
             Err(err) => {
-                tracing::error!(character_id = char_id, mail_id, error = %err, "mail_return failed");
+                tracing::error!(character_id = actor_id, mail_id, error = %err, "mail_return failed");
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::PersistenceFailed,
                     "mail could not be returned",
                     Some(request_id),
                 );
-                None
             }
         }
+        self.clear_economy_in_flight(&[actor_id]);
     }
 
     pub(super) fn handle_mail_delete(&mut self, entity_id: u64, mail_id: i64, request_id: String) {
@@ -875,54 +851,42 @@ impl WorldState {
             );
             return;
         }
-        let payload = format!("{{\"kind\":\"mail_delete\",\"mail_id\":{mail_id}}}");
-        if let Some(player) = self.players.get(&entity_id) {
-            match self
-                .store
-                .lookup_economy_request(player.character_id, &request_id, &payload)
-            {
-                Ok(Some(EconomyCommitOutcome::Replayed { .. })) => {
-                    let _ = player.outbound.try_send(ServerMessage::EconomyResult {
-                        request_id,
-                        status: "ok".to_string(),
-                    });
-                    return;
-                }
-                Ok(Some(EconomyCommitOutcome::ConflictingRequestId)) => {
-                    self.send_mail_error(
-                        entity_id,
-                        ErrorCode::BadMessage,
-                        "request_id reused with different payload",
-                        Some(request_id),
-                    );
-                    return;
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(
-                        character_id = player.character_id,
-                        error = %err,
-                        "failed to check mail_delete request_id"
-                    );
-                    self.send_mail_error(
-                        entity_id,
-                        ErrorCode::PersistenceFailed,
-                        "mail delete could not be checked",
-                        Some(request_id),
-                    );
-                    return;
-                }
-            }
-        }
-
         let Ok(char_id) = self.require_mailbox_access(entity_id, Some(request_id.clone())) else {
             return;
         };
-        let now = self.vendor_now_unix();
-        match self
-            .store
-            .commit_mail_delete(char_id, mail_id, &request_id, &payload, now)
-        {
+        if self.is_economy_in_flight(char_id) {
+            self.send_mail_error(
+                entity_id,
+                ErrorCode::EconomyConflict,
+                "economy operation already in flight; retry with the same request_id",
+                Some(request_id),
+            );
+            return;
+        }
+        let payload = format!("{{\"kind\":\"mail_delete\",\"mail_id\":{mail_id}}}");
+        let in_flight = self.mark_economy_in_flight(&[char_id]);
+        self.submit_economy_job(EconomyJob::MailDelete {
+            zone_id: self.zone_id,
+            entity_id,
+            actor_id: char_id,
+            mail_id,
+            request_id,
+            payload,
+            now_unix: self.vendor_now_unix(),
+            in_flight,
+        });
+    }
+
+    pub(super) fn apply_mail_delete_result(
+        &mut self,
+        entity_id: u64,
+        actor_id: i64,
+        mail_id: i64,
+        request_id: String,
+        outcome: Result<MailDeleteOutcome, PersistenceError>,
+        actor_counts: Option<MailCounts>,
+    ) {
+        match outcome {
             Ok(MailDeleteOutcome::Deleted) => {
                 if let Some(p) = self.players.get(&entity_id) {
                     let _ = p.outbound.try_send(ServerMessage::EconomyResult {
@@ -930,7 +894,9 @@ impl WorldState {
                         status: "ok".to_string(),
                     });
                 }
-                self.send_mail_notice_for_entity(entity_id);
+                if let Some(counts) = actor_counts {
+                    self.deliver_mail_notice_for_character(actor_id, counts, false);
+                }
             }
             Ok(MailDeleteOutcome::Replayed) => {
                 if let Some(p) = self.players.get(&entity_id) {
@@ -965,7 +931,7 @@ impl WorldState {
                 );
             }
             Err(err) => {
-                tracing::error!(character_id = char_id, mail_id, error = %err, "mail_delete failed");
+                tracing::error!(character_id = actor_id, mail_id, error = %err, "mail_delete failed");
                 self.send_mail_error(
                     entity_id,
                     ErrorCode::PersistenceFailed,
@@ -974,6 +940,7 @@ impl WorldState {
                 );
             }
         }
+        self.clear_economy_in_flight(&[actor_id]);
     }
 
     pub(super) fn handle_mail_block(
@@ -1008,11 +975,29 @@ impl WorldState {
             );
             return;
         }
-        match self.store.set_mail_block(char_id, &target_lower, blocked) {
+        self.submit_economy_job(EconomyJob::MailBlock {
+            zone_id: self.zone_id,
+            entity_id,
+            character_id: char_id,
+            target_lower,
+            blocked,
+            request_id,
+        });
+    }
+
+    pub(super) fn apply_mail_block_result(
+        &self,
+        entity_id: u64,
+        char_id: i64,
+        request_id: Option<String>,
+        outcome: Result<MailBlockOutcome, PersistenceError>,
+        blocks: Option<Result<Vec<String>, PersistenceError>>,
+    ) {
+        match outcome {
             Ok(MailBlockOutcome::Updated) => {
-                let blocks = match self.store.list_mail_blocks(char_id) {
-                    Ok(blocks) => blocks,
-                    Err(err) => {
+                let blocks = match blocks {
+                    Some(Ok(b)) => b,
+                    Some(Err(err)) => {
                         tracing::error!(character_id = char_id, error = %err, "failed to load mail block list");
                         self.send_mail_error(
                             entity_id,
@@ -1022,6 +1007,7 @@ impl WorldState {
                         );
                         return;
                     }
+                    None => Vec::new(),
                 };
                 if let Some(req_id) = request_id {
                     if let Some(p) = self.players.get(&entity_id) {

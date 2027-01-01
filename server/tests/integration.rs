@@ -1793,7 +1793,11 @@ async fn m12_spawn_equipment_and_live_equipment_update_over_tcp() {
     }
 
     // 3. GearHero equips boarhide_helm -> Observer receives live EquipmentUpdate.
-    c1.send(&ClientMessage::ItemEquip { bag_slot: 0 }).await;
+    c1.send(&ClientMessage::ItemEquip {
+        bag_slot: 0,
+        request_id: None,
+    })
+    .await;
     let inv_sync = c1
         .recv_matching(|m| matches!(m, ServerMessage::InventorySync { .. }))
         .await;
@@ -1815,6 +1819,7 @@ async fn m12_spawn_equipment_and_live_equipment_update_over_tcp() {
     // 4. GearHero unequips weapon (bare hands) -> Observer receives EquipmentUpdate with weapon: None.
     c1.send(&ClientMessage::ItemUnequip {
         equip_slot: "weapon".to_string(),
+        request_id: None,
     })
     .await;
     let eq_unequip = c2
