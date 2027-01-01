@@ -9,6 +9,9 @@
 #include "Sockets.h"
 #include "UObject/Package.h"
 #include "Misc/AutomationTest.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "ProtocolV5.h"
 
 namespace AethervaleInventoryRetryTest
@@ -24,6 +27,19 @@ namespace AethervaleInventoryRetryTest
 		int32 ErrorCodeCount = 0;
 		int32 RequestErrorCount = 0;
 		int32 CraftFailureCount = 0;
+		TMap<FString, FString> RequestIds;
+
+		static FString Field(const FString& Json, const TCHAR* Name)
+		{
+			TSharedPtr<FJsonObject> Obj;
+			const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+			FString Value;
+			if (FJsonSerializer::Deserialize(Reader, Obj) && Obj.IsValid())
+			{
+				Obj->TryGetStringField(Name, Value);
+			}
+			return Value;
+		}
 
 		FLoopback() = default;
 		FLoopback(const FLoopback&) = delete;
@@ -111,7 +127,9 @@ namespace AethervaleInventoryRetryTest
 				{
 					const auto Type = aethervale::FProtocolV5::ExtractMessageType(Payload);
 					if (Type.has_value() && (*Type == "Hello" || *Type == "Ping")) { continue; }
-					Requests.Add(FString(UTF8_TO_TCHAR(Payload.c_str())));
+					const FString Captured(UTF8_TO_TCHAR(Payload.c_str()));
+					RequestIds.Add(Field(Captured, TEXT("type")), Field(Captured, TEXT("request_id")));
+					Requests.Add(Captured);
 				}
 				if (Requests.Num() > 0) { break; }
 				FPlatformProcess::Sleep(0.005f);
@@ -126,11 +144,28 @@ namespace AethervaleInventoryRetryTest
 				static_cast<unsigned long long>(Net->GetCurrentZoneEpoch()), Code, Message));
 		}
 
+		void ConflictFor(const TCHAR* Command, const FString& RequestId, bool bIncludeRequestId = true)
+		{
+			TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
+			Obj->SetStringField(TEXT("type"), TEXT("Error"));
+			Obj->SetNumberField(TEXT("zone_epoch"), static_cast<double>(Net->GetCurrentZoneEpoch()));
+			Obj->SetStringField(TEXT("code"), TEXT("economy_conflict"));
+			Obj->SetStringField(TEXT("message"), TEXT("economy operation already in flight"));
+			Obj->SetStringField(TEXT("command"), Command);
+			if (bIncludeRequestId)
+			{
+				Obj->SetStringField(TEXT("request_id"), RequestId);
+			}
+			FString Json;
+			const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);
+			FJsonSerializer::Serialize(Obj, Writer);
+			Net->ProcessServerPayload(Json);
+		}
+
 		void Conflict(const TCHAR* Command)
 		{
-			Net->ProcessServerPayload(FString::Printf(
-				TEXT("{\"type\":\"Error\",\"zone_epoch\":%llu,\"code\":\"economy_conflict\",\"message\":\"economy operation already in flight\",\"command\":\"%s\"}"),
-				static_cast<unsigned long long>(Net->GetCurrentZoneEpoch()), Command));
+			const FString* Id = RequestIds.Find(FString(Command));
+			ConflictFor(Command, Id ? *Id : FString());
 		}
 
 		bool Silent() const { return Errors.Num() == 0 && ErrorCodeCount == 0 && RequestErrorCount == 0; }
@@ -178,6 +213,10 @@ bool FAethervaleInventoryRetrySuccessTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Initial action sent"), SendAction(Net, Index));
 		const TArray<FString> Initial = Loop.Take();
 		if (!TestEqual(TEXT("Server receives initial action"), Initial.Num(), 1)) { return false; }
+		const FString InitialId = FLoopback::Field(Initial[0], TEXT("request_id"));
+		const FTCHARToUTF8 InitialIdUtf8(*InitialId);
+		TestTrue(TEXT("Initial action has a valid request id"), aethervale::FProtocolV5::IsValidRequestId(
+			std::string_view(InitialIdUtf8.Get(), static_cast<size_t>(InitialIdUtf8.Length()))));
 
 		const TCHAR* Commands[] = {
 			TEXT("LootPickup"), TEXT("ItemEquip"), TEXT("ItemUnequip"), TEXT("ItemUse"),
@@ -199,7 +238,7 @@ bool FAethervaleInventoryRetrySuccessTest::RunTest(const FString& Parameters)
 		}
 		Succeed(Net, Index);
 		TestTrue(TEXT("Successful retry emits no error"), Loop.Silent());
-		TestTrue(TEXT("Successful retry completes the action"), Net->GetPendingInventoryActionCount() == 0);
+		TestTrue(TEXT("Successful retry leaves no scheduled retry"), Net->GetPendingInventoryRetryCount() == 0);
 		Net->PollNetwork(1.0f);
 		TestTrue(TEXT("No further retry after success"), Loop.Take(false).Num() == 0);
 	}
@@ -330,14 +369,14 @@ bool FAethervaleInventoryRetryCorrelationTest::RunTest(const FString& Parameters
 	TestEqual(TEXT("Correlated conflict is shown normally"), Loop.Errors.Num(), 1);
 	TestTrue(TEXT("Correlated conflict does not retry inventory"), Net->GetPendingInventoryRetryCount() == 0);
 
-	Loop.Conflict(TEXT("WorldObjectInteract"));
-	TestEqual(TEXT("Different command does not show an inventory error"), Loop.Errors.Num(), 1);
-	TestTrue(TEXT("Different command does not retry inventory"), Net->GetPendingInventoryRetryCount() == 0);
+	Loop.ConflictFor(TEXT("WorldObjectInteract"), TEXT("unknown-request"));
+	TestEqual(TEXT("Unknown request shows a normal error"), Loop.Errors.Num(), 2);
+	TestTrue(TEXT("Unknown request does not retry inventory"), Net->GetPendingInventoryRetryCount() == 0);
 
 	// The vendor purchase completes while the inventory action awaits its response.
 	Net->ProcessServerPayload(TEXT("{\"type\":\"EconomyResult\",\"request_id\":\"vendor-2\",\"status\":\"ok\"}"));
 	Succeed(Net, 3);
-	TestTrue(TEXT("Vendor inventory sync does not acknowledge the item use"), Net->GetPendingInventoryActionCount() == 1);
+	TestTrue(TEXT("Vendor inventory sync keeps the item use tracked"), Net->GetPendingInventoryActionCount() == 1);
 
 	Net->SendItemDrop(2);
 	const TArray<FString> Drop = Loop.Take();
@@ -346,14 +385,14 @@ bool FAethervaleInventoryRetryCorrelationTest::RunTest(const FString& Parameters
 	Loop.Errors.Reset();
 	Loop.ErrorCodeCount = 0;
 	Loop.RequestErrorCount = 0;
-	Loop.Conflict(TEXT("ItemUse")); // oldest action: use
+	Loop.ConflictFor(TEXT("ItemUse"), FLoopback::Field(Use[0], TEXT("request_id")));
 	Succeed(Net, 4); // drop succeeds; the waiting use retry must remain
 	TestTrue(TEXT("Waiting retry survives another action's acknowledgment"), Net->GetPendingInventoryRetryCount() == 1);
 	Net->PollNetwork(0.25f);
 	const TArray<FString> Retry = Loop.Take();
 	if (TestEqual(TEXT("Only the conflicted action is retried"), Retry.Num(), 1))
 	{
-		TestEqual(TEXT("Retried action is the oldest conflicted one"), Retry[0], Use[0]);
+		TestEqual(TEXT("Retried action is the one identified by request id"), Retry[0], Use[0]);
 	}
 	Succeed(Net, 3);
 	TestTrue(TEXT("Command-matched retries remain silent on success"), Loop.Silent());
@@ -362,7 +401,7 @@ bool FAethervaleInventoryRetryCorrelationTest::RunTest(const FString& Parameters
 	Net->SendWorldObjectInteract(3000002);
 	Loop.Take();
 	Loop.Conflict(TEXT("WorldObjectInteract"));
-	TestEqual(TEXT("Untracked door conflict is only logged"), Loop.Errors.Num(), 0);
+	TestEqual(TEXT("Untracked door conflict is shown normally"), Loop.Errors.Num(), 1);
 	Net->PollNetwork(0.5f);
 	TestEqual(TEXT("Door interaction is not retried"), Loop.Take(false).Num(), 0);
 
@@ -404,8 +443,8 @@ bool FAethervaleInventoryRetryChangedSlotTest::RunTest(const FString& Parameters
 	return true;
 }
 
-AETHERVALE_INVENTORY_TEST(FAethervaleInventoryRetryCommandTest, "Aethervale.Net.InventoryRetry.CommandMatching")
-bool FAethervaleInventoryRetryCommandTest::RunTest(const FString& Parameters)
+AETHERVALE_INVENTORY_TEST(FAethervaleInventoryRetryRequestIdTest, "Aethervale.Net.InventoryRetry.RequestIdMatching")
+bool FAethervaleInventoryRetryRequestIdTest::RunTest(const FString& Parameters)
 {
 	(void)Parameters;
 	using namespace AethervaleInventoryRetryTest;
@@ -415,56 +454,59 @@ bool FAethervaleInventoryRetryCommandTest::RunTest(const FString& Parameters)
 		if (!TestTrue(TEXT("Loopback opens"), Loop.Start())) { return false; }
 		UAethervaleNetSubsystem* Net = Loop.Net;
 		Net->SendItemUse(1);
-		Loop.Take();
-		Net->SendItemEquip(2);
-		const TArray<FString> FirstEquip = Loop.Take();
-		Net->SendItemEquip(3);
-		Loop.Take();
-		if (!TestEqual(TEXT("First equip sent"), FirstEquip.Num(), 1)) { return false; }
+		const TArray<FString> First = Loop.Take();
+		Net->SendItemUse(2);
+		const TArray<FString> Second = Loop.Take();
+		if (!TestEqual(TEXT("First use sent"), First.Num(), 1) || !TestEqual(TEXT("Second use sent"), Second.Num(), 1))
+		{
+			return false;
+		}
+		const FString FirstId = FLoopback::Field(First[0], TEXT("request_id"));
+		const FString SecondId = FLoopback::Field(Second[0], TEXT("request_id"));
+		TestTrue(TEXT("Two use actions have distinct request ids"), !FirstId.IsEmpty() && !SecondId.IsEmpty() && FirstId != SecondId);
 
-		Loop.Conflict(TEXT("ItemEquip"));
-		TestTrue(TEXT("Tagged conflict is silent"), Loop.Silent());
+		Loop.ConflictFor(TEXT("ItemUse"), SecondId);
+		TestTrue(TEXT("Matching conflict is silent"), Loop.Silent());
 		TestTrue(TEXT("One retry scheduled"), Net->GetPendingInventoryRetryCount() == 1);
 		Net->PollNetwork(0.25f);
 		const TArray<FString> Retry = Loop.Take();
 		if (TestEqual(TEXT("Only one action is retried"), Retry.Num(), 1))
 		{
-			TestEqual(TEXT("Oldest equip is retried, not the earlier item use"), Retry[0], FirstEquip[0]);
+			TestEqual(TEXT("Only the second use is retried with its original payload"), Retry[0], Second[0]);
+			TestEqual(TEXT("Retry keeps the second request id"), FLoopback::Field(Retry[0], TEXT("request_id")), SecondId);
 		}
 		Net->PollNetwork(0.5f);
-		TestEqual(TEXT("No other action is retried"), Loop.Take(false).Num(), 0);
+		TestEqual(TEXT("First use is not retried"), Loop.Take(false).Num(), 0);
 	}
 
+	// 0: no request_id, 1: unknown request_id, 2: command mismatch, 3: missing command.
+	for (int32 Case = 0; Case < 4; ++Case)
 	{
 		FLoopback Loop;
 		if (!TestTrue(TEXT("Loopback opens"), Loop.Start())) { return false; }
 		UAethervaleNetSubsystem* Net = Loop.Net;
-		// Nothing pending: an unmatched conflict is logged only.
-		Loop.Error(TEXT("economy_conflict"));
-		Loop.Conflict(TEXT("UnknownCommand"));
-		TestTrue(TEXT("Unmatched conflicts with nothing pending show no error"), Loop.Silent());
-
 		Net->SendItemUse(1);
-		Loop.Take();
-		Loop.Conflict(TEXT("UnknownCommand"));
-		Loop.Conflict(TEXT("ItemDrop"));
-		TestTrue(TEXT("Unknown or mismatched commands schedule no retry"), Net->GetPendingInventoryRetryCount() == 0);
-		TestTrue(TEXT("Unknown or mismatched commands do not claim another action"), Loop.Silent());
-		Net->PollNetwork(0.5f);
-		TestEqual(TEXT("Unknown or mismatched commands send nothing"), Loop.Take(false).Num(), 0);
-		TestTrue(TEXT("Original action remains pending"), Net->GetPendingInventoryActionCount() == 1);
+		const TArray<FString> Sent = Loop.Take();
+		if (!TestEqual(TEXT("Use sent"), Sent.Num(), 1)) { return false; }
+		const FString Id = FLoopback::Field(Sent[0], TEXT("request_id"));
 
-		Loop.Error(TEXT("economy_conflict"));
-		TestEqual(TEXT("Untagged conflict tied to a pending action shows the normal error"), Loop.Errors.Num(), 1);
-		TestTrue(TEXT("Untagged conflict schedules no retry"), Net->GetPendingInventoryRetryCount() == 0);
+		switch (Case)
+		{
+		case 0: Loop.ConflictFor(TEXT("ItemUse"), FString(), false); break;
+		case 1: Loop.ConflictFor(TEXT("ItemUse"), TEXT("unknown-request")); break;
+		case 2: Loop.ConflictFor(TEXT("ItemDrop"), Id); break;
+		default:
+			Net->ProcessServerPayload(FString::Printf(
+				TEXT("{\"type\":\"Error\",\"zone_epoch\":0,\"code\":\"economy_conflict\",\"message\":\"busy\",\"request_id\":\"%s\"}"), *Id));
+			break;
+		}
+		if (TestEqual(TEXT("Unmatched conflict shows one normal error"), Loop.Errors.Num(), 1))
+		{
+			TestEqual(TEXT("Normal conflict message"), Loop.Errors[0], FString(TEXT("The merchant was busy. Please try again.")));
+		}
+		TestTrue(TEXT("Unmatched conflict schedules no retry"), Net->GetPendingInventoryRetryCount() == 0);
 		Net->PollNetwork(0.5f);
-		TestEqual(TEXT("Untagged conflict sends nothing"), Loop.Take(false).Num(), 0);
-
-		// A late tagged conflict cannot replay the action that was already retired.
-		Loop.Conflict(TEXT("ItemUse"));
-		Net->PollNetwork(0.5f);
-		TestEqual(TEXT("Retired action is never replayed"), Loop.Take(false).Num(), 0);
-		TestEqual(TEXT("Unmatched later conflict adds no error"), Loop.Errors.Num(), 1);
+		TestEqual(TEXT("Unmatched conflict is never replayed"), Loop.Take(false).Num(), 0);
 	}
 	return true;
 }

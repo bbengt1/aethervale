@@ -245,8 +245,6 @@ private:
 	aethervale::FVendorRequestTracker VendorRequestTracker;
 	FString LastVendorRequestId;
 	aethervale::FInventoryActionTracker InventoryActionTracker;
-	enum class EInventorySyncOrigin : uint8 { None, Economy, LevelUp, Craft, PartialLoot };
-	EInventorySyncOrigin InventorySyncOrigin = EInventorySyncOrigin::None;
 	TSet<int64> HarvestNodeIds;
 	FAethervaleInventoryData LastInventory;
 	bool bHasInventory = false;

@@ -265,7 +265,7 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 			if (!bSafe)
 			{
 				InventoryActionTracker.Remove(Action.sequence);
-				OnServerRequestError.Broadcast(TEXT("economy_conflict"), FString());
+				OnServerRequestError.Broadcast(TEXT("economy_conflict"), FString(UTF8_TO_TCHAR(Action.request_id.c_str())));
 				OnServerErrorCode.Broadcast(TEXT("economy_conflict"), 0);
 				OnServerError.Broadcast(TEXT("Your inventory changed before the action could be retried. Please try again."));
 				if (!IsConnected()) { return; }
@@ -293,7 +293,6 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 void UAethervaleNetSubsystem::ClearInventoryActions()
 {
 	InventoryActionTracker.Clear();
-	InventorySyncOrigin = EInventorySyncOrigin::None;
 	DeferredCraftFailure.Reset();
 	++InventoryGeneration;
 }
@@ -338,6 +337,7 @@ bool UAethervaleNetSubsystem::SendInventoryAction(aethervale::FInventoryAction A
 		Action.slot_known = true;
 		ReadInventorySlot(Action, Action.slot_item, Action.slot_quantity);
 	}
+	aethervale::FInventoryActionTracker::Prepare(Action);
 	if (!SendJsonPayload(Action.payload))
 	{
 		return false;
@@ -1298,13 +1298,6 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		bHasInventory = false;
 	}
 
-	const EInventorySyncOrigin PreviousSyncOrigin = InventorySyncOrigin;
-	InventorySyncOrigin = EInventorySyncOrigin::None;
-	if (MsgType == TEXT("TradeClosed") && PreviousSyncOrigin == EInventorySyncOrigin::Economy)
-	{
-		InventorySyncOrigin = EInventorySyncOrigin::Economy;
-	}
-
 	if (MsgType == TEXT("HelloReject") || MsgType == TEXT("AuthReject") || MsgType == TEXT("AuthOk")
 		|| MsgType == TEXT("AuthLoggedOut") || MsgType == TEXT("ReturnedToCharacterSelect"))
 	{
@@ -1625,11 +1618,6 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		if (Root->TryGetNumberField(TEXT("xp_to_next"), Num)) { Prog.XpToNext = static_cast<int32>(Num); }
 		if (Root->TryGetNumberField(TEXT("max_hp"), Num)) { Prog.MaxHp = static_cast<int32>(Num); }
 		Root->TryGetBoolField(TEXT("leveled_up"), Prog.bLeveledUp);
-		if (Prog.bLeveledUp
-			&& InventoryActionTracker.OldestInventoryKind() != aethervale::EInventoryActionKind::QuestTurnIn)
-		{
-			InventorySyncOrigin = EInventorySyncOrigin::LevelUp;
-		}
 		OnProgressionUpdate.Broadcast(Prog);
 		return true;
 	}
@@ -1679,14 +1667,6 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 
 		LastInventory = Inv;
 		bHasInventory = true;
-		if (PreviousSyncOrigin == EInventorySyncOrigin::None || PreviousSyncOrigin == EInventorySyncOrigin::PartialLoot)
-		{
-			const std::optional<aethervale::EInventoryActionKind> Completed = InventoryActionTracker.CompleteOldestAction();
-			if (Completed.has_value() && *Completed == aethervale::EInventoryActionKind::Loot)
-			{
-				InventorySyncOrigin = EInventorySyncOrigin::PartialLoot;
-			}
-		}
 		OnInventorySync.Broadcast(Inv);
 		return true;
 	}
@@ -1779,14 +1759,6 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 					}
 				}
 				Quests.Add(Entry);
-			}
-		}
-		for (const FAethervaleQuestEntry& Quest : Quests)
-		{
-			if (Quest.Status == TEXT("completed"))
-			{
-				const FTCHARToUTF8 QuestUtf8(*Quest.QuestId);
-				InventoryActionTracker.CompleteQuest(std::string_view(QuestUtf8.Get(), static_cast<size_t>(QuestUtf8.Length())));
 			}
 		}
 		OnQuestSync.Broadcast(Quests);
@@ -2090,16 +2062,14 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetStringField(TEXT("output_item_id"), Res.OutputItemId);
 		if (Root->TryGetNumberField(TEXT("output_quantity"), Num)) { Res.OutputQuantity = static_cast<int32>(Num); }
 		Root->TryGetStringField(TEXT("error"), Res.Error);
-		if (Res.bSuccess)
+		FString CraftRequestId;
+		Root->TryGetStringField(TEXT("request_id"), CraftRequestId);
+		if (Res.bSuccess && !CraftRequestId.IsEmpty())
 		{
-			if (InventoryActionTracker.HasInFlight(aethervale::EInventoryActionKind::Craft))
-			{
-				const FTCHARToUTF8 RecipeUtf8(*Res.RecipeId);
-				InventoryActionTracker.CompleteCraft(std::string_view(RecipeUtf8.Get(), static_cast<size_t>(RecipeUtf8.Length())));
-				InventorySyncOrigin = EInventorySyncOrigin::Craft;
-			}
+			const FTCHARToUTF8 CraftIdUtf8(*CraftRequestId);
+			InventoryActionTracker.Complete(std::string_view(CraftIdUtf8.Get(), static_cast<size_t>(CraftIdUtf8.Length())));
 		}
-		else if (InventoryActionTracker.HasInFlight(aethervale::EInventoryActionKind::Craft))
+		if (!Res.bSuccess && InventoryActionTracker.HasInFlight(aethervale::EInventoryActionKind::Craft))
 		{
 			// The server sends the accompanying Error next. Keep a retryable conflict silent in crafting UI.
 			DeferredCraftFailure = Res;
@@ -2316,7 +2286,7 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		const FTCHARToUTF8 ReqIdUtf8(*Result.RequestId);
 		VendorRequestTracker.Complete(std::string_view(ReqIdUtf8.Get(), static_cast<size_t>(ReqIdUtf8.Length())));
 		EconomyRequestTracker.Complete(std::string_view(ReqIdUtf8.Get(), static_cast<size_t>(ReqIdUtf8.Length())));
-		InventorySyncOrigin = EInventorySyncOrigin::Economy;
+		InventoryActionTracker.Complete(std::string_view(ReqIdUtf8.Get(), static_cast<size_t>(ReqIdUtf8.Length())));
 		OnEconomyResult.Broadcast(Result);
 		return true;
 	}
@@ -2327,7 +2297,7 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetStringField(TEXT("message"), Message);
 		FString ErrorCode;
 		Root->TryGetStringField(TEXT("code"), ErrorCode);
-		// Optional correlation id: echoed only on errors answering VendorBuy / VendorSell.
+		// Optional correlation id: echoed on vendor, trade, mail, and inventory errors.
 		// Never infer the affected vendor request from an error code.
 		FString ErrorRequestId;
 		const TSharedPtr<FJsonValue> RequestIdVal = Root->TryGetField(TEXT("request_id"));
@@ -2349,59 +2319,46 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetNumberField(TEXT("restock_seconds"), RestockNum);
 		const int32 RestockSecs = static_cast<int32>(FMath::Clamp(RestockNum, 0.0, 1000000.0));
 
-		aethervale::EInventoryErrorDecision InventoryDecision = aethervale::EInventoryErrorDecision::Show;
-		if (ErrorCode == TEXT("economy_conflict"))
 		{
 			const FTCHARToUTF8 RequestUtf8(*ErrorRequestId);
+			const FTCHARToUTF8 InventoryErrorUtf8(*ErrorCode);
 			const std::string_view RequestView(RequestUtf8.Get(), static_cast<size_t>(RequestUtf8.Length()));
-			InventoryDecision = aethervale::EInventoryErrorDecision::LogOnly;
-			if (RequestIdVal.IsValid() && RequestIdVal->Type != EJson::Null)
+			const std::string_view CodeView(InventoryErrorUtf8.Get(), static_cast<size_t>(InventoryErrorUtf8.Length()));
+			if (ErrorCode == TEXT("economy_conflict"))
 			{
-				// Vendor, trade and mail conflicts stay manual; never replay an inventory action for them.
-				if (!RequestView.empty()
-					&& (!VendorRequestTracker.Payload(RequestView).empty() || EconomyRequestTracker.HasPending(RequestView)))
+				FString Command;
+				const TSharedPtr<FJsonValue> CommandVal = Root->TryGetField(TEXT("command"));
+				if (CommandVal.IsValid() && CommandVal->Type == EJson::String)
 				{
-					InventoryDecision = aethervale::EInventoryErrorDecision::Show;
+					Command = CommandVal->AsString();
+				}
+				const FTCHARToUTF8 CommandUtf8(*Command);
+				const std::string CraftRecipe = InventoryActionTracker.CraftRecipeForRequest(RequestView);
+				if (InventoryActionTracker.OnConflict(RequestView,
+						std::string_view(CommandUtf8.Get(), static_cast<size_t>(CommandUtf8.Length())))
+					== aethervale::EInventoryErrorDecision::RetryScheduled)
+				{
+					if (DeferredCraftFailure.IsSet() && !CraftRecipe.empty()
+						&& DeferredCraftFailure.GetValue().RecipeId.Equals(FString(UTF8_TO_TCHAR(CraftRecipe.c_str())), ESearchCase::CaseSensitive))
+					{
+						DeferredCraftFailure.Reset();
+						return true;
+					}
+					if (!DeferredCraftFailure.IsSet())
+					{
+						return true;
+					}
+					// Preserve an unrelated crafting error that preceded this conflict.
+					const FAethervaleCraftResult Deferred = DeferredCraftFailure.GetValue();
+					DeferredCraftFailure.Reset();
+					OnCraftResult.Broadcast(Deferred);
+					return true;
 				}
 			}
 			else
 			{
-				const TSharedPtr<FJsonValue> CommandVal = Root->TryGetField(TEXT("command"));
-				if (!CommandVal.IsValid() || CommandVal->Type == EJson::Null)
-				{
-					InventoryDecision = InventoryActionTracker.OnConflict(std::nullopt);
-				}
-				else if (CommandVal->Type == EJson::String)
-				{
-					const FString Command = CommandVal->AsString();
-					const FTCHARToUTF8 CommandUtf8(*Command);
-					InventoryDecision = InventoryActionTracker.OnConflict(
-						std::string_view(CommandUtf8.Get(), static_cast<size_t>(CommandUtf8.Length())));
-				}
+				InventoryActionTracker.OnError(RequestView, CodeView);
 			}
-		}
-		else if (!RequestIdVal.IsValid() || RequestIdVal->Type == EJson::Null)
-		{
-			const bool bPartialLootError = PreviousSyncOrigin == EInventorySyncOrigin::PartialLoot
-				&& (ErrorCode == TEXT("inventory_full") || ErrorCode == TEXT("gold_cap"));
-			if (!bPartialLootError)
-			{
-				const FTCHARToUTF8 InventoryErrorUtf8(*ErrorCode);
-				InventoryActionTracker.OnError(std::string_view(
-					InventoryErrorUtf8.Get(), static_cast<size_t>(InventoryErrorUtf8.Length())));
-			}
-		}
-
-		if (InventoryDecision == aethervale::EInventoryErrorDecision::RetryScheduled)
-		{
-			DeferredCraftFailure.Reset();
-			return true;
-		}
-		if (InventoryDecision == aethervale::EInventoryErrorDecision::LogOnly)
-		{
-			DeferredCraftFailure.Reset();
-			UE_LOG(LogTemp, Log, TEXT("AethervaleNet: Ignored unmatched economy_conflict: %s"), *Message);
-			return true;
 		}
 
 		if (DeferredCraftFailure.IsSet())

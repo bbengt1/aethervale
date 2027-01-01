@@ -156,17 +156,17 @@ enum class EInventoryActionKind {
 
 enum class EInventoryErrorDecision {
 	Show,
-	RetryScheduled,
-	LogOnly
+	RetryScheduled
 };
 
 struct FInventoryAction {
 	uint64_t sequence = 0;
-	uint64_t order = 0;
 	uint64_t timer_schedule = 0;
 	EInventoryActionKind kind = EInventoryActionKind::Loot;
-	/// Exact serialized command. Inventory commands carry no request_id in protocol v12.
+	/// Exact serialized command, including its top-level request_id.
 	std::string payload;
+	std::string base_payload;
+	std::string request_id;
 	uint64_t zone_epoch = 0;
 	int64_t target_id = 0;
 	std::string target;
@@ -177,28 +177,25 @@ struct FInventoryAction {
 	bool waiting = false;
 	double remaining_ms = 0.0;
 	double age_ms = 0.0;
-
 };
 
-/// Pending inventory actions for protocol v12. Conflicts are retried only when Error.command
-/// names the wire message type, and match the oldest unanswered action of that type.
+/// Pending inventory actions for protocol v12. A conflict is retried only when its request_id
+/// matches a pending action and its command matches that action's wire message type.
 class AETHERVALECORE_API FInventoryActionTracker {
 public:
 	static constexpr double RETRY_DELAY_MS = 250.0;
 	static constexpr double RESPONSE_TIMEOUT_MS = 10000.0;
 
+	/// Assigns a fresh economy request id and adds it to the serialized command.
+	static void Prepare(FInventoryAction& action);
 	void Track(FInventoryAction action);
-	/// Applies a non-conflict error.
-	EInventoryErrorDecision OnError(std::string_view code);
-	/// command is nullopt when Error.command is absent. Only a present, matching command can retry.
-	EInventoryErrorDecision OnConflict(std::optional<std::string_view> command);
-	EInventoryActionKind OldestInventoryKind() const;
-	void CompleteCraft(std::string_view recipe_id);
-	void CompleteQuest(std::string_view quest_id);
+	void OnError(std::string_view request_id, std::string_view code);
+	EInventoryErrorDecision OnConflict(std::string_view request_id, std::string_view command);
+	void Complete(std::string_view request_id);
 	bool HasInFlight(EInventoryActionKind kind) const;
+	std::string CraftRecipeForRequest(std::string_view request_id) const;
 	/// Advances timers and returns retries that are due. Returned retries are already marked in flight.
 	std::vector<FInventoryAction> Advance(double delta_ms, uint64_t schedule_before);
-	std::optional<EInventoryActionKind> CompleteOldestAction();
 	void Remove(uint64_t sequence);
 	void Clear();
 
@@ -206,7 +203,6 @@ public:
 	size_t WaitingCount() const;
 	double NextRetryRemainingMs() const;
 	uint64_t ScheduleSequence() const { return schedule_sequence_; }
-	const std::vector<FInventoryAction>& Entries() const { return entries_; }
 
 private:
 	std::vector<FInventoryAction> entries_;
