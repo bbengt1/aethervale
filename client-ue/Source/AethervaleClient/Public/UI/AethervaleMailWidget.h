@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
 #include "AethervaleClientTypes.h"
+#include "UI/AethervaleEconomyInput.h"
 
 class SScrollBox;
 class SEditableTextBox;
@@ -83,7 +84,22 @@ struct AETHERVALECLIENT_API FAethervaleMailWindowState
 	void SetDraftRecipient(const FString& InRecipient) { DraftRecipient = InRecipient; }
 	void SetDraftSubject(const FString& InSubject) { DraftSubject = InSubject; }
 	void SetDraftBody(const FString& InBody) { DraftBody = InBody; }
-	void SetDraftGold(int32 InGold) { DraftGold = FMath::Clamp(InGold, 0, MaxGold); }
+	void SetDraftGold(int32 InGold) { DraftGold = FMath::Clamp(InGold, 0, MaxGold); DraftGoldError.Reset(); }
+	void SetDraftGoldText(const FString& InGold);
+	void ReportComposeError(const FString& InError);
+	FString GetTrimmedDraftSubject() const { return DraftSubject.TrimStartAndEnd(); }
+	FString GetComposeGoldError() const
+	{
+		if (!DraftGoldError.IsEmpty())
+		{
+			return DraftGoldError;
+		}
+		if (DraftGold > 0 && DraftGold > Inventory.Gold)
+		{
+			return TEXT("You do not have enough gold.");
+		}
+		return FString();
+	}
 	bool AddDraftAttachment(const FString& ItemId, int32 Quantity, FString& OutError);
 	bool RemoveDraftAttachment(const FString& ItemId);
 	void ClearComposeDraft();
@@ -137,6 +153,7 @@ private:
 	FString DraftSubject;
 	FString DraftBody;
 	int32 DraftGold = 0;
+	FString DraftGoldError;
 	TArray<FAethervaleEconomyItemEntry> DraftAttachments;
 
 	bool bInFlight = false;

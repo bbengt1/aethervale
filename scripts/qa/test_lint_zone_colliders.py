@@ -394,7 +394,7 @@ class NpcSpawnLintTest(unittest.TestCase):
     def test_repository_hobb_moved_into_wall_fails(self):
         src = lint.SERVER_ZONE_SRC.read_text()
         body = lint._fn_body(src, "build_zone_3_npcs")
-        changed = body.replace("at(28.0, 39.0)", "at(33.7, 39.0)")
+        changed = body.replace("at(20.0, 39.0)", "at(21.5, 39.0)")
         self.assertNotEqual(body, changed)
         placements = lint.ground(lint.placements_from_server(src.replace(body, changed), 3),
                                  lint.load_heightmap(3))

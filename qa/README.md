@@ -41,10 +41,22 @@ Available `--suite` values:
 # from the repo root
 docker build -f qa/Containerfile -t aethervale-qa:latest .
 # host networking lets the container reach a server bound on the same host
-docker run --rm --network host aethervale-qa:latest --suite smoke --addr 127.0.0.1:7777
+docker run --rm --network host -e AETHERVALE_SMOKE_PASSWORD aethervale-qa:latest --suite smoke --smoke-fixed-accounts --addr 127.0.0.1:7777
 ```
 
-The default command is `--suite smoke --addr 127.0.0.1:7777`. The container exits non-zero if any scenario fails.
+The default command is `--suite smoke --smoke-fixed-accounts --addr 127.0.0.1:7777`. The container exits non-zero if any scenario fails. Its default command requires `AETHERVALE_SMOKE_PASSWORD`; `-e AETHERVALE_SMOKE_PASSWORD` forwards the variable from the caller's environment without putting its value on the command line. The password is never baked into the image.
+
+### Post-deploy smoke accounts
+
+Always use fixed accounts when running smoke tests against the live server. Provide `AETHERVALE_SMOKE_PASSWORD` in the environment; n8n supplies it as a secret, and it must never be committed:
+
+```bash
+aethervale-qa --addr 127.0.0.1:7777 --suite smoke --smoke-fixed-accounts
+```
+
+The flag is valid only with `--suite smoke`. It logs in as `QaSmoke_Ping`, `QaSmoke_A` and `QaSmoke_B`, registering each account only when it is missing, and reuses or recreates one same-named character per account. Later deploys, including runs after a failed scenario, reuse these rows instead of adding more. The protocol can delete characters (which leaves tombstones) but cannot delete accounts, so these three accounts intentionally remain. Without the flag, the binary generates unique account names for disposable test servers. Do not run concurrent fixed-account smoke tests against the same server.
+
+With `--smoke-fixed-accounts`, the password is required from `AETHERVALE_SMOKE_PASSWORD` (8–128 characters, per the server's password rules). Use the same strong password on every deploy. If the variable is unset or empty, the binary exits with code 2 before connecting. The value is never printed or logged. Runs without the flag continue to use the existing disposable-account password for local and CI tests.
 
 ### Milestone 5 Suites (`protocol_version = 4`)
 

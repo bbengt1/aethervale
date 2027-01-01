@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
 #include "AethervaleClientTypes.h"
+#include "UI/AethervaleEconomyInput.h"
 
 class SScrollBox;
 class SEditableTextBox;
@@ -72,6 +73,13 @@ struct AETHERVALECLIENT_API FAethervaleTradeWindowState
 	bool BuildOfferRemovingItem(const FString& ItemId, TArray<FAethervaleEconomyItemEntry>& OutItems) const;
 	/** Clamps and validates a gold offer against local inventory gold and MaxGold. */
 	bool ValidateGoldOffer(int32 DesiredGold, int32& OutClampedGold, FString& OutError) const;
+    /** Parses and validates the gold entry; on failure, publishes an error to the trade status. */
+	bool PrepareGoldOffer(const FString& Input, int32& OutGold);
+	void ClearGoldInputError();
+
+	void TickIdleTimeout(float DeltaSeconds);
+	float GetRemainingIdleSeconds() const { return RemainingIdleSeconds; }
+	FString GetIdleTimeoutText() const;
 
 	bool CanConfirm() const;
 	bool BeginConfirm(const FString& RequestId);
@@ -115,6 +123,8 @@ private:
 	bool bAcceptancesReset = false;
 	FString Status;
 	bool bStatusError = false;
+	FString GoldInputError;
+	float RemainingIdleSeconds = 0.0f;
 };
 
 /**
@@ -167,6 +177,7 @@ public:
 	bool BeginConfirm(const FString& RequestId);
 	void FailConfirmSend();
 	void Close();
+	void TickIdleTimeout(float DeltaSeconds) { State.TickIdleTimeout(DeltaSeconds); }
 
 	bool IsOpen() const { return State.IsOpen(); }
 	const FAethervaleTradeWindowState& GetState() const { return State; }

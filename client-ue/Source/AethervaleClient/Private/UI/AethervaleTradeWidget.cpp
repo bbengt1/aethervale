@@ -151,7 +151,10 @@ void FAethervaleTradeWindowState::ApplyTradeState(const FAethervaleTradeStateDat
 	const bool bHadConfirm = bSameTrade && (bSelfConfirmed || bPartnerConfirmed);
 	const bool bRevisionAdvanced = bSameTrade && InState.Revision > Revision;
 
+	ClearGoldInputError();
 	bOpen = InState.TradeId > 0;
+	// The server sends TradeState to both players whenever it starts or resets the idle timer.
+	RemainingIdleSeconds = bOpen ? InactivityTimeoutSeconds : 0.0f;
 	TradeId = InState.TradeId;
 	Revision = InState.Revision;
 	PartnerEntityId = InState.PartnerEntityId;
@@ -286,6 +289,8 @@ void FAethervaleTradeWindowState::Close()
 	bAcceptancesReset = false;
 	Status.Reset();
 	bStatusError = false;
+	GoldInputError.Reset();
+	RemainingIdleSeconds = 0.0f;
 }
 
 int32 FAethervaleTradeWindowState::CountBagItemQuantity(const FString& ItemId) const
@@ -385,6 +390,58 @@ bool FAethervaleTradeWindowState::ValidateGoldOffer(int32 DesiredGold, int32& Ou
 	}
 	OutClampedGold = DesiredGold;
 	return true;
+}
+
+void FAethervaleTradeWindowState::TickIdleTimeout(float DeltaSeconds)
+{
+	if (bOpen && DeltaSeconds > 0.0f)
+	{
+		// Display only: the server remains authoritative and closes the trade itself.
+		RemainingIdleSeconds = FMath::Max(0.0f, RemainingIdleSeconds - DeltaSeconds);
+	}
+}
+
+FString FAethervaleTradeWindowState::GetIdleTimeoutText() const
+{
+	if (!bOpen)
+	{
+		return FString();
+	}
+	if (RemainingIdleSeconds <= 0.0f)
+	{
+		return TEXT("Idle timeout reached. Waiting for the server...");
+	}
+	const int32 Remaining = FMath::CeilToInt(RemainingIdleSeconds);
+	const int32 Limit = FMath::CeilToInt(InactivityTimeoutSeconds);
+	return FString::Printf(TEXT("Trade idle timeout: %d s remaining (%d s without activity cancels the trade)"), Remaining, Limit);
+}
+
+bool FAethervaleTradeWindowState::PrepareGoldOffer(const FString& Input, int32& OutGold)
+{
+	int32 Desired = 0;
+	FString Err;
+	if (!AethervaleEconomyInput::ParseGold(Input, MaxGold, Desired, Err) || !ValidateGoldOffer(Desired, OutGold, Err))
+	{
+		Status = Err;
+		bStatusError = true;
+		GoldInputError = Err;
+		return false;
+	}
+	ClearGoldInputError();
+	return true;
+}
+
+void FAethervaleTradeWindowState::ClearGoldInputError()
+{
+	if (!GoldInputError.IsEmpty())
+	{
+		if (bStatusError && Status == GoldInputError)
+		{
+			Status.Reset();
+			bStatusError = false;
+		}
+		GoldInputError.Reset();
+	}
 }
 
 bool FAethervaleTradeWindowState::CanConfirm() const
@@ -584,6 +641,13 @@ void SAethervaleTradeWidget::Construct(const FArguments& InArgs)
 						]
 					]
 				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 6.0f)
+				[
+					SNew(STextBlock)
+					.Text_Lambda([this]() { return FText::FromString(State.GetIdleTimeoutText()); })
+					.Font(FAethervaleUITheme::MakeFont(9))
+					.ColorAndOpacity(FAethervaleUITheme::TextMuted())
+				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)
 				[
 					SNew(SHorizontalBox)
@@ -635,6 +699,7 @@ void SAethervaleTradeWidget::Construct(const FArguments& InArgs)
 									SAssignNew(GoldInputBox, SEditableTextBox)
 									.HintText(FText::FromString(TEXT("0")))
 									.Font(FAethervaleUITheme::MakeFont(9))
+									.OnTextChanged_Lambda([this](const FText&) { State.ClearGoldInputError(); })
 								]
 								+ SHorizontalBox::Slot().AutoWidth()
 								[
@@ -854,10 +919,8 @@ void SAethervaleTradeWidget::SubmitGoldFromBox()
 	{
 		return;
 	}
-	const int32 Desired = FCString::Atoi(*GoldInputBox->GetText().ToString());
 	int32 Clamped = 0;
-	FString Err;
-	if (!State.ValidateGoldOffer(Desired, Clamped, Err))
+	if (!State.PrepareGoldOffer(GoldInputBox->GetText().ToString(), Clamped))
 	{
 		return;
 	}

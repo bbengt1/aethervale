@@ -36,7 +36,8 @@ importable workflow template tracked in `server/deploy/n8n/`.
           │
           ▼
   3. Post-Deploy Smoke Gate (n8n SSH node)
-     - Runs `aethervale-qa --addr 127.0.0.1:7777 --suite smoke` against the live server
+     - Runs `aethervale-qa --addr 127.0.0.1:7777 --suite smoke --smoke-fixed-accounts` against the live server
+     - Passes `AETHERVALE_SMOKE_PASSWORD` from an n8n host secret environment variable; exits before connecting if it is unset or empty
      - Fails the workflow run loudly if the smoke suite does not pass
 ```
 
@@ -46,6 +47,8 @@ importable workflow template tracked in `server/deploy/n8n/`.
   webhook tokens, or n8n instance URLs may be committed to `bbengt1/aethervale`.
 - **Credential storage:** SSH keys and target VM addresses live exclusively in n8n's encrypted
   Credentials store (or local n8n environment variables).
+- **Smoke password:** Fixed smoke accounts use `AETHERVALE_SMOKE_PASSWORD`, supplied as an n8n secret
+  (a secret environment variable of the self-hosted n8n instance) and never committed or logged.
 - **CI gate enforced:** Nothing deploys unless all GitHub CI checks pass on the target commit SHA.
 
 ### Scaling Path (Milestone 2+)
@@ -59,6 +62,6 @@ importable workflow template tracked in `server/deploy/n8n/`.
 ## Consequences
 
 - **Positive:** No inbound SSH exposure to the public internet, auditable deploy history inside n8n,
-  and an automated post-deploy `aethervale-qa --suite smoke` verification on every rollout.
+  and an automated post-deploy `aethervale-qa --suite smoke --smoke-fixed-accounts` verification on every rollout.
 - **Trade-off:** Initial one-time import of the sanitized workflow JSON and SSH credential setup in
   n8n once the Ubuntu Linux VM is provisioned.
