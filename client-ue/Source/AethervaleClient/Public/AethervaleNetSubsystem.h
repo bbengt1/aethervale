@@ -212,10 +212,16 @@ public:
 	const aethervale::FEconomyRequestTracker& GetEconomyRequestTracker() const { return EconomyRequestTracker; }
 	const aethervale::FVendorRequestTracker& GetVendorRequestTracker() const { return VendorRequestTracker; }
 	void MarkVendorRequestRetryable();
+	size_t GetPendingInventoryActionCount() const { return InventoryActionTracker.Size(); }
+	size_t GetPendingInventoryRetryCount() const { return InventoryActionTracker.WaitingCount(); }
+	double GetInventoryRetryRemainingMs() const { return InventoryActionTracker.NextRetryRemainingMs(); }
 	const TArray<FAethervaleCraftRecipe>& GetCachedCraftRecipes() const { return CachedCraftRecipes; }
 
 private:
 	bool SendJsonPayload(const std::string& JsonPayload);
+	bool SendInventoryAction(aethervale::FInventoryAction Action);
+	void ClearInventoryActions();
+	void ReadInventorySlot(const aethervale::FInventoryAction& Action, std::string& OutItem, int32& OutQuantity) const;
 	bool SendVendorRequest(const aethervale::FVendorRequestKey& Key);
 	bool IsConnectionAliveForEnterRetry() const;
 	static FAethervaleEntityState ParseEntityJson(const TSharedPtr<class FJsonObject>& Obj);
@@ -238,6 +244,12 @@ private:
 	uint64 StaleEpochDropCount = 0;
 	aethervale::FVendorRequestTracker VendorRequestTracker;
 	FString LastVendorRequestId;
+	aethervale::FInventoryActionTracker InventoryActionTracker;
+	TSet<int64> HarvestNodeIds;
+	FAethervaleInventoryData LastInventory;
+	bool bHasInventory = false;
+	TOptional<FAethervaleCraftResult> DeferredCraftFailure;
+	uint64 InventoryGeneration = 0;
 	aethervale::FEconomyRequestTracker EconomyRequestTracker;
 	FString LastEconomyRequestId;
 };

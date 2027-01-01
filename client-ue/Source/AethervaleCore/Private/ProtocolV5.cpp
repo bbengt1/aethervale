@@ -1,5 +1,9 @@
 #include "ProtocolV5.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -971,6 +975,157 @@ std::string FProtocolV5::MakeMailUnblock(std::string_view character_name, std::s
 	}
 	oss << "}";
 	return oss.str();
+}
+
+namespace {
+std::string_view InventoryCommandName(EInventoryActionKind kind) {
+	switch (kind) {
+	case EInventoryActionKind::Loot: return "LootPickup";
+	case EInventoryActionKind::Equip: return "ItemEquip";
+	case EInventoryActionKind::Unequip: return "ItemUnequip";
+	case EInventoryActionKind::Use: return "ItemUse";
+	case EInventoryActionKind::Drop: return "ItemDrop";
+	case EInventoryActionKind::Harvest: return "WorldObjectInteract";
+	case EInventoryActionKind::Craft: return "CraftRequest";
+	case EInventoryActionKind::QuestTurnIn: return "QuestTurnIn";
+	}
+	return {};
+}
+} // namespace
+
+void FInventoryActionTracker::Prepare(FInventoryAction& action) {
+	action.base_payload = action.payload;
+	action.request_id = FProtocolV5::GenerateEconomyRequestId();
+	if (action.payload.size() >= 2 && action.payload.back() == '}') {
+		action.payload.pop_back();
+		action.payload += ",\"request_id\":\"" + FProtocolV5::EscapeJsonString(action.request_id) + "\"}";
+	}
+}
+
+void FInventoryActionTracker::Track(FInventoryAction action) {
+	// An explicit repeat of the same command replaces a retry that has not been sent yet.
+	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [&action](const FInventoryAction& e) {
+		return e.waiting && e.base_payload == action.base_payload;
+	}), entries_.end());
+	// Bound retained actions whose responses carry no request_id.
+	if (entries_.size() >= 128) {
+		const auto old = std::find_if(entries_.begin(), entries_.end(), [](const FInventoryAction& e) {
+			return !e.waiting;
+		});
+		if (old != entries_.end()) {
+			entries_.erase(old);
+		}
+	}
+	action.sequence = ++next_sequence_;
+	entries_.push_back(std::move(action));
+}
+
+EInventoryErrorDecision FInventoryActionTracker::OnConflict(std::string_view request_id, std::string_view command) {
+	if (request_id.empty()) {
+		return EInventoryErrorDecision::Show;
+	}
+	const auto it = std::find_if(entries_.begin(), entries_.end(), [request_id](const FInventoryAction& e) {
+		return e.request_id == request_id;
+	});
+	if (it == entries_.end()) {
+		return EInventoryErrorDecision::Show;
+	}
+	if (InventoryCommandName(it->kind) != command || it->retried || it->waiting) {
+		entries_.erase(it);
+		return EInventoryErrorDecision::Show;
+	}
+	it->retried = true;
+	it->waiting = true;
+	it->remaining_ms = RETRY_DELAY_MS;
+	it->timer_schedule = ++schedule_sequence_;
+	return EInventoryErrorDecision::RetryScheduled;
+}
+
+void FInventoryActionTracker::OnError(std::string_view request_id, std::string_view code) {
+	if (code == "stale_state" && request_id.empty()) {
+		// Don't replay anything rejected because the zone epoch is stale.
+		Clear();
+		return;
+	}
+	Complete(request_id);
+}
+
+void FInventoryActionTracker::Complete(std::string_view request_id) {
+	if (request_id.empty()) {
+		return;
+	}
+	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [request_id](const FInventoryAction& e) {
+		return e.request_id == request_id;
+	}), entries_.end());
+}
+
+bool FInventoryActionTracker::HasInFlight(EInventoryActionKind kind) const {
+	return std::any_of(entries_.begin(), entries_.end(), [kind](const FInventoryAction& e) {
+		return !e.waiting && e.kind == kind;
+	});
+}
+
+std::string FInventoryActionTracker::CraftRecipeForRequest(std::string_view request_id) const {
+	for (const FInventoryAction& e : entries_) {
+		if (!request_id.empty() && e.request_id == request_id && e.kind == EInventoryActionKind::Craft) {
+			return e.target;
+		}
+	}
+	return {};
+}
+
+std::vector<FInventoryAction> FInventoryActionTracker::Advance(double delta_ms, uint64_t schedule_before) {
+	std::vector<FInventoryAction> due;
+	const bool valid_delta = std::isfinite(delta_ms) && delta_ms > 0.0;
+	for (FInventoryAction& e : entries_) {
+		if (!valid_delta) { continue; }
+		if (e.waiting) {
+			if (e.timer_schedule <= schedule_before) {
+				e.remaining_ms -= delta_ms;
+			}
+		} else {
+			e.age_ms += delta_ms;
+		}
+	}
+	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [](const FInventoryAction& e) {
+		return !e.waiting && e.age_ms >= RESPONSE_TIMEOUT_MS;
+	}), entries_.end());
+	// Preserve send order among simultaneously due retries.
+	for (FInventoryAction& e : entries_) {
+		if (e.waiting && e.remaining_ms <= 0.0) {
+			e.waiting = false;
+			e.remaining_ms = 0.0;
+			e.age_ms = 0.0;
+			due.push_back(e);
+		}
+	}
+	return due;
+}
+
+void FInventoryActionTracker::Remove(uint64_t sequence) {
+	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [sequence](const FInventoryAction& e) {
+		return e.sequence == sequence;
+	}), entries_.end());
+}
+
+void FInventoryActionTracker::Clear() {
+	entries_.clear();
+}
+
+size_t FInventoryActionTracker::WaitingCount() const {
+	return static_cast<size_t>(std::count_if(entries_.begin(), entries_.end(), [](const FInventoryAction& e) {
+		return e.waiting;
+	}));
+}
+
+double FInventoryActionTracker::NextRetryRemainingMs() const {
+	double result = -1.0;
+	for (const FInventoryAction& e : entries_) {
+		if (e.waiting && (result < 0.0 || e.remaining_ms < result)) {
+			result = e.remaining_ms;
+		}
+	}
+	return result;
 }
 
 } // namespace aethervale
