@@ -1,5 +1,6 @@
 mod client;
 mod epoch_filter;
+mod load_diagnostics;
 mod protocol;
 mod scenarios;
 mod terrain;

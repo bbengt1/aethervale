@@ -145,8 +145,9 @@ pub struct HeadlessClient {
     write_gate: std::sync::Arc<std::sync::Mutex<Option<std::net::TcpStream>>>,
     /// Send-gap tracking and the running keepalive thread, when enabled.
     keepalive: Option<Keepalive>,
+    /// Enabled only for load bots.
+    load_trace: Option<std::sync::Arc<crate::load_diagnostics::LoadTrace>>,
 }
-
 /// Gap between consecutive frames sent on one connection, tracked per label
 /// (the collider a collision-walk client is currently probing).
 #[derive(Default)]
@@ -233,6 +234,7 @@ impl HeadlessClient {
             filter_inbound: false,
             write_gate: std::sync::Arc::new(std::sync::Mutex::new(None)),
             keepalive: None,
+            load_trace: None,
         })
     }
 
@@ -463,8 +465,26 @@ impl HeadlessClient {
         Ok(())
     }
 
+    pub(crate) fn enable_load_trace(
+        &mut self,
+        trace: std::sync::Arc<crate::load_diagnostics::LoadTrace>,
+    ) {
+        self.load_trace = Some(trace);
+    }
+
     /// Send arbitrary raw bytes on the TCP stream (for negative framing tests).
     pub async fn send_raw_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if let Some(trace) = self.load_trace.clone() {
+            trace.sent(bytes);
+            let limit = crate::load_diagnostics::MAX_WAIT;
+            return timeout(limit, self.send_raw_bytes_inner(bytes))
+                .await
+                .map_err(|_| trace.timeout("sending a command to the server", limit))?;
+        }
+        self.send_raw_bytes_inner(bytes).await
+    }
+
+    async fn send_raw_bytes_inner(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.keepalive.is_some() {
             let res = {
                 let mut g = self.write_gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -893,6 +913,30 @@ impl HeadlessClient {
 
     /// Read one `ServerMessage` within `wait`, returning `Ok(None)` on clean EOF/reset.
     pub async fn recv(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
+        if let Some(trace) = self.load_trace.clone() {
+            if let Some(e) = trace.fatal() {
+                return Err(e);
+            }
+            let bounded = wait.min(crate::load_diagnostics::MAX_WAIT);
+            let result = match timeout(bounded, self.recv_inner(bounded)).await {
+                Ok(r) => r,
+                Err(_) => Err(trace.timeout("server frame", bounded)),
+            };
+            if let Some(e) = trace.fatal() {
+                return Err(e);
+            }
+            return result.map_err(|e| {
+                if e.starts_with("timed out") && !e.contains("last message received:") {
+                    trace.timeout("server frame", bounded)
+                } else {
+                    e
+                }
+            });
+        }
+        self.recv_inner(wait).await
+    }
+
+    async fn recv_inner(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
         let deadline = Instant::now() + wait;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -900,6 +944,20 @@ impl HeadlessClient {
             match msg {
                 Some(m) => {
                     let dropped = self.inbound_dropped(&m);
+                    if self.background.is_none() {
+                        if let Some(trace) = &self.load_trace {
+                            trace.received(&m);
+                            if let ServerMessage::Error {
+                                code,
+                                message,
+                                request_id,
+                                ..
+                            } = &m
+                            {
+                                trace.unexpected(code, message, request_id.as_deref());
+                            }
+                        }
+                    }
                     self.note_inbound(&m);
                     if dropped {
                         continue;
@@ -1031,7 +1089,31 @@ impl HeadlessClient {
     }
 
     /// Read messages until `pred` returns `Some(T)` or `wait` expires.
-    pub async fn recv_until<T, F>(&mut self, wait: Duration, mut pred: F) -> Result<T, String>
+    pub async fn recv_until<T, F>(&mut self, wait: Duration, pred: F) -> Result<T, String>
+    where
+        F: FnMut(ServerMessage) -> Option<T>,
+    {
+        if let Some(trace) = self.load_trace.clone() {
+            let bounded = wait.min(crate::load_diagnostics::MAX_WAIT);
+            let result = match timeout(bounded, self.recv_until_inner(bounded, pred)).await {
+                Ok(r) => r,
+                Err(_) => return Err(trace.timeout("matching server message", bounded)),
+            };
+            if let Some(e) = trace.fatal() {
+                return Err(e);
+            }
+            return result.map_err(|e| {
+                if e.starts_with("timed out") {
+                    trace.timeout("matching server message", bounded)
+                } else {
+                    trace.context(e, "waiting for matching server message")
+                }
+            });
+        }
+        self.recv_until_inner(wait, pred).await
+    }
+
+    async fn recv_until_inner<T, F>(&mut self, wait: Duration, mut pred: F) -> Result<T, String>
     where
         F: FnMut(ServerMessage) -> Option<T>,
     {
@@ -1745,15 +1827,22 @@ impl HeadlessClient {
             client_time_ms,
         })
         .await?;
-        self.recv_until(Duration::from_secs(3), |msg| match msg {
-            ServerMessage::Pong {
-                nonce: n,
-                client_time_ms: ts,
-                server_tick,
-            } if n == nonce && ts == client_time_ms => Some(server_tick),
-            _ => None,
-        })
-        .await
+        let result = self
+            .recv_until(Duration::from_secs(3), |msg| match msg {
+                ServerMessage::Pong {
+                    nonce: n,
+                    client_time_ms: ts,
+                    server_tick,
+                } if n == nonce && ts == client_time_ms => Some(server_tick),
+                _ => None,
+            })
+            .await;
+        match (result, &self.load_trace) {
+            (Err(e), Some(trace)) if e.starts_with("timed out") => {
+                Err(trace.timeout("Pong", Duration::from_secs(3)))
+            }
+            (result, _) => result,
+        }
     }
 }
 
