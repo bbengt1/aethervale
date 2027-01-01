@@ -624,9 +624,21 @@ impl HeadlessClient {
         Ok(true)
     }
 
-    /// Send a raw JSON client message exactly as given (no zone epoch attached).
+    /// Send a raw JSON client message without attaching the zone epoch.
+    /// Inventory actions without a string `request_id` get one, as with `send`.
     pub async fn send_json_exact(&mut self, value: &serde_json::Value) -> Result<(), String> {
-        let payload = serde_json::to_vec(value).map_err(|e| format!("serialize failed: {e}"))?;
+        let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        let mut tagged;
+        let outgoing = if is_inventory_action(kind)
+            && value.get("request_id").and_then(|v| v.as_str()).is_none()
+        {
+            tagged = value.clone();
+            tagged["request_id"] = serde_json::Value::String(next_qa_request_id("inventory"));
+            &tagged
+        } else {
+            value
+        };
+        let payload = serde_json::to_vec(outgoing).map_err(|e| format!("serialize failed: {e}"))?;
         self.send_raw_payload(&payload).await?;
         let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if is_inventory_action(kind) {
