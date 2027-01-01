@@ -308,6 +308,7 @@ pub(super) struct ChainGuard {
     writes: Vec<(i64, i64, SaveTicket)>,
     done: bool,
     recover: bool,
+    deferred_logs: Option<DeferredLogSink>,
 }
 
 impl ChainGuard {
@@ -335,6 +336,7 @@ impl ChainGuard {
             writes,
             done: false,
             recover: false,
+            deferred_logs: None,
         }
     }
 
@@ -344,8 +346,10 @@ impl ChainGuard {
         Self::new(chains, vec![(id, seq)])
     }
 
-    pub fn economy(mut self, conn: &Connection) -> Self {
+    pub fn economy(mut self, guard: &SqliteGuard<'_>) -> Self {
         self.recover = true;
+        let logs = guard.log_sink();
+        self.deferred_logs = Some(logs.clone());
         if let Ok(mut c) = self.chains.lock() {
             for (id, seq, ticket) in &self.writes {
                 let Some(chain) = c.chars.get_mut(id) else {
@@ -365,14 +369,13 @@ impl ChainGuard {
                             .or_else(|| n.queued.clone())
                             .or_else(|| n.snapshot.clone())
                     });
-                let before = earlier.or_else(|| match read_character_by_id(conn, *id) {
+                let before = earlier.or_else(|| match read_character_by_id(guard, &logs, *id) {
                     Ok(record) => record,
                     Err(err) => {
-                        tracing::error!(
-                            character_id = id,
-                            error = %err,
-                            "failed to read pre-commit character state"
-                        );
+                        logs.push(DeferredSqliteLog::ReadPreCommitCharacterFailed {
+                            character_id: *id,
+                            error: err.to_string(),
+                        });
                         None
                     }
                 });
@@ -386,66 +389,77 @@ impl ChainGuard {
 
     fn finish(&mut self, finish: Finish, retain: Option<CharacterRecord>) {
         self.done = true;
-        let Ok(mut c) = self.chains.lock() else {
-            return;
-        };
-        let mut retain = retain;
-        for (id, seq, ticket) in self.writes.iter().rev() {
-            let Some(chain) = c.chars.get_mut(id) else {
-                continue;
+        let mut dropped_logs = Vec::new();
+        {
+            let Ok(mut c) = self.chains.lock() else {
+                return;
             };
-            let Some(node) = chain.nodes.get_mut(seq) else {
-                continue;
-            };
-            if !node.ticket.same(ticket) || ticket.is_cancelled() {
-                continue;
-            }
-            node.queued = None;
-            match finish {
-                Finish::Commit => {
-                    node.state = NodeState::Committed;
-                    node.retained = None;
-                    node.attempts = 0;
-                    ticket.set_completed(NodeState::Committed);
+            let mut retain = retain;
+            for (id, seq, ticket) in self.writes.iter().rev() {
+                let Some(chain) = c.chars.get_mut(id) else {
+                    continue;
+                };
+                let Some(node) = chain.nodes.get_mut(seq) else {
+                    continue;
+                };
+                if !node.ticket.same(ticket) || ticket.is_cancelled() {
+                    continue;
                 }
-                Finish::Retry => {
-                    node.state = NodeState::Retry;
-                    node.retained = retain.take();
-                    ticket.set_completed(NodeState::Retry);
-                }
-                Finish::Discard => {
-                    node.attempts = node.attempts.saturating_sub(1);
-                    if node.attempts == 0 {
-                        node.state = NodeState::Discarded;
+                node.queued = None;
+                match finish {
+                    Finish::Commit => {
+                        node.state = NodeState::Committed;
                         node.retained = None;
-                        ticket.set_completed(NodeState::Discarded);
-                        let base = node.base;
-                        let has_successors = chain.head > *seq;
-                        if self.recover && has_successors {
-                            chain.recover_from(*id, *seq, base);
-                        } else if chain.head == *seq {
-                            chain.head = base;
-                            // Roll back over any immediately preceding discarded
-                            // versions that themselves left no gap behind.
-                            while let Some(prev) = chain.nodes.get(&chain.head) {
-                                if prev.state == NodeState::Discarded {
-                                    let previous = prev.base;
-                                    if previous >= chain.head {
+                        node.attempts = 0;
+                        ticket.set_completed(NodeState::Committed);
+                    }
+                    Finish::Retry => {
+                        node.state = NodeState::Retry;
+                        node.retained = retain.take();
+                        ticket.set_completed(NodeState::Retry);
+                    }
+                    Finish::Discard => {
+                        node.attempts = node.attempts.saturating_sub(1);
+                        if node.attempts == 0 {
+                            node.state = NodeState::Discarded;
+                            node.retained = None;
+                            ticket.set_completed(NodeState::Discarded);
+                            let base = node.base;
+                            let has_successors = chain.head > *seq;
+                            if self.recover && has_successors {
+                                chain.recover_from(*id, *seq, base, &mut dropped_logs);
+                            } else if chain.head == *seq {
+                                chain.head = base;
+                                // Roll back over any immediately preceding discarded
+                                // versions that themselves left no gap behind.
+                                while let Some(prev) = chain.nodes.get(&chain.head) {
+                                    if prev.state == NodeState::Discarded {
+                                        let previous = prev.base;
+                                        if previous >= chain.head {
+                                            break;
+                                        }
+                                        chain.head = previous;
+                                    } else {
                                         break;
                                     }
-                                    chain.head = previous;
-                                } else {
-                                    break;
                                 }
                             }
                         }
                     }
                 }
+                let chain = c.chars.get_mut(id).expect("existing chain");
+                chain.prune();
             }
-            let chain = c.chars.get_mut(id).expect("existing chain");
-            chain.prune();
+            c.notify();
         }
-        c.notify();
+        if !dropped_logs.is_empty() {
+            if let Some(sink) = &self.deferred_logs {
+                sink.extend(dropped_logs);
+            } else {
+                let deferred = DeferredSqliteLogs::default();
+                deferred.sink().extend(dropped_logs);
+            }
+        }
     }
 
     pub fn commit(mut self) {
@@ -466,7 +480,7 @@ impl Drop for ChainGuard {
 }
 
 impl Chain {
-    fn recover_from(&mut self, id: i64, seq: i64, base: i64) {
+    fn recover_from(&mut self, id: i64, seq: i64, base: i64, logs: &mut Vec<DeferredSqliteLog>) {
         let restored = self.nodes.get(&seq).and_then(|n| n.before.clone());
         let successor_keys: Vec<i64> = self.nodes.range((seq + 1)..).map(|(&key, _)| key).collect();
 
@@ -486,13 +500,12 @@ impl Chain {
             if !matches!(node.state, NodeState::Pending | NodeState::Retry) {
                 continue;
             }
-            tracing::warn!(
-                character_id = id,
-                base_seq = node.base,
-                save_seq = key,
-                failed_base_seq = base,
-                "dropping queued character write chained after a discarded economy commit"
-            );
+            logs.push(DeferredSqliteLog::DroppedChainedWrite {
+                character_id: id,
+                base_seq: node.base,
+                save_seq: key,
+                failed_base_seq: base,
+            });
             let record = node
                 .queued
                 .clone()

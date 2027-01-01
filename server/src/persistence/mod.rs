@@ -121,7 +121,20 @@ impl CharacterRecord {
     }
 
     /// Sanitizes loaded coordinates, yaw, level, HP, and appearance invariants using `terrain`.
-    pub fn sanitized_with_terrain(mut self, terrain: &dyn TerrainSampler) -> Self {
+    pub fn sanitized_with_terrain(self, terrain: &dyn TerrainSampler) -> Self {
+        let deferred = DeferredSqliteLogs::default();
+        self.sanitized_with_terrain_deferred(terrain, &deferred.sink())
+    }
+
+    pub(super) fn sanitized_deferred(self, logs: &DeferredLogSink) -> Self {
+        self.sanitized_with_terrain_deferred(HeightmapTerrain::zone_1(), logs)
+    }
+
+    fn sanitized_with_terrain_deferred(
+        mut self,
+        terrain: &dyn TerrainSampler,
+        logs: &DeferredLogSink,
+    ) -> Self {
         self.level = self.level.max(PLAYER_START_LEVEL);
 
         // Defensively validate bag slots against the canonical item catalog.
@@ -133,11 +146,10 @@ impl CharacterRecord {
                 continue;
             }
             let Some(def) = lookup_item(&entry.item_id) else {
-                tracing::warn!(
-                    character_id = self.id,
-                    item_id = %entry.item_id,
-                    "skipping unknown item_id in persisted bag"
-                );
+                logs.push(DeferredSqliteLog::UnknownPersistedBagItem {
+                    character_id: self.id,
+                    item_id: entry.item_id,
+                });
                 continue;
             };
             seen_slots[slot_idx] = true;
@@ -164,12 +176,11 @@ impl CharacterRecord {
                 .is_some_and(|def| def.slot == Some(slot) && def.can_equip_by(self.class_id));
             if !valid {
                 if let Some(bad) = self.equipment.set(slot, None) {
-                    tracing::warn!(
-                        character_id = self.id,
-                        equip_slot = slot.as_str(),
-                        item_id = %bad,
-                        "clearing invalid persisted equipment item"
-                    );
+                    logs.push(DeferredSqliteLog::InvalidPersistedEquipmentItem {
+                        character_id: self.id,
+                        equip_slot: slot.as_str(),
+                        item_id: bad,
+                    });
                 }
             }
         }
@@ -181,11 +192,10 @@ impl CharacterRecord {
                 continue;
             }
             let Some(def) = lookup_quest(&quest_id) else {
-                tracing::warn!(
-                    character_id = self.id,
-                    quest_id = %quest_id,
-                    "skipping unknown quest_id in persisted quests"
-                );
+                logs.push(DeferredSqliteLog::UnknownPersistedQuest {
+                    character_id: self.id,
+                    quest_id,
+                });
                 continue;
             };
             state.quest_id = def.id.to_string();
@@ -1701,14 +1711,64 @@ pub(super) enum DeferredSqliteLog {
         character_id: i64,
         open_count: i64,
     },
+    UnknownPersistedBagItem {
+        character_id: i64,
+        item_id: String,
+    },
+    InvalidPersistedEquipmentItem {
+        character_id: i64,
+        equip_slot: &'static str,
+        item_id: String,
+    },
+    UnknownPersistedQuest {
+        character_id: i64,
+        quest_id: String,
+    },
+    ReadPreCommitCharacterFailed {
+        character_id: i64,
+        error: String,
+    },
+    DroppedChainedWrite {
+        character_id: i64,
+        base_seq: i64,
+        save_seq: i64,
+        failed_base_seq: i64,
+    },
+}
+
+/// Shared sink for queuing `DeferredSqliteLog` entries while holding a
+/// `SqliteGuard`. Does not flush on drop; the owning `DeferredSqliteLogs`
+/// inside `SqliteGuard` flushes all queued entries after the SQLite mutex
+/// guard is released.
+#[derive(Clone, Default)]
+pub(super) struct DeferredLogSink(Arc<Mutex<Vec<DeferredSqliteLog>>>);
+
+impl DeferredLogSink {
+    pub(super) fn push(&self, entry: DeferredSqliteLog) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
+    }
+
+    pub(super) fn extend(&self, entries: Vec<DeferredSqliteLog>) {
+        if entries.is_empty() {
+            return;
+        }
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend(entries);
+    }
 }
 
 /// Buffers log entries recorded while holding the SQLite mutex and flushes them
 /// on drop, after the mutex guard has already been released.
 #[derive(Default)]
-pub(super) struct DeferredSqliteLogs(Vec<DeferredSqliteLog>);
+pub(super) struct DeferredSqliteLogs(DeferredLogSink);
 
 impl DeferredSqliteLogs {
+    pub(super) fn sink(&self) -> DeferredLogSink {
+        self.0.clone()
+    }
+
     pub(super) fn push(&mut self, entry: DeferredSqliteLog) {
         self.0.push(entry);
     }
@@ -1741,7 +1801,11 @@ impl Drop for DeferredSqliteLogs {
         if std::thread::panicking() {
             return;
         }
-        for entry in self.0.drain(..) {
+        let entries: Vec<DeferredSqliteLog> = {
+            let mut guard = self.0 .0.lock().unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for entry in entries {
             match entry {
                 DeferredSqliteLog::CommitTiming { operation, elapsed } => {
                     log_commit_timing(operation, elapsed);
@@ -1835,6 +1899,62 @@ impl Drop for DeferredSqliteLogs {
                         "character has more than 200 open system or returned mails"
                     );
                 }
+                DeferredSqliteLog::UnknownPersistedBagItem {
+                    character_id,
+                    item_id,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        item_id = %item_id,
+                        "skipping unknown item_id in persisted bag"
+                    );
+                }
+                DeferredSqliteLog::InvalidPersistedEquipmentItem {
+                    character_id,
+                    equip_slot,
+                    item_id,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        equip_slot,
+                        item_id = %item_id,
+                        "clearing invalid persisted equipment item"
+                    );
+                }
+                DeferredSqliteLog::UnknownPersistedQuest {
+                    character_id,
+                    quest_id,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        quest_id = %quest_id,
+                        "skipping unknown quest_id in persisted quests"
+                    );
+                }
+                DeferredSqliteLog::ReadPreCommitCharacterFailed {
+                    character_id,
+                    error,
+                } => {
+                    tracing::error!(
+                        character_id,
+                        error = %error,
+                        "failed to read pre-commit character state"
+                    );
+                }
+                DeferredSqliteLog::DroppedChainedWrite {
+                    character_id,
+                    base_seq,
+                    save_seq,
+                    failed_base_seq,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        base_seq,
+                        save_seq,
+                        failed_base_seq,
+                        "dropping queued character write chained after a discarded economy commit"
+                    );
+                }
             }
         }
     }
@@ -1857,6 +1977,10 @@ impl SqliteGuard<'_> {
 
     pub(super) fn push_log(&mut self, entry: DeferredSqliteLog) {
         self.deferred.push(entry);
+    }
+
+    pub(super) fn log_sink(&self) -> DeferredLogSink {
+        self.deferred.sink()
     }
 }
 
@@ -2162,6 +2286,7 @@ fn write_character_tx(
 
 fn read_character(
     guard: &Connection,
+    logs: &DeferredLogSink,
     account_id: i64,
     character_id: i64,
 ) -> Result<Option<CharacterRecord>, PersistenceError> {
@@ -2264,11 +2389,12 @@ fn read_character(
         }
     }
 
-    Ok(existing.map(CharacterRecord::sanitized))
+    Ok(existing.map(|rec| rec.sanitized_deferred(logs)))
 }
 
 fn read_character_by_id(
     conn: &Connection,
+    logs: &DeferredLogSink,
     character_id: i64,
 ) -> Result<Option<CharacterRecord>, PersistenceError> {
     let account: Option<i64> = conn
@@ -2279,7 +2405,7 @@ fn read_character_by_id(
         )
         .optional()?;
     match account {
-        Some(account) => read_character(conn, account, character_id),
+        Some(account) => read_character(conn, logs, account, character_id),
         None => Ok(None),
     }
 }
@@ -2693,7 +2819,7 @@ impl CharacterStore for SqliteStore {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let guard = lock_sqlite(&conn);
-                read_character(&guard, account_id, character_id)
+                read_character(&guard, &guard.log_sink(), account_id, character_id)
             })
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
