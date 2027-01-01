@@ -558,10 +558,11 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 			*Place.SlotId, *Place.OwnerId, Slot ? *Slot->MeshName : TEXT("?"), Size.X, Size.Y, Size.Z,
 			Place.Scale, Sc.X, Sc.Y, Sc.Z, Place.YawDeg,
 			*Detail);
-		if (Place.bHasDoor && !(Place.DoorShiftM <= FAethervaleKingsmarketKit::MaxDoorShiftM))
+		if (Place.bHasDoor && !(Place.DoorShiftM <= FAethervaleKingsmarketKit::MaxAlignedDoorShiftM))
 		{
-			UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: building %s slot %s needed a raw door shift of %.2f m to reach the server door (limit %.2f m); check door_local_offset and yaw_offset_deg"),
-				*Place.OwnerId, *Place.SlotId, Place.DoorShiftM, FAethervaleKingsmarketKit::MaxDoorShiftM);
+			// Loud, but never fatal: the kit stays placed and the automation test DoorSlideKeepsKitOnOutline fails instead.
+			UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: WARNING building %s slot %s slid %.2f m along its door wall to reach the server door gap (limit %.2f m); the kit no longer sits on the collision walls. The server door gap must match the kit door offset"),
+				*Place.OwnerId, *Place.SlotId, Place.DoorShiftM, FAethervaleKingsmarketKit::MaxAlignedDoorShiftM);
 		}
 	}
 	if (TownKitPlan.Placements.Num() == 0)

@@ -164,6 +164,8 @@ struct AETHERVALECLIENT_API FAethervaleKingsmarketKit
 	static constexpr double MaxGateHeightToWall = 2.0;
 	/** Largest expected raw door shift; larger shifts are warned about at runtime and fail the door test. */
 	static constexpr double MaxDoorShiftM = 1.0;
+	/** Along-wall slide above this means the server door gap does not match the kit door; warned at runtime, fails DoorSlideKeepsKitOnOutline. */
+	static constexpr double MaxAlignedDoorShiftM = 0.05;
 	/** Largest shortfall between a kit building and a server footprint edge before the fallback wall is kept. */
 	static constexpr double MaxCoveredSideGapM = 0.30;
 

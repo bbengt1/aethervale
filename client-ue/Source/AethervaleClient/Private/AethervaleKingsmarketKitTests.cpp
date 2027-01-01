@@ -15,6 +15,11 @@
 #include "AethervaleCharacterRigComponent.h"
 #include "AssetSlotResolver.h"
 #include "Components/PrimitiveComponent.h"
+#include "Dom/JsonObject.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -1434,12 +1439,12 @@ bool FAethervaleInteractionLosTest::RunTest(const FString& Parameters)
 				}
 			}
 			// Across the counter, along its thin axis.
-			bool bCounter = false;
+			bool bBuildingCounter = false;
 			for (const FAethervaleTownCollider& C : Town.Colliders)
 			{
 				if (C.Id == B.Id + TEXT("_counter"))
 				{
-					bCounter = true;
+					bBuildingCounter = true;
 					if (C.HalfW <= C.HalfD)
 					{
 						AddSample(B.Id + TEXT(" across counter"), C.X - C.HalfW - 1.5, C.Z, C.X + C.HalfW + 1.5, C.Z, false);
@@ -1450,7 +1455,7 @@ bool FAethervaleInteractionLosTest::RunTest(const FString& Parameters)
 					}
 				}
 			}
-			TestTrue(B.Id + TEXT(" counter found"), bCounter);
+			TestTrue(B.Id + TEXT(" counter found"), bBuildingCounter);
 			// Diagonal through the northwest corner.
 			AddSample(B.Id + TEXT(" diagonal through northwest corner"), B.MinX - 1.3, B.MinZ - 1.3, B.MinX + 0.7, B.MinZ + 0.7, true);
 		}
@@ -2717,6 +2722,134 @@ bool FAethervaleKitHeldSlotsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("kit_hold is optional"), Parsed[1].kit_hold.empty());
 		TestTrue(TEXT("Invalid kit_hold still holds the slot"), !Parsed[2].kit_hold.empty());
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitDoorSlideTest, "Aethervale.Kingsmarket.Kit.DoorSlideKeepsKitOnOutline",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitDoorSlideTest::RunTest(const FString& Parameters)
+{
+	FAethervaleTownLayout L;
+	if (!AethervaleKitTest::LoadTown(L))
+	{
+		AddError(TEXT("zone_3.json colliders did not load"));
+		return false;
+	}
+
+	// Door side, measured door offset and hold come from the committed slot manifest.
+	struct FManifestSlot
+	{
+		FString Side;
+		double OffsetCm = 0.0;
+		bool bHeld = false;
+	};
+	TMap<FString, FManifestSlot> Manifest;
+	{
+		FString JsonText;
+		const FString Path = FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("fab_asset_slots.json"));
+		if (!TestTrue(TEXT("fab_asset_slots.json is readable"), FFileHelper::LoadFileToString(JsonText, *Path)))
+		{
+			return false;
+		}
+		TSharedPtr<FJsonObject> Root;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonText);
+		const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
+		if (!TestTrue(TEXT("fab_asset_slots.json parses"), FJsonSerializer::Deserialize(Reader, Root) && Root.IsValid()
+			&& Root->TryGetArrayField(TEXT("slots"), Entries) && Entries))
+		{
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Value : *Entries)
+		{
+			const TSharedPtr<FJsonObject>* Obj = nullptr;
+			FString Id;
+			if (!Value.IsValid() || !Value->TryGetObject(Obj) || !Obj || !(*Obj)->TryGetStringField(TEXT("slot_id"), Id))
+			{
+				continue;
+			}
+			FManifestSlot M;
+			(*Obj)->TryGetStringField(TEXT("kit_door_side"), M.Side);
+			(*Obj)->TryGetNumberField(TEXT("kit_door_offset_cm"), M.OffsetCm);
+			M.bHeld = (*Obj)->TryGetField(TEXT("kit_hold")).IsValid();
+			Manifest.Add(Id, M);
+		}
+	}
+
+	// The kit meshes are not in CI, so each non-held kit building is stood in by a mesh whose footprint
+	// equals its server outline, carrying the manifest's door side and measured door offset. Centered on
+	// the outline, its along-wall slide is then exactly the gap-center offset minus the kit door offset.
+	TArray<FAethervaleKitSlot> Slots;
+	int32 HeldSkipped = 0;
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		const FString SlotId = FAethervaleKingsmarketKit::BuildingSlotId(B.Id);
+		const FManifestSlot* M = Manifest.Find(SlotId);
+		if (!TestNotNull(*(SlotId + TEXT(" is in the slot manifest")), M))
+		{
+			continue;
+		}
+		if (M->bHeld)
+		{
+			++HeldSkipped;
+			FAethervaleKitSlot Held = AethervaleKitTest::MockSlot(*SlotId, AethervaleKitTest::OutlineKitSizeCm(B, 800.0));
+			Held.KitHold = TEXT("awaiting A/B");
+			Slots.Add(Held);
+			continue;
+		}
+		FVector Size = AethervaleKitTest::OutlineKitSizeCm(B, 800.0);
+		const bool bDoorOnMeshY = M->Side == TEXT("+Y") || M->Side == TEXT("-Y");
+		if (bDoorOnMeshY)
+		{
+			// The door wall is a Y wall, so mesh Y is the depth through the door.
+			Size = FVector(Size.Y, Size.X, Size.Z);
+		}
+		FAethervaleKitSlot Slot = AethervaleKitTest::MockSlot(*SlotId, Size, false);
+		Slot.KitDoorSide = M->Side;
+		Slot.KitDoorOffsetCm = M->OffsetCm;
+		Slots.Add(Slot);
+	}
+
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, Slots);
+	constexpr double ToleranceM = 0.05;
+	int32 Checked = 0;
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		const FString SlotId = FAethervaleKingsmarketKit::BuildingSlotId(B.Id);
+		const FManifestSlot* M = Manifest.Find(SlotId);
+		if (!M || M->bHeld)
+		{
+			TestFalse(B.Id + TEXT(" held building gets no kit placement"), Plan.Placements.ContainsByPredicate([&B](const FAethervaleKitPlacement& P)
+			{
+				return P.OwnerId == B.Id;
+			}));
+			continue;
+		}
+		const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([&B, &SlotId](const FAethervaleKitPlacement& Q)
+		{
+			return Q.OwnerId == B.Id && Q.SlotId == SlotId;
+		});
+		if (!TestNotNull(*(B.Id + TEXT(" kit building placed on its own outline")), P))
+		{
+			continue;
+		}
+		++Checked;
+		TestTrue(FString::Printf(TEXT("%s along-wall door slide %.3f m is at most %.2f m (kit door %s %+.0f cm); a larger slide moves the kit off the collision walls"),
+			*B.Id, P->DoorShiftM, ToleranceM, *M->Side, M->OffsetCm), P->DoorShiftM <= ToleranceM + 1e-6);
+
+		// Footprint edges against the outline walls, including overhang past the outline.
+		const double EdgeErrors[] = {
+			P->PlacedMinX - B.MinX, P->PlacedMaxX - B.MaxX, P->PlacedMinZ - B.MinZ, P->PlacedMaxZ - B.MaxZ,
+		};
+		const TCHAR* EdgeNames[] = { TEXT("west"), TEXT("east"), TEXT("north"), TEXT("south") };
+		for (int32 i = 0; i < 4; ++i)
+		{
+			TestTrue(FString::Printf(TEXT("%s kit %s edge is %.3f m from the outline wall (limit %.2f m)"),
+				*B.Id, EdgeNames[i], EdgeErrors[i], ToleranceM), FMath::Abs(EdgeErrors[i]) <= ToleranceM + 1e-6);
+		}
+	}
+	TestTrue(TEXT("At least one non-held kit building was checked"), Checked > 0);
+	AddInfo(FString::Printf(TEXT("Door slide check: %d kit buildings checked, %d held buildings skipped"), Checked, HeldSkipped));
 	return true;
 }
 
