@@ -3358,40 +3358,9 @@ async fn drain_raw_frames(
         }
         if last_ping.elapsed() >= Duration::from_millis(1_000) {
             client
-                .send(&ClientMessage::Ping {
-                    nonce: ping_nonce,
-                    client_time_ms: ping_nonce,
-                })
+                .ping(ping_nonce, ping_nonce)
                 .await
                 .map_err(|e| format!("observer keep-alive ping failed: {e}"))?;
-            // Keep recording events that arrive while waiting for the Pong.
-            let ping_deadline = Instant::now() + Duration::from_secs(3);
-            loop {
-                let remaining = ping_deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(
-                        "observer keep-alive ping failed: timed out waiting for Pong".into(),
-                    );
-                }
-                let value = client
-                    .recv_json(remaining)
-                    .await
-                    .map_err(|e| format!("observer keep-alive ping failed: {e}"))?
-                    .ok_or_else(|| {
-                        "observer keep-alive ping failed: observer disconnected".to_string()
-                    })?;
-                match value.get("type").and_then(|t| t.as_str()) {
-                    Some("Spawn" | "EquipmentUpdate") => frames.push(value),
-                    Some("Pong")
-                        if value.get("nonce").and_then(|v| v.as_u64()) == Some(ping_nonce)
-                            && value.get("client_time_ms").and_then(|v| v.as_u64())
-                                == Some(ping_nonce) =>
-                    {
-                        break;
-                    }
-                    _ => {}
-                }
-            }
             ping_nonce += 1;
             last_ping = Instant::now();
         }
