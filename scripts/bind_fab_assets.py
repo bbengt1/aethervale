@@ -763,7 +763,7 @@ def measure_building_door(
 
 DOOR_BAND_LOW_CM = 30.0
 DOOR_BAND_HIGH_CM = 180.0
-DOOR_MIN_WIDTH_CM = 70.0
+DOOR_MIN_WIDTH_CM = 120.0
 DOOR_MAX_WIDTH_CM = 350.0
 
 
@@ -903,6 +903,11 @@ def kit_footprint_report(slots_doc: dict[str, Any], discovered: list[DiscoveredA
             entry["door_gap_width_cm"] = pick["gap_width_cm"]
             entry["door_gap_offset_from_wall_center_cm"] = pick["gap_offset_from_wall_center_cm"]
             entry["door_gap_source"] = "measured"
+        elif "door_local_offset" not in slot:
+            entry["door_side"] = None
+            entry["door_source"] = "none"
+            entry["door_gap_width_cm"] = None
+            entry["door_gap_source"] = "none"
         buildings.append(entry)
     return {"units": "metres for size_*_m; centimetres for bounds and door fields", "buildings": buildings}
 
