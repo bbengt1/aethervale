@@ -150,10 +150,20 @@ fn is_inventory_action(kind: &str) -> bool {
     )
 }
 
+struct BufferedPingFrame {
+    message: ServerMessage,
+    raw: Option<Vec<u8>>,
+}
+
 pub struct HeadlessClient {
     stream: TcpStream,
     next_seq: u32,
     background: Option<BackgroundReader>,
+    /// Frames read while waiting for a Pong, delivered to later readers in order.
+    ping_buffer: std::collections::VecDeque<BufferedPingFrame>,
+    capturing_ping: bool,
+    preserving_ping_frames: bool,
+    captured_raw: Option<Vec<u8>>,
     /// Protocol v12: current zone epoch from the latest `LoginOk` / `ZoneTransfer`.
     zone_epoch: std::sync::Arc<AtomicU64>,
     /// Own entity id, used by the §8.4 Mixed-message rules.
@@ -252,6 +262,10 @@ impl HeadlessClient {
             stream,
             next_seq: 1,
             background: None,
+            ping_buffer: std::collections::VecDeque::new(),
+            capturing_ping: false,
+            preserving_ping_frames: false,
+            captured_raw: None,
             zone_epoch: std::sync::Arc::new(AtomicU64::new(0)),
             self_entity_id: std::sync::Arc::new(AtomicU64::new(0)),
             epoch_filter: crate::epoch_filter::EpochFilter::default(),
@@ -384,6 +398,7 @@ impl HeadlessClient {
 
     /// Discard already-observed messages; the load observer retains current state.
     pub(crate) fn drain_background(&mut self) {
+        self.ping_buffer.clear();
         if let Some(bg) = &self.background {
             bg.inbox.lock().unwrap().queue.clear();
         }
@@ -1049,6 +1064,11 @@ impl HeadlessClient {
 
     /// Read one `ServerMessage` within `wait`, returning `Ok(None)` on clean EOF/reset.
     pub async fn recv(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
+        self.capturing_ping = false;
+        self.recv_current(wait).await
+    }
+
+    async fn recv_current(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
         if let Some(trace) = self.load_trace.clone() {
             if let Some(e) = trace.fatal() {
                 return Err(e);
@@ -1073,6 +1093,11 @@ impl HeadlessClient {
     }
 
     async fn recv_inner(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
+        if !self.capturing_ping {
+            if let Some(frame) = self.ping_buffer.pop_front() {
+                return Ok(Some(frame.message));
+            }
+        }
         let mut deadline = Instant::now() + wait;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1137,6 +1162,7 @@ impl HeadlessClient {
     }
 
     async fn recv_unfiltered(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
+        self.captured_raw = None;
         if let Some(bg) = &self.background {
             let inbox = &bg.inbox;
             let next = std::future::poll_fn(|cx| {
@@ -1188,6 +1214,9 @@ impl HeadlessClient {
                         String::from_utf8_lossy(&payload)
                     )
                 })?;
+                if self.capturing_ping {
+                    self.captured_raw = Some(payload);
+                }
                 Ok(Some(msg))
             }
         }
@@ -1195,7 +1224,16 @@ impl HeadlessClient {
 
     /// Read one server frame as raw JSON so tests can tell an omitted field from a null one.
     pub async fn recv_json(&mut self, wait: Duration) -> Result<Option<serde_json::Value>, String> {
+        self.capturing_ping = false;
         loop {
+            if let Some(frame) = self.ping_buffer.pop_front() {
+                let value = match frame.raw {
+                    Some(raw) => serde_json::from_slice(&raw),
+                    None => serde_json::to_value(&frame.message),
+                }
+                .map_err(|e| format!("invalid buffered server frame: {e}"))?;
+                return Ok(Some(value));
+            }
             let value = self.recv_json_inner(wait).await?;
             if let Some(v) = &value {
                 if v.get("type").and_then(|t| t.as_str()) == Some("Error") {
@@ -1277,6 +1315,19 @@ impl HeadlessClient {
     where
         F: FnMut(ServerMessage) -> Option<T>,
     {
+        self.recv_until_mode(wait, pred, false).await
+    }
+
+    async fn recv_until_mode<T, F>(
+        &mut self,
+        wait: Duration,
+        pred: F,
+        preserve: bool,
+    ) -> Result<T, String>
+    where
+        F: FnMut(ServerMessage) -> Option<T>,
+    {
+        self.preserving_ping_frames = preserve;
         if let Some(trace) = self.load_trace.clone() {
             let bounded = wait.min(crate::load_diagnostics::MAX_WAIT);
             let result = match timeout(bounded, self.recv_until_inner(bounded, pred)).await {
@@ -1310,14 +1361,25 @@ impl HeadlessClient {
                 ));
             }
             let retries_before = self.inventory_retry_count;
-            let received = self.recv(remaining).await?;
+            self.capturing_ping = self.preserving_ping_frames;
+            let preserve = self.preserving_ping_frames;
+            let received = self.recv_current(remaining).await;
+            self.capturing_ping = false;
+            let received = received?;
             if self.inventory_retry_count != retries_before {
                 deadline += Duration::from_millis(500);
             }
             match received {
                 None => return Err("connection closed before matching message arrived".into()),
                 Some(msg) => {
-                    if let Some(found) = pred(msg) {
+                    if preserve {
+                        if let Some(found) = pred(msg.clone()) {
+                            return Ok(found);
+                        }
+                        let raw = self.captured_raw.take();
+                        self.ping_buffer
+                            .push_back(BufferedPingFrame { message: msg, raw });
+                    } else if let Some(found) = pred(msg) {
                         return Ok(found);
                     }
                 }
@@ -2011,6 +2073,7 @@ impl HeadlessClient {
     }
 
     /// Send a `Ping` and verify the matching `Pong` arrives.
+    /// Any other frames remain queued for the next read, in arrival order.
     pub async fn ping(&mut self, nonce: u64, client_time_ms: u64) -> Result<u64, String> {
         self.send(&ClientMessage::Ping {
             nonce,
@@ -2018,14 +2081,18 @@ impl HeadlessClient {
         })
         .await?;
         let result = self
-            .recv_until(Duration::from_secs(3), |msg| match msg {
-                ServerMessage::Pong {
-                    nonce: n,
-                    client_time_ms: ts,
-                    server_tick,
-                } if n == nonce && ts == client_time_ms => Some(server_tick),
-                _ => None,
-            })
+            .recv_until_mode(
+                Duration::from_secs(3),
+                |msg| match msg {
+                    ServerMessage::Pong {
+                        nonce: n,
+                        client_time_ms: ts,
+                        server_tick,
+                    } if n == nonce && ts == client_time_ms => Some(server_tick),
+                    _ => None,
+                },
+                true,
+            )
             .await;
         match (result, &self.load_trace) {
             (Err(e), Some(trace)) if e.starts_with("timed out") => {
@@ -2064,6 +2131,76 @@ impl Drop for HeadlessClient {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn ping_preserves_interleaved_frames_in_order() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let equipment = serde_json::json!({
+            "type": "EquipmentUpdate",
+            "zone_epoch": 0,
+            "entity_id": 2,
+            "equipment": {"weapon": "iron_broadsword", "head": null, "chest": null, "trinket": null},
+            "server_tick": 10
+        });
+        let spawn = serde_json::json!({
+            "type": "Spawn",
+            "zone_epoch": 0,
+            "entity_id": 3,
+            "kind": "npc",
+            "archetype": "vendor",
+            "name": "Merchant Mara",
+            "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "yaw": 0.0,
+            "hp": 100,
+            "max_hp": 100,
+            "level": 1,
+            "state": "alive"
+        });
+        let after = serde_json::json!({
+            "type": "Despawn", "zone_epoch": 0, "entity_id": 3, "reason": "test"
+        });
+        let sent = [equipment.clone(), spawn.clone(), after.clone()];
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            for nonce in 1..=2u64 {
+                let mut hdr = [0u8; 4];
+                sock.read_exact(&mut hdr).await.expect("header");
+                let mut body = vec![0u8; u32::from_be_bytes(hdr) as usize];
+                sock.read_exact(&mut body).await.expect("body");
+                let request: serde_json::Value = serde_json::from_slice(&body).expect("ping");
+                assert_eq!(request["type"], "Ping");
+                assert_eq!(request["nonce"], nonce);
+                let mut frames = if nonce == 1 {
+                    vec![sent[0].clone(), sent[1].clone()]
+                } else {
+                    vec![sent[2].clone()]
+                };
+                frames.push(serde_json::json!({
+                    "type": "Pong", "nonce": nonce, "client_time_ms": nonce, "server_tick": 11
+                }));
+                for frame in frames {
+                    let encoded = encode_frame(&serde_json::to_vec(&frame).unwrap()).unwrap();
+                    sock.write_all(&encoded).await.expect("write frame");
+                }
+            }
+        });
+
+        let mut client = HeadlessClient::connect(&addr).await.expect("connect");
+        assert_eq!(client.ping(1, 1).await.expect("first ping"), 11);
+        // A later ping must append behind frames preserved by an earlier ping.
+        assert_eq!(client.ping(2, 2).await.expect("second ping"), 11);
+        let wait = Duration::from_secs(2);
+        let first = client.recv(wait).await.unwrap().unwrap();
+        let expected: ServerMessage = serde_json::from_value(equipment).unwrap();
+        assert_eq!(first, expected);
+        let second = client.recv_json(wait).await.unwrap().unwrap();
+        assert_eq!(second, spawn);
+        assert!(second.get("equipment").is_none());
+        let third = client.recv_json(wait).await.unwrap().unwrap();
+        assert_eq!(third, after);
+        server_task.await.expect("server join");
+    }
 
     #[tokio::test]
     async fn headless_client_handles_split_tcp_frames_and_eof() {
