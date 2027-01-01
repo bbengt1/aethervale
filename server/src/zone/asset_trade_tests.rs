@@ -208,7 +208,7 @@ async fn autosave_between_confirmation_and_settlement_keeps_trade() {
         .map(|id| f.world.players[&id].assets.asset_rev())
         .collect();
     for p in f.world.players.values_mut() {
-        p.dirty = true;
+        p.dirty.mark();
     }
     f.world.tick = AUTOSAVE_INTERVAL_TICKS - 1;
     f.world.step_tick();
@@ -216,7 +216,7 @@ async fn autosave_between_confirmation_and_settlement_keeps_trade() {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             let seq = f.store.current_save_seq(r.id).unwrap();
-            if seq > before[i] && !f.world.players[&(i as u64 + 1)].dirty {
+            if seq > before[i] && !f.world.players[&(i as u64 + 1)].dirty.is_dirty() {
                 break;
             }
             assert!(

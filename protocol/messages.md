@@ -652,6 +652,7 @@ Valid in `InWorld`. Loots gold and as many items as fit in the player's 16-slot 
 ```json
 { "type": "LootPickup", "loot_id": 2000001 }
 ```
+- Optional `request_id` (string, protocol v12): 1–64 non-control ASCII characters. Echoed only in an `economy_conflict` error for this command. This field is **echo only**: inventory commands are not deduplicated and this ID does not make them idempotent. An invalid ID, including one longer than 64 bytes, is rejected with `bad_message`.
 - **Validation & error precedence:** `caster_dead` → `loot_not_found` → `not_loot_owner` (during
   30 s exclusivity) → `out_of_range` (`> 5.0 m` planar distance).
 - Transfers gold and stacks/places items into bag slots `0..=15`, sends `InventorySync`, and
@@ -664,6 +665,7 @@ designated slot, atomically swapping any currently equipped item back into `bag_
 ```json
 { "type": "ItemEquip", "bag_slot": 1 }
 ```
+- Optional `request_id` (string, protocol v12): 1–64 non-control ASCII characters. Echoed only in an `economy_conflict` error for this command. This field is **echo only**: inventory commands are not deduplicated and this ID does not make them idempotent. An invalid ID, including one longer than 64 bytes, is rejected with `bad_message`.
 - **Validation:** `caster_dead` → `bad_message` (`bag_slot >= 16`) → `empty_slot` → `cannot_equip`
   (non-equipment or wrong `class_restriction`). Sends `InventorySync` to the owner on success and
   broadcasts `EquipmentUpdate` to all other players in the zone when the equipped loadout changes.
@@ -674,6 +676,7 @@ Valid in `InWorld` while alive. Moves the item in `equip_slot` (`"weapon"` | `"h
 ```json
 { "type": "ItemUnequip", "equip_slot": "weapon" }
 ```
+- Optional `request_id` (string, protocol v12): 1–64 non-control ASCII characters. Echoed only in an `economy_conflict` error for this command. This field is **echo only**: inventory commands are not deduplicated and this ID does not make them idempotent. An invalid ID, including one longer than 64 bytes, is rejected with `bad_message`.
 - **Validation:** `caster_dead` → `bad_message` (invalid `equip_slot`) → `empty_slot` →
   `inventory_full`. Sends `InventorySync` to the owner on success and broadcasts `EquipmentUpdate`
   to all other players in the zone.
@@ -698,6 +701,7 @@ Valid in `InWorld` while alive. Consumes `1` unit of a `"consumable"` item in `b
 ```json
 { "type": "ItemUse", "bag_slot": 1 }
 ```
+- Optional `request_id` (string, protocol v12): 1–64 non-control ASCII characters. Echoed only in an `economy_conflict` error for this command. This field is **echo only**: inventory commands are not deduplicated and this ID does not make them idempotent. An invalid ID, including one longer than 64 bytes, is rejected with `bad_message`.
 - **Validation:** `caster_dead` → `bad_message` (`bag_slot >= 16`) → `empty_slot` →
   `cannot_use_item` (non-consumable or `minor_mana_draught` on a Rage class) → `on_cooldown`
   (5000 ms consumable CD).
@@ -712,6 +716,7 @@ space.
 ```json
 { "type": "ItemDrop", "bag_slot": 0 }
 ```
+- Optional `request_id` (string, protocol v12): 1–64 non-control ASCII characters. Echoed only in an `economy_conflict` error for this command. This field is **echo only**: inventory commands are not deduplicated and this ID does not make them idempotent. An invalid ID, including one longer than 64 bytes, is rejected with `bad_message`.
 - **Validation:** `caster_dead` → `bad_message` (`bag_slot >= 16`) → `empty_slot`. Sends
   `InventorySync` on success.
 
@@ -769,6 +774,7 @@ quest.
 ```json
 { "type": "QuestTurnIn", "npc_entity_id": 1000006, "quest_id": "training_grounds" }
 ```
+- Optional `request_id` (string, protocol v12): 1–64 non-control ASCII characters. Echoed only in an `economy_conflict` error for this command. This field is **echo only**: inventory commands are not deduplicated and this ID does not make them idempotent. An invalid ID, including one longer than 64 bytes, is rejected with `bad_message`.
 - **Validation:** `caster_dead` → `invalid_target` (not `quest_giver`) → `out_of_range` (`> 5.0 m`)
   → `quest_not_found` → `quest_not_ready` → `inventory_full` (checked atomically before mutating
   quest state or granting XP/gold).
@@ -869,6 +875,18 @@ Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
 ```json
 { "type": "Error", "code": "bad_message", "message": "unknown message type" }
 ```
+
+When a player inventory command is rejected because an economy commit is still in flight, the `Error` with code `economy_conflict` includes optional `command` and `request_id` fields. `command` contains the exact protocol `type` of the rejected command. `request_id` echoes the optional `request_id` sent with that command and is omitted if the client did not send one:
+
+```json
+{ "type": "Error", "zone_epoch": 0, "code": "economy_conflict", "message": "economy operation already in flight; retry the inventory action", "command": "ItemEquip", "request_id": "inventory-1" }
+```
+
+Possible `command` values are the exact wire `type` tags `LootPickup`, `ItemEquip`, `ItemUnequip`, `ItemUse`, `ItemDrop`, `WorldObjectInteract` (harvesting), `CraftRequest`, and `QuestTurnIn`. Each of these eight client commands accepts an optional top-level `request_id` string, alongside `type`. The `Error` carries `command` and `request_id` as top-level fields. It uses the same validation as economy request IDs: 1–64 non-control ASCII characters. An invalid ID is rejected with `bad_message` and the command is not executed.
+
+For these inventory commands, `request_id` is **echo only**, for correlating errors with requests. The server does not store it for deduplication and does not provide idempotency: sending the same inventory command again performs that command again.
+
+`command` is omitted for every other error, including `economy_conflict` errors for other commands. Inventory-originated `request_id` values are not added to any other error. Vendor, trade, and mail errors retain their existing `request_id` behavior. Both fields are additive in protocol v12; `protocol_version` remains 12.
 
 Canonical v0.6 error codes and connection behavior:
 
@@ -996,6 +1014,7 @@ Standing up is automatic on any non-zero `MoveInput`, `AbilityUse`, incoming com
 ```json
 { "type": "WorldObjectInteract", "object_id": 3000001 }
 ```
+- Optional `request_id` (string, protocol v12): 1–64 non-control ASCII characters. Echoed only in an `economy_conflict` error for this command. This field is **echo only**: inventory commands are not deduplicated and this ID does not make them idempotent. An invalid ID, including one longer than 64 bytes, is rejected with `bad_message`.
 - **Seat (`kind = "seat"`):** within `2.5` m and `occupied_by == null`; snaps player to seat `(position, yaw)`, sets `posture = "seated"`, broadcasts `WorldObjectUpdate`. Rejects with `ObjectUnavailable` if occupied or `OutOfRange` if too far.
 - **Door (`kind = "door"`):** within `3.0` m; toggles `state` between `"closed"` and `"open"`, auto-closes after `60 s` (`1200` ticks), broadcasts `WorldObjectUpdate`.
 - **Harvest Node (`kind = "harvest_node"`):** within `2.5` m and `state == "ready"`; checks bag space first (returns `InventoryFull` while leaving node `"ready"`), grants 1× `item_id` (`silverleaf_herb`, `ashen_cap_mushroom`, or `iron_ore`), sends `InventorySync`, marks `"depleted"`, broadcasts `WorldObjectUpdate`, and respawns back to `"ready"` after `45 s`.
@@ -1110,7 +1129,7 @@ Standing up is automatic on any non-zero `MoveInput`, `AbilityUse`, incoming com
   - Zone 1 (Whispering Sanctuary): *Sanctuary Alchemy Table* (`3_000_008`, `alchemy`) & *Sanctuary Forge* (`3_000_009`, `blacksmithing`).
   - Zone 2 (Ashenwood Outpost): *Outpost Alchemy Table* (`3_000_108`, `alchemy`) & *Outpost Forge* (`3_000_109`, `blacksmithing`).
 - **`CraftRecipesSync` (S → C):** `{ "type": "CraftRecipesSync", "recipes": [ { recipe_id, name, station_kind, ingredients: [{ item_id, quantity }], output_item_id, output_quantity } ] }` — sent on `CharacterEnterWorld` and on `WorldObjectInteract` with a `crafting_station`.
-- **`CraftRequest` (C → S):** `{ "type": "CraftRequest", "station_object_id": 3000008, "recipe_id": "craft_minor_healing_potion" }` — validates alive, same zone, within `4.0` m of matching `station_kind`, reagent counts, and bag capacity atomically before consuming reagents, granting output, saving to SQLite, and sending `CraftResult` + `InventorySync`.
+- **`CraftRequest` (C → S):** `{ "type": "CraftRequest", "station_object_id": 3000008, "recipe_id": "craft_minor_healing_potion" }` — validates alive, same zone, within `4.0` m of matching `station_kind`, reagent counts, and bag capacity atomically before consuming reagents, granting output, saving to SQLite, and sending `CraftResult` + `InventorySync`. Optional `request_id` (string, protocol v12): 1–64 non-control ASCII characters; an invalid or longer ID is rejected with `bad_message`. This ID is **echo only** and is returned in an `economy_conflict` error; crafting is not deduplicated and the ID does not provide idempotency.
 - **`CraftResult` (S → C):** `{ "type": "CraftResult", "success": true, "recipe_id": "...", "output_item_id": "...", "output_quantity": 2, "error": null }`.
 - **8 Starter Recipes:**
   1. `craft_minor_healing_potion` (`alchemy`): 2× `silverleaf_herb` → 2× `minor_healing_potion`

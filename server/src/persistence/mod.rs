@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex};
 mod mail;
 mod save_chain;
 pub use mail::*;
+pub use save_chain::EconomyInFlight;
 use save_chain::{Chain, ChainGuard, SaveChains, SharedChains, WriteContext};
 pub use save_chain::{RestoreMemory, SaveTicket};
 
@@ -587,6 +588,10 @@ pub trait CharacterStore: Send + Sync {
     fn economy_in_flight(&self, character_id: i64) -> bool {
         let _ = character_id;
         false
+    }
+
+    fn begin_economy_in_flight(&self, _character_ids: &[i64]) -> Option<EconomyInFlight> {
+        None
     }
 
     /// Reads a pending restoration without consuming it.
@@ -2899,6 +2904,13 @@ impl CharacterStore for SqliteStore {
             .expect("save chain mutex poisoned")
             .economy_in_flight
             .contains_key(&character_id)
+    }
+
+    fn begin_economy_in_flight(&self, character_ids: &[i64]) -> Option<EconomyInFlight> {
+        Some(save_chain::EconomyInFlight::new(
+            &self.save_chains,
+            character_ids.iter().copied(),
+        ))
     }
 
     fn peek_restored_memory(&self, character_id: i64) -> Option<RestoreMemory> {

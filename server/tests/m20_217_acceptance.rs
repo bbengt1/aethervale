@@ -1033,7 +1033,11 @@ async fn d3_n8_vendor_buy_sell_idempotency_across_restart_and_ledger_reconciliat
         m,
         ServerMessage::EconomyResult { request_id, status } if request_id == "sell-1" && status == "ok"
     )));
-    c2.send(ClientMessage::ItemDrop { bag_slot: 0 }).await;
+    c2.send(ClientMessage::ItemDrop {
+        bag_slot: 0,
+        request_id: None,
+    })
+    .await;
     let _ = c2
         .recv_until(|m| matches!(m, ServerMessage::InventorySync { .. }))
         .await;
