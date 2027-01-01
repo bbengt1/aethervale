@@ -193,16 +193,25 @@ struct Zone {
 
 impl Zone {
     fn observe_ravager_home(&self, entity_id: u64, position: Vec3, idle: bool) {
-        if self.id == ZONE_2_ID && entity_id == RAVAGER_ENTITY_ID && idle {
-            if self.ravager_home.set(xz(position)).is_ok()
-                && std::env::var("QA_COLLISION_TRACE").is_ok()
-            {
-                eprintln!(
-                    "observed Ravager NPC {entity_id} home at ({:.2}, {:.2})",
-                    position.x, position.z
-                );
-            }
+        if self.id != ZONE_2_ID || entity_id != RAVAGER_ENTITY_ID || !idle {
+            return;
         }
+        if self.ravager_home.set(xz(position)).is_ok()
+            && std::env::var("QA_COLLISION_TRACE").is_ok()
+        {
+            eprintln!(
+                "observed Ravager NPC {entity_id} home at ({:.2}, {:.2})",
+                position.x, position.z
+            );
+        }
+    }
+
+    fn observe_ravager_snapshot(&self, n: &crate::protocol::EntitySnapshot) {
+        // Another client may already have pulled the Ravager away, or it may be
+        // walking home after a leash reset while still at full health.
+        let idle =
+            n.state == "alive" && n.target_id.is_none() && n.speed == 0.0 && n.hp == n.max_hp;
+        self.observe_ravager_home(n.entity_id, n.position, idle);
     }
 
     /// Observed Ravager home, or the fallback and a warning flag if none was seen.
@@ -517,16 +526,12 @@ impl Bot {
                         seen.push(me);
                         self.check_inside(zone, me);
                     }
-                    if zone.id == ZONE_2_ID && zone.ravager_home.get().is_none() {
-                        if let Some(n) = entities.iter().find(|e| e.entity_id == RAVAGER_ENTITY_ID)
-                        {
-                            // Another client may already have pulled the Ravager away.
-                            let idle = n.state == "alive"
-                                && n.target_id.is_none()
-                                && n.speed == 0.0
-                                && n.hp == n.max_hp;
-                            zone.observe_ravager_home(n.entity_id, n.position, idle);
-                        }
+                    if let Some(n) = entities.iter().find(|e| {
+                        zone.id == ZONE_2_ID
+                            && zone.ravager_home.get().is_none()
+                            && e.entity_id == RAVAGER_ENTITY_ID
+                    }) {
+                        zone.observe_ravager_snapshot(n);
                     }
                     self.ents = entities
                         .iter()
@@ -541,22 +546,15 @@ impl Bot {
                     entity_id,
                     kind,
                     archetype,
-                    position,
-                    hp,
-                    max_hp,
-                    state,
                     ..
                 }) if kind == "npc" => {
                     if is_hostile(&archetype) {
                         self.hostile.insert(entity_id);
                     }
                     if archetype == "hollow_ravager" {
+                        // Spawn messages omit target and speed. Record the home
+                        // from a world snapshot, which includes both.
                         self.bosses.insert(entity_id);
-                        zone.observe_ravager_home(
-                            entity_id,
-                            position,
-                            state == "alive" && hp == max_hp,
-                        );
                     }
                 }
                 Some(_) => {}
@@ -1392,7 +1390,33 @@ mod tests {
         zone.observe_ravager_home(RAVAGER_ENTITY_ID, at(5.0, 5.0), false);
         assert_eq!(zone.ravager_home(), (RAVAGER_HOME_FALLBACK, true));
 
-        zone.observe_ravager_home(RAVAGER_ENTITY_ID, at(home.0, home.1), true);
+        let mut snapshot = crate::protocol::EntitySnapshot {
+            entity_id: RAVAGER_ENTITY_ID,
+            position: at(5.0, 5.0),
+            yaw: 0.0,
+            speed: 7.0,
+            hp: 290,
+            max_hp: 290,
+            resource: 0,
+            max_resource: 0,
+            state: "alive".into(),
+            target_id: None,
+            effects: Vec::new(),
+            posture: String::new(),
+            guild_name: None,
+        };
+        // A full-health Ravager walking home after a leash reset is not idle.
+        zone.observe_ravager_snapshot(&snapshot);
+        assert_eq!(zone.ravager_home(), (RAVAGER_HOME_FALLBACK, true));
+
+        snapshot.speed = 0.0;
+        snapshot.target_id = Some(1);
+        zone.observe_ravager_snapshot(&snapshot);
+        assert_eq!(zone.ravager_home(), (RAVAGER_HOME_FALLBACK, true));
+
+        snapshot.target_id = None;
+        snapshot.position = at(home.0, home.1);
+        zone.observe_ravager_snapshot(&snapshot);
         assert_eq!(zone.ravager_home(), (home, false));
         // Later observations must not move the recorded home.
         zone.observe_ravager_home(RAVAGER_ENTITY_ID, at(0.0, -58.0), true);
