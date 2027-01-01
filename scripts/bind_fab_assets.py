@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import math
 import pathlib
@@ -354,6 +355,10 @@ def asset_data_object_path(asset_data: Any) -> str:
     return str(getattr(asset_data, "object_path", ""))
 
 
+# Extra mesh-name globs (e.g. 'Bldg_*') whose triangles are read for --report-meshes.
+EXTRA_TRIANGLE_NAME_PATTERNS: list[str] = []
+
+
 def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]], enforce: bool = True) -> list[DiscoveredAsset]:
     """Live UE 5.9 AssetRegistry scan + ADR-0017 §3.1 invariant enforcement.
 
@@ -459,9 +464,14 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]], enforce: bool = Tru
             if (
                 kind == "static_mesh"
                 and loaded is not None
-                and "/CompleteTown/" in obj_path
-                and any(token in name for token in ("House_", "Bldg_Smithy_Structure", "Bldg_Tavern_Structure"))
                 and "Roof" not in name
+                and (
+                    (
+                        "/CompleteTown/" in obj_path
+                        and any(token in name for token in ("House_", "Bldg_Smithy_Structure", "Bldg_Tavern_Structure"))
+                    )
+                    or any(fnmatch.fnmatch(name, pat) for pat in EXTRA_TRIANGLE_NAME_PATTERNS)
+                )
             ):
                 tris = read_gate_triangles(unreal, loaded)
                 building_triangles = tuple(tris) if tris else None
@@ -863,11 +873,30 @@ DOOR_BAND_SWEEP_LOWS_CM = (30.0, 60.0, 100.0, 150.0)
 DOOR_BAND_SWEEP_HEIGHT_CM = 120.0
 
 
-def kit_footprint_report(slots_doc: dict[str, Any], discovered: list[DiscoveredAsset]) -> dict[str, Any]:
-    """Measured HD footprint and door for each Kingsmarket kit building."""
+def mesh_report_slots(discovered: list[DiscoveredAsset], pattern: str) -> list[dict[str, Any]]:
+    """Synthetic slots for every discovered static mesh whose name matches pattern (roofs skipped)."""
+    slots = []
+    for cand in sorted(discovered, key=lambda c: c.object_path):
+        if cand.asset_kind != "static_mesh" or "roof" in cand.asset_name.lower():
+            continue
+        if fnmatch.fnmatch(cand.asset_name, pattern):
+            slots.append(
+                {
+                    "slot_id": f"mesh:{cand.asset_name}",
+                    "asset_kind": "static_mesh",
+                    "preferred_object_path": cand.object_path,
+                }
+            )
+    return slots
+
+
+def kit_footprint_report(
+    slots_doc: dict[str, Any], discovered: list[DiscoveredAsset], slot_ids: list[str] | None = None
+) -> dict[str, Any]:
+    """Measured HD footprint and door for each Kingsmarket kit building (or the given slot ids)."""
     slots = {str(s.get("slot_id")): s for s in slots_doc.get("slots", [])}
     buildings = []
-    for slot_id in KIT_BUILDING_SLOTS:
+    for slot_id in (slot_ids if slot_ids is not None else KIT_BUILDING_SLOTS):
         slot = slots.get(slot_id)
         entry: dict[str, Any] = {"slot_id": slot_id, "bound": False}
         if slot is None:
@@ -1029,7 +1058,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print measured Kingsmarket kit building footprints and doors as JSON; do not write bindings",
     )
+    parser.add_argument(
+        "--report-meshes",
+        default=None,
+        help="With --report-footprints: measure every kit static mesh whose name matches this glob (e.g. 'Bldg_*')",
+    )
     args, _ = parser.parse_known_args(argv)
+    if args.report_meshes:
+        args.report_footprints = True
+        EXTRA_TRIANGLE_NAME_PATTERNS[:] = [args.report_meshes]
 
     slots_doc = json.loads(args.slots.read_text(encoding="utf-8"))
     slots = slots_doc.get("slots", [])
@@ -1048,7 +1085,12 @@ def main(argv: list[str] | None = None) -> int:
             discovered = scan_content_dir_offline(DEFAULT_REPO_ROOT / "client-ue" / "Content")
 
     if args.report_footprints:
-        report = kit_footprint_report(slots_doc, discovered)
+        if args.report_meshes:
+            extra = mesh_report_slots(discovered, args.report_meshes)
+            report = kit_footprint_report({"slots": extra}, discovered, [str(e["slot_id"]) for e in extra])
+            report["pattern"] = args.report_meshes
+        else:
+            report = kit_footprint_report(slots_doc, discovered)
         print(json.dumps(report, indent=2))
         if not any(b.get("measured") for b in report["buildings"]):
             print(

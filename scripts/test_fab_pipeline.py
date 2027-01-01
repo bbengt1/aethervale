@@ -288,6 +288,21 @@ class TestDoorOpeningsAllSides(unittest.TestCase):
         floor = [((0.0, 0.0, 80.0), (1000.0, 0.0, 80.0), (1000.0, 800.0, 80.0))]
         self.assertEqual(bind_fab_assets.estimate_floor_heights_cm(floor, lo)[0]["height_cm"], 80.0)
 
+
+class TestReportMeshes(unittest.TestCase):
+    def test_glob_picks_matching_non_roof_meshes(self) -> None:
+        D = bind_fab_assets.DiscoveredAsset
+        found = [
+            D("/Game/K/Bldg_Forge_Structure.Bldg_Forge_Structure", "Bldg_Forge_Structure", "static_mesh"),
+            D("/Game/K/Bldg_Forge_Roof_Slate.Bldg_Forge_Roof_Slate", "Bldg_Forge_Roof_Slate", "static_mesh"),
+            D("/Game/K/House_E02.House_E02", "House_E02", "static_mesh"),
+            D("/Game/K/Bldg_Mat.Bldg_Mat", "Bldg_Mat", "material"),
+        ]
+        slots = bind_fab_assets.mesh_report_slots(found, "Bldg_*")
+        self.assertEqual([s["slot_id"] for s in slots], ["mesh:Bldg_Forge_Structure"])
+        report = bind_fab_assets.kit_footprint_report({"slots": slots}, found, [slots[0]["slot_id"]])
+        self.assertTrue(report["buildings"][0]["bound"])
+
 if __name__ == "__main__":
     unittest.main()
 
