@@ -2291,8 +2291,10 @@ bool FAethervaleKitRotatedFootprintTest::RunTest(const FString& Parameters)
 
 	const FVector AtEast = FAethervaleKingsmarketKit::KitRotatedSizeCm(XDoor.Bounds, FAethervaleKingsmarketKit::BuildingKitYawDeg(L.Buildings[0], XDoor));
 	const FVector AtSouth = FAethervaleKingsmarketKit::KitRotatedSizeCm(XDoor.Bounds, FAethervaleKingsmarketKit::BuildingKitYawDeg(L.Buildings[1], XDoor));
-	TestTrue(TEXT("+X door facing east keeps mesh axes"), AtEast.Equals(FVector(661.0, 930.0, 900.0), 0.01));
-	TestTrue(TEXT("+X door facing south swaps X and Y"), AtSouth.Equals(FVector(930.0, 661.0, 900.0), 0.01));
+	TestTrue(FString::Printf(TEXT("+X door facing east keeps mesh axes (actual %s)"), *AtEast.ToString()),
+		FMath::Abs(AtEast.X - 661.0) <= 0.01 && FMath::Abs(AtEast.Y - 930.0) <= 0.01 && FMath::Abs(AtEast.Z - 900.0) <= 0.01);
+	TestTrue(FString::Printf(TEXT("+X door facing south swaps X and Y (actual %s)"), *AtSouth.ToString()),
+		FMath::Abs(AtSouth.X - 930.0) <= 0.01 && FMath::Abs(AtSouth.Y - 661.0) <= 0.01 && FMath::Abs(AtSouth.Z - 900.0) <= 0.01);
 
 	TestTrue(TEXT("+Y door matches the east outline"), FAethervaleKingsmarketKit::BuildingAssignmentCost(L.Buildings[0], YDoor) < 1e-6);
 	TestTrue(TEXT("+Y door does not match the south outline"), FAethervaleKingsmarketKit::BuildingAssignmentCost(L.Buildings[1], YDoor) > 0.1);

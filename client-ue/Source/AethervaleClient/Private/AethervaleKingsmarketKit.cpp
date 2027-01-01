@@ -2,6 +2,8 @@
 
 #include "AethervaleCoords.h"
 
+#include <cmath>
+
 namespace AethervaleKitDetail
 {
 	constexpr double CmPerMeter = 100.0;
@@ -34,10 +36,15 @@ namespace AethervaleKitDetail
 	/** Axis-aligned size, in cm, of the mesh bounds after a yaw rotation. */
 	FVector RotatedSize(const FAethervaleKitMeshBounds& B, double YawDeg)
 	{
+		const FVector Size = B.Size();
+		const double Quarter = std::round(YawDeg / 90.0);
+		if (FMath::Abs(YawDeg - Quarter * 90.0) <= 1e-6)
+		{
+			return std::abs(std::fmod(Quarter, 2.0)) > 0.5 ? FVector(Size.Y, Size.X, Size.Z) : Size;
+		}
 		const double Rad = FMath::DegreesToRadians(YawDeg);
 		const double C = FMath::Abs(FMath::Cos(Rad));
 		const double S = FMath::Abs(FMath::Sin(Rad));
-		const FVector Size = B.Size();
 		return FVector(Size.X * C + Size.Y * S, Size.X * S + Size.Y * C, Size.Z);
 	}
 
@@ -447,10 +454,12 @@ namespace AethervaleKitDetail
 		Place.Transform = FTransform(Rotation,
 			FAethervaleKingsmarketKit::CenteredKitLocation(Bounds, Rotation.Yaw, NewScale, Target),
 			FVector(NewScale));
-		Place.PlacedMinX = CX - 0.5 * (Place.PlacedMaxX - Place.PlacedMinX) * Factor;
-		Place.PlacedMaxX = CX + 0.5 * (Place.PlacedMaxX - Place.PlacedMinX) * Factor;
-		Place.PlacedMinZ = CZ - 0.5 * (Place.PlacedMaxZ - Place.PlacedMinZ) * Factor;
-		Place.PlacedMaxZ = CZ + 0.5 * (Place.PlacedMaxZ - Place.PlacedMinZ) * Factor;
+		const double HalfW = 0.5 * (Place.PlacedMaxX - Place.PlacedMinX) * Factor;
+		const double HalfD = 0.5 * (Place.PlacedMaxZ - Place.PlacedMinZ) * Factor;
+		Place.PlacedMinX = CX - HalfW;
+		Place.PlacedMaxX = CX + HalfW;
+		Place.PlacedMinZ = CZ - HalfD;
+		Place.PlacedMaxZ = CZ + HalfD;
 		Place.Scale = NewScale;
 		Place.PlacedHeightM *= Factor;
 	}
