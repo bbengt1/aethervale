@@ -901,6 +901,122 @@ bool UAethervaleNetSubsystem::SendMailUnblock(const FString& CharacterName)
 		std::string_view(NameUtf8.Get(), static_cast<size_t>(NameUtf8.Length()))));
 }
 
+namespace
+{
+	std::string AuctionActionKey(const char* Prefix, int64 AuctionId, int64 ExpectedVersion, int64 Amount)
+	{
+		return std::string(Prefix) + ":" + std::to_string(AuctionId) + ":" + std::to_string(ExpectedVersion) + ":" + std::to_string(Amount);
+	}
+}
+
+bool UAethervaleNetSubsystem::SendAuctionSearch(const FString& Text, const FString& Kind, bool bMine, int32 Page)
+{
+	const FTCHARToUTF8 TextUtf8(*Text);
+	const FTCHARToUTF8 KindUtf8(*Kind);
+	return SendJsonPayload(aethervale::FProtocolV5::MakeAuctionSearch(
+		std::string_view(TextUtf8.Get(), static_cast<size_t>(TextUtf8.Length())),
+		std::string_view(KindUtf8.Get(), static_cast<size_t>(KindUtf8.Length())),
+		bMine,
+		static_cast<uint32_t>(FMath::Max(0, Page)),
+		CurrentZoneEpoch));
+}
+
+bool UAethervaleNetSubsystem::SendAuctionCreate(const FString& ItemId, int32 Quantity, int32 StartBid, bool bHasBuyout, int32 Buyout, int32 DurationHours)
+{
+	if (ItemId.IsEmpty())
+	{
+		return false;
+	}
+	const FTCHARToUTF8 ItemUtf8(*ItemId);
+	const uint32_t SafeQuantity = static_cast<uint32_t>(FMath::Clamp(Quantity, 1, 200));
+	const uint32_t SafeStartBid = static_cast<uint32_t>(FMath::Clamp(StartBid, 0, 9999999));
+	const uint32_t SafeBuyout = static_cast<uint32_t>(FMath::Clamp(Buyout, 0, 9999999));
+	const std::optional<uint32_t> BuyoutValue = bHasBuyout ? std::optional<uint32_t>(SafeBuyout) : std::nullopt;
+
+	std::string ActionKey = "auction_create:";
+	ActionKey.append(ItemUtf8.Get(), static_cast<size_t>(ItemUtf8.Length()));
+	ActionKey += ":" + std::to_string(SafeQuantity) + ":" + std::to_string(SafeStartBid) + ":";
+	ActionKey += bHasBuyout ? std::to_string(SafeBuyout) : std::string("none");
+	ActionKey += ":" + std::to_string(DurationHours);
+
+	const std::string RequestId = EconomyRequestTracker.AcquireRequestId(ActionKey);
+	LastEconomyRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeAuctionCreate(
+		std::string_view(ItemUtf8.Get(), static_cast<size_t>(ItemUtf8.Length())),
+		SafeQuantity,
+		SafeStartBid,
+		BuyoutValue,
+		static_cast<uint32_t>(FMath::Max(0, DurationHours)),
+		RequestId,
+		CurrentZoneEpoch));
+	if (!bSent)
+	{
+		EconomyRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
+}
+
+bool UAethervaleNetSubsystem::SendAuctionBid(int64 AuctionId, int32 Amount, int64 ExpectedVersion)
+{
+	if (AuctionId <= 0 || Amount <= 0)
+	{
+		return false;
+	}
+	const std::string RequestId = EconomyRequestTracker.AcquireRequestId(AuctionActionKey("auction_bid", AuctionId, ExpectedVersion, Amount));
+	LastEconomyRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeAuctionBid(
+		AuctionId,
+		static_cast<uint32_t>(FMath::Clamp(Amount, 1, 9999999)),
+		static_cast<uint64_t>(FMath::Max<int64>(0, ExpectedVersion)),
+		RequestId,
+		CurrentZoneEpoch));
+	if (!bSent)
+	{
+		EconomyRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
+}
+
+bool UAethervaleNetSubsystem::SendAuctionBuyout(int64 AuctionId, int64 ExpectedVersion)
+{
+	if (AuctionId <= 0)
+	{
+		return false;
+	}
+	const std::string RequestId = EconomyRequestTracker.AcquireRequestId(AuctionActionKey("auction_buyout", AuctionId, ExpectedVersion, 0));
+	LastEconomyRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeAuctionBuyout(
+		AuctionId,
+		static_cast<uint64_t>(FMath::Max<int64>(0, ExpectedVersion)),
+		RequestId,
+		CurrentZoneEpoch));
+	if (!bSent)
+	{
+		EconomyRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
+}
+
+bool UAethervaleNetSubsystem::SendAuctionCancel(int64 AuctionId, int64 ExpectedVersion)
+{
+	if (AuctionId <= 0)
+	{
+		return false;
+	}
+	const std::string RequestId = EconomyRequestTracker.AcquireRequestId(AuctionActionKey("auction_cancel", AuctionId, ExpectedVersion, 0));
+	LastEconomyRequestId = UTF8_TO_TCHAR(RequestId.c_str());
+	const bool bSent = SendJsonPayload(aethervale::FProtocolV5::MakeAuctionCancel(
+		AuctionId,
+		static_cast<uint64_t>(FMath::Max<int64>(0, ExpectedVersion)),
+		RequestId,
+		CurrentZoneEpoch));
+	if (!bSent)
+	{
+		EconomyRequestTracker.MarkRetryableFailure();
+	}
+	return bSent;
+}
+
 bool UAethervaleNetSubsystem::SendChatSend(const FString& Text, const FString& Channel)
 {
 	const FTCHARToUTF8 TextUtf8(*Text);
@@ -1916,6 +2032,81 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 			LastRttMs = FMath::Max(0.0, NowMs - ClientTimeMs);
 			OnPong.Broadcast(LastRttMs);
 		}
+		return true;
+	}
+
+	if (MsgType == TEXT("AuctionPage") || MsgType == TEXT("AuctionUpdated"))
+	{
+		auto ReadListing = [](const FJsonObject& Obj, FAethervaleAuctionListing& Row)
+		{
+			double Num = 0.0;
+			if (Obj.TryGetNumberField(TEXT("auction_id"), Num)) { Row.AuctionId = static_cast<int64>(Num); }
+			Obj.TryGetStringField(TEXT("item_id"), Row.ItemId);
+			if (Obj.TryGetNumberField(TEXT("quantity"), Num)) { Row.Quantity = static_cast<int32>(FMath::Clamp(Num, 0.0, 1000000.0)); }
+			if (Obj.TryGetNumberField(TEXT("start_bid"), Num)) { Row.StartBid = static_cast<int32>(FMath::Clamp(Num, 0.0, 9999999.0)); }
+			const TSharedPtr<FJsonValue> BidVal = Obj.TryGetField(TEXT("current_bid"));
+			if (BidVal.IsValid() && BidVal->Type == EJson::Number)
+			{
+				Row.CurrentBid = static_cast<int32>(FMath::Clamp(BidVal->AsNumber(), 0.0, 9999999.0));
+				Row.bHasBid = Row.CurrentBid > 0;
+			}
+			const TSharedPtr<FJsonValue> BuyoutVal = Obj.TryGetField(TEXT("buyout"));
+			if (BuyoutVal.IsValid() && BuyoutVal->Type == EJson::Number)
+			{
+				Row.Buyout = static_cast<int32>(FMath::Clamp(BuyoutVal->AsNumber(), 0.0, 9999999.0));
+				Row.bHasBuyout = Row.Buyout > 0;
+			}
+			if (Obj.TryGetNumberField(TEXT("version"), Num)) { Row.Version = static_cast<int64>(Num); }
+			if (!Obj.TryGetStringField(TEXT("status"), Row.Status) || Row.Status.IsEmpty()) { Row.Status = TEXT("active"); }
+			if (Obj.TryGetNumberField(TEXT("expires_at"), Num)) { Row.ExpiresAt = static_cast<int64>(Num); }
+			if (Obj.TryGetNumberField(TEXT("time_left_s"), Num)) { Row.TimeLeftSeconds = static_cast<int64>(FMath::Max(0.0, Num)); }
+			Obj.TryGetBoolField(TEXT("is_own"), Row.bIsOwn);
+			Obj.TryGetBoolField(TEXT("is_highest_bidder"), Row.bIsHighestBidder);
+			Row.ReceivedAtSeconds = FPlatformTime::Seconds();
+		};
+
+		if (MsgType == TEXT("AuctionPage"))
+		{
+			FAethervaleAuctionPageData Data;
+			double Num = 0.0;
+			if (Root->TryGetNumberField(TEXT("page"), Num)) { Data.Page = static_cast<int32>(FMath::Max(0.0, Num)); }
+			if (Root->TryGetNumberField(TEXT("total_count"), Num)) { Data.TotalCount = static_cast<int32>(FMath::Max(0.0, Num)); }
+			Root->TryGetBoolField(TEXT("has_more"), Data.bHasMore);
+			Root->TryGetBoolField(TEXT("mine"), Data.bMine);
+			const TArray<TSharedPtr<FJsonValue>>* Rows = nullptr;
+			if (Root->TryGetArrayField(TEXT("auctions"), Rows) && Rows)
+			{
+				for (const TSharedPtr<FJsonValue>& Val : *Rows)
+				{
+					const TSharedPtr<FJsonObject> Obj = Val.IsValid() ? Val->AsObject() : nullptr;
+					if (!Obj.IsValid())
+					{
+						continue;
+					}
+					FAethervaleAuctionListing Row;
+					ReadListing(*Obj, Row);
+					if (Data.bMine)
+					{
+						Row.bIsOwn = true;
+					}
+					Data.Auctions.Add(MoveTemp(Row));
+				}
+			}
+			OnAuctionPage.Broadcast(Data);
+			return true;
+		}
+
+		FAethervaleAuctionUpdatedData Data;
+		const TSharedPtr<FJsonObject>* Nested = nullptr;
+		if (Root->TryGetObjectField(TEXT("auction"), Nested) && Nested && Nested->IsValid())
+		{
+			ReadListing(**Nested, Data.Auction);
+		}
+		else
+		{
+			ReadListing(*Root, Data.Auction);
+		}
+		OnAuctionUpdated.Broadcast(Data);
 		return true;
 	}
 

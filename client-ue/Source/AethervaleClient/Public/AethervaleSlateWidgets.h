@@ -7,6 +7,7 @@
 #include "AethervaleClientTypes.h"
 #include "UI/AethervaleTradeWidget.h"
 #include "UI/AethervaleMailWidget.h"
+#include "UI/AethervaleAuctionWidget.h"
 #include "AethervaleLoginStore.h"
 #include "Types/SlateEnums.h"
 #include "UI/AethervaleActionBar.h"
@@ -204,6 +205,12 @@ public:
 		SLATE_EVENT(FAethervaleMailSendAction, OnMailSend)
 		SLATE_EVENT(FAethervaleMailBlockAction, OnMailBlock)
 		SLATE_EVENT(FAethervaleMailBlockAction, OnMailUnblock)
+		SLATE_EVENT(FAethervaleAuctionSearchAction, OnAuctionSearch)
+		SLATE_EVENT(FAethervaleAuctionCreateAction, OnAuctionCreate)
+		SLATE_EVENT(FAethervaleAuctionBidAction, OnAuctionBid)
+		SLATE_EVENT(FAethervaleAuctionVersionedAction, OnAuctionBuyout)
+		SLATE_EVENT(FAethervaleAuctionVersionedAction, OnAuctionCancelListing)
+		SLATE_EVENT(FAethervaleAuctionCloseAction, OnAuctionClose)
 		/** Overrides AethervaleHudLayout.json (automation tests). */
 		SLATE_ARGUMENT(FString, LayoutFilePath)
 	SLATE_END_ARGS()
@@ -314,6 +321,12 @@ public:
 	void ResetMailAccountState();
 	void ApplyMailNotice(const FAethervaleMailNoticeData& Notice);
 	int32 GetUnreadMailCount() const;
+
+	// M20.3 Auction House UI (#219, ADR-0023 §6, §7)
+	void OpenAuctionHouse(int64 AuctioneerEntityId, const FString& AuctioneerName);
+	void CloseAuctionHouse();
+	bool IsAuctionHouseOpen() const;
+	TSharedPtr<SAethervaleAuctionWidget> GetAuctionWindow() const { return AuctionWindow; }
 	TSharedPtr<SAethervaleMailWidget> GetMailWindow() const { return MailWindow; }
 	bool IsChatInputFocused() const;
 
@@ -419,6 +432,7 @@ private:
 	TSharedPtr<SAethervaleTradeInviteModal> TradeInviteModal;
 	TSharedPtr<SAethervaleTradeWidget> TradeWindow;
 	TSharedPtr<SAethervaleMailWidget> MailWindow;
+	TSharedPtr<SAethervaleAuctionWidget> AuctionWindow;
 
 	TArray<FAethervaleQuestEntry> CachedQuests;
 	int64 ActiveQuestNpcId = 0;

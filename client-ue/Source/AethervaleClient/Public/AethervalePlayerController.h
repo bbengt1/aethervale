@@ -224,6 +224,8 @@ private:
 	void OnNetMailDetail(const FAethervaleMailDetailData& Detail);
 	void OnNetMailNotice(const FAethervaleMailNoticeData& Notice);
 	void OnNetMailBlockList(const FAethervaleMailBlockListData& BlockList);
+	void OnNetAuctionPage(const FAethervaleAuctionPageData& PageData);
+	void OnNetAuctionUpdated(const FAethervaleAuctionUpdatedData& Updated);
 	void OnNetWorldTimeSync(const FAethervaleWorldTimeSyncData& Data);
 	void OnNetWorldObjectSync(const FAethervaleWorldObjectSyncData& Data);
 	void OnNetWorldObjectUpdate(const FAethervaleWorldObjectEntry& Entry);
@@ -263,6 +265,14 @@ private:
 	void HandleMailSend(const FString& Recipient, const FString& Subject, const FString& Body, const TArray<FAethervaleEconomyItemEntry>& Items, int32 Gold);
 	void HandleMailBlock(const FString& CharacterName);
 	void HandleMailUnblock(const FString& CharacterName);
+	void HandleAuctionSearch(const FString& Text, const FString& Kind, bool bMine, int32 Page);
+	void HandleAuctionCreate(const FString& ItemId, int32 Quantity, int32 StartBid, bool bHasBuyout, int32 Buyout, int32 DurationHours);
+	void HandleAuctionBid(int64 AuctionId, int32 Amount, int64 ExpectedVersion);
+	void HandleAuctionBuyout(int64 AuctionId, int64 ExpectedVersion);
+	void HandleAuctionCancelListing(int64 AuctionId, int64 ExpectedVersion);
+	void HandleAuctionClose();
+	/** Opens the Auction House for Aldous Goldquill and asks for the first page (interaction only). */
+	void OpenAuctionHouseFor(AAethervaleRemoteCharacter* Npc);
 
 	void UpsertRemoteEntity(const FAethervaleEntityState& State, double NowSeconds);
 

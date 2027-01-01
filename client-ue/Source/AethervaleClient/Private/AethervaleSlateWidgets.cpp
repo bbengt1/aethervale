@@ -933,6 +933,19 @@ void SAethervaleZoneChatWidget::Construct(const FArguments& InArgs)
 			.OnBlockPlayer(InArgs._OnMailBlock)
 			.OnUnblockPlayer(InArgs._OnMailUnblock)
 		]
+		// Centered Auction House window (M20.3, #219, ADR-0023 §6)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		[
+			SAssignNew(AuctionWindow, SAethervaleAuctionWidget)
+			.OnSearch(InArgs._OnAuctionSearch)
+			.OnCreate(InArgs._OnAuctionCreate)
+			.OnBid(InArgs._OnAuctionBid)
+			.OnBuyout(InArgs._OnAuctionBuyout)
+			.OnCancelListing(InArgs._OnAuctionCancelListing)
+			.OnCloseRequested(InArgs._OnAuctionClose)
+		]
 		// Center-left tabbed Vendor window, inside the HUD DPI scaler so it follows the UI scale.
 		+ SOverlay::Slot()
 		.HAlign(HAlign_Left)
@@ -1428,6 +1441,10 @@ void SAethervaleZoneChatWidget::SetInventory(const FAethervaleInventoryData& Inv
 	if (MailWindow.IsValid())
 	{
 		MailWindow->ApplyInventory(Inventory);
+	}
+	if (AuctionWindow.IsValid())
+	{
+		AuctionWindow->ApplyInventory(Inventory);
 	}
 }
 
@@ -2145,4 +2162,25 @@ void SAethervaleZoneChatWidget::ApplyMailNotice(const FAethervaleMailNoticeData&
 int32 SAethervaleZoneChatWidget::GetUnreadMailCount() const
 {
 	return MailWindow.IsValid() ? MailWindow->GetState().GetUnreadCount() : 0;
+}
+
+void SAethervaleZoneChatWidget::OpenAuctionHouse(int64 AuctioneerEntityId, const FString& AuctioneerName)
+{
+	if (AuctionWindow.IsValid())
+	{
+		AuctionWindow->OpenAtAuctioneer(AuctioneerEntityId, AuctioneerName, CachedInventory);
+	}
+}
+
+void SAethervaleZoneChatWidget::CloseAuctionHouse()
+{
+	if (AuctionWindow.IsValid())
+	{
+		AuctionWindow->Close();
+	}
+}
+
+bool SAethervaleZoneChatWidget::IsAuctionHouseOpen() const
+{
+	return AuctionWindow.IsValid() && AuctionWindow->IsOpen();
 }

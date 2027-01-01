@@ -973,4 +973,89 @@ std::string FProtocolV5::MakeMailUnblock(std::string_view character_name, std::s
 	return oss.str();
 }
 
+
+std::string FProtocolV5::MakeAuctionSearch(
+	std::string_view text,
+	std::string_view kind,
+	bool mine,
+	uint32_t page,
+	uint64_t zone_epoch
+) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"AuctionSearch\",\"zone_epoch\":" << zone_epoch
+		<< ",\"text\":\"" << EscapeJsonString(text) << "\"";
+	if (!kind.empty()) {
+		oss << ",\"kind\":\"" << EscapeJsonString(kind) << "\"";
+	}
+	oss << ",\"mine\":" << (mine ? "true" : "false")
+		<< ",\"page\":" << page << "}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeAuctionCreate(
+	std::string_view item_id,
+	uint32_t quantity,
+	uint32_t start_bid,
+	std::optional<uint32_t> buyout,
+	uint32_t duration_hours,
+	std::string_view request_id,
+	uint64_t zone_epoch
+) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"AuctionCreate\",\"zone_epoch\":" << zone_epoch
+		<< ",\"item_id\":\"" << EscapeJsonString(item_id)
+		<< "\",\"quantity\":" << quantity
+		<< ",\"start_bid\":" << start_bid;
+	if (buyout.has_value()) {
+		oss << ",\"buyout\":" << *buyout;
+	}
+	oss << ",\"duration_hours\":" << duration_hours
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeAuctionBid(
+	int64_t auction_id,
+	uint32_t amount,
+	uint64_t expected_version,
+	std::string_view request_id,
+	uint64_t zone_epoch
+) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"AuctionBid\",\"zone_epoch\":" << zone_epoch
+		<< ",\"auction_id\":" << auction_id
+		<< ",\"amount\":" << amount
+		<< ",\"expected_version\":" << expected_version
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeAuctionBuyout(
+	int64_t auction_id,
+	uint64_t expected_version,
+	std::string_view request_id,
+	uint64_t zone_epoch
+) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"AuctionBuyout\",\"zone_epoch\":" << zone_epoch
+		<< ",\"auction_id\":" << auction_id
+		<< ",\"expected_version\":" << expected_version
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
+	return oss.str();
+}
+
+std::string FProtocolV5::MakeAuctionCancel(
+	int64_t auction_id,
+	uint64_t expected_version,
+	std::string_view request_id,
+	uint64_t zone_epoch
+) {
+	std::ostringstream oss;
+	oss << "{\"type\":\"AuctionCancel\",\"zone_epoch\":" << zone_epoch
+		<< ",\"auction_id\":" << auction_id
+		<< ",\"expected_version\":" << expected_version
+		<< ",\"request_id\":\"" << EscapeJsonString(request_id) << "\"}";
+	return oss.str();
+}
+
 } // namespace aethervale
