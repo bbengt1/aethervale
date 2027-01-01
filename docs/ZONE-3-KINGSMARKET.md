@@ -95,24 +95,28 @@ graph TD
 
 ### 3.1 Buildings
 
-Each building is a simple single room. Walls are 0.6 m thick; each doorway is **2.4 m** wide and has no door leaf, so players walk straight in. The vendor stands behind a counter inside.
+Each building is a simple single room. Walls are 0.6 m thick; the Blacksmith, Provisioner and Auction House use the measured HD kit door widths (2.34 m for the Blacksmith, 1.68 m for the Provisioner and Auction House), and the other five shops keep **2.4 m** doorways. Doorways have no door leaf, so players walk straight in. The vendor stands behind a counter inside.
 
 | # | Building | Footprint (x, z) | Door | Wall height |
 | --- | --- | --- | --- | --- |
-| 1 | Blacksmith | x −48..−26, z −22..−6 | east, onto the square | 6 m |
+| 1 | Blacksmith | x −35.30..−26, z −20.505..−13.895 | east, onto the square; 2.34 m, center (−26.30, −18.92) | 6.91 m |
 | 2 | Armorer | x 26..48, z −22..−6 | west, onto the square | 6 m |
 | 3 | Tailor and Leatherworker | x −48..−26, z 2..18 | east, onto the square | 6 m |
 | 4 | Alchemist | x 26..48, z 2..18 | west, onto the square | 6 m |
 | 5 | General Goods | x −34..−12, z 30..48 | east, onto the main street | 6 m |
-| 6 | Provisioner (inn and tavern) | x 12..34, z 30..48 | west, onto the main street | 7 m |
+| 6 | Provisioner (inn and tavern) | x 12..21.823, z 34.41..43.59 | west, onto the main street; 1.68 m, center (12.30, 38.54) | 8.43 m |
 | 7 | Bowyer and Fletcher | x −48..−28, z −50..−32 | south, toward the square | 6 m |
-| 8 | Auction House | x −16..16, z −52..−24 | south, onto the square | 10 m |
+| 8 | Auction House | x −4.59..4.59, z −33.823..−24 | south, onto the square; 1.68 m, center (−0.46, −24.30) | 8.43 m |
 
-Solid props inside: Blacksmith forge and anvil; Alchemist table; Bowyer bow racks; two benches in the Auction House; two tables and four stools in the Provisioner. Outside: four market stalls on the square, a well, a notice board, four lamp posts and eight braziers along the walls. All are in `colliders`.
+Solid props inside: Blacksmith forge and anvil; Alchemist table; Bowyer bow racks; two tables and two stools in the Provisioner. Outside: four market stalls on the square, a well, a notice board, four lamp posts and eight braziers along the walls. All are in `colliders`.
+
+The Blacksmith, Provisioner and Auction House doors are placed where the HD kit doors are when each kit mesh is centered on its outline. Players walk straight through the center of each door, then turn inside toward the customer point. Garrick's customer point is (−29, −17.2), Hobb's is (16, 39), and Aldous's is (0, −27.5), each 4.0 m from the NPC across the counter.
+
+Mailbox 3000201 at (8, −32) is now **outside the Auction House**, east of its east wall (x 4.59), and is reached from outside the building.
 
 ### 3.2 Collision (ADR-0022)
 
-`zone_3.json` carries 87 colliders. Each entry uses the shape the Architect posted for ADR-0022:
+`zone_3.json` carries 84 colliders. Each entry uses the shape the Architect posted for ADR-0022:
 
 - circle: `{ "type": "circle", "x", "z", "r", "y_min", "y_max" }`
 - oriented box: `{ "type": "obb", "x", "z", "half_w", "half_d", "yaw_deg", "y_min", "y_max" }`
@@ -123,7 +127,7 @@ Binding constants (ADR-0022 §4.1a): player capsule radius 0.4 m, height 1.8 m, 
 
 Checked with a script over the draft data:
 
-- Every doorway is 2.4 m wide and the main gate is 8 m wide, both at least 1.6 m.
+- The Blacksmith doorway is 2.34 m wide, the Provisioner and Auction House doorways are 1.68 m wide, the other five shops' doorways are 2.4 m wide, and the main gate is 8 m wide; all are at least 1.6 m.
 - Every gap between colliders that is not a shared wall corner is either under 0.8 m (closed by the 0.4 m growth, for example stools pushed against tables) or at least 2.24 m. No gap falls between 0.8 m and 1.6 m.
 - The player spawn `(0, 60)`, both arrival points, both city portals, and every NPC and customer point are at least 0.8 m from the nearest raw shape (that is, at least 0.4 m outside the grown shape). The spawn's 2 m offset disk stays at least 5.2 m clear.
 - A flood fill on a 0.25 m grid, treating cells within 0.4 m of a raw shape as blocked, reaches every interior, every customer point and the road outside the gate from the spawn, with no sealed pockets.
@@ -156,14 +160,14 @@ All eight are stationary and passive. Entity ids continue the per-zone blocks (`
 
 | Entity id | Name | Building / role | Position (x, z) | Greeting |
 | --- | --- | --- | --- | --- |
-| `1000200` | Garrick Ironhand | 1 Blacksmith (weapons) | (−42, −14) | "Steel hot from the forge, traveler. Mind the sparks." |
+| `1000200` | Garrick Ironhand | 1 Blacksmith (weapons) | (−33, −17.2) | "Steel hot from the forge, traveler. Mind the sparks." |
 | `1000201` | Brunhild Stoneguard | 2 Armorer (plate and mail) | (42, −14) | "Plate or mail? Either way, you'll walk out harder to kill." |
 | `1000202` | Mirelle Threadwhistle | 3 Tailor and Leatherworker (cloth and leather armor) | (−42, 10) | "Cloth and leather, cut and stitched to last." |
 | `1000203` | Odette Vialbright | 4 Alchemist (potions and herbs) | (42, 10) | "Potions, salves, and fresh herbs. Don't shake the blue ones." |
 | `1000204` | Tobin Copperkettle | 5 General Goods (tools, reagents, trade goods) | (−28, 39) | "Tools, reagents, thread and ore. If you need it, it's probably here." |
-| `1000205` | Hobb Barrelwick | 6 Provisioner, inn and tavern (food and drink) | (28, 39) | "Warm bread, cold ale, and a stool by the fire. What'll it be?" |
+| `1000205` | Hobb Barrelwick | 6 Provisioner, inn and tavern (food and drink) | (20, 39) | "Warm bread, cold ale, and a stool by the fire. What'll it be?" |
 | `1000206` | Wren Quickfletch | 7 Bowyer and Fletcher (bows) | (−38, −46) | "Straight shafts and true bows. Try the draw before you buy." |
-| `1000207` | Aldous Goldquill | 8 Auctioneer (placeholder) | (−4, −46) | "The Auction House opens soon." |
+| `1000207` | Aldous Goldquill | 8 Auctioneer (placeholder) | (0, −31.5) | "The Auction House opens soon." |
 
 The seven vendors use `archetype: "vendor"`. The Auctioneer is a placeholder in this pass: he is a passive friendly NPC (for example `guard`), and talking to him gives "The Auction House opens soon." Vendor messages sent to him return `invalid_target`. The real Auction House comes in M20.
 
