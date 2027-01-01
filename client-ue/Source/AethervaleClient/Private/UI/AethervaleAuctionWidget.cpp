@@ -1159,7 +1159,7 @@ void SAethervaleAuctionWidget::Construct(const FArguments& InArgs)
 					.Font(SmallFont)
 					.ColorAndOpacity_Lambda([this]() { return State.IsStatusError() ? FSlateColor(FAethervaleUITheme::TextDanger()) : FSlateColor(FAethervaleUITheme::TextPrimary()); })
 				]
-			]
+			)
 		]
 	];
 
