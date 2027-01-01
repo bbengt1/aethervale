@@ -33,8 +33,8 @@ impl DeferredFixture {
             )
             .await;
             rec.zone_id = ZONE_3_ID;
-            rec.pos_x = -42.0;
-            rec.pos_z = -12.0;
+            rec.pos_x = -33.0;
+            rec.pos_z = -15.2;
             rec.gold = 5_000;
             rec.bag = vec![BagSlotEntry {
                 slot: 0,

@@ -18388,8 +18388,8 @@ mod tests {
         )
         .await;
         rec.zone_id = ZONE_3_ID;
-        rec.pos_x = -42.0;
-        rec.pos_z = -12.0;
+        rec.pos_x = -33.0;
+        rec.pos_z = -15.2;
         rec.gold = 5_000;
         let seq = store.next_save_seq(rec.id);
         store.save_seq(rec.clone(), seq).await.unwrap();
@@ -18499,8 +18499,8 @@ mod tests {
         )
         .await;
         rec.zone_id = ZONE_3_ID;
-        rec.pos_x = -42.0;
-        rec.pos_z = -12.0;
+        rec.pos_x = -33.0;
+        rec.pos_z = -15.2;
         rec.gold = 5_000;
         let seq = store.next_save_seq(rec.id);
         store.save_seq(rec.clone(), seq).await.unwrap();
@@ -18578,8 +18578,8 @@ mod tests {
         )
         .await;
         rec_a.zone_id = ZONE_3_ID;
-        rec_a.pos_x = -42.0;
-        rec_a.pos_z = -12.0;
+        rec_a.pos_x = -33.0;
+        rec_a.pos_z = -15.2;
         rec_a.gold = 5_000;
         let seq_a = store.next_save_seq(rec_a.id);
         store.save_seq(rec_a.clone(), seq_a).await.unwrap();
@@ -18592,8 +18592,8 @@ mod tests {
         )
         .await;
         rec_b.zone_id = ZONE_3_ID;
-        rec_b.pos_x = -42.0;
-        rec_b.pos_z = -12.0;
+        rec_b.pos_x = -33.0;
+        rec_b.pos_z = -15.2;
         rec_b.gold = 2_000;
         let seq_b = store.next_save_seq(rec_b.id);
         store.save_seq(rec_b.clone(), seq_b).await.unwrap();
@@ -18760,8 +18760,8 @@ mod tests {
         )
         .await;
         rec.zone_id = ZONE_3_ID;
-        rec.pos_x = -42.0;
-        rec.pos_z = -12.0;
+        rec.pos_x = -33.0;
+        rec.pos_z = -15.2;
         rec.gold = 5_000;
         let seq = sqlite.next_save_seq(rec.id);
         sqlite.save_seq(rec.clone(), seq).await.unwrap();
@@ -18842,8 +18842,8 @@ mod tests {
         )
         .await;
         rec.zone_id = ZONE_3_ID;
-        rec.pos_x = -42.0;
-        rec.pos_z = -12.0;
+        rec.pos_x = -33.0;
+        rec.pos_z = -15.2;
         rec.gold = 5_000;
         let seq = store.next_save_seq(rec.id);
         store.save_seq(rec.clone(), seq).await.unwrap();
@@ -18898,8 +18898,8 @@ mod tests {
         )
         .await;
         rec.zone_id = ZONE_3_ID;
-        rec.pos_x = -42.0;
-        rec.pos_z = -12.0;
+        rec.pos_x = -33.0;
+        rec.pos_z = -15.2;
         rec.gold = 5_000;
         let seq = store.next_save_seq(rec.id);
         store.save_seq(rec.clone(), seq).await.unwrap();
