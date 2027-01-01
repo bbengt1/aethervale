@@ -2291,10 +2291,11 @@ bool FAethervaleKitRotatedFootprintTest::RunTest(const FString& Parameters)
 
 	const FVector AtEast = FAethervaleKingsmarketKit::KitRotatedSizeCm(XDoor.Bounds, FAethervaleKingsmarketKit::BuildingKitYawDeg(L.Buildings[0], XDoor));
 	const FVector AtSouth = FAethervaleKingsmarketKit::KitRotatedSizeCm(XDoor.Bounds, FAethervaleKingsmarketKit::BuildingKitYawDeg(L.Buildings[1], XDoor));
-	TestTrue(FString::Printf(TEXT("+X door facing east keeps mesh axes (actual %s)"), *AtEast.ToString()),
-		FMath::Abs(AtEast.X - 661.0) <= 0.01 && FMath::Abs(AtEast.Y - 930.0) <= 0.01 && FMath::Abs(AtEast.Z - 900.0) <= 0.01);
-	TestTrue(FString::Printf(TEXT("+X door facing south swaps X and Y (actual %s)"), *AtSouth.ToString()),
-		FMath::Abs(AtSouth.X - 930.0) <= 0.01 && FMath::Abs(AtSouth.Y - 661.0) <= 0.01 && FMath::Abs(AtSouth.Z - 900.0) <= 0.01);
+	// East is Unreal +Y and south is Unreal -X.
+	TestTrue(FString::Printf(TEXT("+X door facing east swaps mesh X and Y (actual %s)"), *AtEast.ToString()),
+		FMath::Abs(AtEast.X - 930.0) <= 0.01 && FMath::Abs(AtEast.Y - 661.0) <= 0.01 && FMath::Abs(AtEast.Z - 900.0) <= 0.01);
+	TestTrue(FString::Printf(TEXT("+X door facing south keeps mesh axis sizes (actual %s)"), *AtSouth.ToString()),
+		FMath::Abs(AtSouth.X - 661.0) <= 0.01 && FMath::Abs(AtSouth.Y - 930.0) <= 0.01 && FMath::Abs(AtSouth.Z - 900.0) <= 0.01);
 
 	TestTrue(TEXT("+Y door matches the east outline"), FAethervaleKingsmarketKit::BuildingAssignmentCost(L.Buildings[0], YDoor) < 1e-6);
 	TestTrue(TEXT("+Y door does not match the south outline"), FAethervaleKingsmarketKit::BuildingAssignmentCost(L.Buildings[1], YDoor) > 0.1);
@@ -2306,7 +2307,7 @@ bool FAethervaleKitRotatedFootprintTest::RunTest(const FString& Parameters)
 	const FAethervaleKitPlacement* South = FindPlacement(Plan, TEXT("z3_bowyer"), XDoor.SlotId);
 	if (TestNotNull(TEXT("+X kit assigned to the south outline"), South))
 	{
-		TestTrue(TEXT("Placed south footprint is swapped"),
+		TestTrue(TEXT("Placed south footprint matches the outline"),
 			FMath::IsNearlyEqual(South->PlacedMaxX - South->PlacedMinX, 9.30, 0.001)
 			&& FMath::IsNearlyEqual(South->PlacedMaxZ - South->PlacedMinZ, 6.61, 0.001));
 	}
