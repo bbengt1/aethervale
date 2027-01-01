@@ -63,7 +63,7 @@ enum Round {
 
 #[derive(Default)]
 pub(super) struct Pair {
-    barrier: [u64; 2],
+    pub(super) barrier: [u64; 2],
     round: Round,
     pub(super) failed: Option<usize>,
 }
@@ -174,10 +174,14 @@ impl Player {
         let trace = Arc::clone(&lock(&self.world).trace);
         trace.step(what);
         loop {
+            self.retry_inventory_conflict().await?;
             {
                 let mut w = lock(&self.world);
                 if let Some(e) = trace.fatal() {
                     return Err(e);
+                }
+                if trace.has_pending_retry() {
+                    continue;
                 }
                 if let Some(e) = w.action_error.take() {
                     return Err(format!(
@@ -206,7 +210,7 @@ impl Player {
         }
     }
 
-    async fn econ_barrier(&mut self) -> Res<()> {
+    pub(super) async fn econ_barrier(&mut self) -> Res<()> {
         let pair = (self.index - FIRST) / 2;
         let side = (self.index - FIRST) % 2;
         let target = {
@@ -228,6 +232,7 @@ impl Player {
                     return Ok(());
                 }
             }
+            self.retry_inventory_conflict().await?;
             if lock(&self.world).disconnected {
                 return Err(trace.context(
                     "disconnected".into(),

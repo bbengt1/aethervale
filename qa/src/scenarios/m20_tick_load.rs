@@ -298,7 +298,11 @@ fn observe(shared: &Shared, world: &Mutex<World>, index: usize, msg: Option<&Ser
             let text = format!("{code}: {message}");
             w.action_error = Some(text.clone());
             let mut g = lock(&shared.global);
-            if is_contention(code, message) {
+            if w.trace
+                .exempt_inventory_conflict(code, None, request_id.as_deref())
+            {
+                // One matching inventory conflict: the load client resends it once.
+            } else if is_contention(code, message) {
                 *g.expected_races.entry(code.clone()).or_default() += 1;
             } else {
                 let error = w.trace.unexpected(code, message, request_id.as_deref());
@@ -447,6 +451,33 @@ impl Player {
         lock(&self.world).action_error = None;
     }
 
+    async fn retry_inventory_conflict(&mut self) -> Res<()> {
+        let trace = Arc::clone(&lock(&self.world).trace);
+        if !trace.has_pending_retry() {
+            return Ok(());
+        }
+        {
+            let mut w = lock(&self.world);
+            if w.action_error
+                .as_deref()
+                .is_some_and(|e| e.starts_with("economy_conflict: "))
+            {
+                w.action_error = None;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if let Some(e) = trace.fatal() {
+            return Err(e);
+        }
+        if let Some(frame) = trace.pending_retry() {
+            self.client.send_raw_bytes(&frame).await?;
+        }
+        if let Some(e) = trace.fatal() {
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// Wait for a state change recorded by the background reader.
     /// Returns false for a recoverable gameplay rejection.
     async fn wait_for(&mut self, what: &str, done: impl Fn(&World) -> bool) -> Res<bool> {
@@ -454,18 +485,25 @@ impl Player {
         let trace = Arc::clone(&lock(&self.world).trace);
         trace.step(what);
         loop {
+            self.retry_inventory_conflict().await?;
             {
                 let mut w = lock(&self.world);
                 if let Some(e) = trace.fatal() {
                     return Err(e);
                 }
+                // The background reader may have received a conflict since the retry check.
+                if trace.has_pending_retry() {
+                    continue;
+                }
                 if done(&w) {
+                    trace.finish_inventory();
                     return Ok(true);
                 }
                 if let Some(e) = w.action_error.take() {
                     let code = e.split(':').next().unwrap_or("");
                     let message = e.split_once(": ").map(|x| x.1).unwrap_or("");
                     if is_contention(code, message) {
+                        trace.finish_inventory();
                         return Ok(false);
                     }
                     return Err(format!("{what}: {e}"));
@@ -1280,6 +1318,9 @@ async fn create_player_inner(
     let ws = Arc::clone(&world);
     let ss = Arc::clone(&shared);
     client.start_background_reader(Box::new(move |msg| observe(&ss, &ws, index, msg)))?;
+    // Covers every in-world wait, including partner barriers and shared helpers.
+    // The server's gate idle timeout is 5 s; this sends after 1 s without a frame.
+    client.start_keepalive()?;
     Ok(Player {
         index,
         name,
@@ -2044,5 +2085,174 @@ mod tests {
         let e = p.wait_for("trade inventory", |_| false).await.unwrap_err();
         assert!(e.contains("waiting for trade inventory"), "{e}");
         assert!(e.contains("last message received: Pong"), "{e}");
+    }
+
+    async fn peer_receive(peer: &mut tokio::net::TcpStream) -> serde_json::Value {
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let len = peer.read_u32().await.unwrap();
+            let mut payload = vec![0; len as usize];
+            peer.read_exact(&mut payload).await.unwrap();
+            serde_json::from_slice(&payload).unwrap()
+        })
+        .await
+        .expect("client should send a frame")
+    }
+
+    fn conflict_error(code: &str, request_id: Option<&str>) -> ServerMessage {
+        let mut value = serde_json::json!({
+            "type": "Error",
+            "code": code,
+            "message": "test rejection"
+        });
+        if let Some(id) = request_id {
+            value["request_id"] = id.into();
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[tokio::test]
+    async fn matching_inventory_conflict_is_exempt_and_retried_once() {
+        for kind in [
+            "LootPickup",
+            "ItemEquip",
+            "ItemUnequip",
+            "ItemUse",
+            "ItemDrop",
+            "WorldObjectInteract",
+            "CraftRequest",
+            "QuestTurnIn",
+        ] {
+            let (mut p, mut peer) = test_player(0).await;
+            let command = serde_json::json!({"type": kind, "request_id": "inv-1"});
+            p.client.send_json_exact(&command).await.unwrap();
+            assert_eq!(peer_receive(&mut peer).await, command);
+
+            let error = conflict_error("economy_conflict", Some("inv-1"));
+            observe(&p.shared, &p.world, 0, Some(&error));
+            let trace = Arc::clone(&lock(&p.world).trace);
+            assert!(trace.fatal().is_none(), "{kind}");
+            assert_eq!(lock(&p.shared.global).error_count, 0);
+
+            let start = std::time::Instant::now();
+            p.retry_inventory_conflict().await.unwrap();
+            assert!(start.elapsed() >= Duration::from_millis(250));
+            assert_eq!(peer_receive(&mut peer).await, command);
+            assert!(lock(&p.world).action_error.is_none());
+
+            observe(&p.shared, &p.world, 0, Some(&error));
+            assert!(
+                trace.fatal().is_some(),
+                "second conflict must be fatal: {kind}"
+            );
+        }
+    }
+
+    async fn assert_error_fatal(command: serde_json::Value, code: &str, request_id: Option<&str>) {
+        let (mut p, _peer) = test_player(0).await;
+        p.client.send_json_exact(&command).await.unwrap();
+        observe(
+            &p.shared,
+            &p.world,
+            0,
+            Some(&conflict_error(code, request_id)),
+        );
+        let w = lock(&p.world);
+        let fatal = w.trace.fatal().expect("error must be fatal");
+        assert!(fatal.contains(code), "{fatal}");
+        assert!(!w.trace.has_pending_retry());
+        assert_eq!(lock(&p.shared.global).error_count, 1);
+    }
+
+    #[tokio::test]
+    async fn inventory_conflict_with_nonmatching_id_is_fatal() {
+        assert_error_fatal(
+            serde_json::json!({"type": "LootPickup", "request_id": "inv-1"}),
+            "economy_conflict",
+            Some("inv-2"),
+        )
+        .await;
+        assert_error_fatal(
+            serde_json::json!({"type": "VendorBuy", "request_id": "inv-1"}),
+            "economy_conflict",
+            Some("inv-1"),
+        )
+        .await;
+        // An action completed by its waiter is no longer in flight.
+        let (mut p, _peer) = test_player(0).await;
+        p.client
+            .send_json_exact(&serde_json::json!({"type": "ItemUse", "request_id": "done"}))
+            .await
+            .unwrap();
+        assert!(p.wait_for("item use", |_| true).await.unwrap());
+        observe(
+            &p.shared,
+            &p.world,
+            0,
+            Some(&conflict_error("economy_conflict", Some("done"))),
+        );
+        assert!(lock(&p.world).trace.fatal().is_some());
+    }
+
+    #[tokio::test]
+    async fn inventory_conflict_without_id_is_fatal() {
+        assert_error_fatal(
+            serde_json::json!({"type": "LootPickup", "request_id": "inv-1"}),
+            "economy_conflict",
+            None,
+        )
+        .await;
+        assert_error_fatal(
+            serde_json::json!({"type": "LootPickup", "loot_id": 1}),
+            "economy_conflict",
+            None,
+        )
+        .await;
+        assert_error_fatal(
+            serde_json::json!({"type": "LootPickup", "loot_id": 1}),
+            "economy_conflict",
+            Some("inv-1"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn other_error_with_matching_inventory_id_is_fatal() {
+        assert_error_fatal(
+            serde_json::json!({"type": "ItemUse", "request_id": "inv-1"}),
+            "inventory_full",
+            Some("inv-1"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn partner_barrier_wait_sends_periodic_keepalive_pings() {
+        let (mut p, mut peer) = test_player(12).await;
+        p.client.start_keepalive().unwrap();
+        let shared = Arc::clone(&p.shared);
+        let start = std::time::Instant::now();
+        let task = tokio::spawn(async move {
+            let result = p.econ_barrier().await;
+            (p, result)
+        });
+        let mut times = Vec::new();
+        for _ in 0..2 {
+            let frame = peer_receive(&mut peer).await;
+            assert_eq!(frame["type"], "Ping", "{frame}");
+            times.push(start.elapsed());
+        }
+        assert!(times[0] >= Duration::from_millis(900), "{times:?}");
+        assert!(times[0] < Duration::from_secs(2), "{times:?}");
+        let gap = times[1] - times[0];
+        assert!(gap >= Duration::from_millis(900), "{times:?}");
+        assert!(gap < Duration::from_secs(2), "{times:?}");
+
+        lock(&shared.global).econ_pairs[0].barrier[1] = 1;
+        let (_p, result) = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        result.unwrap();
     }
 }

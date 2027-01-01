@@ -11,7 +11,11 @@ Four Zone 1 players (players 13–16, two pairs) are dedicated to trade and mail
 
 If a load bot receives an unexpected server `Error`, it stops immediately, including during setup, walking, combat and trade/mail barriers. The failure names the player, the error code and text, and the step the bot was on. Its trade/mail partner is also told that it failed.
 
-Only these contention errors are expected and allow the bot to continue: `loot_not_found`, `object_unavailable`, `invalid_target` with `target NPC is dead`, and `out_of_range` with a message starting `target is out of range`. Trade and mail operations still reject any received error.
+Only these contention errors are expected and allow the bot to continue: `loot_not_found`, `object_unavailable`, `invalid_target` with `target NPC is dead`, and `out_of_range` with a message starting `target is out of range`. The only additional exemption is the first `economy_conflict` whose top-level `request_id` matches one of this bot's in-flight inventory actions: `LootPickup`, `ItemEquip`, `ItemUnequip`, `ItemUse`, `ItemDrop`, `WorldObjectInteract`, `CraftRequest` or `QuestTurnIn`. The bot resends that same command once after 250 ms. A missing or mismatched ID, a second conflict, and other unexpected errors remain fatal.
+
+Trade and mail operations still reject any other received error.
+
+Every in-world load bot sends a background `Ping` after one second without sending a frame (checked every 250 ms), including while waiting for its trade/mail partner. This keeps the connection active under the gate's 5 second idle timeout without extending any wait.
 
 Each load-bot message wait is limited to at most 30 seconds; normal action replies use 5 seconds. A timeout names the player, what the bot was waiting for, its last command, and the last message received.
 
