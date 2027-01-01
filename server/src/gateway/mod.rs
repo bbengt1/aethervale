@@ -1916,6 +1916,13 @@ mod tests {
             self.inner.economy_in_flight(character_id)
         }
 
+        fn begin_economy_in_flight(
+            &self,
+            character_ids: &[i64],
+        ) -> Option<crate::persistence::EconomyInFlight> {
+            self.inner.begin_economy_in_flight(character_ids)
+        }
+
         fn take_restored_memory(
             &self,
             character_id: i64,
