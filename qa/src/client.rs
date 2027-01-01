@@ -127,6 +127,29 @@ fn duplicate_stream(stream: &TcpStream) -> std::io::Result<std::net::TcpStream> 
     ))
 }
 
+pub(crate) fn is_inventory_economy_conflict(code: &str, command: Option<&str>) -> bool {
+    code == "economy_conflict" && command.is_some_and(is_inventory_action)
+}
+
+struct InventoryRetry {
+    frame: Vec<u8>,
+    retried: bool,
+}
+
+fn is_inventory_action(kind: &str) -> bool {
+    matches!(
+        kind,
+        "LootPickup"
+            | "ItemEquip"
+            | "ItemUnequip"
+            | "ItemUse"
+            | "ItemDrop"
+            | "WorldObjectInteract"
+            | "CraftRequest"
+            | "QuestTurnIn"
+    )
+}
+
 pub struct HeadlessClient {
     stream: TcpStream,
     next_seq: u32,
@@ -145,6 +168,8 @@ pub struct HeadlessClient {
     write_gate: std::sync::Arc<std::sync::Mutex<Option<std::net::TcpStream>>>,
     /// Send-gap tracking and the running keepalive thread, when enabled.
     keepalive: Option<Keepalive>,
+    inventory_retry: Option<InventoryRetry>,
+    inventory_retry_count: u64,
     /// Enabled only for load bots.
     load_trace: Option<std::sync::Arc<crate::load_diagnostics::LoadTrace>>,
 }
@@ -234,6 +259,8 @@ impl HeadlessClient {
             filter_inbound: false,
             write_gate: std::sync::Arc::new(std::sync::Mutex::new(None)),
             keepalive: None,
+            inventory_retry: None,
+            inventory_retry_count: 0,
             load_trace: None,
         })
     }
@@ -520,19 +547,78 @@ impl HeadlessClient {
         self.send_raw_bytes(&frame).await
     }
 
-    /// Send a typed `ClientMessage`, adding the current epoch to gameplay commands.
+    fn track_inventory_action(&mut self, kind: &str, frame: &[u8]) {
+        if is_inventory_action(kind) {
+            self.inventory_retry = Some(InventoryRetry {
+                frame: frame.to_vec(),
+                retried: false,
+            });
+        } else if !matches!(kind, "MoveInput" | "Ping" | "ZoneTransferReady") {
+            self.inventory_retry = None;
+        }
+    }
+
+    /// Send a typed client message, adding the current epoch to gameplay commands.
     pub async fn send(&mut self, msg: &ClientMessage) -> Result<(), String> {
         let frame = crate::protocol::encode_client_message_with_epoch(
             msg,
             self.zone_epoch.load(Ordering::SeqCst),
         )?;
-        self.send_raw_bytes(&frame).await
+        self.send_raw_bytes(&frame).await?;
+        let value = serde_json::from_slice::<serde_json::Value>(&frame[4..])
+            .map_err(|e| format!("serialize failed: {e}"))?;
+        let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        self.track_inventory_action(kind, &frame);
+        Ok(())
     }
 
-    /// Send a raw JSON client message exactly as given (no `zone_epoch` attached).
+    /// Shared retry for inventory actions rejected during an economy commit.
+    /// Resends the original frame, including any identifiers, once after 250 ms.
+    pub(crate) async fn retry_inventory_conflict(
+        &mut self,
+        code: &str,
+        message: &str,
+        command: Option<&str>,
+    ) -> Result<bool, String> {
+        if !is_inventory_economy_conflict(code, command) {
+            return Ok(false);
+        }
+        if let Some(retry) = &self.inventory_retry {
+            let sent: serde_json::Value = serde_json::from_slice(&retry.frame[4..])
+                .map_err(|e| format!("invalid stored inventory command: {e}"))?;
+            if sent.get("type").and_then(|t| t.as_str()) != command {
+                return Ok(false);
+            }
+        }
+        let Some(retry) = self.inventory_retry.as_mut() else {
+            return Ok(false);
+        };
+        if retry.retried {
+            self.inventory_retry = None;
+            return Err(format!(
+                "economy_conflict persisted after one inventory action retry: {message}"
+            ));
+        }
+        retry.retried = true;
+        let frame = retry.frame.clone();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        self.send_raw_bytes(&frame).await?;
+        self.inventory_retry_count += 1;
+        Ok(true)
+    }
+
+    /// Send a raw JSON client message exactly as given (no zone epoch attached).
     pub async fn send_json_exact(&mut self, value: &serde_json::Value) -> Result<(), String> {
         let payload = serde_json::to_vec(value).map_err(|e| format!("serialize failed: {e}"))?;
-        self.send_raw_payload(&payload).await
+        self.send_raw_payload(&payload).await?;
+        let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if is_inventory_action(kind) {
+            let frame = encode_frame(&payload)?;
+            self.track_inventory_action(kind, &frame);
+        } else if !matches!(kind, "MoveInput" | "Ping" | "ZoneTransferReady") {
+            self.inventory_retry = None;
+        }
+        Ok(())
     }
 
     /// Current protocol v12 zone epoch.
@@ -937,7 +1023,7 @@ impl HeadlessClient {
     }
 
     async fn recv_inner(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
-        let deadline = Instant::now() + wait;
+        let mut deadline = Instant::now() + wait;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let msg = self.recv_unfiltered(remaining).await?;
@@ -961,6 +1047,24 @@ impl HeadlessClient {
                     self.note_inbound(&m);
                     if dropped {
                         continue;
+                    }
+                    // The load scenario retries through its observer-based wait loop.
+                    if self.background.is_none() {
+                        if let ServerMessage::Error {
+                            code,
+                            message,
+                            command,
+                            ..
+                        } = &m
+                        {
+                            if self
+                                .retry_inventory_conflict(code, message, command.as_deref())
+                                .await?
+                            {
+                                deadline += Duration::from_millis(500);
+                                continue;
+                            }
+                        }
                     }
                     if let ServerMessage::ZoneTransfer { transfer_epoch, .. } = m {
                         // Protocol v12: acknowledge the transfer once "loaded".
@@ -1035,6 +1139,29 @@ impl HeadlessClient {
 
     /// Read one server frame as raw JSON so tests can tell an omitted field from a null one.
     pub async fn recv_json(&mut self, wait: Duration) -> Result<Option<serde_json::Value>, String> {
+        loop {
+            let value = self.recv_json_inner(wait).await?;
+            if let Some(v) = &value {
+                if v.get("type").and_then(|t| t.as_str()) == Some("Error") {
+                    let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
+                    let message = v.get("message").and_then(|c| c.as_str()).unwrap_or("");
+                    let command = v.get("command").and_then(|c| c.as_str());
+                    if self
+                        .retry_inventory_conflict(code, message, command)
+                        .await?
+                    {
+                        continue;
+                    }
+                }
+            }
+            return Ok(value);
+        }
+    }
+
+    async fn recv_json_inner(
+        &mut self,
+        wait: Duration,
+    ) -> Result<Option<serde_json::Value>, String> {
         let mut header = [0u8; 4];
         let read_res = timeout(wait, self.stream.read_exact(&mut header)).await;
         match read_res {
@@ -1117,7 +1244,7 @@ impl HeadlessClient {
     where
         F: FnMut(ServerMessage) -> Option<T>,
     {
-        let deadline = Instant::now() + wait;
+        let mut deadline = Instant::now() + wait;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -1125,7 +1252,12 @@ impl HeadlessClient {
                     "timed out after {wait:?} waiting for matching message"
                 ));
             }
-            match self.recv(remaining).await? {
+            let retries_before = self.inventory_retry_count;
+            let received = self.recv(remaining).await?;
+            if self.inventory_retry_count != retries_before {
+                deadline += Duration::from_millis(500);
+            }
+            match received {
                 None => return Err("connection closed before matching message arrived".into()),
                 Some(msg) => {
                     if let Some(found) = pred(msg) {
@@ -1919,6 +2051,99 @@ mod tests {
             .expect("expect closed");
         assert!(seen.is_empty());
         server_task.await.expect("server join");
+    }
+
+    #[tokio::test]
+    async fn inventory_economy_conflict_retries_once_after_250_ms() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            async fn read(sock: &mut TcpStream) -> Vec<u8> {
+                let mut hdr = [0u8; 4];
+                sock.read_exact(&mut hdr).await.expect("header");
+                let mut body = vec![0u8; u32::from_be_bytes(hdr) as usize];
+                sock.read_exact(&mut body).await.expect("body");
+                body
+            }
+            let conflict = frame(serde_json::json!({
+                "type": "Error",
+                "code": "economy_conflict",
+                "message": "inventory action rejected",
+                "command": "ItemEquip"
+            }));
+            let loot_conflict = frame(serde_json::json!({
+                "type": "Error",
+                "code": "economy_conflict",
+                "message": "inventory action rejected",
+                "command": "LootPickup"
+            }));
+            let response = frame(serde_json::json!({"type": "HelloAck",
+                "protocol_version": PROTOCOL_VERSION, "server_tick_rate": SERVER_TICK_RATE}));
+
+            let first = read(&mut sock).await;
+            sock.write_all(&conflict).await.expect("conflict");
+            let sent = Instant::now();
+            let retry = read(&mut sock).await;
+            assert_eq!(first, retry);
+            assert!(sent.elapsed() >= Duration::from_millis(200));
+            sock.write_all(&response).await.expect("response");
+
+            let first = read(&mut sock).await;
+            sock.write_all(&loot_conflict)
+                .await
+                .expect("first conflict");
+            let retry = read(&mut sock).await;
+            assert_eq!(first, retry);
+            sock.write_all(&loot_conflict)
+                .await
+                .expect("second conflict");
+
+            let vendor = frame(serde_json::json!({
+                "type": "Error",
+                "code": "economy_conflict",
+                "message": "economy operation already in flight; retry with the same request_id"
+            }));
+            let _ = read(&mut sock).await;
+            sock.write_all(&vendor).await.expect("vendor conflict");
+
+            let mut extra = [0u8; 1];
+            let n = timeout(Duration::from_secs(2), sock.read(&mut extra))
+                .await
+                .expect("client closes")
+                .expect("read close");
+            assert_eq!(n, 0, "no further retry should be sent");
+        });
+
+        let mut client = HeadlessClient::connect(&addr).await.expect("connect");
+        client.item_equip(0).await.expect("equip");
+        let started = Instant::now();
+        let response = client.recv(Duration::from_secs(2)).await.expect("receive");
+        assert!(matches!(response, Some(ServerMessage::HelloAck { .. })));
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        assert_eq!(client.inventory_retry_count, 1);
+
+        client.loot_pickup(1).await.expect("loot");
+        let err = client
+            .recv(Duration::from_secs(2))
+            .await
+            .expect_err("second conflict must fail");
+        assert!(
+            err.contains("persisted after one inventory action retry"),
+            "{err}"
+        );
+        assert_eq!(client.inventory_retry_count, 2);
+
+        client
+            .vendor_buy_with_id(1, "copper_dagger", 1, "same-request")
+            .await
+            .expect("buy");
+        let response = client.recv(Duration::from_secs(2)).await.expect("receive");
+        assert!(matches!(response, Some(ServerMessage::Error { .. })));
+        assert_eq!(client.inventory_retry_count, 2);
+        client.close_normally().await.expect("close");
+        server_task.await.expect("server task");
     }
 
     fn frame(value: serde_json::Value) -> Vec<u8> {

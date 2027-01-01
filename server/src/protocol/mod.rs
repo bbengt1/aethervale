@@ -1565,6 +1565,9 @@ pub enum ServerMessage {
         /// the command's `request_id` could not be read.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
+        /// Exact protocol type of an inventory command rejected with economy_conflict.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
 }
 
@@ -1601,6 +1604,7 @@ impl ServerMessage {
             message: message.into(),
             restock_seconds: None,
             request_id: None,
+            command: None,
         }
     }
 
@@ -1614,7 +1618,21 @@ impl ServerMessage {
             message: message.into(),
             restock_seconds: None,
             request_id: None,
+            command: None,
         }
+    }
+
+    /// Attaches the rejected inventory command to an economy_conflict error.
+    pub fn with_inventory_command(mut self, command_name: &'static str) -> Self {
+        if let Self::Error {
+            code: ErrorCode::EconomyConflict,
+            command,
+            ..
+        } = &mut self
+        {
+            *command = Some(command_name.to_string());
+        }
+        self
     }
 
     /// Attaches the vendor `request_id` to an `Error`. Other messages are unchanged.

@@ -465,7 +465,7 @@ impl WorldState {
                 if let Some(player) = self.players.get_mut(&entity_id) {
                     player.assets.set_gold(next_gold);
                     player.assets.set_bag(next_bag);
-                    player.dirty = false;
+                    player.dirty.clear_economy();
                     let _ = player.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,
                         status: "ok".to_string(),
@@ -646,7 +646,7 @@ impl WorldState {
                 if let Some(player) = self.players.get_mut(&entity_id) {
                     player.assets.set_gold(next_gold);
                     player.assets.set_bag(next_bag);
-                    player.dirty = false;
+                    player.dirty.clear_economy();
                     let _ = player.outbound.try_send(ServerMessage::EconomyResult {
                         request_id,
                         status: "ok".to_string(),

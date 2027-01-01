@@ -870,6 +870,14 @@ Valid in `InWorld` while alive within `5.0 m` of Merchant Mara (`vendor`).
 { "type": "Error", "code": "bad_message", "message": "unknown message type" }
 ```
 
+When a player inventory command is rejected because an economy commit is still in flight, the `Error` with code `economy_conflict` includes an optional `command` field containing the exact protocol `type` of the rejected command:
+
+```json
+{ "type": "Error", "zone_epoch": 0, "code": "economy_conflict", "message": "economy operation already in flight; retry the inventory action", "command": "ItemEquip" }
+```
+
+Possible values are `LootPickup`, `ItemEquip`, `ItemUnequip`, `ItemUse`, `ItemDrop`, `WorldObjectInteract` (harvesting), `CraftRequest`, and `QuestTurnIn`. The field is omitted for every other error, including `economy_conflict` errors for other commands. This is an additive protocol v12 field; `protocol_version` remains 12.
+
 Canonical v0.6 error codes and connection behavior:
 
 | Condition / Code | Server Action | Connection |

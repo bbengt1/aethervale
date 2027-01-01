@@ -37,6 +37,7 @@ fn read_commit_delay_from_env() -> u64 {
         .unwrap_or(0)
 }
 
+#[derive(Clone)]
 pub(super) struct LimitedStockCheck {
     pub(super) npc_entity_id: u64,
     pub(super) item_id: &'static str,
@@ -1096,25 +1097,712 @@ impl EconomyJob {
     }
 }
 
+impl EconomyJob {
+    /// Produces a failure result when the persistence worker can no longer run a job.
+    #[allow(unused_variables)]
+    pub(super) fn fail_closed(self, store: &Arc<dyn CharacterStore>) -> EconomyJobResult {
+        fn closed() -> PersistenceError {
+            PersistenceError::Io(std::io::Error::other(
+                "persistence_failed: economy persistence worker channel closed",
+            ))
+        }
+        match self {
+            Self::VendorBuy {
+                zone_id,
+                entity_id,
+                character_id,
+                npc_entity_id,
+                item_id,
+                request_id,
+                next_gold,
+                next_bag,
+                commit,
+                limited_stock,
+                in_flight,
+            } => {
+                for cw in &commit.characters {
+                    store.abort_save(cw.record.id, cw.seq);
+                }
+                EconomyJobResult::VendorBuy {
+                    zone_id,
+                    entity_id,
+                    character_id,
+                    npc_entity_id,
+                    item_id,
+                    request_id,
+                    next_gold,
+                    next_bag,
+                    outcome: VendorBuyWorkerOutcome::Commit(Err(closed())),
+                    _in_flight: in_flight,
+                }
+            }
+            Self::VendorSell {
+                zone_id,
+                entity_id,
+                character_id,
+                npc_entity_id,
+                sold_item_id,
+                request_id,
+                next_gold,
+                next_bag,
+                commit,
+                in_flight,
+            } => {
+                for cw in &commit.characters {
+                    store.abort_save(cw.record.id, cw.seq);
+                }
+                EconomyJobResult::VendorSell {
+                    zone_id,
+                    entity_id,
+                    character_id,
+                    npc_entity_id,
+                    sold_item_id,
+                    request_id,
+                    next_gold,
+                    next_bag,
+                    outcome: Err(closed()),
+                    _in_flight: in_flight,
+                }
+            }
+            Self::TradeSettle {
+                zone_id,
+                trade_id,
+                player_a,
+                player_b,
+                cid_a,
+                cid_b,
+                conf_a_req_id,
+                conf_b_req_id,
+                settling_eid,
+                settling_req_id,
+                next_a_gold,
+                next_a_bag,
+                next_b_gold,
+                next_b_bag,
+                commit,
+                extra,
+                in_flight,
+            } => {
+                for cw in &commit.characters {
+                    store.abort_save(cw.record.id, cw.seq);
+                }
+                EconomyJobResult::TradeSettle {
+                    zone_id,
+                    trade_id,
+                    player_a,
+                    player_b,
+                    cid_a,
+                    cid_b,
+                    conf_a_req_id,
+                    conf_b_req_id,
+                    settling_eid,
+                    settling_req_id,
+                    next_a_gold,
+                    next_a_bag,
+                    next_b_gold,
+                    next_b_bag,
+                    outcome: Err(closed()),
+                    _in_flight: in_flight,
+                }
+            }
+            Self::MailSend {
+                zone_id,
+                entity_id,
+                sender_id,
+                request_id,
+                next_gold,
+                next_bag,
+                assets_changed,
+                req,
+                in_flight,
+            } => {
+                store.abort_save(req.sender_write.record.id, req.sender_write.seq);
+                EconomyJobResult::MailSend {
+                    zone_id,
+                    entity_id,
+                    sender_id,
+                    request_id,
+                    next_gold,
+                    next_bag,
+                    assets_changed,
+                    outcome: Err(closed()),
+                    recipient_counts: None,
+                    _in_flight: in_flight,
+                }
+            }
+            Self::MailClaim {
+                zone_id,
+                entity_id,
+                recipient_id,
+                mail_id,
+                request_id,
+                payload,
+                now_unix,
+                base_record,
+                seq,
+                base_seq,
+                in_flight,
+            } => {
+                store.abort_save(recipient_id, seq);
+                EconomyJobResult::MailClaim {
+                    zone_id,
+                    entity_id,
+                    recipient_id,
+                    mail_id,
+                    request_id,
+                    next_gold: base_record.gold,
+                    next_bag: entries_to_bag(&base_record.bag),
+                    assets_changed: false,
+                    outcome: MailClaimWorkerOutcome::LookupFailed(closed()),
+                    actor_counts: None,
+                    _in_flight: in_flight,
+                }
+            }
+            Self::MailReturn {
+                zone_id,
+                entity_id,
+                actor_id,
+                mail_id,
+                request_id,
+                payload,
+                now_unix,
+                in_flight,
+            } => EconomyJobResult::MailReturn {
+                zone_id,
+                entity_id,
+                actor_id,
+                mail_id,
+                request_id,
+                outcome: Err(closed()),
+                actor_counts: None,
+                sender_counts: None,
+                _in_flight: in_flight,
+            },
+            Self::MailDelete {
+                zone_id,
+                entity_id,
+                actor_id,
+                mail_id,
+                request_id,
+                payload,
+                now_unix,
+                in_flight,
+            } => EconomyJobResult::MailDelete {
+                zone_id,
+                entity_id,
+                actor_id,
+                mail_id,
+                request_id,
+                outcome: Err(closed()),
+                actor_counts: None,
+                _in_flight: in_flight,
+            },
+            Self::PartyOverflow {
+                zone_id,
+                npc_entity_id,
+                kill_pos,
+                gold_total,
+                items,
+                owner_entity_id,
+                affected_cids,
+                updates,
+                mailed_members,
+                commit,
+                system_mails,
+                in_flight,
+            } => {
+                for cw in &commit.characters {
+                    store.abort_save(cw.record.id, cw.seq);
+                }
+                EconomyJobResult::PartyOverflow {
+                    zone_id,
+                    npc_entity_id,
+                    kill_pos,
+                    gold_total,
+                    items,
+                    owner_entity_id,
+                    affected_cids,
+                    updates,
+                    mailed_counts: Vec::new(),
+                    outcome: Err(closed()),
+                    _in_flight: in_flight,
+                }
+            }
+            Self::IdempotencyFallback {
+                zone_id,
+                entity_id,
+                character_id,
+                request_id,
+                payload,
+                fallback_code,
+                fallback_message,
+            } => EconomyJobResult::IdempotencyFallback {
+                zone_id,
+                entity_id,
+                request_id,
+                outcome: IdempotencyFallbackOutcome::LookupFailed(closed()),
+            },
+            Self::MailCounts {
+                zone_id,
+                character_id,
+                only_if_unread,
+            } => EconomyJobResult::MailCounts {
+                zone_id,
+                character_id,
+                only_if_unread,
+                counts: None,
+            },
+            Self::MailList {
+                zone_id,
+                entity_id,
+                character_id,
+                page,
+            } => EconomyJobResult::MailList {
+                zone_id,
+                entity_id,
+                character_id,
+                page,
+                outcome: Err(closed()),
+            },
+            Self::MailRead {
+                zone_id,
+                entity_id,
+                character_id,
+                mail_id,
+            } => EconomyJobResult::MailRead {
+                zone_id,
+                entity_id,
+                character_id,
+                mail_id,
+                outcome: Err(closed()),
+                actor_counts: None,
+            },
+            Self::MailBlockList {
+                zone_id,
+                entity_id,
+                character_id,
+            } => EconomyJobResult::MailBlockList {
+                zone_id,
+                entity_id,
+                character_id,
+                outcome: Err(closed()),
+            },
+            Self::MailBlock {
+                zone_id,
+                entity_id,
+                character_id,
+                target_lower,
+                blocked,
+                request_id,
+            } => EconomyJobResult::MailBlock {
+                zone_id,
+                entity_id,
+                character_id,
+                request_id,
+                outcome: Err(closed()),
+                blocks: None,
+            },
+            Self::MailExpirySweep {
+                now_unix,
+                batch_limit,
+            } => EconomyJobResult::MailExpirySweep {
+                outcome: Err(closed()),
+                returned_counts: Vec::new(),
+            },
+            Self::PurgeEconomyRecords { now_unix } => EconomyJobResult::PurgeEconomyRecords {
+                outcome: Err(closed()),
+            },
+        }
+    }
+}
+
+impl EconomyJob {
+    /// Retains enough information to fail this job if execution panics.
+    fn recovery_copy(&self) -> Self {
+        match self {
+            Self::VendorBuy {
+                zone_id,
+                entity_id,
+                character_id,
+                npc_entity_id,
+                item_id,
+                request_id,
+                next_gold,
+                next_bag,
+                commit,
+                limited_stock,
+                in_flight,
+            } => Self::VendorBuy {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                character_id: *character_id,
+                npc_entity_id: *npc_entity_id,
+                item_id,
+                request_id: request_id.clone(),
+                next_gold: *next_gold,
+                next_bag: next_bag.clone(),
+                commit: commit.clone(),
+                limited_stock: limited_stock.clone(),
+                in_flight: in_flight.as_ref().map(|g| g.duplicate_for_recovery()),
+            },
+            Self::VendorSell {
+                zone_id,
+                entity_id,
+                character_id,
+                npc_entity_id,
+                sold_item_id,
+                request_id,
+                next_gold,
+                next_bag,
+                commit,
+                in_flight,
+            } => Self::VendorSell {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                character_id: *character_id,
+                npc_entity_id: *npc_entity_id,
+                sold_item_id: sold_item_id.clone(),
+                request_id: request_id.clone(),
+                next_gold: *next_gold,
+                next_bag: next_bag.clone(),
+                commit: commit.clone(),
+                in_flight: in_flight.as_ref().map(|g| g.duplicate_for_recovery()),
+            },
+            Self::TradeSettle {
+                zone_id,
+                trade_id,
+                player_a,
+                player_b,
+                cid_a,
+                cid_b,
+                conf_a_req_id,
+                conf_b_req_id,
+                settling_eid,
+                settling_req_id,
+                next_a_gold,
+                next_a_bag,
+                next_b_gold,
+                next_b_bag,
+                commit,
+                extra,
+                in_flight,
+            } => Self::TradeSettle {
+                zone_id: *zone_id,
+                trade_id: *trade_id,
+                player_a: *player_a,
+                player_b: *player_b,
+                cid_a: *cid_a,
+                cid_b: *cid_b,
+                conf_a_req_id: conf_a_req_id.clone(),
+                conf_b_req_id: conf_b_req_id.clone(),
+                settling_eid: *settling_eid,
+                settling_req_id: settling_req_id.clone(),
+                next_a_gold: *next_a_gold,
+                next_a_bag: next_a_bag.clone(),
+                next_b_gold: *next_b_gold,
+                next_b_bag: next_b_bag.clone(),
+                commit: commit.clone(),
+                extra: extra.clone(),
+                in_flight: in_flight.as_ref().map(|g| g.duplicate_for_recovery()),
+            },
+            Self::MailSend {
+                zone_id,
+                entity_id,
+                sender_id,
+                request_id,
+                next_gold,
+                next_bag,
+                assets_changed,
+                req,
+                in_flight,
+            } => Self::MailSend {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                sender_id: *sender_id,
+                request_id: request_id.clone(),
+                next_gold: *next_gold,
+                next_bag: next_bag.clone(),
+                assets_changed: *assets_changed,
+                req: req.clone(),
+                in_flight: in_flight.as_ref().map(|g| g.duplicate_for_recovery()),
+            },
+            Self::MailClaim {
+                zone_id,
+                entity_id,
+                recipient_id,
+                mail_id,
+                request_id,
+                payload,
+                now_unix,
+                base_record,
+                seq,
+                base_seq,
+                in_flight,
+            } => Self::MailClaim {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                recipient_id: *recipient_id,
+                mail_id: *mail_id,
+                request_id: request_id.clone(),
+                payload: payload.clone(),
+                now_unix: *now_unix,
+                base_record: base_record.clone(),
+                seq: *seq,
+                base_seq: *base_seq,
+                in_flight: in_flight.as_ref().map(|g| g.duplicate_for_recovery()),
+            },
+            Self::MailReturn {
+                zone_id,
+                entity_id,
+                actor_id,
+                mail_id,
+                request_id,
+                payload,
+                now_unix,
+                in_flight,
+            } => Self::MailReturn {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                actor_id: *actor_id,
+                mail_id: *mail_id,
+                request_id: request_id.clone(),
+                payload: payload.clone(),
+                now_unix: *now_unix,
+                in_flight: in_flight.as_ref().map(|g| g.duplicate_for_recovery()),
+            },
+            Self::MailDelete {
+                zone_id,
+                entity_id,
+                actor_id,
+                mail_id,
+                request_id,
+                payload,
+                now_unix,
+                in_flight,
+            } => Self::MailDelete {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                actor_id: *actor_id,
+                mail_id: *mail_id,
+                request_id: request_id.clone(),
+                payload: payload.clone(),
+                now_unix: *now_unix,
+                in_flight: in_flight.as_ref().map(|g| g.duplicate_for_recovery()),
+            },
+            Self::PartyOverflow {
+                zone_id,
+                npc_entity_id,
+                kill_pos,
+                gold_total,
+                items,
+                owner_entity_id,
+                affected_cids,
+                updates,
+                mailed_members,
+                commit,
+                system_mails,
+                in_flight,
+            } => Self::PartyOverflow {
+                zone_id: *zone_id,
+                npc_entity_id: *npc_entity_id,
+                kill_pos: *kill_pos,
+                gold_total: *gold_total,
+                items: items.clone(),
+                owner_entity_id: *owner_entity_id,
+                affected_cids: affected_cids.clone(),
+                updates: updates.clone(),
+                mailed_members: mailed_members.clone(),
+                commit: commit.clone(),
+                system_mails: system_mails.clone(),
+                in_flight: in_flight.as_ref().map(|g| g.duplicate_for_recovery()),
+            },
+            Self::IdempotencyFallback {
+                zone_id,
+                entity_id,
+                character_id,
+                request_id,
+                payload,
+                fallback_code,
+                fallback_message,
+            } => Self::IdempotencyFallback {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                character_id: *character_id,
+                request_id: request_id.clone(),
+                payload: payload.clone(),
+                fallback_code: *fallback_code,
+                fallback_message: fallback_message.clone(),
+            },
+            Self::MailCounts {
+                zone_id,
+                character_id,
+                only_if_unread,
+            } => Self::MailCounts {
+                zone_id: *zone_id,
+                character_id: *character_id,
+                only_if_unread: *only_if_unread,
+            },
+            Self::MailList {
+                zone_id,
+                entity_id,
+                character_id,
+                page,
+            } => Self::MailList {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                character_id: *character_id,
+                page: *page,
+            },
+            Self::MailRead {
+                zone_id,
+                entity_id,
+                character_id,
+                mail_id,
+            } => Self::MailRead {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                character_id: *character_id,
+                mail_id: *mail_id,
+            },
+            Self::MailBlockList {
+                zone_id,
+                entity_id,
+                character_id,
+            } => Self::MailBlockList {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                character_id: *character_id,
+            },
+            Self::MailBlock {
+                zone_id,
+                entity_id,
+                character_id,
+                target_lower,
+                blocked,
+                request_id,
+            } => Self::MailBlock {
+                zone_id: *zone_id,
+                entity_id: *entity_id,
+                character_id: *character_id,
+                target_lower: target_lower.clone(),
+                blocked: *blocked,
+                request_id: request_id.clone(),
+            },
+            Self::MailExpirySweep {
+                now_unix,
+                batch_limit,
+            } => Self::MailExpirySweep {
+                now_unix: *now_unix,
+                batch_limit: *batch_limit,
+            },
+            Self::PurgeEconomyRecords { now_unix } => Self::PurgeEconomyRecords {
+                now_unix: *now_unix,
+            },
+        }
+    }
+}
+
 enum WorkerMsg {
     Job(Box<EconomyJob>),
     #[cfg(test)]
     Barrier(oneshot::Sender<()>),
+    #[cfg(test)]
+    CloseForTest,
     Shutdown,
+}
+
+#[derive(Default)]
+struct WorkerGate {
+    stopped: bool,
+}
+
+struct ClosedChannelState {
+    failed: std::sync::atomic::AtomicBool,
+    gate: std::sync::Mutex<WorkerGate>,
+    pending: std::sync::Mutex<Vec<EconomyJob>>,
+    processing: std::sync::Mutex<()>,
+    results: std::sync::Mutex<Vec<EconomyJobResult>>,
 }
 
 #[derive(Clone)]
 pub(super) struct EconomyWorkerHandle {
+    #[cfg(test)]
+    panic_next: Arc<std::sync::atomic::AtomicBool>,
     tx: mpsc::Sender<WorkerMsg>,
+    store: Arc<dyn CharacterStore>,
+    closed: Arc<ClosedChannelState>,
     #[cfg_attr(not(test), allow(dead_code))]
     commit_delay_ms: Arc<AtomicU64>,
 }
 
 impl EconomyWorkerHandle {
     pub(super) fn submit(&self, job: EconomyJob) {
-        if self.tx.send(WorkerMsg::Job(Box::new(job))).is_err() {
-            tracing::error!("economy persistence worker channel closed; job dropped");
+        let returned = {
+            let gate = self.closed.gate.lock().unwrap_or_else(|p| p.into_inner());
+            if gate.stopped {
+                Some(job)
+            } else {
+                match self.tx.send(WorkerMsg::Job(Box::new(job))) {
+                    Ok(()) => None,
+                    Err(err) => match err.0 {
+                        WorkerMsg::Job(job) => Some(*job),
+                        _ => unreachable!("only jobs are sent here"),
+                    },
+                }
+            }
+        };
+        if let Some(job) = returned {
+            self.closed.failed.store(true, Ordering::SeqCst);
+            tracing::error!("economy persistence worker channel closed; failing job");
+            self.closed
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(job);
+            if tokio::runtime::Handle::try_current().is_ok() {
+                let handle = self.clone();
+                tokio::task::spawn_blocking(move || handle.process_closed_failures());
+            } else {
+                self.process_closed_failures();
+            }
         }
+    }
+
+    pub(super) fn process_closed_failures(&self) {
+        let _processing = self
+            .closed
+            .processing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        loop {
+            let jobs = std::mem::take(
+                &mut *self
+                    .closed
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
+            if jobs.is_empty() {
+                break;
+            }
+            for job in jobs {
+                let result = job.fail_closed(&self.store);
+                self.closed
+                    .results
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(result);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn panic_next_for_test(&self) {
+        self.panic_next.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn has_failed(&self) -> bool {
+        self.closed.failed.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -1125,7 +1813,10 @@ impl EconomyWorkerHandle {
     #[cfg(test)]
     pub(super) fn barrier(&self) -> oneshot::Receiver<()> {
         let (tx, rx) = oneshot::channel();
-        let _ = self.tx.send(WorkerMsg::Barrier(tx));
+        let gate = self.closed.gate.lock().unwrap_or_else(|p| p.into_inner());
+        if gate.stopped || self.tx.send(WorkerMsg::Barrier(tx)).is_err() {
+            // The receiver reports disconnection if the worker is already closed.
+        }
         rx
     }
 }
@@ -1148,17 +1839,52 @@ impl EconomyWorker {
         }
         let commit_delay_ms = Arc::new(AtomicU64::new(delay_ms));
         let worker_delay = Arc::clone(&commit_delay_ms);
+        #[cfg(test)]
+        let panic_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(test)]
+        let worker_panic_next = Arc::clone(&panic_next);
         let (tx, rx) = mpsc::channel::<WorkerMsg>();
         let (result_tx, result_rx) = mpsc::channel::<EconomyJobResult>();
+        let closed = Arc::new(ClosedChannelState {
+            failed: std::sync::atomic::AtomicBool::new(false),
+            gate: std::sync::Mutex::new(WorkerGate::default()),
+            pending: std::sync::Mutex::new(Vec::new()),
+            processing: std::sync::Mutex::new(()),
+            results: std::sync::Mutex::new(Vec::new()),
+        });
+        let worker_closed = Arc::clone(&closed);
+        let worker_store = Arc::clone(&store);
 
         let thread = std::thread::Builder::new()
             .name("economy-persistence".to_string())
             .spawn(move || {
+                let store = worker_store;
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         WorkerMsg::Job(job) => {
-                            let delay = worker_delay.load(Ordering::Relaxed);
-                            let res = job.execute(&store, delay);
+                            let res = if worker_closed.failed.load(Ordering::SeqCst) {
+                                job.fail_closed(&store)
+                            } else {
+                                let delay = worker_delay.load(Ordering::Relaxed);
+                                let backup = job.recovery_copy();
+                                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    #[cfg(test)]
+                                    if worker_panic_next.swap(false, Ordering::SeqCst) {
+                                        panic!("injected economy worker panic");
+                                    }
+                                    job.execute(&store, delay)
+                                })) {
+                                    Ok(result) => {
+                                        drop(backup);
+                                        result
+                                    }
+                                    Err(_) => {
+                                        worker_closed.failed.store(true, Ordering::SeqCst);
+                                        tracing::error!("economy persistence worker panicked; failing pending jobs");
+                                        backup.fail_closed(&store)
+                                    }
+                                }
+                            };
                             if result_tx.send(res).is_err() {
                                 break;
                             }
@@ -1167,15 +1893,30 @@ impl EconomyWorker {
                         WorkerMsg::Barrier(done) => {
                             let _ = done.send(());
                         }
-                        WorkerMsg::Shutdown => break,
+                        #[cfg(test)]
+                        WorkerMsg::CloseForTest => {
+                            worker_closed.failed.store(true, Ordering::SeqCst);
+                            stop_worker(&rx, &store, &result_tx, &worker_closed);
+                            return;
+                        }
+                        WorkerMsg::Shutdown => {
+                            stop_worker(&rx, &store, &result_tx, &worker_closed);
+                            return;
+                        }
                     }
                 }
+                worker_closed.failed.store(true, Ordering::SeqCst);
+                stop_worker(&rx, &store, &result_tx, &worker_closed);
             })
             .expect("spawn economy persistence worker thread");
 
         Self {
             handle: EconomyWorkerHandle {
+                #[cfg(test)]
+                panic_next,
                 tx,
+                store,
+                closed,
                 commit_delay_ms,
             },
             result_rx: std::sync::Mutex::new(result_rx),
@@ -1194,6 +1935,14 @@ impl EconomyWorker {
         while let Ok(res) = rx.try_recv() {
             out.push(res);
         }
+        out.extend(
+            self.handle
+                .closed
+                .results
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .drain(..),
+        );
         out
     }
 
@@ -1205,6 +1954,39 @@ impl EconomyWorker {
                 let _ = handle.join();
             })
             .await;
+        }
+        if !self
+            .handle
+            .closed
+            .pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+        {
+            let handle = self.handle.clone();
+            let _ = tokio::task::spawn_blocking(move || handle.process_closed_failures()).await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn close_for_test(&self) {
+        let _ = self.handle.tx.send(WorkerMsg::CloseForTest);
+    }
+}
+
+fn stop_worker(
+    rx: &mpsc::Receiver<WorkerMsg>,
+    store: &Arc<dyn CharacterStore>,
+    result_tx: &mpsc::Sender<EconomyJobResult>,
+    closed: &ClosedChannelState,
+) {
+    {
+        let mut gate = closed.gate.lock().unwrap_or_else(|p| p.into_inner());
+        gate.stopped = true;
+    }
+    while let Ok(msg) = rx.try_recv() {
+        if let WorkerMsg::Job(job) = msg {
+            let _ = result_tx.send(job.fail_closed(store));
         }
     }
 }

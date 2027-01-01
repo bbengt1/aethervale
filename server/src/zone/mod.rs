@@ -13,6 +13,7 @@ mod assets;
 pub mod collision_check;
 #[cfg(test)]
 mod collision_tests;
+mod deferred;
 mod economy_worker;
 mod mail;
 pub mod party;
@@ -1329,7 +1330,7 @@ struct ZonePlayer {
     guild_id: Option<i64>,
     guild_name: Option<String>,
     zone_epoch: u64,
-    dirty: bool,
+    dirty: deferred::DirtyState,
     outbound: mpsc::Sender<ServerMessage>,
     /// Manager tick by which `ZoneTransferReady` must arrive after a transfer.
     loading_deadline_tick: Option<u64>,
@@ -3423,6 +3424,11 @@ struct WorldState {
     economy_in_flight: BTreeMap<i64, usize>,
     /// Characters whose regular save was deferred until the economy result is applied.
     deferred_economy_saves: std::sync::Mutex<std::collections::BTreeSet<i64>>,
+    queued_economy_grants: BTreeMap<i64, Vec<deferred::ServerGrant>>,
+    departed_economy_records: BTreeMap<i64, CharacterRecord>,
+    completed_departed_economy_records: BTreeMap<i64, CharacterRecord>,
+    economy_departures_managed: bool,
+    economy_grant_counter: u64,
 }
 
 impl WorldState {
@@ -3459,6 +3465,11 @@ impl WorldState {
             economy_worker: None,
             economy_in_flight: BTreeMap::new(),
             deferred_economy_saves: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            queued_economy_grants: BTreeMap::new(),
+            departed_economy_records: BTreeMap::new(),
+            completed_departed_economy_records: BTreeMap::new(),
+            economy_departures_managed: false,
+            economy_grant_counter: 0,
         }
     }
 
@@ -3477,6 +3488,9 @@ impl WorldState {
     ) -> Option<crate::persistence::EconomyInFlight> {
         for &cid in character_ids {
             *self.economy_in_flight.entry(cid).or_default() += 1;
+            if let Some(player) = self.players.values().find(|p| p.character_id == cid) {
+                player.dirty.capture_economy();
+            }
         }
         self.store.begin_economy_in_flight(character_ids)
     }
@@ -3568,10 +3582,7 @@ impl WorldState {
         // Live assets remain pre-commit until the tick applies the economy result.
         // Do not allocate a save sequence for this stale snapshot.
         if self.is_economy_in_flight(record.id) {
-            self.deferred_economy_saves
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(record.id);
+            self.defer_save(record.id);
             return;
         }
         let store = Arc::clone(&self.store);
@@ -3611,51 +3622,6 @@ impl WorldState {
                 }
             }
         });
-    }
-
-    /// Writes a fresh snapshot for regular saves deferred by an economy commit.
-    /// Called only after the result is applied and its in-flight guard is dropped.
-    fn flush_deferred_economy_saves(&mut self) {
-        let ready: Vec<i64> = {
-            let mut deferred = self
-                .deferred_economy_saves
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if deferred.is_empty() {
-                return;
-            }
-            let ready: Vec<i64> = deferred
-                .iter()
-                .copied()
-                .filter(|&cid| !self.is_economy_in_flight(cid))
-                .collect();
-            for cid in &ready {
-                deferred.remove(cid);
-            }
-            ready
-        };
-        for cid in ready {
-            let entity = self
-                .players
-                .iter()
-                .find(|(_, p)| p.character_id == cid)
-                .map(|(&eid, _)| eid);
-            // A departed player's ZoneManager leave barrier saves the updated record.
-            let Some(eid) = entity else {
-                continue;
-            };
-            let player = self.players.get_mut(&eid).expect("player exists");
-            let mut record = player.to_character_record(self.zone_id);
-            if self.pending_border_crossings.contains(&eid) {
-                if let Some(source) = player.border_source_pos {
-                    record.pos_x = source.x;
-                    record.pos_y = source.y;
-                    record.pos_z = source.z;
-                }
-            }
-            player.dirty = false;
-            self.spawn_save(record);
-        }
     }
 
     fn broadcast(&self, msg: &ServerMessage) {
@@ -3863,7 +3829,7 @@ impl WorldState {
                 guild_id: None,
                 guild_name: None,
                 zone_epoch: 0,
-                dirty: is_new_character,
+                dirty: deferred::DirtyState::new(is_new_character),
                 outbound,
                 loading_deadline_tick: None,
                 border_source_pos: None,
@@ -3920,7 +3886,7 @@ impl WorldState {
             if mark_combat {
                 player.last_combat_tick = self.tick;
             }
-            player.dirty = true;
+            player.dirty.mark();
             let _ = player.outbound.try_send(ServerMessage::AbilityCooldown {
                 ability_id: spec.id.to_string(),
                 cooldown_ms: spec.cooldown_ms,
@@ -4082,7 +4048,7 @@ impl WorldState {
                 self.terrain.as_ref(),
                 self.zone_id,
             ) {
-                player.dirty = true;
+                player.dirty.mark();
             }
             player.seated_object_id.take()
         } else {
@@ -4130,7 +4096,7 @@ impl WorldState {
             player.move_input_overflowed = false;
             player.posture = EntityPosture::Seated;
             player.seated_object_id = Some(object_id);
-            player.dirty = true;
+            player.dirty.mark();
         }
         self.broadcast(&update);
     }
@@ -4244,6 +4210,11 @@ impl WorldState {
                 }
             }
             WorldObjectKind::HarvestNode => {
+                if self
+                    .reject_inventory_action_if_economy_in_flight(entity_id, "WorldObjectInteract")
+                {
+                    return;
+                }
                 if obj_state != "ready" {
                     if let Some(p) = self.players.get(&entity_id) {
                         let _ = p.outbound.try_send(ServerMessage::error(
@@ -4285,7 +4256,7 @@ impl WorldState {
                 }
                 if let Some(player) = self.players.get_mut(&entity_id) {
                     player.assets.set_bag(next.bag);
-                    player.dirty = false;
+                    player.dirty.clear();
                     player.send_inventory_sync();
                 }
                 self.on_player_assets_changed(entity_id);
@@ -4316,6 +4287,9 @@ impl WorldState {
 
     /// Handles `ClientMessage::CraftRequest` authoritatively (`ADR-0019`, Protocol v9).
     fn handle_craft_request(&mut self, entity_id: u64, station_object_id: u64, recipe_id: String) {
+        if self.reject_inventory_action_if_economy_in_flight(entity_id, "CraftRequest") {
+            return;
+        }
         let Some((player_pos, player_alive, outbound)) = self.players.get(&entity_id).map(|p| {
             (
                 p.position,
@@ -4447,7 +4421,7 @@ impl WorldState {
 
         if let Some(player) = self.players.get_mut(&entity_id) {
             player.assets.set_bag(next_bag);
-            player.dirty = false;
+            player.dirty.clear();
             let _ = player.outbound.try_send(ServerMessage::CraftResult {
                 success: true,
                 recipe_id: recipe.recipe_id.to_string(),
@@ -4676,6 +4650,29 @@ impl WorldState {
                     let mut mailed_members: Vec<u64> = Vec::new();
                     for &(eid, _) in &eligible {
                         if let Some(member) = self.players.get(&eid) {
+                            let cid = member.character_id;
+                            if self.is_economy_in_flight(cid)
+                                || self.queued_economy_grants.contains_key(&cid)
+                            {
+                                self.economy_grant_counter =
+                                    self.economy_grant_counter.wrapping_add(1);
+                                let source_key = format!(
+                                    "party_loot:{}:{}:{}:{}:queued:{}",
+                                    self.zone_id,
+                                    self.tick,
+                                    kill.npc_entity_id,
+                                    cid,
+                                    self.economy_grant_counter
+                                );
+                                self.queued_economy_grants.entry(cid).or_default().push(
+                                    deferred::ServerGrant::KillGold {
+                                        gold: gold_share,
+                                        source_key,
+                                        position: kill.position,
+                                    },
+                                );
+                                continue;
+                            }
                             let headroom = MAX_GOLD.saturating_sub(member.assets.gold());
                             let take = gold_share.min(headroom);
                             let excess = gold_share.checked_sub(take).expect("take <= gold_share");
@@ -5029,7 +5026,7 @@ impl WorldState {
                         let (new_hp, max_hp) = {
                             let target = self.players.get_mut(&heal_target_id).unwrap();
                             target.hp = (target.hp + amount).min(target.max_hp);
-                            target.dirty = true;
+                            target.dirty.mark();
                             (target.hp, target.max_hp)
                         };
                         self.broadcast(&ServerMessage::CombatEvent {
@@ -5194,7 +5191,7 @@ impl WorldState {
                 }
                 leveled_up = true;
             }
-            player.dirty = true;
+            player.dirty.mark();
             let _ = player.outbound.try_send(ServerMessage::ProgressionUpdate {
                 entity_id: player.entity_id,
                 level: player.level,
@@ -5206,7 +5203,7 @@ impl WorldState {
             if leveled_up {
                 player.send_inventory_sync();
                 save_record = Some(player.to_character_record(self.zone_id));
-                player.dirty = false;
+                player.dirty.clear();
             }
         }
         if let Some(rec) = save_record {
@@ -5237,7 +5234,7 @@ impl WorldState {
                             let heal_amt = eff.tick_amount;
                             let src = eff.source_entity_id;
                             player.hp = (player.hp + heal_amt).min(player.max_hp);
-                            player.dirty = true;
+                            player.dirty.mark();
                             events.push(ServerMessage::CombatEvent {
                                 zone_epoch: 0,
                                 server_tick: tick,
@@ -5406,6 +5403,9 @@ impl WorldState {
     /// Handles `LootPickup` (`protocol/messages.md` v0.5):
     /// `caster_dead` -> `loot_not_found` -> `not_loot_owner` -> `out_of_range`.
     fn handle_loot_pickup(&mut self, entity_id: u64, loot_id: u64) {
+        if self.reject_inventory_action_if_economy_in_flight(entity_id, "LootPickup") {
+            return;
+        }
         let (player_state, player_pos, outbound) = {
             let Some(player) = self.players.get(&entity_id) else {
                 return;
@@ -5534,7 +5534,7 @@ impl WorldState {
         if let Some(player) = self.players.get_mut(&entity_id) {
             player.assets.set_gold(next.gold);
             player.assets.set_bag(next.bag);
-            player.dirty = false;
+            player.dirty.clear();
             player.send_inventory_sync();
         }
 
@@ -5567,6 +5567,9 @@ impl WorldState {
     /// Handles `ItemEquip` (`protocol/messages.md` v0.5):
     /// `caster_dead` -> `bad_message` -> `empty_slot` -> `cannot_equip`.
     fn handle_item_equip(&mut self, entity_id: u64, bag_slot: u8) {
+        if self.reject_inventory_action_if_economy_in_flight(entity_id, "ItemEquip") {
+            return;
+        }
         let Some(player) = self.players.get(&entity_id) else {
             return;
         };
@@ -5649,7 +5652,7 @@ impl WorldState {
             player.assets.set_equipment(next_equipment.clone());
             player.assets.set_bag(next.bag);
             player.recompute_stats();
-            player.dirty = false;
+            player.dirty.clear();
             player.send_inventory_sync();
         }
 
@@ -5675,6 +5678,9 @@ impl WorldState {
     /// Handles `ItemUnequip` (`protocol/messages.md` v0.5):
     /// `caster_dead` -> `bad_message` -> `empty_slot` -> `inventory_full`.
     fn handle_item_unequip(&mut self, entity_id: u64, equip_slot_raw: String) {
+        if self.reject_inventory_action_if_economy_in_flight(entity_id, "ItemUnequip") {
+            return;
+        }
         let Some(player) = self.players.get(&entity_id) else {
             return;
         };
@@ -5737,7 +5743,7 @@ impl WorldState {
             player.assets.set_equipment(next_equipment.clone());
             player.assets.set_bag(next.bag);
             player.recompute_stats();
-            player.dirty = false;
+            player.dirty.clear();
             player.send_inventory_sync();
         }
 
@@ -5747,6 +5753,9 @@ impl WorldState {
     /// Handles `ItemUse` (`protocol/messages.md` v0.5):
     /// `caster_dead` -> `bad_message` -> `empty_slot` -> `cannot_use_item` -> `on_cooldown`.
     fn handle_item_use(&mut self, entity_id: u64, bag_slot: u8) {
+        if self.reject_inventory_action_if_economy_in_flight(entity_id, "ItemUse") {
+            return;
+        }
         let (next, record, def, food_hot) = {
             let Some(player) = self.players.get(&entity_id) else {
                 return;
@@ -5879,7 +5888,7 @@ impl WorldState {
                     (player.resource.saturating_add(def.restore_mana)).min(player.max_resource);
             }
 
-            player.dirty = false;
+            player.dirty.clear();
             player.send_inventory_sync();
         }
 
@@ -5892,6 +5901,9 @@ impl WorldState {
     /// Handles `ItemDrop` (`protocol/messages.md` v0.5):
     /// `caster_dead` -> `bad_message` -> `empty_slot`.
     fn handle_item_drop(&mut self, entity_id: u64, bag_slot: u8) {
+        if self.reject_inventory_action_if_economy_in_flight(entity_id, "ItemDrop") {
+            return;
+        }
         let Some(player) = self.players.get(&entity_id) else {
             return;
         };
@@ -5945,7 +5957,7 @@ impl WorldState {
 
         if let Some(player) = self.players.get_mut(&entity_id) {
             player.assets.set_bag(next.bag);
-            player.dirty = false;
+            player.dirty.clear();
             player.send_inventory_sync();
         }
         self.on_player_assets_changed(entity_id);
@@ -5973,7 +5985,7 @@ impl WorldState {
             if changed {
                 player.send_quest_sync();
                 save_record = Some(player.to_character_record(self.zone_id));
-                player.dirty = false;
+                player.dirty.clear();
             }
         }
         if let Some(rec) = save_record {
@@ -6107,7 +6119,7 @@ impl WorldState {
             );
             player.send_quest_sync();
             save_record = Some(player.to_character_record(self.zone_id));
-            player.dirty = false;
+            player.dirty.clear();
         }
         if let Some(rec) = save_record {
             self.spawn_save(rec);
@@ -6147,7 +6159,7 @@ impl WorldState {
             player.quests.remove(def.id);
             player.send_quest_sync();
             save_record = Some(player.to_character_record(self.zone_id));
-            player.dirty = false;
+            player.dirty.clear();
         }
         if let Some(rec) = save_record {
             self.spawn_save(rec);
@@ -6157,6 +6169,9 @@ impl WorldState {
     /// Handles `QuestTurnIn` (`protocol/messages.md` v0.6):
     /// `caster_dead` -> `invalid_target` -> `out_of_range` -> `quest_not_found` -> `quest_not_ready` -> `inventory_full`.
     fn handle_quest_turn_in(&mut self, entity_id: u64, npc_entity_id: u64, quest_id: String) {
+        if self.reject_inventory_action_if_economy_in_flight(entity_id, "QuestTurnIn") {
+            return;
+        }
         if self
             .validate_npc_interaction(entity_id, npc_entity_id, ARCHETYPE_QUEST_GIVER)
             .is_err()
@@ -6278,7 +6293,7 @@ impl WorldState {
                     player.resource = player.max_resource;
                 }
             }
-            player.dirty = false;
+            player.dirty.clear();
             let _ = player.outbound.try_send(ServerMessage::ProgressionUpdate {
                 entity_id: player.entity_id,
                 level: player.level,
@@ -6473,6 +6488,15 @@ impl WorldState {
         action: &'static str,
         ledger: Vec<crate::persistence::EconomyLedgerEntry>,
     ) -> bool {
+        if self.is_economy_in_flight(record.id) {
+            self.defer_save(record.id);
+            tracing::warn!(
+                character_id = record.id,
+                action,
+                "character mutation refused while economy commit is in flight"
+            );
+            return false;
+        }
         self.restore_discarded_economy_memory();
         let seq = self.store.next_save_seq(record.id);
         let commit = crate::persistence::EconomyCommit {
@@ -6936,6 +6960,7 @@ impl WorldState {
                         message: "sold out".to_string(),
                         restock_seconds: Some(restock_seconds),
                         request_id: Some(request_id),
+                        command: None,
                     });
                 }
             }
@@ -6953,7 +6978,7 @@ impl WorldState {
                         status: "ok".to_string(),
                     });
                     player.send_inventory_sync();
-                    player.dirty = false;
+                    player.dirty.clear_economy();
                 } else {
                     offline_update = Some((character_id, next_gold, next_bag));
                 }
@@ -7047,7 +7072,7 @@ impl WorldState {
                         status: "ok".to_string(),
                     });
                     player.send_inventory_sync();
-                    player.dirty = false;
+                    player.dirty.clear_economy();
                 } else {
                     offline_update = Some((character_id, next_gold, next_bag));
                 }
@@ -7132,7 +7157,7 @@ impl WorldState {
                 for (eid, cid, new_gold) in updates {
                     if let Some(member) = self.players.get_mut(&eid) {
                         member.assets.set_gold(new_gold);
-                        member.dirty = false;
+                        member.dirty.clear_economy();
                         member.send_inventory_sync();
                     } else {
                         offline_gold_updates.push((cid, new_gold));
@@ -7261,9 +7286,7 @@ impl WorldState {
         Vec<(i64, u32, Option<[Option<BagSlot>; BAG_CAPACITY]>)>,
         Vec<(i64, crate::persistence::MailCounts, bool)>,
     ) {
-        let result = self.apply_economy_result_inner(res);
-        self.flush_deferred_economy_saves();
-        result
+        self.apply_economy_result_with_deferred(res)
     }
 
     #[allow(clippy::type_complexity)]
@@ -7622,12 +7645,17 @@ impl WorldState {
         reason: DespawnReason,
         spawn_async_save: bool,
     ) -> Option<CharacterRecord> {
+        let _ = self.flush_deferred_economy_saves();
         self.restore_discarded_economy_memory();
         self.cancel_trades_for_player(entity_id, "disconnect");
         self.stand_up_player(entity_id);
         self.forget_ai_talk(entity_id);
         if let Some(player) = self.players.remove(&entity_id) {
             let record = player.to_character_record(self.zone_id);
+            if self.is_economy_in_flight(record.id) {
+                self.departed_economy_records
+                    .insert(record.id, record.clone());
+            }
             if spawn_async_save {
                 self.spawn_save(record.clone());
             }
@@ -7812,7 +7840,7 @@ impl WorldState {
                                         (player.resource + 5).min(player.max_resource);
                                 }
                                 player.last_combat_tick = tick;
-                                player.dirty = true;
+                                player.dirty.mark();
                                 let p_hp = player.hp;
                                 let p_max_hp = player.max_hp;
 
@@ -7942,7 +7970,7 @@ impl WorldState {
                     player.resource = player.class_id.starting_resource();
                     player.effects.clear();
                     player.state = EntityState::Alive;
-                    player.dirty = true;
+                    player.dirty.mark();
                     respawn_events.push(ServerMessage::CombatEvent {
                         zone_epoch: 0,
                         server_tick: tick,
@@ -8032,7 +8060,7 @@ impl WorldState {
                     player.pending_inputs.clear();
                 }
                 if player.position != prev_pos || (player.yaw - prev_yaw).abs() > 1e-4 {
-                    player.dirty = true;
+                    player.dirty.mark();
                 }
             }
             if player.move_input_overflowed {
@@ -8056,7 +8084,7 @@ impl WorldState {
             let regen_due = (tick - player.last_combat_tick) % REGEN_INTERVAL_TICKS == 0;
             if player.hp < player.max_hp && out_of_combat && regen_due {
                 player.hp = (player.hp + 1).min(player.max_hp);
-                player.dirty = true;
+                player.dirty.mark();
             }
 
             // Food heal over time (Kingsmarket): once per second, out of combat only.
@@ -8069,7 +8097,7 @@ impl WorldState {
                     player.food_hot_remaining -= heal;
                     if player.hp < player.max_hp {
                         player.hp = (player.hp + heal).min(player.max_hp);
-                        player.dirty = true;
+                        player.dirty.mark();
                     }
                 }
             }
@@ -8129,7 +8157,7 @@ impl WorldState {
         if tick % AUTOSAVE_INTERVAL_TICKS == 0 {
             let mut to_save = Vec::new();
             for player in self.players.values_mut() {
-                if player.dirty {
+                if player.dirty.is_dirty() {
                     let mut record = player.to_character_record(self.zone_id);
                     if self.pending_border_crossings.contains(&player.entity_id) {
                         if let Some(source) = player.border_source_pos {
@@ -8139,7 +8167,7 @@ impl WorldState {
                         }
                     }
                     to_save.push(record);
-                    player.dirty = false;
+                    player.dirty.clear();
                 }
             }
             for rec in to_save {
@@ -8186,6 +8214,7 @@ impl WorldState {
     /// Removes a player from this zone for a portal transfer, clearing NPC aggro
     /// and broadcasting `Despawn { reason: ZoneTransfer }` to remaining players.
     fn take_player_for_transfer(&mut self, entity_id: u64) -> Option<ZonePlayer> {
+        let _ = self.flush_deferred_economy_saves();
         self.restore_discarded_economy_memory();
         self.cancel_trades_for_player(entity_id, "zone_transfer");
         self.stand_up_player(entity_id);
@@ -8240,7 +8269,7 @@ impl WorldState {
         }
         player.pending_inputs.clear();
         player.move_input_overflowed = false;
-        player.dirty = false;
+        player.dirty.clear();
 
         player.zone_epoch = player.zone_epoch.saturating_add(1);
         let dest_epoch = player.zone_epoch;
@@ -8338,6 +8367,7 @@ impl WorldState {
     /// Flushes all active player records synchronously on graceful server shutdown.
     async fn flush_all_on_shutdown(&mut self) {
         self.restore_discarded_economy_memory();
+        let _ = self.flush_deferred_economy_saves();
         for player in self.players.values() {
             let rec = player.to_character_record(self.zone_id);
             let seq = self.store.next_save_seq(rec.id);
@@ -8430,7 +8460,9 @@ pub fn spawn_zone(
                     let (cmd, background) = cmd.into_leave_mode();
                     match cmd {
                         ZoneCommand::Join { entity_id, name, record, is_new_character, outbound, reply } => {
-                            if world.players.values().any(|p| p.character_id == record.id) {
+                            if economy_worker.handle().has_failed() {
+                                let _ = reply.send(Err("persistence_failed: economy persistence worker stopped"));
+                            } else if world.players.values().any(|p| p.character_id == record.id) {
                                 let _ = reply.send(Err("character already active in zone"));
                             } else if save_barriers.contains_key(&record.id) {
                                 let _ = reply.send(Err("character has pending save barrier"));
@@ -8916,6 +8948,7 @@ impl ZoneManager {
             Arc::clone(&store) as Arc<dyn CharacterStore>,
             zone_1_terrain,
         );
+        z1.economy_departures_managed = true;
         z1.economy_worker = Some(worker_handle.clone());
         zones.insert(STARTER_ZONE_ID, z1);
         let mut z2 = WorldState::new(
@@ -8924,6 +8957,7 @@ impl ZoneManager {
             Arc::clone(&store) as Arc<dyn CharacterStore>,
             zone_2_terrain,
         );
+        z2.economy_departures_managed = true;
         z2.economy_worker = Some(worker_handle.clone());
         zones.insert(ZONE_2_ID, z2);
         let mut z3 = WorldState::new(
@@ -8932,6 +8966,7 @@ impl ZoneManager {
             Arc::clone(&store) as Arc<dyn CharacterStore>,
             zone_3_terrain,
         );
+        z3.economy_departures_managed = true;
         z3.economy_worker = Some(worker_handle);
         zones.insert(ZONE_3_ID, z3);
         Self {
@@ -9149,7 +9184,7 @@ impl ZoneManager {
                     });
                     p.speed = 0.0;
                     p.pending_inputs.clear();
-                    p.dirty = true;
+                    p.dirty.mark();
                 }
                 source.send_error_to(entity_id, code, message);
             }
@@ -9174,6 +9209,7 @@ impl ZoneManager {
                 return;
             };
             // Save and carry the restored assets if an earlier economy commit was discarded.
+            let _ = source_zone.flush_deferred_economy_saves();
             source_zone.restore_discarded_economy_memory();
             let Some(player) = source_zone.players.get(&entity_id) else {
                 return;
@@ -9195,7 +9231,7 @@ impl ZoneManager {
                         p.position = prev;
                     }
                     p.speed = 0.0;
-                    p.dirty = true;
+                    p.dirty.mark();
                 }
                 return;
             }
@@ -9356,6 +9392,7 @@ impl ZoneManager {
                 return;
             };
             // Save and carry the restored assets if an earlier economy commit was discarded.
+            let _ = source_zone.flush_deferred_economy_saves();
             source_zone.restore_discarded_economy_memory();
             let Some(player) = source_zone.players.get(&entity_id) else {
                 return;
@@ -10008,7 +10045,7 @@ impl ZoneManager {
                 player.assets.set_gold(new_gold);
                 player.guild_id = Some(guild_row.id);
                 player.guild_name = Some(guild_row.name.clone());
-                player.dirty = false;
+                player.dirty.clear();
                 player.send_inventory_sync();
             }
         }
@@ -10516,7 +10553,11 @@ impl ZoneManager {
                 outbound,
                 reply,
             } => {
-                if self.find_player_by_character_id(record.id).is_some() {
+                if self.economy_worker.handle().has_failed() {
+                    let _ = reply.send(Err(
+                        "persistence_failed: economy persistence worker stopped",
+                    ));
+                } else if self.find_player_by_character_id(record.id).is_some() {
                     warn!(
                         character_id = record.id,
                         entity_id, "rejecting join: character already has a live entity in zone"
@@ -11173,7 +11214,15 @@ impl ZoneManager {
     fn apply_economy_results(&mut self) -> Vec<(u64, String)> {
         let results = self.economy_worker.drain_ready();
         if results.is_empty() {
-            return Vec::new();
+            let waiting = self
+                .pending_economy_leaves
+                .keys()
+                .chain(self.pending_character_deletes.keys())
+                .chain(self.pending_portal_transfers.keys())
+                .any(|&cid| !self.is_character_economy_in_flight(cid));
+            if !waiting {
+                return Vec::new();
+            }
         }
         for res in results {
             let target_zone = match &res {
@@ -11445,6 +11494,8 @@ impl ZoneManager {
     async fn flush_all_on_shutdown(&mut self) {
         self.economy_worker.shutdown().await;
         let _ = self.apply_economy_results();
+        self.economy_worker.handle().process_closed_failures();
+        let _ = self.apply_economy_results();
         for zone in self.zones.values_mut() {
             zone.flush_all_on_shutdown().await;
         }
@@ -11566,6 +11617,10 @@ pub fn spawn_zone_manager_with_ai(
 
 #[cfg(test)]
 mod tests {
+    mod deferred_tests {
+        include!("deferred_tests.rs");
+    }
+
     fn next_test_req_id() -> String {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         format!(
@@ -18256,7 +18311,7 @@ mod tests {
         {
             let z = mgr.zones.get_mut(&ZONE_3_ID).unwrap();
             assert!(z.is_economy_in_flight(rec.id));
-            z.players.get_mut(&1).unwrap().dirty = true;
+            z.players.get_mut(&1).unwrap().dirty.mark();
             z.players.get_mut(&1).unwrap().yaw = 0.75;
             z.tick = AUTOSAVE_INTERVAL_TICKS - 1;
             z.step_tick();
@@ -18272,7 +18327,7 @@ mod tests {
         {
             let z = mgr.zones.get_mut(&ZONE_3_ID).unwrap();
             assert!(z.is_economy_in_flight(rec.id));
-            z.players.get_mut(&1).unwrap().dirty = true;
+            z.players.get_mut(&1).unwrap().dirty.mark();
             z.tick = AUTOSAVE_INTERVAL_TICKS - 1;
             z.step_tick();
         }

@@ -98,6 +98,7 @@ struct World {
     loot: BTreeMap<u64, DropLoot>,
     crafted: u64,
     action_error: Option<String>,
+    action_error_command: Option<String>,
     trace: Arc<crate::load_diagnostics::LoadTrace>,
     disconnected: bool,
     closing: bool,
@@ -292,16 +293,20 @@ fn observe(shared: &Shared, world: &Mutex<World>, index: usize, msg: Option<&Ser
         ServerMessage::Error {
             code,
             message,
+            command,
             request_id,
             ..
         } => {
             let text = format!("{code}: {message}");
             w.action_error = Some(text.clone());
+            w.action_error_command = command.clone();
             let mut g = lock(&shared.global);
-            if w.trace
-                .exempt_inventory_conflict(code, None, request_id.as_deref())
-            {
-                // One matching inventory conflict: the load client resends it once.
+            // #278 retry classification runs before #281's fatal check.
+            let exempted =
+                w.trace
+                    .exempt_inventory_conflict(code, command.as_deref(), request_id.as_deref());
+            if exempted || crate::client::is_inventory_economy_conflict(code, command.as_deref()) {
+                // wait_for retries once and records a failure if the retry also conflicts.
             } else if is_contention(code, message) {
                 *g.expected_races.entry(code.clone()).or_default() += 1;
             } else {
@@ -448,7 +453,9 @@ impl Player {
     }
 
     fn clear_error(&mut self) {
-        lock(&self.world).action_error = None;
+        let mut w = lock(&self.world);
+        w.action_error = None;
+        w.action_error_command = None;
     }
 
     async fn retry_inventory_conflict(&mut self) -> Res<()> {
@@ -485,6 +492,41 @@ impl Player {
         let trace = Arc::clone(&lock(&self.world).trace);
         trace.step(what);
         loop {
+            let inventory_conflict = {
+                let mut w = lock(&self.world);
+                let conflict = w.action_error.as_deref().is_some_and(|e| {
+                    let code = e.split_once(": ").map(|x| x.0).unwrap_or("");
+                    crate::client::is_inventory_economy_conflict(
+                        code,
+                        w.action_error_command.as_deref(),
+                    )
+                });
+                if conflict {
+                    w.action_error.take().zip(w.action_error_command.take())
+                } else {
+                    None
+                }
+            };
+            if let Some((e, command)) = inventory_conflict {
+                let message = e.split_once(": ").map(|x| x.1).unwrap_or("");
+                let retried = self
+                    .client
+                    .retry_inventory_conflict("economy_conflict", message, Some(&command))
+                    .await;
+                match retried {
+                    Ok(true) => continue,
+                    Ok(false) => {
+                        lock(&self.shared.global)
+                            .error(format!("player {}: server error {e}", self.index + 1));
+                        return Err(format!("{what}: {e}"));
+                    }
+                    Err(err) => {
+                        lock(&self.shared.global)
+                            .error(format!("player {}: server error {e}", self.index + 1));
+                        return Err(format!("{what}: {err}"));
+                    }
+                }
+            }
             self.retry_inventory_conflict().await?;
             {
                 let mut w = lock(&self.world);
@@ -1310,6 +1352,7 @@ async fn create_player_inner(
         loot: BTreeMap::new(),
         crafted: 0,
         action_error: None,
+        action_error_command: None,
         trace,
         disconnected: false,
         closing: false,

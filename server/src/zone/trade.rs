@@ -1075,7 +1075,7 @@ impl WorldState {
                 if let Some(pa) = self.players.get_mut(&player_a) {
                     pa.assets.set_gold(next_a_gold);
                     pa.assets.set_bag(next_a_bag.clone());
-                    pa.dirty = false;
+                    pa.dirty.clear_economy();
                     let _ = pa.outbound.try_send(ServerMessage::EconomyResult {
                         request_id: conf_a_req_id,
                         status: "ok".to_string(),
@@ -1093,7 +1093,7 @@ impl WorldState {
                 if let Some(pb) = self.players.get_mut(&player_b) {
                     pb.assets.set_gold(next_b_gold);
                     pb.assets.set_bag(next_b_bag.clone());
-                    pb.dirty = false;
+                    pb.dirty.clear_economy();
                     let _ = pb.outbound.try_send(ServerMessage::EconomyResult {
                         request_id: conf_b_req_id,
                         status: "ok".to_string(),

@@ -626,6 +626,11 @@ pub struct EconomyInFlight {
 }
 
 impl EconomyInFlight {
+    /// Keeps the same characters marked in flight if the worker must recover a panicked job.
+    pub(crate) fn duplicate_for_recovery(&self) -> Self {
+        Self::new(&self.chains, self.ids.iter().copied())
+    }
+
     pub(super) fn new(chains: &SharedChains, ids: impl IntoIterator<Item = i64>) -> Self {
         let ids: Vec<i64> = ids.into_iter().collect();
         {
