@@ -546,3 +546,299 @@ async fn issue_253_worker_panic_returns_failure_for_current_and_queued_jobs() {
         f.assert_db_matches(i).await;
     }
 }
+
+#[tokio::test]
+async fn issue_253_trade_accept_during_partner_buy_keeps_purchase_and_trade_consistent() {
+    fn daggers(bag: &[BagSlotEntry]) -> u32 {
+        bag.iter()
+            .filter(|b| b.item_id == "copper_dagger")
+            .map(|b| b.quantity)
+            .sum()
+    }
+
+    fn assert_state(
+        msgs: &[ServerMessage],
+        recipient: usize,
+        trade_id: u64,
+        revision: u64,
+    ) {
+        let states: Vec<_> = msgs
+            .iter()
+            .filter(|m| matches!(m, ServerMessage::TradeState { .. }))
+            .collect();
+        assert_eq!(states.len(), 1, "player {recipient}: {msgs:?}");
+        match states[0] {
+            ServerMessage::TradeState {
+                trade_id: id,
+                revision: rev,
+                partner_entity_id,
+                partner_name,
+                self_items,
+                self_gold,
+                self_confirmed,
+                partner_items,
+                partner_gold,
+                partner_confirmed,
+                ..
+            } => {
+                let partner = 1 - recipient;
+                assert_eq!(*id, trade_id);
+                assert_eq!(*rev, revision);
+                assert_eq!(*partner_entity_id, partner as u64 + 1);
+                assert_eq!(*partner_name, format!("Deferred{}", (b'A' + partner as u8) as char));
+                assert!(self_items.is_empty() && partner_items.is_empty());
+                assert_eq!((*self_gold, *partner_gold), (0, 0));
+                assert!(!self_confirmed && !partner_confirmed);
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            !msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::Error { .. } | ServerMessage::TradeClosed { .. }
+            )),
+            "player {recipient}: {msgs:?}"
+        );
+    }
+
+    let mut f = DeferredFixture::new(2).await;
+    let cid_a = f.records[0].id;
+    let initial_equipment = [f.memory(0).equipment, f.memory(1).equipment];
+
+    f.z().handle_trade_request(1, 2);
+    assert_eq!(f.z().active_trades.len(), 1);
+    let trade_id = *f.z().active_trades.keys().next().unwrap();
+    assert!(drain(&mut f.receivers[0]).is_empty());
+    let invited = drain(&mut f.receivers[1]);
+    assert_eq!(invited.len(), 1, "{invited:?}");
+    assert!(matches!(
+        &invited[0],
+        ServerMessage::TradeInvited { trade_id: id, from_entity_id: 1, .. } if *id == trade_id
+    ));
+
+    let buy_id = next_test_req_id();
+    f.z()
+        .handle_vendor_buy(1, 1_000_200, "copper_dagger".into(), 1, buy_id.clone());
+    assert!(f.z().is_economy_in_flight(cid_a));
+    f.z().flush_asset_notifications();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    f.z().handle_trade_respond(2, trade_id, true);
+    f.z().flush_asset_notifications();
+    assert!(f.z().is_economy_in_flight(cid_a));
+    for i in 0..2 {
+        let msgs = drain(&mut f.receivers[i]);
+        assert_state(&msgs, i, trade_id, 1);
+        assert!(!msgs
+            .iter()
+            .any(|m| matches!(m, ServerMessage::EconomyResult { .. })));
+        assert_eq!(f.memory(i).gold, 5_000);
+        assert_eq!(daggers(&f.memory(i).bag), 1);
+    }
+
+    // The purchase is applied on a later tick and invalidates revision 1.
+    let applied_a = f.settle().await;
+    let applied = [applied_a, drain(&mut f.receivers[1])];
+    assert!(!f.mgr.is_character_economy_in_flight(cid_a));
+    for (i, msgs) in applied.iter().enumerate() {
+        assert_state(msgs, i, trade_id, 2);
+    }
+    let bought: Vec<_> = applied[0]
+        .iter()
+        .filter(|m| matches!(m, ServerMessage::EconomyResult { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(
+        bought,
+        vec![ServerMessage::EconomyResult {
+            request_id: buy_id,
+            status: "ok".into(),
+        }]
+    );
+    assert!(!applied[1]
+        .iter()
+        .any(|m| matches!(m, ServerMessage::EconomyResult { .. })));
+    let buy_sync: Vec<_> = applied[0]
+        .iter()
+        .filter_map(|m| match m {
+            ServerMessage::InventorySync { gold, bag, .. } => Some((*gold, daggers(bag))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buy_sync, vec![(4_976, 2)]);
+
+    for i in 0..2 {
+        f.assert_db_matches(i).await;
+        let db = reload(&f.store, &f.records[i]).await;
+        assert_eq!(db.gold, if i == 0 { 4_976 } else { 5_000 });
+        assert_eq!(daggers(&db.bag), if i == 0 { 2 } else { 1 });
+    }
+
+    // A confirmation of the pre-purchase revision is rejected.
+    f.z()
+        .handle_trade_confirm(2, trade_id, 1, "stale-trade-b".into());
+    let stale = drain(&mut f.receivers[1]);
+    assert_eq!(stale.len(), 1, "{stale:?}");
+    assert!(matches!(
+        &stale[0],
+        ServerMessage::Error {
+            code: ErrorCode::StaleState,
+            request_id: Some(id),
+            ..
+        } if id == "stale-trade-b"
+    ));
+    assert!(drain(&mut f.receivers[0]).is_empty());
+    assert!(f.z().active_trades[&trade_id].confirm_b.is_none());
+
+    // A gives B the purchased dagger and 100 gold; B gives A 40 gold.
+    let dagger = EconomyItemEntry {
+        item_id: "copper_dagger".into(),
+        quantity: 1,
+    };
+    f.z()
+        .handle_trade_set_offer(1, trade_id, vec![dagger.clone()], 100);
+    f.z().handle_trade_set_offer(2, trade_id, vec![], 40);
+    let revision = f.z().active_trades[&trade_id].revision;
+    assert_eq!(revision, 4);
+    f.z()
+        .handle_trade_confirm(1, trade_id, revision, "trade-confirm-a".into());
+
+    for (i, rx) in f.receivers.iter_mut().enumerate() {
+        let msgs = drain(rx);
+        let revisions: Vec<_> = msgs
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::TradeState { revision, .. } => Some(*revision),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(revisions, vec![3, 4, 4], "player {i}: {msgs:?}");
+        assert!(!msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::Error { .. } | ServerMessage::TradeClosed { .. }
+        )));
+        match msgs
+            .iter()
+            .rev()
+            .find(|m| matches!(m, ServerMessage::TradeState { .. }))
+            .unwrap()
+        {
+            ServerMessage::TradeState {
+                self_items,
+                self_gold,
+                self_confirmed,
+                partner_items,
+                partner_gold,
+                partner_confirmed,
+                ..
+            } => {
+                if i == 0 {
+                    assert_eq!(*self_items, vec![dagger.clone()]);
+                    assert_eq!(*self_gold, 100);
+                    assert!(*self_confirmed);
+                    assert!(partner_items.is_empty());
+                    assert_eq!(*partner_gold, 40);
+                    assert!(!*partner_confirmed);
+                } else {
+                    assert!(self_items.is_empty());
+                    assert_eq!(*self_gold, 40);
+                    assert!(!*self_confirmed);
+                    assert_eq!(*partner_items, vec![dagger.clone()]);
+                    assert_eq!(*partner_gold, 100);
+                    assert!(*partner_confirmed);
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    f.z()
+        .handle_trade_confirm(2, trade_id, revision, "trade-confirm-b".into());
+    assert!(f.z().active_trades[&trade_id].committing);
+    let settled_a = f.settle().await;
+    let settled = [settled_a, drain(&mut f.receivers[1])];
+    assert!(f.z().active_trades.is_empty());
+
+    let expected = [(4_976 - 100 + 40, 1_u32), (5_000 + 100 - 40, 2_u32)];
+    let confirm_ids = ["trade-confirm-a", "trade-confirm-b"];
+    let mut persisted = Vec::new();
+    for i in 0..2 {
+        let (gold, count) = expected[i];
+        assert!(!f.mgr.is_character_economy_in_flight(f.records[i].id));
+        let msgs = &settled[i];
+        assert!(
+            !msgs
+                .iter()
+                .any(|m| matches!(m, ServerMessage::Error { .. } | ServerMessage::TradeState { .. })),
+            "player {i}: {msgs:?}"
+        );
+        let results: Vec<_> = msgs
+            .iter()
+            .filter(|m| matches!(m, ServerMessage::EconomyResult { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(
+            results,
+            vec![ServerMessage::EconomyResult {
+                request_id: confirm_ids[i].into(),
+                status: "ok".into(),
+            }]
+        );
+        let closed: Vec<_> = msgs
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::TradeClosed {
+                    trade_id,
+                    result,
+                    reason,
+                    ..
+                } => Some((*trade_id, result.as_str(), reason.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed, vec![(trade_id, "completed", None)]);
+        let sync: Vec<_> = msgs
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::InventorySync { gold, bag, .. } => Some((*gold, daggers(bag))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sync, vec![(gold, count)], "player {i}: {msgs:?}");
+
+        f.assert_db_matches(i).await;
+        let db = reload(&f.store, &f.records[i]).await;
+        assert_eq!(db.gold, gold);
+        assert_eq!(daggers(&db.bag), count);
+        assert_eq!(
+            db.bag.iter().map(|b| b.quantity).sum::<u32>(),
+            count,
+            "unexpected items in player {i}'s bag"
+        );
+        assert_eq!(db.equipment, initial_equipment[i]);
+        assert_eq!(f.memory(i).gold, gold);
+        assert_eq!(f.memory(i).bag, db.bag);
+        persisted.push(db);
+    }
+    // Only the vendor purchase removes gold; the trade transfers it.
+    assert_eq!(persisted[0].gold + persisted[1].gold, 10_000 - 24);
+    // Two initial daggers plus the one purchased dagger.
+    assert_eq!(daggers(&persisted[0].bag) + daggers(&persisted[1].bag), 3);
+
+    let extra_a = f.settle().await;
+    let extra = [extra_a, drain(&mut f.receivers[1])];
+    for i in 0..2 {
+        assert!(!extra[i].iter().any(|m| matches!(
+            m,
+            ServerMessage::Error { .. }
+                | ServerMessage::TradeState { .. }
+                | ServerMessage::TradeClosed { .. }
+                | ServerMessage::EconomyResult { .. }
+        )));
+        let db = reload(&f.store, &f.records[i]).await;
+        assert_eq!(db.gold, persisted[i].gold);
+        assert_eq!(db.bag, persisted[i].bag);
+        assert_eq!(f.memory(i).gold, persisted[i].gold);
+        assert_eq!(f.memory(i).bag, persisted[i].bag);
+    }
+}
