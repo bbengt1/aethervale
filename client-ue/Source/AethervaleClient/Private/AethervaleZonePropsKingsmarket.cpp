@@ -9,6 +9,12 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 
@@ -310,7 +316,7 @@ namespace AethervaleTownKitDetail
 		TEXT("km_arch_armorer"), TEXT("km_arch_tailor"), TEXT("km_arch_alchemist"),
 		TEXT("km_arch_bowyer"), TEXT("km_arch_general_goods"),
 		TEXT("km_arch_provisioner"), TEXT("km_arch_provisioner_roof"),
-		TEXT("km_arch_auction_house"),
+		TEXT("km_arch_auction_house"), TEXT("km_arch_auction_house_roof"),
 		TEXT("km_arch_city_wall"), TEXT("km_arch_gate"), TEXT("km_arch_gate_tower"),
 		TEXT("km_arch_market_cross"), TEXT("km_arch_well"), TEXT("km_arch_stall"), TEXT("km_arch_lantern"),
 	};
@@ -318,7 +324,53 @@ namespace AethervaleTownKitDetail
 	bool IncludesRoof(const FString& SlotId)
 	{
 		// Smithy and tavern structures ship without their slate roof.
-		return SlotId != TEXT("km_arch_blacksmith") && SlotId != TEXT("km_arch_provisioner");
+		return SlotId != TEXT("km_arch_blacksmith") && SlotId != TEXT("km_arch_provisioner")
+			&& SlotId != TEXT("km_arch_auction_house");
+	}
+
+	struct FManifestDoor
+	{
+		FString PreferredPath;
+		FString Side;
+		double OffsetCm = 0.0;
+	};
+
+	/** Door settings from the committed slot manifest, so they apply to existing local bindings of the same mesh. */
+	TMap<FString, FManifestDoor> LoadManifestDoors()
+	{
+		TMap<FString, FManifestDoor> Result;
+		FString JsonText;
+		const FString Path = FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("fab_asset_slots.json"));
+		if (!FPaths::FileExists(Path) || !FFileHelper::LoadFileToString(JsonText, *Path))
+		{
+			return Result;
+		}
+		TSharedPtr<FJsonObject> Root;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonText);
+		const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
+		if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid()
+			|| !Root->TryGetArrayField(TEXT("slots"), Entries) || !Entries)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: could not read door settings from %s"), *Path);
+			return Result;
+		}
+		for (const TSharedPtr<FJsonValue>& Value : *Entries)
+		{
+			const TSharedPtr<FJsonObject>* Obj = nullptr;
+			if (!Value.IsValid() || !Value->TryGetObject(Obj) || !Obj || !Obj->IsValid())
+			{
+				continue;
+			}
+			FString Id;
+			FManifestDoor Door;
+			if ((*Obj)->TryGetStringField(TEXT("slot_id"), Id) && (*Obj)->TryGetStringField(TEXT("preferred_object_path"), Door.PreferredPath))
+			{
+				(*Obj)->TryGetStringField(TEXT("kit_door_side"), Door.Side);
+				(*Obj)->TryGetNumberField(TEXT("kit_door_offset_cm"), Door.OffsetCm);
+				Result.Add(Id, Door);
+			}
+		}
+		return Result;
 	}
 }
 
@@ -330,13 +382,35 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKit()
 TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots() const
 {
 	TArray<FAethervaleKitSlot> Slots;
+	const TMap<FString, AethervaleTownKitDetail::FManifestDoor> ManifestDoors = AethervaleTownKitDetail::LoadManifestDoors();
 	const FAethervaleFabAssetRegistry& Registry = FAethervaleFabAssetRegistry::Get();
 	for (const TCHAR* SlotId : AethervaleTownKitDetail::SlotIds)
 	{
 		FAethervaleKitSlot Slot;
 		Slot.SlotId = SlotId;
 		Slot.bIncludesRoof = AethervaleTownKitDetail::IncludesRoof(Slot.SlotId);
-		if (const aethervale::FLocalFabBinding* Binding = Registry.FindBinding(Slot.SlotId))
+		const aethervale::FLocalFabBinding* Binding = Registry.FindBinding(Slot.SlotId);
+		FString SourceSlotId = Slot.SlotId;
+		// An older local binding may predate a change to the committed slot mesh. Reuse the binding of
+		// another slot that already points at the requested mesh, including for a newly added roof slot.
+		if (const AethervaleTownKitDetail::FManifestDoor* Wanted = ManifestDoors.Find(Slot.SlotId))
+		{
+			const bool bCurrent = Binding && FString(UTF8_TO_TCHAR(Binding->asset_path.c_str())).Equals(Wanted->PreferredPath, ESearchCase::IgnoreCase);
+			if (!bCurrent && (Binding || Slot.SlotId.EndsWith(TEXT("_roof"))))
+			{
+				for (const TCHAR* OtherId : AethervaleTownKitDetail::SlotIds)
+				{
+					const aethervale::FLocalFabBinding* Other = Registry.FindBinding(FString(OtherId));
+					if (Other && FString(UTF8_TO_TCHAR(Other->asset_path.c_str())).Equals(Wanted->PreferredPath, ESearchCase::IgnoreCase))
+					{
+						Binding = Other;
+						SourceSlotId = OtherId;
+						break;
+					}
+				}
+			}
+		}
+		if (Binding)
 		{
 			// Architecture slots carry their door yaw in yaw_offset_deg; fall back to the forward-axis yaw.
 			Slot.YawOffsetDeg = Binding->yaw_offset_deg != 0.0 ? Binding->yaw_offset_deg : Binding->forward_yaw_offset_deg;
@@ -355,12 +429,34 @@ TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots
 			{
 				Slot.OpenSides.Add(UTF8_TO_TCHAR(Side.c_str()));
 			}
+			Slot.KitDoorSide = UTF8_TO_TCHAR(Binding->kit_door_side.c_str());
+			Slot.KitDoorOffsetCm = Binding->kit_door_offset_cm;
+			if (const AethervaleTownKitDetail::FManifestDoor* Manifest = ManifestDoors.Find(Slot.SlotId))
+			{
+				const FString BoundPath = UTF8_TO_TCHAR(Binding->asset_path.c_str());
+				if (BoundPath.Equals(Manifest->PreferredPath, ESearchCase::IgnoreCase))
+				{
+					Slot.KitDoorSide = Manifest->Side;
+					Slot.KitDoorOffsetCm = Manifest->OffsetCm;
+				}
+			}
+			if (!Slot.KitDoorSide.IsEmpty() && !FAethervaleKingsmarketKit::IsValidKitDoorSide(Slot.KitDoorSide))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: slot %s has invalid kit_door_side '%s'; using legacy door placement"),
+					*Slot.SlotId, *Slot.KitDoorSide);
+				Slot.KitDoorSide.Reset();
+			}
+			if (!FMath::IsFinite(Slot.KitDoorOffsetCm))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Kingsmarket kit: slot %s has invalid kit_door_offset_cm; using 0"), *Slot.SlotId);
+				Slot.KitDoorOffsetCm = 0.0;
+			}
 			if (Binding->has_door_local_offset)
 			{
 			Slot.bHasDoorLocalOffset = true;
 			Slot.DoorLocalOffsetCm = FVector2D(Binding->door_local_offset_x_cm, Binding->door_local_offset_y_cm);
 			}
-			if (UStaticMesh* Mesh = Registry.TryLoadLocalFabStaticMesh(Slot.SlotId))
+			if (UStaticMesh* Mesh = Registry.TryLoadLocalFabStaticMesh(SourceSlotId))
 			{
 				const FBox Box = Mesh->GetBoundingBox();
 				Slot.Bounds.bValid = true;

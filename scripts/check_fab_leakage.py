@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
 import subprocess
 import sys
@@ -151,6 +152,16 @@ def validate_fab_slots_schema(slots_path: pathlib.Path) -> list[str]:
                     errors.append(f"slots[{idx}] ({sid}) architecture slot needs numeric {key}")
                 elif key != "yaw_offset_deg" and val < 0:
                     errors.append(f"slots[{idx}] ({sid}) {key} must be >= 0")
+            if "kit_door_side" in slot:
+                side = slot["kit_door_side"]
+                if not isinstance(side, str) or side not in ("+X", "-X", "+Y", "-Y"):
+                    errors.append(f"slots[{idx}] ({sid}) kit_door_side must be one of +X, -X, +Y, -Y")
+            if "kit_door_offset_cm" in slot:
+                offset = slot["kit_door_offset_cm"]
+                if not isinstance(offset, (int, float)) or isinstance(offset, bool) or not math.isfinite(offset):
+                    errors.append(f"slots[{idx}] ({sid}) kit_door_offset_cm must be a finite number")
+                if "kit_door_side" not in slot:
+                    errors.append(f"slots[{idx}] ({sid}) kit_door_offset_cm requires kit_door_side")
             preferred = slot.get("preferred_object_path")
             if not isinstance(preferred, str) or not preferred.startswith("/Game/"):
                 errors.append(f"slots[{idx}] ({sid}) architecture slot needs a /Game/... preferred_object_path")

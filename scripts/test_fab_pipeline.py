@@ -364,7 +364,8 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
             "km_arch_bowyer": "House_E04_GuardCottage",
             "km_arch_general_goods": "House_W04_BakerGable3F",
             "km_arch_provisioner": "Bldg_Tavern_Structure",
-            "km_arch_auction_house": "House_W02_Merchant3F",
+            "km_arch_auction_house": "Bldg_Tavern_Structure",
+            "km_arch_auction_house_roof": "Bldg_Tavern_Roof_Slate",
             "km_arch_city_wall": "SM_Mod_07_Battlement",
             "km_arch_gate": "SM_Mod_06_Stone_Arch_Gate",
             "km_arch_gate_tower": "Bldg_Gatehouse_Tower_Structure",
@@ -390,6 +391,7 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
                 kit / "CompleteTown" / "House_W03_Apothecary.uasset",
                 kit / "CompleteTown" / "House_W02_Merchant3F.uasset",
                 kit / "CompleteTown" / "Bldg_Tavern_Structure.uasset",
+                kit / "CompleteTown" / "Bldg_Tavern_Roof_Slate.uasset",
                 kit / "Modular" / "SM_Mod_07_Battlement.uasset",
                 kit / "Modular" / "SM_Mod_06_Stone_Arch_Gate.uasset",
                 kit / "CompleteTown" / "House_E03_TallTudor3F.uasset",
@@ -414,6 +416,14 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
                 "/Game/MedievalEnglishTimberTown/Meshes/Modular/SM_Mod_07_Battlement.SM_Mod_07_Battlement",
             )
             self.assertEqual(bound["km_arch_auction_house"]["footprint_fit"], "fit_to_bounds")
+            self.assertEqual(bound["km_arch_auction_house"]["asset_path"], bound["km_arch_provisioner"]["asset_path"])
+            self.assertTrue(bound["km_arch_auction_house_roof"]["asset_path"].endswith("Bldg_Tavern_Roof_Slate.Bldg_Tavern_Roof_Slate"))
+            self.assertEqual(bound["km_arch_auction_house_roof"]["asset_path"], bound["km_arch_provisioner_roof"]["asset_path"])
+            self.assertEqual(bound["km_arch_blacksmith"]["kit_door_side"], "+Y")
+            self.assertEqual(bound["km_arch_blacksmith"]["kit_door_offset_cm"], 172.0)
+            for sid in ("km_arch_provisioner", "km_arch_auction_house"):
+                self.assertEqual(bound[sid]["kit_door_side"], "+X")
+                self.assertEqual(bound[sid]["kit_door_offset_cm"], 46.0)
             self.assertEqual(bound["km_arch_auction_house"]["target_width_cm"], 3200.0)
             self.assertNotIn("km_arch_bowyer", bound)
             # Kit meshes must not leak into the older pillars.
@@ -432,6 +442,45 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
             subprocess.run(["git", "add", "-f", str(leaked.relative_to(root))], cwd=root, check=True)
             found = check_fab_leakage.find_forbidden_tracked_paths(check_fab_leakage.list_tracked_files(root))
             self.assertEqual(found, ["client-ue/Content/MedievalEnglishTimberTown/Meshes/CompleteTown/House_W02_Merchant3F.uasset"])
+
+    def test_optional_kit_door_fields(self) -> None:
+        from check_fab_leakage import validate_fab_slots_schema
+
+        doc = self._slots()
+        slots = {s["slot_id"]: s for s in doc["slots"]}
+        auction = slots["km_arch_auction_house"]
+        self.assertFalse(auction["includes_roof"])
+        self.assertEqual(auction["roof_slot_id"], "km_arch_auction_house_roof")
+        for sid in ("km_arch_armorer", "km_arch_tailor", "km_arch_alchemist", "km_arch_bowyer", "km_arch_general_goods"):
+            self.assertIn("House_", slots[sid]["preferred_object_path"])
+            self.assertNotIn("kit_door_side", slots[sid])
+            self.assertNotIn("kit_door_offset_cm", bind_fab_assets.footprint_fields(slots[sid]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "fab_asset_slots.json"
+
+            def validate(fields):
+                trial = json.loads(json.dumps(doc))
+                target = next(s for s in trial["slots"] if s["slot_id"] == "km_arch_armorer")
+                target.update(fields)
+                path.write_text(json.dumps(trial), encoding="utf-8")
+                return validate_fab_slots_schema(path), target
+
+            errors, target = validate({"kit_door_side": "-Y", "kit_door_offset_cm": -35})
+            self.assertEqual(errors, [])
+            self.assertEqual(bind_fab_assets.footprint_fields(target)["kit_door_offset_cm"], -35.0)
+            for bad in (
+                {"kit_door_side": "east"},
+                {"kit_door_side": ["+X"]},
+                {"kit_door_side": "+X", "kit_door_offset_cm": "46"},
+                {"kit_door_side": "+X", "kit_door_offset_cm": True},
+                {"kit_door_side": "+X", "kit_door_offset_cm": float("inf")},
+                {"kit_door_offset_cm": 10},
+            ):
+                errors, target = validate(bad)
+                self.assertTrue(any("kit_door" in e for e in errors), (bad, errors))
+                with self.assertRaises(ValueError):
+                    bind_fab_assets.footprint_fields(target)
 
     def test_kit_folder_is_gitignored(self) -> None:
         import subprocess

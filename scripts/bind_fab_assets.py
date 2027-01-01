@@ -979,6 +979,25 @@ def kit_footprint_report(
     return {"units": "metres for size_*_m; centimetres for bounds and door fields", "buildings": buildings}
 
 
+def kit_door_fields(slot: dict[str, Any]) -> dict[str, Any]:
+    """Optional mesh-space door side and signed offset from that wall's center."""
+    out: dict[str, Any] = {}
+    sid = slot.get("slot_id")
+    if "kit_door_side" in slot:
+        side = slot["kit_door_side"]
+        if not isinstance(side, str) or side not in ("+X", "-X", "+Y", "-Y"):
+            raise ValueError(f"{sid}: kit_door_side must be one of +X, -X, +Y, -Y")
+        out["kit_door_side"] = side
+    if "kit_door_offset_cm" in slot:
+        offset = slot["kit_door_offset_cm"]
+        if not isinstance(offset, (int, float)) or isinstance(offset, bool) or not math.isfinite(offset):
+            raise ValueError(f"{sid}: kit_door_offset_cm must be a finite number")
+        if "kit_door_side" not in slot:
+            raise ValueError(f"{sid}: kit_door_offset_cm requires kit_door_side")
+        out["kit_door_offset_cm"] = float(offset)
+    return out
+
+
 def footprint_fields(slot: dict[str, Any]) -> dict[str, Any]:
     """Per-slot footprint fit data for architecture slots (#240). Empty for other pillars."""
     if slot.get("pillar") != "architecture":
@@ -993,6 +1012,7 @@ def footprint_fields(slot: dict[str, Any]) -> dict[str, Any]:
         out["includes_roof"] = bool(slot.get("includes_roof"))
     if "roof_slot_id" in slot:
         out["roof_slot_id"] = str(slot.get("roof_slot_id"))
+    out.update(kit_door_fields(slot))
     return out
 
 

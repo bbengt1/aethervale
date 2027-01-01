@@ -1990,4 +1990,363 @@ bool FAethervaleKitNativeAssignmentTest::RunTest(const FString& Parameters)
 }
 
 
+namespace AethervaleKitDoorPlacementTest
+{
+	struct FOutline
+	{
+		const TCHAR* Name;
+		double WireX;
+		double WireZ;
+		FVector OutwardUe;
+	};
+
+	FOutline Outline(int32 Index)
+	{
+		switch (Index)
+		{
+		case 0: return { TEXT("north"), 0.0, -1.0, FVector(1.0, 0.0, 0.0) };
+		case 1: return { TEXT("east"), 1.0, 0.0, FVector(0.0, 1.0, 0.0) };
+		case 2: return { TEXT("south"), 0.0, 1.0, FVector(-1.0, 0.0, 0.0) };
+		default: return { TEXT("west"), -1.0, 0.0, FVector(0.0, -1.0, 0.0) };
+		}
+	}
+
+	FAethervaleTownBuilding MakeBuilding(const TCHAR* Id, int32 Side, double WidthM, double DepthM)
+	{
+		const FOutline O = Outline(Side);
+		FAethervaleTownBuilding B;
+		B.Id = Id;
+		B.MinX = 10.0 - 0.5 * WidthM;
+		B.MaxX = 10.0 + 0.5 * WidthM;
+		B.MinZ = -20.0 - 0.5 * DepthM;
+		B.MaxZ = -20.0 + 0.5 * DepthM;
+		B.bHasDoor = true;
+		B.Door.bAlongX = Side == 0 || Side == 2;
+		B.Door.Width = 2.4;
+		// The server gap is deliberately not centered.
+		const double GapOffset = 0.75;
+		B.Door.X = 10.0 + O.WireX * 0.5 * WidthM + (B.Door.bAlongX ? GapOffset : 0.0);
+		B.Door.Z = -20.0 + O.WireZ * 0.5 * DepthM + (B.Door.bAlongX ? 0.0 : GapOffset);
+		return B;
+	}
+
+	FAethervaleKitSlot MakeKit(const TCHAR* SlotId, int32 Side, double OffsetCm)
+	{
+		const TCHAR* Sides[] = { TEXT("+X"), TEXT("+Y"), TEXT("-X"), TEXT("-Y") };
+		FAethervaleKitSlot S;
+		S.SlotId = SlotId;
+		S.bBound = true;
+		S.Bounds.bValid = true;
+		S.Bounds.Min = FVector(484.0, -1200.0, -35.0);
+		S.Bounds.Max = FVector(1145.0, -270.0, 865.0);
+		S.KitDoorSide = Sides[Side];
+		S.KitDoorOffsetCm = OffsetCm;
+		// Older bindings carry the binder's default door; kit_door_side must override it.
+		S.bHasDoorLocalOffset = true;
+		S.DoorLocalOffsetCm = FVector2D(S.Bounds.Max.X, S.Bounds.Center().Y);
+		return S;
+	}
+
+	FVector MeshNormal(int32 Side)
+	{
+		switch (Side)
+		{
+		case 0: return FVector(1.0, 0.0, 0.0);
+		case 1: return FVector(0.0, 1.0, 0.0);
+		case 2: return FVector(-1.0, 0.0, 0.0);
+		default: return FVector(0.0, -1.0, 0.0);
+		}
+	}
+
+	const FAethervaleKitPlacement* FindPlacement(const FAethervaleKitPlan& Plan, const FString& Owner, const FString& Slot)
+	{
+		return Plan.Placements.FindByPredicate([&Owner, &Slot](const FAethervaleKitPlacement& P)
+		{
+			return P.OwnerId == Owner && P.SlotId == Slot;
+		});
+	}
+
+	FVector2D Wire(const FVector& Ue)
+	{
+		return FVector2D(Ue.Y / 100.0, -Ue.X / 100.0);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitRecenterBoundsTest, "Aethervale.Kingsmarket.Kit.RecenterOnBounds",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitRecenterBoundsTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleKitDoorPlacementTest;
+	FAethervaleKitSlot Slot = MakeKit(TEXT("km_arch_blacksmith"), 1, 0.0);
+	for (int32 Quarter = 0; Quarter < 4; ++Quarter)
+	{
+		const double Yaw = 90.0 * Quarter;
+		const double Scale = 0.8;
+		const FVector Target(-1500.0, 2300.0, 120.0);
+		const FVector Location = FAethervaleKingsmarketKit::CenteredKitLocation(Slot.Bounds, Yaw, Scale, Target);
+		const FTransform Xf(FRotator(0.0, Yaw, 0.0), Location, FVector(Scale));
+		const FVector Bottom = Xf.TransformPosition(FVector(Slot.Bounds.Center().X, Slot.Bounds.Center().Y, Slot.Bounds.Min.Z));
+		TestTrue(TEXT("Scaled and rotated bounds center is on the target, bottom on the ground"), Bottom.Equals(Target, 0.01));
+
+		FAethervaleKitFootprint Foot;
+		Foot.MinX = 0.0;
+		Foot.MaxX = 9.3;
+		Foot.MinZ = -20.0;
+		Foot.MaxZ = -13.39;
+		Foot.GroundY = 1.2;
+		FAethervaleKitPlacement Place;
+		if (TestTrue(TEXT("Fit succeeds"), FAethervaleKingsmarketKit::FitToFootprint(Slot.Bounds, Yaw, Foot, Place)))
+		{
+			const FVector Center = Place.Transform.TransformPosition(FVector(Slot.Bounds.Center().X, Slot.Bounds.Center().Y, Slot.Bounds.Min.Z));
+			const FVector2D W = Wire(Center);
+			TestTrue(TEXT("Fit centers the mesh once on the outline"), W.Equals(FVector2D(4.65, -16.695), 0.001));
+			TestTrue(TEXT("Fit keeps the bottom on the ground"), FMath::IsNearlyEqual(Center.Z, 120.0, 0.01));
+		}
+	}
+
+	FAethervaleTownLayout L;
+	L.Buildings.Add(MakeBuilding(TEXT("z3_blacksmith"), 1, 9.3, 6.61));
+	L.Buildings[0].Door.Z = -20.0;
+	FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, TArray<FAethervaleKitSlot>{ Slot });
+	const FAethervaleKitPlacement* P = FindPlacement(Plan, TEXT("z3_blacksmith"), Slot.SlotId);
+	if (TestNotNull(TEXT("Building placed"), P))
+	{
+		const FVector Center = P->Transform.TransformPosition(FVector(Slot.Bounds.Center().X, Slot.Bounds.Center().Y, Slot.Bounds.Min.Z));
+		TestTrue(TEXT("Building with centered doors stays on the outline center"), Wire(Center).Equals(FVector2D(10.0, -20.0), 0.001));
+		TestTrue(TEXT("Building bottom is on the ground"), FMath::IsNearlyEqual(Center.Z, 0.0, 0.01));
+	}
+
+	L.Buildings[0].bHasDoor = false;
+	L.Buildings[0].MinX = -10.0; // Different depth from the kit, without a door.
+	Plan = FAethervaleKingsmarketKit::BuildPlan(L, TArray<FAethervaleKitSlot>{ Slot });
+	P = FindPlacement(Plan, TEXT("z3_blacksmith"), Slot.SlotId);
+	if (TestNotNull(TEXT("Doorless building placed"), P))
+	{
+		const FVector Center = P->Transform.TransformPosition(Slot.Bounds.Center());
+		const FAethervaleTownBuilding& B = L.Buildings[0];
+		TestTrue(TEXT("Doorless building is centered"), Wire(Center).Equals(FVector2D(0.5 * (B.MinX + B.MaxX), 0.5 * (B.MinZ + B.MaxZ)), 0.001));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitDoorSideRotationTest, "Aethervale.Kingsmarket.Kit.DoorSideRotation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitDoorSideRotationTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleKitDoorPlacementTest;
+	for (int32 KitSide = 0; KitSide < 4; ++KitSide)
+	{
+		for (int32 OutlineSide = 0; OutlineSide < 4; ++OutlineSide)
+		{
+			const FAethervaleKitSlot Slot = MakeKit(TEXT("km_arch_blacksmith"), KitSide, 0.0);
+			const FOutline O = Outline(OutlineSide);
+			FAethervaleTownLayout L;
+			L.Buildings.Add(MakeBuilding(TEXT("z3_blacksmith"), OutlineSide, 12.0, 8.0));
+			const FString Label = FString::Printf(TEXT("%s -> %s"), *Slot.KitDoorSide, O.Name);
+			double Yaw = -1.0;
+			TestTrue(Label + TEXT(" has a yaw"), FAethervaleKingsmarketKit::KitDoorSideYawDeg(Slot.KitDoorSide, FAethervaleKingsmarketKit::OutlineDoorSide(L.Buildings[0]), Yaw));
+			const double Expected = 90.0 * ((OutlineSide - KitSide + 4) % 4);
+			TestTrue(Label + TEXT(" expected quarter turn"), FMath::IsNearlyEqual(Yaw, Expected, 1e-6));
+			const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, TArray<FAethervaleKitSlot>{ Slot });
+			const FAethervaleKitPlacement* P = FindPlacement(Plan, TEXT("z3_blacksmith"), Slot.SlotId);
+			if (TestNotNull(Label + TEXT(" placed"), P))
+			{
+				const FVector Facing = P->Transform.GetRotation().RotateVector(MeshNormal(KitSide));
+				TestTrue(Label + TEXT(" door faces outward"), Facing.Equals(O.OutwardUe, 0.001));
+				TestTrue(Label + TEXT(" log includes rotation and alignment"),
+					Plan.FitReports.Num() == 1 && Plan.FitReports[0].Line.Contains(TEXT("rotation yaw")) && Plan.FitReports[0].Line.Contains(TEXT("door alignment")));
+			}
+		}
+	}
+	double Unused = 0.0;
+	TestFalse(TEXT("Invalid door side rejected"), FAethervaleKingsmarketKit::KitDoorSideYawDeg(TEXT("east"), TEXT("north"), Unused));
+
+	FAethervaleTownLayout Town;
+	if (TestTrue(TEXT("Town loads"), AethervaleKitTest::LoadTown(Town)))
+	{
+		const TMap<FString, FString> Expected = {
+			{ TEXT("z3_blacksmith"), TEXT("east") }, { TEXT("z3_armorer"), TEXT("west") },
+			{ TEXT("z3_tailor"), TEXT("east") }, { TEXT("z3_alchemist"), TEXT("west") },
+			{ TEXT("z3_general_goods"), TEXT("east") }, { TEXT("z3_provisioner"), TEXT("west") },
+			{ TEXT("z3_bowyer"), TEXT("south") }, { TEXT("z3_auction_house"), TEXT("south") },
+		};
+		int32 Checked = 0;
+		for (const FAethervaleTownBuilding& B : Town.Buildings)
+		{
+			if (const FString* Side = Expected.Find(B.Id))
+			{
+				TestEqual(B.Id + TEXT(" outline door side"), FAethervaleKingsmarketKit::OutlineDoorSide(B), *Side);
+				++Checked;
+			}
+		}
+		TestEqual(TEXT("All eight outline door sides checked"), Checked, 8);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitDoorOffsetRotationTest, "Aethervale.Kingsmarket.Kit.DoorOffsetAfterRotation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitDoorOffsetRotationTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleKitDoorPlacementTest;
+	for (int32 KitSide = 0; KitSide < 4; ++KitSide)
+	{
+		for (int32 OutlineSide = 0; OutlineSide < 4; ++OutlineSide)
+		{
+			for (const double Offset : { 172.0, -46.0 })
+			{
+				FAethervaleKitSlot Slot = MakeKit(TEXT("km_arch_blacksmith"), KitSide, Offset);
+				FAethervaleTownLayout L;
+				L.Buildings.Add(MakeBuilding(TEXT("z3_blacksmith"), OutlineSide, 12.0, 8.0));
+				const FAethervaleTownBuilding& B = L.Buildings[0];
+				const FString Label = FString::Printf(TEXT("%s -> %s offset %.0f"), *Slot.KitDoorSide, Outline(OutlineSide).Name, Offset);
+				const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, TArray<FAethervaleKitSlot>{ Slot });
+				const FAethervaleKitPlacement* P = FindPlacement(Plan, B.Id, Slot.SlotId);
+				if (!TestNotNull(Label + TEXT(" placed"), P))
+				{
+					continue;
+				}
+				// Independent door point: positive offsets follow the positive mesh axis on every wall.
+				FVector LocalDoor = Slot.Bounds.Center();
+				if (KitSide == 0 || KitSide == 2)
+				{
+					LocalDoor.X = KitSide == 0 ? Slot.Bounds.Max.X : Slot.Bounds.Min.X;
+					LocalDoor.Y += Offset;
+				}
+				else
+				{
+					LocalDoor.Y = KitSide == 1 ? Slot.Bounds.Max.Y : Slot.Bounds.Min.Y;
+					LocalDoor.X += Offset;
+				}
+				const FVector2D Door = Wire(P->Transform.TransformPosition(LocalDoor));
+				const FVector2D Center = Wire(P->Transform.TransformPosition(Slot.Bounds.Center()));
+
+				// Rotate the mesh-space offset vector by the expected quarter turns.
+				FVector Turned = (KitSide == 0 || KitSide == 2) ? FVector(0.0, Offset, 0.0) : FVector(Offset, 0.0, 0.0);
+				for (int32 q = 0; q < (OutlineSide - KitSide + 4) % 4; ++q)
+				{
+					Turned = FVector(-Turned.Y, Turned.X, 0.0);
+				}
+				const FVector2D TurnedWire = Wire(Turned);
+				const FVector CenterUe = P->Transform.TransformPosition(Slot.Bounds.Center());
+				TestTrue(Label + TEXT(" ground unchanged"), FMath::IsNearlyEqual(P->Transform.TransformPosition(FVector(0.0, 0.0, Slot.Bounds.Min.Z)).Z, 0.0, 0.01));
+				TestTrue(Label + TEXT(" door reaches the gap along the wall"),
+					B.Door.bAlongX ? FMath::IsNearlyEqual(Door.X, B.Door.X, 0.001) : FMath::IsNearlyEqual(Door.Y, B.Door.Z, 0.001));
+				TestTrue(Label + TEXT(" remains centered across the wall"),
+					B.Door.bAlongX ? FMath::IsNearlyEqual(Center.Y, -20.0, 0.001) : FMath::IsNearlyEqual(Center.X, 10.0, 0.001));
+				TestTrue(Label + TEXT(" center reflects the signed rotated offset"),
+					B.Door.bAlongX ? FMath::IsNearlyEqual(Center.X, B.Door.X - TurnedWire.X, 0.001)
+						: FMath::IsNearlyEqual(Center.Y, B.Door.Z - TurnedWire.Y, 0.001));
+				TestTrue(Label + TEXT(" no remaining along-wall shift"), FAethervaleKingsmarketKit::DoorShiftAlongWallM(B, P->Transform.TransformPosition(LocalDoor)).IsNearlyZero(0.001));
+				TestTrue(Label + TEXT(" placed bounds follow the center"), FMath::IsNearlyEqual(0.5 * (P->PlacedMinX + P->PlacedMaxX), Wire(CenterUe).X, 0.001));
+			}
+		}
+	}
+
+	// Smithy +Y door facing east is unrotated: +172 cm along mesh X is -1.72 m along wire Z.
+	{
+		const FAethervaleKitSlot Slot = MakeKit(TEXT("km_arch_blacksmith"), 1, 172.0);
+		FAethervaleTownLayout L;
+		L.Buildings.Add(MakeBuilding(TEXT("z3_blacksmith"), 1, 9.3, 6.61));
+		L.Buildings[0].Door.Z = -20.0;
+		const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, TArray<FAethervaleKitSlot>{ Slot });
+		const FAethervaleKitPlacement* P = FindPlacement(Plan, TEXT("z3_blacksmith"), Slot.SlotId);
+		if (TestNotNull(TEXT("Smithy placed"), P))
+		{
+			const FVector2D Center = Wire(P->Transform.TransformPosition(Slot.Bounds.Center()));
+			TestTrue(TEXT("Smithy shifts +1.72 m in wire Z"), Center.Equals(FVector2D(10.0, -18.28), 0.001));
+		}
+	}
+
+	std::vector<aethervale::FLocalFabBinding> Parsed;
+	const bool bParsed = aethervale::ParseLocalFabBindingsJson(
+		R"({"bindings":[{"slot_id":"km_arch_blacksmith","asset_path":"/Game/Test/A.A","kit_door_side":"+Y","kit_door_offset_cm":172},{"slot_id":"km_arch_armorer","asset_path":"/Game/Test/B.B"}]})",
+		Parsed);
+	if (TestTrue(TEXT("Door bindings parse"), bParsed && Parsed.size() == 2))
+	{
+		TestTrue(TEXT("kit_door_side parsed"), Parsed[0].kit_door_side == "+Y");
+		TestTrue(TEXT("kit_door_offset_cm parsed"), FMath::IsNearlyEqual(Parsed[0].kit_door_offset_cm, 172.0));
+		TestTrue(TEXT("Door fields remain optional"), Parsed[1].kit_door_side.empty() && Parsed[1].kit_door_offset_cm == 0.0);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitRotatedFootprintTest, "Aethervale.Kingsmarket.Kit.RotatedFootprintAssignment",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitRotatedFootprintTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleKitDoorPlacementTest;
+	// Both outlines are 9.30 m (wire X) by 6.61 m (wire Z).
+	FAethervaleTownLayout L;
+	L.Buildings.Add(MakeBuilding(TEXT("z3_blacksmith"), 1, 9.30, 6.61)); // east
+	L.Buildings.Add(MakeBuilding(TEXT("z3_bowyer"), 2, 9.30, 6.61));    // south
+
+	// Mesh 6.61 x 9.30. With a +Y door it fits the east outline; with a +X door it fits the south outline.
+	FAethervaleKitSlot YDoor = MakeKit(TEXT("km_arch_bowyer"), 1, 0.0);
+	FAethervaleKitSlot XDoor = MakeKit(TEXT("km_arch_blacksmith"), 0, 0.0);
+
+	const FVector AtEast = FAethervaleKingsmarketKit::KitRotatedSizeCm(XDoor.Bounds, FAethervaleKingsmarketKit::BuildingKitYawDeg(L.Buildings[0], XDoor));
+	const FVector AtSouth = FAethervaleKingsmarketKit::KitRotatedSizeCm(XDoor.Bounds, FAethervaleKingsmarketKit::BuildingKitYawDeg(L.Buildings[1], XDoor));
+	TestTrue(TEXT("+X door facing east keeps mesh axes"), AtEast.Equals(FVector(661.0, 930.0, 900.0), 0.01));
+	TestTrue(TEXT("+X door facing south swaps X and Y"), AtSouth.Equals(FVector(930.0, 661.0, 900.0), 0.01));
+
+	TestTrue(TEXT("+Y door matches the east outline"), FAethervaleKingsmarketKit::BuildingAssignmentCost(L.Buildings[0], YDoor) < 1e-6);
+	TestTrue(TEXT("+Y door does not match the south outline"), FAethervaleKingsmarketKit::BuildingAssignmentCost(L.Buildings[1], YDoor) > 0.1);
+	TestTrue(TEXT("+X door matches the south outline"), FAethervaleKingsmarketKit::BuildingAssignmentCost(L.Buildings[1], XDoor) < 1e-6);
+	TestTrue(TEXT("+X door does not match the east outline"), FAethervaleKingsmarketKit::BuildingAssignmentCost(L.Buildings[0], XDoor) > 0.1);
+
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, TArray<FAethervaleKitSlot>{ XDoor, YDoor });
+	TestNotNull(TEXT("+Y kit assigned to the east outline"), FindPlacement(Plan, TEXT("z3_blacksmith"), YDoor.SlotId));
+	const FAethervaleKitPlacement* South = FindPlacement(Plan, TEXT("z3_bowyer"), XDoor.SlotId);
+	if (TestNotNull(TEXT("+X kit assigned to the south outline"), South))
+	{
+		TestTrue(TEXT("Placed south footprint is swapped"),
+			FMath::IsNearlyEqual(South->PlacedMaxX - South->PlacedMinX, 9.30, 0.001)
+			&& FMath::IsNearlyEqual(South->PlacedMaxZ - South->PlacedMinZ, 6.61, 0.001));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitSharedTavernTest, "Aethervale.Kingsmarket.Kit.SharedMeshInTwoSlots",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitSharedTavernTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleKitDoorPlacementTest;
+	FAethervaleTownLayout L;
+	L.Buildings.Add(MakeBuilding(TEXT("z3_provisioner"), 3, 9.82, 9.18));   // west
+	L.Buildings.Add(MakeBuilding(TEXT("z3_auction_house"), 2, 9.18, 9.82)); // south
+
+	FAethervaleKitSlot Provisioner = AethervaleKitTest::MockSlot(TEXT("km_arch_provisioner"), FVector(982.0, 918.0, 900.0), false);
+	Provisioner.MeshName = TEXT("Bldg_Tavern_Structure");
+	Provisioner.KitDoorSide = TEXT("+X");
+	Provisioner.KitDoorOffsetCm = 46.0;
+	FAethervaleKitSlot Auction = Provisioner;
+	Auction.SlotId = TEXT("km_arch_auction_house");
+	FAethervaleKitSlot ProvisionerRoof = AethervaleKitTest::MockSlot(TEXT("km_arch_provisioner_roof"), FVector(1000.0, 940.0, 400.0));
+	FAethervaleKitSlot AuctionRoof = ProvisionerRoof;
+	AuctionRoof.SlotId = TEXT("km_arch_auction_house_roof");
+
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, TArray<FAethervaleKitSlot>{ Provisioner, ProvisionerRoof, Auction, AuctionRoof });
+	const FAethervaleKitPlacement* P = FindPlacement(Plan, TEXT("z3_provisioner"), Provisioner.SlotId);
+	const FAethervaleKitPlacement* A = FindPlacement(Plan, TEXT("z3_auction_house"), Auction.SlotId);
+	const FAethervaleKitPlacement* PR = FindPlacement(Plan, TEXT("z3_provisioner"), ProvisionerRoof.SlotId);
+	const FAethervaleKitPlacement* AR = FindPlacement(Plan, TEXT("z3_auction_house"), AuctionRoof.SlotId);
+	if (TestNotNull(TEXT("Provisioner tavern placed"), P) && TestNotNull(TEXT("Auction house tavern placed"), A))
+	{
+		TestNotNull(TEXT("Auction house roof placed"), AR);
+		if (TestNotNull(TEXT("Provisioner roof placed"), PR) && AR)
+		{
+			TestTrue(TEXT("Provisioner roof follows its building"), PR->Transform.Equals(P->Transform, 0.001));
+			TestTrue(TEXT("Auction house roof follows its building"), AR->Transform.Equals(A->Transform, 0.001));
+		}
+		TestTrue(TEXT("Auction house tavern door faces south"), A->Transform.GetRotation().RotateVector(FVector(1.0, 0.0, 0.0)).Equals(FVector(-1.0, 0.0, 0.0), 0.001));
+	}
+	return true;
+}
+
 #endif

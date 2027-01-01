@@ -22,7 +22,7 @@ namespace AethervaleKitDetail
 		{ TEXT("bowyer"), TEXT("km_arch_bowyer"), TEXT("") },
 		{ TEXT("general_goods"), TEXT("km_arch_general_goods"), TEXT("") },
 		{ TEXT("provisioner"), TEXT("km_arch_provisioner"), TEXT("km_arch_provisioner_roof") },
-		{ TEXT("auction_house"), TEXT("km_arch_auction_house"), TEXT("") },
+		{ TEXT("auction_house"), TEXT("km_arch_auction_house"), TEXT("km_arch_auction_house_roof") },
 	};
 
 	FVector WireToUe(double X, double Y, double Z)
@@ -143,6 +143,97 @@ FString BuildingRoofSlotIdForSlot(const FString& StructureSlotId)
 	return FString();
 }
 
+bool FAethervaleKingsmarketKit::IsValidKitDoorSide(const FString& Side)
+{
+	return Side.Equals(TEXT("+X"), ESearchCase::CaseSensitive) || Side.Equals(TEXT("-X"), ESearchCase::CaseSensitive)
+		|| Side.Equals(TEXT("+Y"), ESearchCase::CaseSensitive) || Side.Equals(TEXT("-Y"), ESearchCase::CaseSensitive);
+}
+
+FString FAethervaleKingsmarketKit::OutlineDoorSide(const FAethervaleTownBuilding& Building)
+{
+	if (!Building.bHasDoor)
+	{
+		return FString();
+	}
+	if (Building.Door.bAlongX)
+	{
+		return Building.Door.Z < 0.5 * (Building.MinZ + Building.MaxZ) ? TEXT("north") : TEXT("south");
+	}
+	return Building.Door.X < 0.5 * (Building.MinX + Building.MaxX) ? TEXT("west") : TEXT("east");
+}
+
+bool FAethervaleKingsmarketKit::KitDoorSideYawDeg(const FString& KitSide, const FString& OutlineSide, double& OutYawDeg)
+{
+	if (!IsValidKitDoorSide(KitSide))
+	{
+		return false;
+	}
+	// Unreal quarter turns: +X -> +Y -> -X -> -Y. North is Unreal +X, east +Y, south -X, west -Y.
+	const int32 From = KitSide.Equals(TEXT("+X"), ESearchCase::CaseSensitive) ? 0
+		: KitSide.Equals(TEXT("+Y"), ESearchCase::CaseSensitive) ? 1
+		: KitSide.Equals(TEXT("-X"), ESearchCase::CaseSensitive) ? 2 : 3;
+	int32 To = INDEX_NONE;
+	if (OutlineSide == TEXT("north"))
+	{
+		To = 0;
+	}
+	else if (OutlineSide == TEXT("east"))
+	{
+		To = 1;
+	}
+	else if (OutlineSide == TEXT("south"))
+	{
+		To = 2;
+	}
+	else if (OutlineSide == TEXT("west"))
+	{
+		To = 3;
+	}
+	if (To == INDEX_NONE)
+	{
+		return false;
+	}
+	OutYawDeg = 90.0 * static_cast<double>((To - From + 4) % 4);
+	return true;
+}
+
+double FAethervaleKingsmarketKit::BuildingKitYawDeg(const FAethervaleTownBuilding& Building, const FAethervaleKitSlot& Slot)
+{
+	if (IsValidKitDoorSide(Slot.KitDoorSide))
+	{
+		double Yaw = 0.0;
+		KitDoorSideYawDeg(Slot.KitDoorSide, OutlineDoorSide(Building), Yaw);
+		return FRotator::NormalizeAxis(Yaw);
+	}
+	return DoorFacingYawDeg(Building, Slot.YawOffsetDeg);
+}
+
+FVector FAethervaleKingsmarketKit::KitRotatedSizeCm(const FAethervaleKitMeshBounds& Bounds, double YawDeg)
+{
+	return AethervaleKitDetail::RotatedSize(Bounds, YawDeg);
+}
+
+FVector FAethervaleKingsmarketKit::CenteredKitLocation(const FAethervaleKitMeshBounds& Bounds, double YawDeg, double Scale, const FVector& TargetUe)
+{
+	const FVector Center = Bounds.Center();
+	const FVector ScaledCenter = FRotator(0.0, YawDeg, 0.0).RotateVector(FVector(Center.X * Scale, Center.Y * Scale, 0.0));
+	return FVector(TargetUe.X - ScaledCenter.X, TargetUe.Y - ScaledCenter.Y, TargetUe.Z - Bounds.Min.Z * Scale);
+}
+
+FVector2D FAethervaleKingsmarketKit::DoorShiftAlongWallM(const FAethervaleTownBuilding& Building, const FVector& KitDoorUe)
+{
+	if (!Building.bHasDoor)
+	{
+		return FVector2D::ZeroVector;
+	}
+	// UE.x = -wire.z, UE.y = wire.x (cm).
+	if (Building.Door.bAlongX)
+	{
+		return FVector2D(Building.Door.X - KitDoorUe.Y / 100.0, 0.0);
+	}
+	return FVector2D(0.0, Building.Door.Z + KitDoorUe.X / 100.0);
+}
+
 double FAethervaleKingsmarketKit::DoorFacingYawDeg(const FAethervaleTownBuilding& Building, double YawOffsetDeg)
 {
 	double Yaw = YawOffsetDeg;
@@ -190,14 +281,9 @@ bool FAethervaleKingsmarketKit::FitToFootprint(
 		return false;
 	}
 
-	const FVector Center = Bounds.Center();
 	const FRotator Rotation(0.0, YawDeg, 0.0);
-	const FVector ScaledCenter = Rotation.RotateVector(FVector(Center.X, Center.Y, 0.0)) * Scale;
 	const FVector Target = WireToUe(0.5 * (Footprint.MinX + Footprint.MaxX), Footprint.GroundY, 0.5 * (Footprint.MinZ + Footprint.MaxZ));
-	const FVector Location(
-		Target.X - ScaledCenter.X,
-		Target.Y - ScaledCenter.Y,
-		Footprint.GroundY * CmPerMeter - Bounds.Min.Z * Scale);
+	const FVector Location = CenteredKitLocation(Bounds, YawDeg, Scale, Target);
 
 	OutPlacement.Scale = Scale;
 	OutPlacement.YawDeg = FRotator::NormalizeAxis(YawDeg);
@@ -269,6 +355,24 @@ double FAethervaleKingsmarketKit::GateOpeningLocalCm(const FAethervaleKitSlot& S
 
 FVector2D FAethervaleKingsmarketKit::DoorLocalCm(const FAethervaleKitSlot& Slot)
 {
+	if (IsValidKitDoorSide(Slot.KitDoorSide))
+	{
+		const FVector Center = Slot.Bounds.Center();
+		const double Offset = FMath::IsFinite(Slot.KitDoorOffsetCm) ? Slot.KitDoorOffsetCm : 0.0;
+		if (Slot.KitDoorSide.Equals(TEXT("+X"), ESearchCase::CaseSensitive))
+		{
+			return FVector2D(Slot.Bounds.Max.X, Center.Y + Offset);
+		}
+		if (Slot.KitDoorSide.Equals(TEXT("-X"), ESearchCase::CaseSensitive))
+		{
+			return FVector2D(Slot.Bounds.Min.X, Center.Y + Offset);
+		}
+		if (Slot.KitDoorSide.Equals(TEXT("+Y"), ESearchCase::CaseSensitive))
+		{
+			return FVector2D(Center.X + Offset, Slot.Bounds.Max.Y);
+		}
+		return FVector2D(Center.X + Offset, Slot.Bounds.Min.Y);
+	}
 	if (Slot.bHasDoorLocalOffset)
 	{
 		return Slot.DoorLocalOffsetCm;
@@ -337,13 +441,11 @@ namespace AethervaleKitDetail
 		}
 		const double Factor = NewScale / Place.Scale;
 		const FRotator Rotation = Place.Transform.Rotator();
-		const FVector Center = Bounds.Center();
 		const double CX = 0.5 * (Place.PlacedMinX + Place.PlacedMaxX);
 		const double CZ = 0.5 * (Place.PlacedMinZ + Place.PlacedMaxZ);
 		const FVector Target = WireToUe(CX, GroundY, CZ);
-		const FVector ScaledCenter = Rotation.RotateVector(FVector(Center.X, Center.Y, 0.0)) * NewScale;
 		Place.Transform = FTransform(Rotation,
-			FVector(Target.X - ScaledCenter.X, Target.Y - ScaledCenter.Y, GroundY * CmPerMeter - Bounds.Min.Z * NewScale),
+			FAethervaleKingsmarketKit::CenteredKitLocation(Bounds, Rotation.Yaw, NewScale, Target),
 			FVector(NewScale));
 		Place.PlacedMinX = CX - 0.5 * (Place.PlacedMaxX - Place.PlacedMinX) * Factor;
 		Place.PlacedMaxX = CX + 0.5 * (Place.PlacedMaxX - Place.PlacedMinX) * Factor;
@@ -359,6 +461,25 @@ namespace AethervaleKitDetail
 		return C.X >= B.MinX - 0.01 && C.X <= B.MaxX + 0.01 && C.Z >= B.MinZ - 0.01 && C.Z <= B.MaxZ + 0.01;
 	}
 
+}
+
+double FAethervaleKingsmarketKit::BuildingAssignmentCost(const FAethervaleTownBuilding& B, const FAethervaleKitSlot& Slot)
+{
+	using namespace AethervaleKitDetail;
+	if (!Usable(Slot.Bounds))
+	{
+		return 1.0e6;
+	}
+	const FVector Rot = KitRotatedSizeCm(Slot.Bounds, BuildingKitYawDeg(B, Slot));
+	const double KitW = Rot.Y / CmPerMeter;
+	const double KitD = Rot.X / CmPerMeter;
+	const double OutW = B.MaxX - B.MinX;
+	const double OutD = B.MaxZ - B.MinZ;
+	if (KitW <= FitEpsilon || KitD <= FitEpsilon || OutW <= FitEpsilon || OutD <= FitEpsilon)
+	{
+		return 1.0e6;
+	}
+	return FMath::Abs(FMath::Loge(KitW / OutW)) + FMath::Abs(FMath::Loge(KitD / OutD));
 }
 
 FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLayout& Layout, const TArray<FAethervaleKitSlot>& Slots)
@@ -401,22 +522,9 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 	// Cost of putting one kit building on one outline: how far the kit's authored footprint, turned so its
 	// door faces out of the outline's door, is from the outline, in log-size on each horizontal axis.
 	// 0 means the outline already matches the kit. Unusable bounds cost a large constant.
-	auto AssignCost = [&](const FAethervaleTownBuilding& B, const FAethervaleKitSlot& Slot) -> double
+	auto AssignCost = [](const FAethervaleTownBuilding& B, const FAethervaleKitSlot& Slot) -> double
 	{
-		if (!Usable(Slot.Bounds))
-		{
-			return 1.0e6;
-		}
-		const FVector Rot = RotatedSize(Slot.Bounds, DoorFacingYawDeg(B, Slot.YawOffsetDeg));
-		const double KitW = Rot.Y / CmPerMeter;
-		const double KitD = Rot.X / CmPerMeter;
-		const double OutW = B.MaxX - B.MinX;
-		const double OutD = B.MaxZ - B.MinZ;
-		if (KitW <= FitEpsilon || KitD <= FitEpsilon || OutW <= FitEpsilon || OutD <= FitEpsilon)
-		{
-			return 1.0e6;
-		}
-		return FMath::Abs(FMath::Loge(KitW / OutW)) + FMath::Abs(FMath::Loge(KitD / OutD));
+		return BuildingAssignmentCost(B, Slot);
 	};
 
 	const int32 NumBuildings = Layout.Buildings.Num();
@@ -509,7 +617,7 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		}
 		Report.SlotId = Slot->SlotId;
 		Report.MeshName = Slot->MeshName.IsEmpty() ? Slot->SlotId : Slot->MeshName;
-		const double Yaw = DoorFacingYawDeg(B, Slot->YawOffsetDeg);
+		const double Yaw = BuildingKitYawDeg(B, *Slot);
 		FAethervaleKitFootprint Foot;
 		FootprintOf(B, Foot);
 		FAethervaleKitPlacement Place;
@@ -534,8 +642,15 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			double DoorX = 0.0;
 			double DoorZ = 0.0;
 			UeToWire(DoorUe, DoorX, DoorZ);
-			const double DX = B.Door.X - DoorX;
-			const double DZ = B.Door.Z - DoorZ;
+			double DX = B.Door.X - DoorX;
+			double DZ = B.Door.Z - DoorZ;
+			if (IsValidKitDoorSide(Slot->KitDoorSide))
+			{
+				// Keep the centered position across the door wall; only slide along that wall.
+				const FVector2D Along = DoorShiftAlongWallM(B, DoorUe);
+				DX = Along.X;
+				DZ = Along.Y;
+			}
 			Place.DoorShiftM = FMath::Sqrt(FMath::Square(DX) + FMath::Square(DZ));
 			ShiftPlacement(Place, DX, DZ);
 			const FVector DoorUe2 = Place.Transform.TransformPosition(FVector(DoorLocal.X, DoorLocal.Y, 0.0));
@@ -586,6 +701,29 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			TEXT("native scale %.3f, kit footprint %.2f x %.2f m (mesh x by y), outline %.2f x %.2f m, assigned by best footprint match%s"),
 			NativeScale, KitSize.X, KitSize.Y, B.MaxX - B.MinX, B.MaxZ - B.MinZ,
 			BuildingSlotId(B.Id) == Slot->SlotId ? TEXT("") : TEXT(", reassigned from its original outline"));
+		const bool bConfiguredDoor = IsValidKitDoorSide(Slot->KitDoorSide);
+		const FString OutlineSide = OutlineDoorSide(B);
+		double CenterWireX = 0.0;
+		double CenterWireZ = 0.0;
+		UeToWire(Place.Transform.TransformPosition(Slot->Bounds.Center()), CenterWireX, CenterWireZ);
+		FString Alignment = TEXT("no server door");
+		if (Place.bHasDoor)
+		{
+			const double AlongError = B.Door.bAlongX ? B.Door.X - Place.DoorWireX : B.Door.Z - Place.DoorWireZ;
+			const double SignedShift = B.Door.bAlongX
+				? CenterWireX - 0.5 * (B.MinX + B.MaxX)
+				: CenterWireZ - 0.5 * (B.MinZ + B.MaxZ);
+			Alignment = FString::Printf(TEXT("%s, kit offset %.1f cm, along-wall shift %+.2f m, along-wall error %.2f m, total error %.2f m"),
+				bConfiguredDoor ? TEXT("shifted along wall") : TEXT("legacy"),
+				bConfiguredDoor && FMath::IsFinite(Slot->KitDoorOffsetCm) ? Slot->KitDoorOffsetCm : 0.0,
+				SignedShift, FMath::Abs(AlongError), Place.DoorAlignErrorM);
+		}
+		Report.Reason += FString::Printf(
+			TEXT(", rotation yaw %.1f deg, rotated footprint %.2f x %.2f m (wire x by z), door %s -> %s, door alignment: %s"),
+			Place.YawDeg, Place.PlacedMaxX - Place.PlacedMinX, Place.PlacedMaxZ - Place.PlacedMinZ,
+			bConfiguredDoor ? *Slot->KitDoorSide : TEXT("legacy"),
+			OutlineSide.IsEmpty() ? TEXT("none") : *OutlineSide,
+			*Alignment);
 		Report.Line = FString::Printf(TEXT("Kingsmarket kit fit: building %s kit %s used kit (%s)"), *B.Id, *Report.MeshName, *Report.Reason);
 		Plan.FitReports.Add(Report);
 	}
