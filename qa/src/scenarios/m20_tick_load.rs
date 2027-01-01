@@ -99,6 +99,7 @@ struct World {
     crafted: u64,
     action_error: Option<String>,
     action_error_command: Option<String>,
+    action_error_request_id: Option<String>,
     trace: Arc<crate::load_diagnostics::LoadTrace>,
     disconnected: bool,
     closing: bool,
@@ -300,6 +301,7 @@ fn observe(shared: &Shared, world: &Mutex<World>, index: usize, msg: Option<&Ser
             let text = format!("{code}: {message}");
             w.action_error = Some(text.clone());
             w.action_error_command = command.clone();
+            w.action_error_request_id = request_id.clone();
             let mut g = lock(&shared.global);
             // #278 retry classification runs before #281's fatal check.
             let exempted =
@@ -456,6 +458,7 @@ impl Player {
         let mut w = lock(&self.world);
         w.action_error = None;
         w.action_error_command = None;
+        w.action_error_request_id = None;
     }
 
     async fn retry_inventory_conflict(&mut self) -> Res<()> {
@@ -509,9 +512,15 @@ impl Player {
             };
             if let Some((e, command)) = inventory_conflict {
                 let message = e.split_once(": ").map(|x| x.1).unwrap_or("");
+                let request_id = lock(&self.world).action_error_request_id.take();
                 let retried = self
                     .client
-                    .retry_inventory_conflict("economy_conflict", message, Some(&command))
+                    .retry_inventory_conflict(
+                        "economy_conflict",
+                        message,
+                        Some(&command),
+                        request_id.as_deref(),
+                    )
                     .await;
                 match retried {
                     Ok(true) => continue,
@@ -1353,6 +1362,7 @@ async fn create_player_inner(
         crafted: 0,
         action_error: None,
         action_error_command: None,
+        action_error_request_id: None,
         trace,
         disconnected: false,
         closing: false,
@@ -1971,6 +1981,8 @@ mod tests {
             loot: BTreeMap::new(),
             crafted: 0,
             action_error: None,
+            action_error_command: None,
+            action_error_request_id: None,
             trace,
             disconnected: false,
             closing: false,
@@ -2045,6 +2057,7 @@ mod tests {
             message: "loot already taken".into(),
             restock_seconds: None,
             request_id: None,
+            command: None,
         };
         observe(&p.shared, &p.world, 0, Some(&contention));
         assert!(!p.wait_for("loot pickup", |_| false).await.unwrap());
@@ -2056,6 +2069,7 @@ mod tests {
             message: "busy".into(),
             restock_seconds: None,
             request_id: None,
+            command: None,
         };
         observe(&p.shared, &p.world, 0, Some(&unexpected));
         p.clear_error();

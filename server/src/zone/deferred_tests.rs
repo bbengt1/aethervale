@@ -237,6 +237,7 @@ async fn issue_253_equip_conflict_error_includes_command() {
     assert_eq!(errors[0]["type"], "Error");
     assert_eq!(errors[0]["code"], "economy_conflict");
     assert_eq!(errors[0]["command"], "ItemEquip");
+    assert!(errors[0].get("request_id").is_none(), "{}", errors[0]);
 
     for code in [ErrorCode::EconomyConflict, ErrorCode::EmptySlot] {
         let other =
@@ -249,6 +250,68 @@ async fn issue_253_equip_conflict_error_includes_command() {
         .unwrap()
         .get("command")
         .is_none());
+
+    f.settle().await;
+    f.assert_db_matches(0).await;
+}
+
+#[tokio::test]
+async fn issue_253_use_conflicts_echo_each_request_id() {
+    let mut f = DeferredFixture::new(1).await;
+    f.buy(0);
+    for id in ["use-request-1", "use-request-2"] {
+        let payload = serde_json::json!({
+            "type": "ItemUse", "bag_slot": 0, "request_id": id
+        });
+        let decoded =
+            crate::protocol::decode_client_payload(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        let request_id = crate::protocol::inventory_request_id(&decoded).unwrap();
+        f.mgr
+            .handle_command(ZoneCommand::WithInventoryRequestId {
+                entity_id: 1,
+                request_id,
+                inner: Box::new(ZoneCommand::ItemUse {
+                    entity_id: 1,
+                    bag_slot: 0,
+                }),
+            })
+            .await;
+    }
+    let errors: Vec<serde_json::Value> = drain(&mut f.receivers[0])
+        .iter()
+        .filter(|m| matches!(m, ServerMessage::Error { .. }))
+        .map(|m| serde_json::to_value(m).unwrap())
+        .collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (error, id) in errors.iter().zip(["use-request-1", "use-request-2"]) {
+        assert_eq!(error["code"], "economy_conflict");
+        assert_eq!(error["command"], "ItemUse");
+        assert_eq!(error["request_id"], id);
+    }
+
+    f.mgr
+        .handle_command(ZoneCommand::WithInventoryRequestId {
+            entity_id: 1,
+            request_id: "x".repeat(crate::protocol::MAX_REQUEST_ID_LEN + 1),
+            inner: Box::new(ZoneCommand::ItemEquip {
+                entity_id: 1,
+                bag_slot: 0,
+            }),
+        })
+        .await;
+    let invalid = drain(&mut f.receivers[0]);
+    assert!(
+        invalid.iter().any(|m| matches!(
+            m,
+            ServerMessage::Error {
+                code: ErrorCode::BadMessage,
+                command: None,
+                request_id: None,
+                ..
+            }
+        )),
+        "{invalid:?}"
+    );
 
     f.settle().await;
     f.assert_db_matches(0).await;

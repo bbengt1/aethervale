@@ -368,18 +368,28 @@ pub enum ClientMessage {
         target_id: Option<u64>,
     },
     LootPickup {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         loot_id: u64,
     },
     ItemEquip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         bag_slot: u8,
     },
     ItemUnequip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         equip_slot: String,
     },
     ItemUse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         bag_slot: u8,
     },
     ItemDrop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         bag_slot: u8,
     },
     QuestAccept {
@@ -390,6 +400,8 @@ pub enum ClientMessage {
         quest_id: String,
     },
     QuestTurnIn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         npc_entity_id: u64,
         quest_id: String,
     },
@@ -481,6 +493,8 @@ pub enum ClientMessage {
         transfer_epoch: u64,
     },
     WorldObjectInteract {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         object_id: u64,
     },
     EmoteSit,
@@ -529,6 +543,8 @@ pub enum ClientMessage {
     },
     GuildDisband,
     CraftRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         station_object_id: u64,
         recipe_id: String,
     },
@@ -1167,13 +1183,26 @@ mod tests {
     #[test]
     fn client_v05_loot_inventory_messages_roundtrip() {
         let msgs = [
-            ClientMessage::LootPickup { loot_id: 2_000_001 },
-            ClientMessage::ItemEquip { bag_slot: 1 },
+            ClientMessage::LootPickup {
+                loot_id: 2_000_001,
+                request_id: None,
+            },
+            ClientMessage::ItemEquip {
+                bag_slot: 1,
+                request_id: None,
+            },
             ClientMessage::ItemUnequip {
                 equip_slot: "weapon".into(),
+                request_id: None,
             },
-            ClientMessage::ItemUse { bag_slot: 2 },
-            ClientMessage::ItemDrop { bag_slot: 0 },
+            ClientMessage::ItemUse {
+                bag_slot: 2,
+                request_id: None,
+            },
+            ClientMessage::ItemDrop {
+                bag_slot: 0,
+                request_id: None,
+            },
         ];
         for msg in &msgs {
             let frame = encode_client_message(msg).expect("encode v0.5 client msg");
@@ -1242,6 +1271,7 @@ mod tests {
             ClientMessage::QuestTurnIn {
                 npc_entity_id: 1_000_006,
                 quest_id: "training_grounds".into(),
+                request_id: None,
             },
             ClientMessage::VendorCatalogRequest {
                 npc_entity_id: 1_000_007,
@@ -1414,6 +1444,7 @@ mod tests {
                 ClientMessage::CraftRequest {
                     station_object_id: 3_000_008,
                     recipe_id: "craft_minor_healing_potion".into(),
+                    request_id: None,
                 },
                 r#""station_object_id":3000008"#,
             ),

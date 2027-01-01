@@ -73,6 +73,12 @@ use tracing::{debug, info, warn};
 
 /// Commands sent from the Gateway layer into a Zone worker.
 pub enum ZoneCommand {
+    /// Carries an echo-only correlation ID for a player inventory command.
+    WithInventoryRequestId {
+        entity_id: u64,
+        request_id: String,
+        inner: Box<ZoneCommand>,
+    },
     /// Registers the gateway connection for an entity so the loading-gate
     /// timeout can disconnect it.
     RegisterConnection {
@@ -367,11 +373,16 @@ impl ZoneCommand {
 struct ZoneSender {
     inner: mpsc::Sender<ZoneCommand>,
     epoch: Option<(u64, u64)>,
+    inventory_request_id: Option<String>,
 }
 
 impl From<mpsc::Sender<ZoneCommand>> for ZoneSender {
     fn from(inner: mpsc::Sender<ZoneCommand>) -> Self {
-        Self { inner, epoch: None }
+        Self {
+            inner,
+            epoch: None,
+            inventory_request_id: None,
+        }
     }
 }
 
@@ -389,6 +400,49 @@ impl ZoneSender {
                 | ZoneCommand::LeaveInBackground { .. }
                 | ZoneCommand::WithEpoch { .. }
         );
+        let cmd = match self.inventory_request_id.as_ref() {
+            Some(request_id) => {
+                let unwrapped = match &cmd {
+                    ZoneCommand::WithEpoch { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                let entity_id = match unwrapped {
+                    ZoneCommand::LootPickup { entity_id, .. }
+                    | ZoneCommand::ItemEquip { entity_id, .. }
+                    | ZoneCommand::ItemUnequip { entity_id, .. }
+                    | ZoneCommand::ItemUse { entity_id, .. }
+                    | ZoneCommand::ItemDrop { entity_id, .. }
+                    | ZoneCommand::WorldObjectInteract { entity_id, .. }
+                    | ZoneCommand::CraftRequest { entity_id, .. }
+                    | ZoneCommand::QuestTurnIn { entity_id, .. } => Some(*entity_id),
+                    _ => None,
+                };
+                match entity_id {
+                    Some(entity_id) => match cmd {
+                        ZoneCommand::WithEpoch {
+                            entity_id: epoch_entity,
+                            zone_epoch,
+                            inner,
+                        } => ZoneCommand::WithEpoch {
+                            entity_id: epoch_entity,
+                            zone_epoch,
+                            inner: Box::new(ZoneCommand::WithInventoryRequestId {
+                                entity_id,
+                                request_id: request_id.clone(),
+                                inner,
+                            }),
+                        },
+                        other => ZoneCommand::WithInventoryRequestId {
+                            entity_id,
+                            request_id: request_id.clone(),
+                            inner: Box::new(other),
+                        },
+                    },
+                    None => cmd,
+                }
+            }
+            None => cmd,
+        };
         let cmd = match self.epoch {
             Some((entity_id, zone_epoch)) if !pass_through => ZoneCommand::WithEpoch {
                 entity_id,
@@ -416,6 +470,11 @@ impl ZoneHandle {
         let mut scoped = self.clone();
         scoped.tx.epoch = Some((entity_id, zone_epoch));
         scoped
+    }
+
+    pub fn with_inventory_request_id(mut self, request_id: Option<String>) -> Self {
+        self.tx.inventory_request_id = request_id;
+        self
     }
 
     pub fn zone_id(&self) -> u32 {
@@ -3429,6 +3488,7 @@ struct WorldState {
     completed_departed_economy_records: BTreeMap<i64, CharacterRecord>,
     economy_departures_managed: bool,
     economy_grant_counter: u64,
+    inventory_error_request_id: Option<String>,
 }
 
 impl WorldState {
@@ -3470,6 +3530,7 @@ impl WorldState {
             completed_departed_economy_records: BTreeMap::new(),
             economy_departures_managed: false,
             economy_grant_counter: 0,
+            inventory_error_request_id: None,
         }
     }
 
@@ -8457,6 +8518,26 @@ pub fn spawn_zone(
                         },
                         other => other,
                     };
+                    world.inventory_error_request_id = None;
+                    let cmd = match cmd {
+                        ZoneCommand::WithInventoryRequestId {
+                            entity_id,
+                            request_id,
+                            inner,
+                        } => {
+                            if !crate::protocol::is_valid_request_id(&request_id) {
+                                world.send_error_to(
+                                    entity_id,
+                                    ErrorCode::BadMessage,
+                                    "request_id must be 1..=64 non-control ASCII characters",
+                                );
+                                continue;
+                            }
+                            world.inventory_error_request_id = Some(request_id);
+                            *inner
+                        }
+                        other => other,
+                    };
                     let (cmd, background) = cmd.into_leave_mode();
                     match cmd {
                         ZoneCommand::Join { entity_id, name, record, is_new_character, outbound, reply } => {
@@ -8745,6 +8826,9 @@ pub fn spawn_zone(
                                 .await;
                             let _ = reply.send(res);
                         }
+                        ZoneCommand::WithInventoryRequestId { .. } => {
+                            unreachable!("inventory request ID is unwrapped before dispatch")
+                        }
                         ZoneCommand::WithEpoch {
                             entity_id,
                             zone_epoch,
@@ -8773,6 +8857,7 @@ pub fn spawn_zone(
                     tick_counter.store(world.tick, Ordering::Relaxed);
                 }
             }
+            world.inventory_error_request_id = None;
             world.flush_asset_notifications();
         }
     });
@@ -10526,8 +10611,38 @@ impl ZoneManager {
         }
     }
 
-    async fn handle_command(&mut self, cmd: ZoneCommand) {
+    async fn handle_command(&mut self, mut cmd: ZoneCommand) {
+        let mut context = None;
+        if let ZoneCommand::WithInventoryRequestId {
+            entity_id,
+            request_id,
+            inner,
+        } = cmd
+        {
+            cmd = *inner;
+            let Some(&zid) = self.entity_zones.get(&entity_id) else {
+                return;
+            };
+            let Some(z) = self.zones.get_mut(&zid) else {
+                return;
+            };
+            if !crate::protocol::is_valid_request_id(&request_id) {
+                z.send_error_to(
+                    entity_id,
+                    ErrorCode::BadMessage,
+                    "request_id must be 1..=64 non-control ASCII characters",
+                );
+                return;
+            }
+            z.inventory_error_request_id = Some(request_id);
+            context = Some(zid);
+        }
         self.handle_command_inner(cmd).await;
+        if let Some(zid) = context {
+            if let Some(z) = self.zones.get_mut(&zid) {
+                z.inventory_error_request_id = None;
+            }
+        }
         for zone in self.zones.values_mut() {
             zone.flush_asset_notifications();
         }
@@ -11113,6 +11228,9 @@ impl ZoneManager {
                 if let Some(z) = self.zones.get_mut(&ZONE_2_ID) {
                     z.handle_ai_reply(reply);
                 }
+            }
+            ZoneCommand::WithInventoryRequestId { .. } => {
+                unreachable!("inventory request ID is unwrapped before dispatch")
             }
             ZoneCommand::LeaveInBackground { .. } => {
                 unreachable!("background leave is normalized before dispatch")

@@ -564,11 +564,25 @@ impl HeadlessClient {
             msg,
             self.zone_epoch.load(Ordering::SeqCst),
         )?;
-        self.send_raw_bytes(&frame).await?;
-        let value = serde_json::from_slice::<serde_json::Value>(&frame[4..])
+        let mut value = serde_json::from_slice::<serde_json::Value>(&frame[4..])
             .map_err(|e| format!("serialize failed: {e}"))?;
-        let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        self.track_inventory_action(kind, &frame);
+        let kind = value
+            .get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
+        let frame = if is_inventory_action(&kind) {
+            if value.get("request_id").and_then(|v| v.as_str()).is_none() {
+                value["request_id"] = serde_json::Value::String(next_qa_request_id("inventory"));
+            }
+            let payload =
+                serde_json::to_vec(&value).map_err(|e| format!("serialize failed: {e}"))?;
+            encode_frame(&payload)?
+        } else {
+            frame
+        };
+        self.send_raw_bytes(&frame).await?;
+        self.track_inventory_action(&kind, &frame);
         Ok(())
     }
 
@@ -579,6 +593,7 @@ impl HeadlessClient {
         code: &str,
         message: &str,
         command: Option<&str>,
+        request_id: Option<&str>,
     ) -> Result<bool, String> {
         if !is_inventory_economy_conflict(code, command) {
             return Ok(false);
@@ -586,7 +601,9 @@ impl HeadlessClient {
         if let Some(retry) = &self.inventory_retry {
             let sent: serde_json::Value = serde_json::from_slice(&retry.frame[4..])
                 .map_err(|e| format!("invalid stored inventory command: {e}"))?;
-            if sent.get("type").and_then(|t| t.as_str()) != command {
+            if sent.get("type").and_then(|t| t.as_str()) != command
+                || sent.get("request_id").and_then(|t| t.as_str()) != request_id
+            {
                 return Ok(false);
             }
         }
@@ -789,30 +806,47 @@ impl HeadlessClient {
 
     /// Send `LootPickup`.
     pub async fn loot_pickup(&mut self, loot_id: u64) -> Result<(), String> {
-        self.send(&ClientMessage::LootPickup { loot_id }).await
+        self.send(&ClientMessage::LootPickup {
+            loot_id,
+            request_id: None,
+        })
+        .await
     }
 
     /// Send `ItemEquip`.
     pub async fn item_equip(&mut self, bag_slot: u8) -> Result<(), String> {
-        self.send(&ClientMessage::ItemEquip { bag_slot }).await
+        self.send(&ClientMessage::ItemEquip {
+            bag_slot,
+            request_id: None,
+        })
+        .await
     }
 
     /// Send `ItemUnequip`.
     pub async fn item_unequip(&mut self, equip_slot: &str) -> Result<(), String> {
         self.send(&ClientMessage::ItemUnequip {
             equip_slot: equip_slot.to_string(),
+            request_id: None,
         })
         .await
     }
 
     /// Send `ItemUse`.
     pub async fn item_use(&mut self, bag_slot: u8) -> Result<(), String> {
-        self.send(&ClientMessage::ItemUse { bag_slot }).await
+        self.send(&ClientMessage::ItemUse {
+            bag_slot,
+            request_id: None,
+        })
+        .await
     }
 
     /// Send `ItemDrop`.
     pub async fn item_drop(&mut self, bag_slot: u8) -> Result<(), String> {
-        self.send(&ClientMessage::ItemDrop { bag_slot }).await
+        self.send(&ClientMessage::ItemDrop {
+            bag_slot,
+            request_id: None,
+        })
+        .await
     }
 
     /// Send `QuestAccept`.
@@ -841,6 +875,7 @@ impl HeadlessClient {
         self.send(&ClientMessage::QuestTurnIn {
             npc_entity_id,
             quest_id: quest_id.to_string(),
+            request_id: None,
         })
         .await
     }
@@ -892,8 +927,11 @@ impl HeadlessClient {
 
     /// Interact with a world object (`seat`, `door`, or `harvest_node`) (`ADR-0018`).
     pub async fn world_object_interact(&mut self, object_id: u64) -> Result<(), String> {
-        self.send(&ClientMessage::WorldObjectInteract { object_id })
-            .await
+        self.send(&ClientMessage::WorldObjectInteract {
+            object_id,
+            request_id: None,
+        })
+        .await
     }
 
     /// Toggle `/sit` posture or snap into a nearby seat (`ADR-0018`).
@@ -1054,11 +1092,17 @@ impl HeadlessClient {
                             code,
                             message,
                             command,
+                            request_id,
                             ..
                         } = &m
                         {
                             if self
-                                .retry_inventory_conflict(code, message, command.as_deref())
+                                .retry_inventory_conflict(
+                                    code,
+                                    message,
+                                    command.as_deref(),
+                                    request_id.as_deref(),
+                                )
                                 .await?
                             {
                                 deadline += Duration::from_millis(500);
@@ -1146,8 +1190,9 @@ impl HeadlessClient {
                     let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
                     let message = v.get("message").and_then(|c| c.as_str()).unwrap_or("");
                     let command = v.get("command").and_then(|c| c.as_str());
+                    let request_id = v.get("request_id").and_then(|c| c.as_str());
                     if self
-                        .retry_inventory_conflict(code, message, command)
+                        .retry_inventory_conflict(code, message, command, request_id)
                         .await?
                     {
                         continue;
@@ -1820,6 +1865,7 @@ impl HeadlessClient {
         self.send(&ClientMessage::CraftRequest {
             station_object_id,
             recipe_id: recipe_id.to_string(),
+            request_id: None,
         })
         .await
     }
@@ -2067,35 +2113,53 @@ mod tests {
                 sock.read_exact(&mut body).await.expect("body");
                 body
             }
-            let conflict = frame(serde_json::json!({
-                "type": "Error",
-                "code": "economy_conflict",
-                "message": "inventory action rejected",
-                "command": "ItemEquip"
-            }));
-            let loot_conflict = frame(serde_json::json!({
-                "type": "Error",
-                "code": "economy_conflict",
-                "message": "inventory action rejected",
-                "command": "LootPickup"
-            }));
+            fn conflict_for(request: &[u8]) -> Vec<u8> {
+                let request: serde_json::Value = serde_json::from_slice(request).expect("request");
+                let id = request["request_id"]
+                    .as_str()
+                    .expect("inventory request_id");
+                assert!(id.starts_with("qa-inventory-"));
+                frame(serde_json::json!({
+                    "type": "Error",
+                    "code": "economy_conflict",
+                    "message": "inventory action rejected",
+                    "command": request["type"],
+                    "request_id": id
+                }))
+            }
             let response = frame(serde_json::json!({"type": "HelloAck",
                 "protocol_version": PROTOCOL_VERSION, "server_tick_rate": SERVER_TICK_RATE}));
 
             let first = read(&mut sock).await;
-            sock.write_all(&conflict).await.expect("conflict");
+            let unrelated = frame(serde_json::json!({
+                "type": "Error",
+                "code": "economy_conflict",
+                "message": "different inventory request",
+                "command": "ItemEquip",
+                "request_id": "another-request"
+            }));
+            sock.write_all(&unrelated)
+                .await
+                .expect("unrelated conflict");
+            sock.write_all(&conflict_for(&first))
+                .await
+                .expect("conflict");
             let sent = Instant::now();
             let retry = read(&mut sock).await;
             assert_eq!(first, retry);
             assert!(sent.elapsed() >= Duration::from_millis(200));
             sock.write_all(&response).await.expect("response");
 
-            let first = read(&mut sock).await;
+            let loot = read(&mut sock).await;
+            let first_value: serde_json::Value = serde_json::from_slice(&first).unwrap();
+            let loot_value: serde_json::Value = serde_json::from_slice(&loot).unwrap();
+            assert_ne!(first_value["request_id"], loot_value["request_id"]);
+            let loot_conflict = conflict_for(&loot);
             sock.write_all(&loot_conflict)
                 .await
                 .expect("first conflict");
             let retry = read(&mut sock).await;
-            assert_eq!(first, retry);
+            assert_eq!(loot, retry);
             sock.write_all(&loot_conflict)
                 .await
                 .expect("second conflict");
@@ -2118,6 +2182,12 @@ mod tests {
 
         let mut client = HeadlessClient::connect(&addr).await.expect("connect");
         client.item_equip(0).await.expect("equip");
+        let unrelated = client.recv(Duration::from_secs(2)).await.expect("receive");
+        assert!(matches!(
+            unrelated,
+            Some(ServerMessage::Error { request_id: Some(ref id), .. }) if id == "another-request"
+        ));
+        assert_eq!(client.inventory_retry_count, 0);
         let started = Instant::now();
         let response = client.recv(Duration::from_secs(2)).await.expect("receive");
         assert!(matches!(response, Some(ServerMessage::HelloAck { .. })));

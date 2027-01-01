@@ -95,7 +95,7 @@ impl WorldState {
                         "economy operation already in flight; retry the inventory action",
                         player.zone_epoch,
                     )
-                    .with_request_id(self.vendor_error_request_id.clone())
+                    .with_request_id(self.inventory_error_request_id.clone())
                     .with_inventory_command(command),
                 );
                 return true;

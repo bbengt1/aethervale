@@ -1148,7 +1148,9 @@ async fn handle_connection<S: SessionStore>(
                         continue;
                     }
                     if let Some(ep) = client_zone_epoch {
-                        scoped_zone = zone.with_client_epoch(entity_id, ep);
+                        scoped_zone = zone
+                            .with_client_epoch(entity_id, ep)
+                            .with_inventory_request_id(crate::protocol::inventory_request_id(&msg));
                         &scoped_zone
                     } else {
                         if !matches!(msg, ClientMessage::MoveInput { .. }) {
@@ -1223,7 +1225,7 @@ async fn handle_connection<S: SessionStore>(
                         )
                         .await;
                     }
-                    ClientMessage::LootPickup { loot_id } => {
+                    ClientMessage::LootPickup { loot_id, .. } => {
                         zone.send_with_epoch(
                             entity_id,
                             ep,
@@ -1231,16 +1233,16 @@ async fn handle_connection<S: SessionStore>(
                         )
                         .await;
                     }
-                    ClientMessage::ItemEquip { bag_slot } => {
+                    ClientMessage::ItemEquip { bag_slot, .. } => {
                         zone.send_item_equip(entity_id, bag_slot).await;
                     }
-                    ClientMessage::ItemUnequip { equip_slot } => {
+                    ClientMessage::ItemUnequip { equip_slot, .. } => {
                         zone.send_item_unequip(entity_id, equip_slot).await;
                     }
-                    ClientMessage::ItemUse { bag_slot } => {
+                    ClientMessage::ItemUse { bag_slot, .. } => {
                         zone.send_item_use(entity_id, bag_slot).await;
                     }
-                    ClientMessage::ItemDrop { bag_slot } => {
+                    ClientMessage::ItemDrop { bag_slot, .. } => {
                         zone.send_item_drop(entity_id, bag_slot).await;
                     }
                     ClientMessage::QuestAccept {
@@ -1256,6 +1258,7 @@ async fn handle_connection<S: SessionStore>(
                     ClientMessage::QuestTurnIn {
                         npc_entity_id,
                         quest_id,
+                        ..
                     } => {
                         zone.send_quest_turn_in(entity_id, npc_entity_id, quest_id)
                             .await;
@@ -1483,7 +1486,7 @@ async fn handle_connection<S: SessionStore>(
                         zone.send_zone_transfer_ready(entity_id, transfer_epoch)
                             .await;
                     }
-                    ClientMessage::WorldObjectInteract { object_id } => {
+                    ClientMessage::WorldObjectInteract { object_id, .. } => {
                         zone.send_world_object_interact(entity_id, object_id).await;
                     }
                     ClientMessage::EmoteSit => {
@@ -1563,6 +1566,7 @@ async fn handle_connection<S: SessionStore>(
                     ClientMessage::CraftRequest {
                         station_object_id,
                         recipe_id,
+                        ..
                     } => {
                         zone.send_craft_request(entity_id, station_object_id, recipe_id)
                             .await;
