@@ -271,6 +271,23 @@ class TestDoorOpeningsAllSides(unittest.TestCase):
         self.assertAlmostEqual(found[0]["gap_offset_from_wall_center_cm"], 0.0, places=1)
         self.assertNotIn("+X", {d["side"] for d in found})
 
+
+    def test_raised_floor_door_found_by_band_sweep(self) -> None:
+        tris = []
+        # 80 cm plinth wall all around the -X face, door 240 cm wide starting above the plinth.
+        tris += self._wall_x(0.0, 0.0, 800.0, 0.0, 80.0)
+        tris += self._wall_x(0.0, 0.0, 280.0, 80.0, 400.0)
+        tris += self._wall_x(0.0, 520.0, 800.0, 80.0, 400.0)
+        tris += self._wall_y(0.0, 0.0, 1000.0, 0.0, 400.0)
+        tris += self._wall_y(800.0, 0.0, 1000.0, 0.0, 400.0)
+        lo, hi = (0.0, 0.0, 0.0), (1000.0, 800.0, 400.0)
+        self.assertEqual(bind_fab_assets.measure_door_openings_all_sides(tris, lo, hi), [])
+        found = bind_fab_assets.measure_door_openings_all_sides(tris, lo, hi, band_low_cm=100.0, band_high_cm=220.0)
+        self.assertEqual(found[0]["side"], "-X")
+        self.assertAlmostEqual(found[0]["gap_width_cm"], 240.0, places=1)
+        floor = [((0.0, 0.0, 80.0), (1000.0, 0.0, 80.0), (1000.0, 800.0, 80.0))]
+        self.assertEqual(bind_fab_assets.estimate_floor_heights_cm(floor, lo)[0]["height_cm"], 80.0)
+
 if __name__ == "__main__":
     unittest.main()
 

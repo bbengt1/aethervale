@@ -772,6 +772,8 @@ def measure_door_openings_all_sides(
     bounds_min_cm: tuple[float, float, float],
     bounds_max_cm: tuple[float, float, float],
     slab_fraction: float = 0.25,
+    band_low_cm: float = DOOR_BAND_LOW_CM,
+    band_high_cm: float = DOOR_BAND_HIGH_CM,
 ) -> list[dict[str, Any]]:
     """Ground-floor openings on each of the four outer walls (+X, -X, +Y, -Y), in mesh space.
 
@@ -783,8 +785,8 @@ def measure_door_openings_all_sides(
     size = [bounds_max_cm[i] - bounds_min_cm[i] for i in range(3)]
     if min(size) <= 1e-3 or not triangles:
         return []
-    low = bounds_min_cm[2] + DOOR_BAND_LOW_CM
-    high = bounds_min_cm[2] + DOOR_BAND_HIGH_CM
+    low = bounds_min_cm[2] + band_low_cm
+    high = bounds_min_cm[2] + band_high_cm
     found: list[dict[str, Any]] = []
     for side, depth_axis, along_axis, positive in (
         ("+X", 0, 1, True),
@@ -828,10 +830,37 @@ def measure_door_openings_all_sides(
                         "gap_center_along_cm": round(mid, 2),
                         "gap_offset_from_wall_center_cm": round(mid - along_center, 2),
                         "along_axis": "Y" if along_axis == 1 else "X",
+                        "band_low_cm": round(band_low_cm, 1),
                     }
                 )
     found.sort(key=lambda d: -d["gap_width_cm"])
     return found
+
+
+def estimate_floor_heights_cm(triangles: Any, bounds_min_cm: tuple[float, float, float], max_rise_cm: float = 300.0) -> list[dict[str, float]]:
+    """Heights (above the mesh base) of the largest upward-facing flat surfaces in the lowest few metres.
+
+    A ground floor raised on a plinth or steps shows up as a big flat area above 0 cm.
+    """
+    areas: dict[int, float] = {}
+    base = bounds_min_cm[2]
+    for tri in triangles or ():
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = tri
+        if max(az, bz, cz) - min(az, bz, cz) > 2.0:
+            continue
+        nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        area = 0.5 * abs(nz)
+        rise = (az + bz + cz) / 3.0 - base
+        if area <= 0.0 or rise > max_rise_cm:
+            continue
+        key = int(round(rise / 5.0))
+        areas[key] = areas.get(key, 0.0) + area
+    top = sorted(areas.items(), key=lambda kv: -kv[1])[:4]
+    return [{"height_cm": k * 5.0, "area_m2": round(v / 10000.0, 2)} for k, v in top]
+
+
+DOOR_BAND_SWEEP_LOWS_CM = (30.0, 60.0, 100.0, 150.0)
+DOOR_BAND_SWEEP_HEIGHT_CM = 120.0
 
 
 def kit_footprint_report(slots_doc: dict[str, Any], discovered: list[DiscoveredAsset]) -> dict[str, Any]:
@@ -895,6 +924,15 @@ def kit_footprint_report(slots_doc: dict[str, Any], discovered: list[DiscoveredA
         triangles = getattr(best, "building_triangles", None)
         entry["triangles_read"] = len(triangles) if triangles else 0
         candidates = measure_door_openings_all_sides(triangles, lo, hi) if triangles else []
+        if triangles and not candidates:
+            # Raised ground floor (plinth/steps) can hide a doorway from the default band.
+            for band_low in DOOR_BAND_SWEEP_LOWS_CM[1:]:
+                candidates = measure_door_openings_all_sides(
+                    triangles, lo, hi, band_low_cm=band_low, band_high_cm=band_low + DOOR_BAND_SWEEP_HEIGHT_CM
+                )
+                if candidates:
+                    break
+        entry["floor_heights_cm"] = estimate_floor_heights_cm(triangles, lo) if triangles else []
         entry["door_candidates"] = candidates
         if candidates and "door_local_offset" not in slot:
             pick = candidates[0]
