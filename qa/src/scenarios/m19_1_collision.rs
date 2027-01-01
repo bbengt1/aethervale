@@ -567,7 +567,7 @@ impl Bot {
                     let radial = if d > 3.45 { 0.5 } else { 0.15 };
                     (tan.0 + tx * radial, tan.1 + tz * radial)
                 };
-                let dir = ravager_kite_direction(zone, me, xz(t), dir);
+                let dir = ravager_kite_direction(zone, me, dir);
                 let yaw = yaw_to((0.0, 0.0), dir);
                 let seq = self.client.send_move(1, 0, 0, yaw, true).await?;
                 if self.hp < 70 {
@@ -689,78 +689,42 @@ fn is_hostile(archetype: &str) -> bool {
 }
 
 const RAVAGER_HOME: (f64, f64) = (0.0, -58.0);
-// Well inside the server's 25 m leash, leaving room for the chasing NPC.
-const RAVAGER_KITE_RADIUS: f64 = 12.0;
 
-/// Apply the leash and collider constraints to every kiting move, including
-/// running away from the Hollow Ravager when it is too close.
-fn ravager_kite_direction(
-    zone: &Zone,
-    me: (f64, f64),
-    npc: (f64, f64),
-    preferred: (f64, f64),
-) -> (f64, f64) {
-    if zone.id != ZONE_2_ID {
+/// Gradually steer every Hollow Ravager kiting move toward its home.
+/// Retreating directly away from the Ravager otherwise drags it past its
+/// 25 m leash, where it returns home and restores its health.
+fn ravager_kite_direction(zone: &Zone, me: (f64, f64), preferred: (f64, f64)) -> (f64, f64) {
+    const START: f64 = 6.0;
+    let home_dist = dist(me, RAVAGER_HOME);
+    let len = preferred.0.hypot(preferred.1);
+    if zone.id != ZONE_2_ID || home_dist <= START || len < 1e-9 {
         return preferred;
     }
-    let normalize = |v: (f64, f64)| {
-        let len = v.0.hypot(v.1);
-        if len < 1e-9 {
-            (1.0, 0.0)
-        } else {
-            (v.0 / len, v.1 / len)
-        }
+    let weight = ((home_dist - START) / 10.0).min(1.6);
+    let inward = (
+        (RAVAGER_HOME.0 - me.0) / home_dist,
+        (RAVAGER_HOME.1 - me.1) / home_dist,
+    );
+    // Adding only an inward component leaves a straight outward retreat
+    // pointing outward until the inward weight exceeds 1. Add a sideways
+    // component so that outward retreats turn toward home earlier.
+    let outward = (-(preferred.0 * inward.0 + preferred.1 * inward.1) / len).max(0.0);
+    let tangent = (-inward.1, inward.0);
+    let side = if preferred.0 * tangent.0 + preferred.1 * tangent.1 < 0.0 {
+        -1.0
+    } else {
+        1.0
     };
-    let at = |v: (f64, f64), s: f64| (me.0 + v.0 * s, me.1 + v.1 * s);
-    let current_home = dist(me, RAVAGER_HOME);
-    let local: Vec<_> = zone
-        .cols
-        .iter()
-        .filter(|c| c.gap(me.0, me.1, RADIUS) < 2.0)
-        .map(|c| (c, c.gap(me.0, me.1, RADIUS)))
-        .collect();
-    let leash_ok = |v: (f64, f64)| {
-        let end = dist(at(v, 1.4), RAVAGER_HOME);
-        end <= RAVAGER_KITE_RADIUS || (current_home > RAVAGER_KITE_RADIUS && end < current_home)
-    };
-    let clear = |v: (f64, f64)| {
-        local.iter().all(|&(c, start)| {
-            (1..=4).all(|step| {
-                let q = at(v, 0.35 * f64::from(step));
-                let gap = c.gap(q.0, q.1, RADIUS);
-                // The client may start a fight pressed against a probed collider.
-                // Allow moving away from it or sliding along it.
-                !c.in_band(zone.height(q.0, q.1)) || gap >= 0.05 || gap >= start - 0.001
-            })
-        })
-    };
-    let pref = normalize(preferred);
-    if leash_ok(pref) && clear(pref) {
-        return preferred;
+    let sideways = side * outward * weight;
+    let dir = (
+        preferred.0 / len + inward.0 * weight + tangent.0 * sideways,
+        preferred.1 / len + inward.1 * weight + tangent.1 * sideways,
+    );
+    if dir.0.hypot(dir.1) < 0.25 {
+        // Avoid cancelling out when the preferred move points straight outward.
+        return (-inward.1 + inward.0 * 0.5, inward.0 + inward.1 * 0.5);
     }
-
-    let score = |v: (f64, f64)| {
-        let q = at(v, RUN_STEP);
-        let d = dist(q, npc);
-        let mut penalty = (d - 3.35).abs() * 4.0;
-        if d < 3.0 {
-            penalty += (3.0 - d) * 5.0;
-        }
-        penalty += 0.35 * (1.0 - (v.0 * pref.0 + v.1 * pref.1));
-        penalty + 0.08 * dist(q, RAVAGER_HOME)
-    };
-    let best = |avoid_colliders: bool| {
-        (0..32)
-            .map(|i| {
-                let a = f64::from(i) * 2.0 * PI / 32.0;
-                (a.cos(), a.sin())
-            })
-            .filter(|&v| leash_ok(v) && (!avoid_colliders || clear(v)))
-            .min_by(|&a, &b| score(a).total_cmp(&score(b)))
-    };
-    best(true)
-        .or_else(|| best(false))
-        .unwrap_or_else(|| normalize((RAVAGER_HOME.0 - me.0, RAVAGER_HOME.1 - me.1)))
+    dir
 }
 
 fn yaw_to(from: (f64, f64), to: (f64, f64)) -> f32 {
@@ -1348,61 +1312,32 @@ mod tests {
     }
 
     #[test]
-    fn ravager_kiting_retreats_inward_at_the_leash_boundary() {
+    fn ravager_kiting_steers_back_toward_home() {
         let zone = Zone {
             id: ZONE_2_ID,
             cols: Vec::new(),
             terrain: HeightmapTerrain::zone_1(),
             grid: Vec::new(),
         };
-        // Previous fights drifted away from home in this direction.
-        let npc = (8.5, -63.0);
-        let me = (10.6, -65.4);
-        let away = (me.0 - npc.0, me.1 - npc.1);
-        let dir = ravager_kite_direction(&zone, me, npc, away);
-        let len = dir.0.hypot(dir.1);
-        let end = (me.0 + dir.0 / len * 1.4, me.1 + dir.1 / len * 1.4);
-        assert!(dist(end, RAVAGER_HOME) < dist(me, RAVAGER_HOME));
-
-        let outside = (20.0, -72.0);
-        let dir = ravager_kite_direction(&zone, outside, (18.0, -70.0), (1.0, -1.0));
-        let len = dir.0.hypot(dir.1);
-        let end = (outside.0 + dir.0 / len * 1.4, outside.1 + dir.1 / len * 1.4);
-        assert!(dist(end, RAVAGER_HOME) < dist(outside, RAVAGER_HOME));
-
-        // Inside the arena, an unobstructed original move is preserved.
-        let preferred = (1.0, 0.0);
+        let center = (1.0, -57.0);
         assert_eq!(
-            ravager_kite_direction(&zone, (0.0, -58.0), (-3.0, -58.0), preferred),
-            preferred
+            ravager_kite_direction(&zone, center, (1.0, 0.0)),
+            (1.0, 0.0)
         );
-    }
 
-    #[test]
-    fn ravager_kiting_moves_away_from_a_blocking_collider() {
-        let collider = Col {
-            id: "test_boulder".into(),
-            x: 1.0,
-            z: -58.0,
-            r: 0.6,
-            obb: None,
-            y_min: -100.0,
-            y_max: 100.0,
-        };
-        let zone = Zone {
-            id: ZONE_2_ID,
-            cols: vec![collider],
-            terrain: HeightmapTerrain::zone_1(),
-            grid: Vec::new(),
-        };
-        let me = (0.0, -58.0);
-        let dir = ravager_kite_direction(&zone, me, (-3.0, -58.0), (1.0, 0.0));
-        let len = dir.0.hypot(dir.1);
-        let end = (me.0 + dir.0 / len * RUN_STEP, me.1 + dir.1 / len * RUN_STEP);
-        assert!(zone.cols[0].gap(end.0, end.1, RADIUS) >= -0.001);
-
-        let away = (-1.0, 0.0);
-        assert_eq!(ravager_kite_direction(&zone, me, (-3.0, -55.0), away), away);
+        // Direct retreat away from the Ravager, including straight outward.
+        for me in [(10.0, -64.0), (-12.0, -68.0), (0.0, -44.0), (18.0, -58.0)] {
+            let r = dist(me, RAVAGER_HOME);
+            let outward = ((me.0 - RAVAGER_HOME.0) / r, (me.1 - RAVAGER_HOME.1) / r);
+            for preferred in [outward, (-outward.1, outward.0)] {
+                let dir = ravager_kite_direction(&zone, me, preferred);
+                let len = dir.0.hypot(dir.1);
+                assert!(len > 0.25);
+                let end = (me.0 + dir.0 / len * 1.4, me.1 + dir.1 / len * 1.4);
+                let original_end = (me.0 + preferred.0 * 1.4, me.1 + preferred.1 * 1.4);
+                assert!(dist(end, RAVAGER_HOME) < dist(original_end, RAVAGER_HOME));
+            }
+        }
     }
 }
 
