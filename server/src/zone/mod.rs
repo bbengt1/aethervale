@@ -3095,8 +3095,8 @@ fn build_zone_3_npcs(terrain: &dyn TerrainSampler) -> BTreeMap<u64, ZoneNpc> {
             entity_id: NPC_ENTITY_ID_BASE + 200,
             archetype: ARCHETYPE_VENDOR,
             name: "Garrick Ironhand",
-            home_position: at(-42.0, -14.0),
-            position: at(-42.0, -14.0),
+            home_position: at(-33.0, -17.2),
+            position: at(-33.0, -17.2),
             yaw: 0.0,
             speed: 0.0,
             move_speed: 0.0,
@@ -3240,8 +3240,8 @@ fn build_zone_3_npcs(terrain: &dyn TerrainSampler) -> BTreeMap<u64, ZoneNpc> {
             entity_id: NPC_ENTITY_ID_BASE + 205,
             archetype: ARCHETYPE_VENDOR,
             name: "Hobb Barrelwick",
-            home_position: at(28.0, 39.0),
-            position: at(28.0, 39.0),
+            home_position: at(20.0, 39.0),
+            position: at(20.0, 39.0),
             yaw: 0.0,
             speed: 0.0,
             move_speed: 0.0,
@@ -3300,8 +3300,8 @@ fn build_zone_3_npcs(terrain: &dyn TerrainSampler) -> BTreeMap<u64, ZoneNpc> {
             entity_id: NPC_ENTITY_ID_BASE + 207,
             archetype: ARCHETYPE_GUARD,
             name: "Aldous Goldquill",
-            home_position: at(-4.0, -46.0),
-            position: at(-4.0, -46.0),
+            home_position: at(0.0, -31.5),
+            position: at(0.0, -31.5),
             yaw: 0.0,
             speed: 0.0,
             move_speed: 0.0,
@@ -12921,7 +12921,7 @@ mod tests {
     #[tokio::test]
     async fn km_e2_quantity_bounds_are_bad_message() {
         let (mut world, mut rx, _s, _r) =
-            km_world("q@test.invalid", "QtyTest", -42.0, -12.0, 100_000, vec![]).await;
+            km_world("q@test.invalid", "QtyTest", -33.0, -15.2, 100_000, vec![]).await;
         for q in [0u32, 201] {
             world.handle_vendor_buy(
                 1,
@@ -12964,7 +12964,7 @@ mod tests {
             quantity: 10,
         });
         let (mut world, mut rx, store, rec) =
-            km_world("fit@test.invalid", "FitTest", -42.0, -12.0, 5_000, bag).await;
+            km_world("fit@test.invalid", "FitTest", -33.0, -15.2, 5_000, bag).await;
         world.vendor_clock_unix = Some(1_900_000_000);
         // Part of a limited item already bought from Garrick.
         world.handle_vendor_buy(
@@ -12985,7 +12985,7 @@ mod tests {
         let db_before = reload(&store, &rec).await;
 
         // Walk to Hobb Barrelwick and try 200 loaves.
-        world.players.get_mut(&1).unwrap().position = Vec3::new(28.0, 0.0, 37.0);
+        world.players.get_mut(&1).unwrap().position = Vec3::new(20.0, 0.0, 37.0);
         world.handle_vendor_buy(
             1,
             1_000_205,
@@ -13040,7 +13040,7 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "spread@test.invalid",
             "SpreadTest",
-            28.0,
+            20.0,
             37.0,
             5_000,
             vec![],
@@ -13109,33 +13109,29 @@ mod tests {
             Trip {
                 npc: 1_000_200, // Garrick Ironhand, Blacksmith, east door
                 item: "copper_dagger",
-                door: (-26.0, -14.0),
-                wall_start: (-24.0, -19.0),
+                door: (-26.3, -15.485),
+                wall_start: (-24.0, -19.2),
                 route: &[
                     (0.0, 10.0),
                     (-10.0, 10.0),
-                    (-10.0, -14.0),
-                    (-24.0, -14.0),
-                    (-28.0, -14.0),
-                    (-38.0, -14.0), // customer point in front of the counter
-                    (-38.0, -8.5),
-                    (-42.0, -8.5),
-                    (-42.0, -12.5),
+                    (-10.0, -15.485),
+                    (-24.0, -15.485),
+                    (-28.0, -15.485),
+                    (-29.0, -15.485),
+                    (-29.0, -17.2), // customer point in front of the counter
                 ],
             },
             Trip {
                 npc: 1_000_205, // Hobb Barrelwick, Provisioner, west door
                 item: "loaf_of_bread",
                 door: (12.0, 39.0),
-                wall_start: (10.0, 45.0),
+                wall_start: (10.0, 36.0),
                 route: &[
                     (2.0, 39.0),
-                    (10.0, 39.0),
-                    (14.0, 39.0),
-                    (24.0, 39.0),
-                    (24.0, 34.0),
-                    (28.0, 34.0),
-                    (28.0, 37.5),
+                    (10.0, 38.54),
+                    (14.5, 38.54),
+                    (16.0, 38.54),
+                    (16.0, 39.0), // customer point in front of the counter
                 ],
             },
         ];
@@ -13384,16 +13380,16 @@ mod tests {
             "gar-door@test.invalid",
             "GarDoor",
             -23.0,
-            -14.0,
+            -15.485,
             1_000,
             vec![],
         )
         .await;
-        los_set_player(&mut world, -23.0, -14.0);
+        los_set_player(&mut world, -23.0, -15.485);
         los_walk(
             &mut world,
             &mut rx,
-            &[(-26.3, -14.0), (-29.0, -14.0), (-38.0, -14.0)],
+            &[(-26.3, -15.485), (-28.5, -15.485), (-29.0, -17.2)],
         );
         los_assert_purchase(
             &mut world,
@@ -13408,19 +13404,30 @@ mod tests {
         let (mut world, mut rx, _, _) = km_world(
             "gar-wall@test.invalid",
             "GarWall",
-            -48.5,
-            -14.0,
+            -36.2,
+            -17.2,
             1_000,
             vec![],
         )
         .await;
-        los_set_player(&mut world, -48.5, -14.0);
+        los_set_player(&mut world, -36.2, -17.2);
         let npc = crate::vendors::KM_GARRICK;
-        // At Garrick's actual spawn the outside of the back wall is beyond 5 m.
-        los_assert_rejected(&mut world, &mut rx, npc, "copper_dagger", "m > ");
-        // Move him closer to the same back wall in this test only, so the
-        // rejection is caused by the wall rather than by distance.
-        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-46.0, 0.0, -14.0);
+        // Just outside the west (back) wall of the refitted smithy.
+        assert!(
+            world.players[&1]
+                .position
+                .planar_distance(world.npcs[&npc].position)
+                <= INTERACT_RANGE
+        );
+        los_assert_rejected(
+            &mut world,
+            &mut rx,
+            npc,
+            "copper_dagger",
+            "line of sight blocked",
+        );
+        // Move him closer to the same back wall in this test only.
+        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-34.0, 0.0, -17.2);
         assert!(
             world.players[&1]
                 .position
@@ -13441,18 +13448,18 @@ mod tests {
         let (mut world, mut rx, _, _) = km_world(
             "gar-counter@test.invalid",
             "GarCounter",
-            -38.5,
-            -14.0,
+            -29.0,
+            -17.2,
             1_000,
             vec![],
         )
         .await;
-        los_set_player(&mut world, -38.5, -14.0);
+        los_set_player(&mut world, -29.0, -17.2);
         let npc = crate::vendors::KM_GARRICK;
         let crossing =
             world
                 .collision
-                .segment_hit([-38.5, 0.0, -14.0], [-42.0, 0.0, -14.0], Body::PLAYER);
+                .segment_hit([-29.0, 0.0, -17.2], [-33.0, 0.0, -17.2], Body::PLAYER);
         assert_eq!(
             crossing.map(|c| c.id.as_str()),
             Some("z3_blacksmith_counter")
@@ -13487,12 +13494,12 @@ mod tests {
         )
         .await;
         let customers = [
-            (crate::vendors::KM_GARRICK, -38.5, -14.0),
+            (crate::vendors::KM_GARRICK, -29.0, -17.2),
             (crate::vendors::KM_BRUNHILD, 38.5, -14.0),
             (crate::vendors::KM_MIRELLE, -38.5, 10.0),
             (crate::vendors::KM_ODETTE, 38.5, 10.0),
             (crate::vendors::KM_TOBIN, -24.5, 39.0),
-            (crate::vendors::KM_HOBB, 24.5, 39.0),
+            (crate::vendors::KM_HOBB, 16.0, 39.0),
             (crate::vendors::KM_WREN, -38.0, -42.5),
         ];
         for (npc, x, z) in customers {
@@ -13512,16 +13519,16 @@ mod tests {
         let (mut world, mut rx, _, _) = km_world(
             "auction-los@test.invalid",
             "AuctionLos",
-            -4.0,
-            -52.5,
+            0.0,
+            -34.8,
             1_000,
             vec![],
         )
         .await;
         let npc = crate::vendors::KM_ALDOUS;
         // Test position near the north wall of the auction house.
-        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-4.0, 0.0, -50.0);
-        los_set_player(&mut world, -4.0, -52.5);
+        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(0.0, 0.0, -32.4);
+        los_set_player(&mut world, 0.0, -34.8);
         world.handle_vendor_catalog_request(1, npc);
         let msgs = drain(&mut rx);
         assert_eq!(error_code(&msgs).map(|e| e.0), Some(ErrorCode::OutOfRange));
@@ -13533,8 +13540,8 @@ mod tests {
             }
         )));
 
-        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(-4.0, 0.0, -46.0);
-        los_set_player(&mut world, -4.0, -42.0);
+        world.npcs.get_mut(&npc).unwrap().position = Vec3::new(0.0, 0.0, -31.5);
+        los_set_player(&mut world, 0.0, -27.5);
         world.handle_vendor_catalog_request(1, npc);
         let msgs = drain(&mut rx);
         assert!(msgs.iter().any(|m| matches!(
@@ -13980,9 +13987,10 @@ mod tests {
         );
         assert_eq!(world.players[&1].assets.gold(), 1_000);
 
-        // Same X as the vendor, only Z differs: just beyond 5 m is out of range.
+        // Same Z as the vendor, only X differs (toward the customer side, across
+        // the counter): just beyond 5 m is out of range.
         let npc = world.npcs[&1_000_200].position;
-        world.players.get_mut(&1).unwrap().position = Vec3::new(npc.x, npc.y, npc.z + 5.1);
+        world.players.get_mut(&1).unwrap().position = Vec3::new(npc.x + 5.1, npc.y, npc.z);
         world.handle_vendor_catalog_request(1, 1_000_200);
         assert_eq!(
             error_code(&drain(&mut rx)).map(|e| e.0),
@@ -14001,8 +14009,8 @@ mod tests {
         );
         assert_eq!(world.players[&1].assets.gold(), 1_000);
 
-        // Within 5 m along Z only, the same vendor trades.
-        world.players.get_mut(&1).unwrap().position = Vec3::new(npc.x, npc.y, npc.z + 4.9);
+        // Within 5 m along X only, the same vendor trades across the counter.
+        world.players.get_mut(&1).unwrap().position = Vec3::new(npc.x + 4.9, npc.y, npc.z);
         world.handle_vendor_buy(
             1,
             1_000_200,
@@ -14024,8 +14032,8 @@ mod tests {
         let (mut world, mut rx, _s, _r) = km_world(
             "auction@test.invalid",
             "AuctionTest",
-            -4.0,
-            -44.0,
+            0.0,
+            -27.5,
             1_000,
             bag,
         )
@@ -14071,8 +14079,8 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "ltd@test.invalid",
             "LimitedTest",
-            -42.0,
-            -12.0,
+            -33.0,
+            -15.2,
             10_000,
             vec![],
         )
@@ -14112,8 +14120,8 @@ mod tests {
         world.handle_leave(1, DespawnReason::Disconnected, false);
         let mut rec2 = reload(&store, &rec).await;
         assert_eq!(rec2.gold, 10_000 - 3 * 208 - 24);
-        rec2.pos_x = -42.0;
-        rec2.pos_z = -12.0;
+        rec2.pos_x = -33.0;
+        rec2.pos_z = -15.2;
         let st: Arc<dyn CharacterStore> = store.clone();
         let mut world2 = WorldState::new(ZONE_3_ID, 1.0, st, Arc::new(FlatTerrain));
         world2.vendor_clock_unix = Some(t0 + 600);
@@ -14166,8 +14174,8 @@ mod tests {
             CharacterClass::Warrior,
         )
         .await;
-        other.pos_x = -42.0;
-        other.pos_z = -12.0;
+        other.pos_x = -33.0;
+        other.pos_z = -15.2;
         other.gold = 1_000;
         let (tx, mut rx3) = mpsc::channel(128);
         world2.handle_join(2, "LimitedOther".to_string(), other, false, tx);
@@ -14260,7 +14268,7 @@ mod tests {
     #[tokio::test]
     async fn km_e2_buy_and_sell_back_fifty_times_never_gains_gold() {
         let (mut world, mut rx, store, rec) =
-            km_world("e2@test.invalid", "E2Test", -42.0, -12.0, 10_000, vec![]).await;
+            km_world("e2@test.invalid", "E2Test", -33.0, -15.2, 10_000, vec![]).await;
         let mut previous = 10_000;
         for _ in 0..50 {
             world.handle_vendor_buy(
@@ -14362,7 +14370,7 @@ mod tests {
         let (mut world, mut rx, _store, _rec) = km_world(
             "e4@test.invalid",
             "E4Test",
-            28.0,
+            20.0,
             37.0,
             100,
             vec![km_slot(0, "wolf_pelt", 10)],
@@ -14413,8 +14421,8 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "backbuy@test.invalid",
             "BackBuy",
-            -42.0,
-            -12.0,
+            -33.0,
+            -15.2,
             1_000,
             vec![],
         )
@@ -14489,8 +14497,8 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "buylogout@test.invalid",
             "BuyLogout",
-            -42.0,
-            -12.0,
+            -33.0,
+            -15.2,
             1_000,
             vec![],
         )
@@ -14564,8 +14572,8 @@ mod tests {
         let (mut world, _rx, store, rec) = km_world(
             "loserrecovery@test.invalid",
             "LoserRecovery",
-            -42.0,
-            -12.0,
+            -33.0,
+            -15.2,
             1_000,
             vec![],
         )
@@ -14662,8 +14670,8 @@ mod tests {
         let (mut world, _rx, store, rec) = km_world(
             "loserbarrier@test.invalid",
             "LoserBarrier",
-            -42.0,
-            -12.0,
+            -33.0,
+            -15.2,
             1_000,
             vec![],
         )
@@ -14710,8 +14718,8 @@ mod tests {
         let (mut world, _rx, store, rec) = km_world(
             "autologout@test.invalid",
             "AutoLogout",
-            -42.0,
-            -12.0,
+            -33.0,
+            -15.2,
             1_000,
             vec![],
         )
@@ -14743,7 +14751,7 @@ mod tests {
         // Disconnect after processing it: the whole purchase is saved.
         for purchased in [false, true] {
             let (mut world, mut rx, store, rec) =
-                km_world("e5@test.invalid", "E5Test", -42.0, -12.0, 1_000, vec![]).await;
+                km_world("e5@test.invalid", "E5Test", -33.0, -15.2, 1_000, vec![]).await;
             if purchased {
                 world.handle_vendor_buy(
                     1,
@@ -14818,8 +14826,8 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "e6@test.invalid",
             "E6Test",
-            -42.0,
-            -12.0,
+            -33.0,
+            -15.2,
             1_000,
             vec![km_slot(0, "wolf_pelt", 2)],
         )
@@ -14964,7 +14972,7 @@ mod tests {
     #[tokio::test]
     async fn km_e7_twenty_alternating_trades_match_sqlite_after_each() {
         let (mut world, mut rx, store, rec) =
-            km_world("e7@test.invalid", "E7Test", 28.0, 37.0, 1_000, vec![]).await;
+            km_world("e7@test.invalid", "E7Test", 20.0, 37.0, 1_000, vec![]).await;
         for i in 0..20 {
             if i % 2 == 0 {
                 world.handle_vendor_buy(
@@ -15002,7 +15010,7 @@ mod tests {
     #[tokio::test]
     async fn vendor_errors_echo_request_id() {
         let (mut world, mut rx, store, _rec) =
-            km_world("echo@test.invalid", "EchoTest", -42.0, -12.0, 5_000, vec![]).await;
+            km_world("echo@test.invalid", "EchoTest", -33.0, -15.2, 5_000, vec![]).await;
         world.vendor_clock_unix = Some(1_900_000_000);
 
         world.handle_vendor_buy(
@@ -15072,7 +15080,7 @@ mod tests {
     #[tokio::test]
     async fn km_e9_e10_limited_stock_is_per_player_and_returns_after_fifteen_minutes() {
         let (mut world, mut rx, store, _rec) =
-            km_world("e9a@test.invalid", "E9PlayerA", -42.0, -12.0, 5_000, vec![]).await;
+            km_world("e9a@test.invalid", "E9PlayerA", -33.0, -15.2, 5_000, vec![]).await;
         let t0 = 1_900_000_000;
         world.vendor_clock_unix = Some(t0);
         world.handle_vendor_buy(
@@ -15102,8 +15110,8 @@ mod tests {
         )
         .await;
         b.zone_id = ZONE_3_ID;
-        b.pos_x = -42.0;
-        b.pos_z = -12.0;
+        b.pos_x = -33.0;
+        b.pos_z = -15.2;
         b.gold = 5_000;
         let (tx, mut rx_b) = mpsc::channel(128);
         world.handle_join(2, "E9PlayerB".into(), b, false, tx);
@@ -15156,7 +15164,7 @@ mod tests {
     #[tokio::test]
     async fn km_e11_unlimited_items_never_sell_out() {
         let (mut world, mut rx, store, rec) =
-            km_world("e11@test.invalid", "E11Test", 28.0, 37.0, 5_000, vec![]).await;
+            km_world("e11@test.invalid", "E11Test", 20.0, 37.0, 5_000, vec![]).await;
         for i in 0..30u8 {
             world.handle_vendor_buy(1, 1_000_205, "loaf_of_bread".into(), 20, next_test_req_id());
             km_ok(&mut rx);
@@ -15182,7 +15190,7 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "e12@test.invalid",
             "E12Test",
-            28.0,
+            20.0,
             37.0,
             5_000,
             vec![km_slot(0, "loaf_of_bread", 3)],
@@ -15246,7 +15254,7 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "e12b@test.invalid",
             "E12bTest",
-            28.0,
+            20.0,
             37.0,
             5_000,
             km_bread_bag_with_room(30),
@@ -15279,7 +15287,7 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "e12c@test.invalid",
             "E12cTest",
-            28.0,
+            20.0,
             37.0,
             100,
             vec![
@@ -15302,7 +15310,7 @@ mod tests {
     #[tokio::test]
     async fn km_e13_client_supplied_price_is_ignored() {
         let (mut world, mut rx, store, rec) =
-            km_world("e13@test.invalid", "E13Test", -42.0, -12.0, 100, vec![]).await;
+            km_world("e13@test.invalid", "E13Test", -33.0, -15.2, 100, vec![]).await;
         let payload = br#"{"type":"VendorBuy","npc_entity_id":1000200,"item_id":"iron_broadsword","quantity":1, "request_id": "req-ignore-price","price":0,"buy_price":0}"#;
         match crate::protocol::decode_client_payload(payload).expect("unknown fields are ignored") {
             crate::protocol::ClientMessage::VendorBuy {
@@ -15323,7 +15331,7 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "e14@test.invalid",
             "E14Test",
-            28.0,
+            20.0,
             37.0,
             MAX_GOLD - 1,
             vec![km_slot(0, "wolf_pelt", 1), km_slot(1, "empty_vial", 1)],
@@ -15358,7 +15366,7 @@ mod tests {
             let (mut world, mut rx, store, rec) = km_world(
                 "e15@test.invalid",
                 "E15Test",
-                28.0,
+                20.0,
                 37.0,
                 db_gold,
                 vec![km_slot(0, "wolf_pelt", 1)],
@@ -15390,8 +15398,8 @@ mod tests {
         )
         .await;
         rec.zone_id = ZONE_3_ID;
-        rec.pos_x = -42.0;
-        rec.pos_z = -12.0;
+        rec.pos_x = -33.0;
+        rec.pos_z = -15.2;
         rec.gold = 5_000;
         let seq = store.next_save_seq(rec.id);
         store.save_seq(rec.clone(), seq).await.unwrap();
@@ -15482,7 +15490,7 @@ mod tests {
         let (mut world, mut rx, store, rec) = km_world(
             "e17limited@test.invalid",
             "E17Limited",
-            28.0,
+            20.0,
             37.0,
             5_000,
             bag,
