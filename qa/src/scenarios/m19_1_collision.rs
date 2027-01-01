@@ -187,9 +187,32 @@ struct Zone {
     cols: Vec<Col>,
     terrain: HeightmapTerrain,
     grid: Vec<bool>,
+    /// First idle Hollow Ravager position observed by any client in this scenario.
+    ravager_home: std::sync::OnceLock<(f64, f64)>,
 }
 
 impl Zone {
+    fn observe_ravager_home(&self, entity_id: u64, position: Vec3, idle: bool) {
+        if self.id == ZONE_2_ID && entity_id == RAVAGER_ENTITY_ID && idle {
+            if self.ravager_home.set(xz(position)).is_ok()
+                && std::env::var("QA_COLLISION_TRACE").is_ok()
+            {
+                eprintln!(
+                    "observed Ravager NPC {entity_id} home at ({:.2}, {:.2})",
+                    position.x, position.z
+                );
+            }
+        }
+    }
+
+    /// Observed Ravager home, or the fallback and a warning flag if none was seen.
+    fn ravager_home(&self) -> ((f64, f64), bool) {
+        match self.ravager_home.get() {
+            Some(&home) => (home, false),
+            None => (RAVAGER_HOME_FALLBACK, true),
+        }
+    }
+
     fn load(id: u32) -> Result<Self, String> {
         let json = match id {
             1 => ZONE_1_JSON,
@@ -219,6 +242,7 @@ impl Zone {
             cols,
             terrain,
             grid: Vec::new(),
+            ravager_home: std::sync::OnceLock::new(),
         };
         z.build_grid();
         Ok(z)
@@ -445,6 +469,7 @@ struct Bot {
     hostile: BTreeSet<u64>,
     /// Hollow Ravager ids: too strong for a level 1 warrior to tank.
     bosses: BTreeSet<u64>,
+    ravager_home_warned: bool,
     /// Latest snapshot entities (id, position, state).
     ents: Vec<(u64, Vec3, String)>,
     hp: u32,
@@ -492,6 +517,17 @@ impl Bot {
                         seen.push(me);
                         self.check_inside(zone, me);
                     }
+                    if zone.id == ZONE_2_ID && zone.ravager_home.get().is_none() {
+                        if let Some(n) = entities.iter().find(|e| e.entity_id == RAVAGER_ENTITY_ID)
+                        {
+                            // Another client may already have pulled the Ravager away.
+                            let idle = n.state == "alive"
+                                && n.target_id.is_none()
+                                && n.speed == 0.0
+                                && n.hp == n.max_hp;
+                            zone.observe_ravager_home(n.entity_id, n.position, idle);
+                        }
+                    }
                     self.ents = entities
                         .iter()
                         .map(|e| (e.entity_id, e.position, e.state.clone()))
@@ -505,6 +541,10 @@ impl Bot {
                     entity_id,
                     kind,
                     archetype,
+                    position,
+                    hp,
+                    max_hp,
+                    state,
                     ..
                 }) if kind == "npc" => {
                     if is_hostile(&archetype) {
@@ -512,6 +552,11 @@ impl Bot {
                     }
                     if archetype == "hollow_ravager" {
                         self.bosses.insert(entity_id);
+                        zone.observe_ravager_home(
+                            entity_id,
+                            position,
+                            state == "alive" && hp == max_hp,
+                        );
                     }
                 }
                 Some(_) => {}
@@ -549,6 +594,14 @@ impl Bot {
                 // past its leash (which would reset its health).
                 let t = self.ents.iter().find(|e| e.0 == id).map(|e| e.1).unwrap();
                 let me = xz(self.me.pos);
+                let (home, fallback) = zone.ravager_home();
+                if fallback && zone.id == ZONE_2_ID && !self.ravager_home_warned {
+                    eprintln!(
+                        "WARNING: {}: did not observe the spawn position of NPC {id}; using fallback Ravager home ({:.2}, {:.2})",
+                        self.label, home.0, home.1
+                    );
+                    self.ravager_home_warned = true;
+                }
                 let (tx, tz) = (
                     (t.x as f64 - me.0) / d.max(0.01),
                     (t.z as f64 - me.1) / d.max(0.01),
@@ -556,7 +609,7 @@ impl Bot {
                 // Tangent, flipped if strafing that way would leave the leash area.
                 let mut tan = (-tz, tx);
                 let ahead = (me.0 + tan.0 * 3.0, me.1 + tan.1 * 3.0);
-                if (ahead.0).hypot(ahead.1 + 58.0) > 16.0 {
+                if dist(ahead, home) > 16.0 {
                     tan = (-tan.0, -tan.1);
                 }
                 // Backpedal is slower than the ravager, so open the gap by running
@@ -567,7 +620,7 @@ impl Bot {
                     let radial = if d > 3.45 { 0.5 } else { 0.15 };
                     (tan.0 + tx * radial, tan.1 + tz * radial)
                 };
-                let dir = ravager_kite_direction(zone, me, dir);
+                let dir = ravager_kite_direction(zone, home, me, dir);
                 let yaw = yaw_to((0.0, 0.0), dir);
                 let seq = self.client.send_move(1, 0, 0, yaw, true).await?;
                 if self.hp < 70 {
@@ -688,23 +741,27 @@ fn is_hostile(archetype: &str) -> bool {
     )
 }
 
-const RAVAGER_HOME: (f64, f64) = (0.0, -58.0);
+const RAVAGER_ENTITY_ID: u64 = 1_000_107;
+/// Fallback used only when no idle Ravager position was observed.
+const RAVAGER_HOME_FALLBACK: (f64, f64) = (0.0, -58.0);
 
 /// Gradually steer every Hollow Ravager kiting move toward its home.
 /// Retreating directly away from the Ravager otherwise drags it past its
 /// 25 m leash, where it returns home and restores its health.
-fn ravager_kite_direction(zone: &Zone, me: (f64, f64), preferred: (f64, f64)) -> (f64, f64) {
+fn ravager_kite_direction(
+    zone: &Zone,
+    home: (f64, f64),
+    me: (f64, f64),
+    preferred: (f64, f64),
+) -> (f64, f64) {
     const START: f64 = 6.0;
-    let home_dist = dist(me, RAVAGER_HOME);
+    let home_dist = dist(me, home);
     let len = preferred.0.hypot(preferred.1);
     if zone.id != ZONE_2_ID || home_dist <= START || len < 1e-9 {
         return preferred;
     }
     let weight = ((home_dist - START) / 10.0).min(1.6);
-    let inward = (
-        (RAVAGER_HOME.0 - me.0) / home_dist,
-        (RAVAGER_HOME.1 - me.1) / home_dist,
-    );
+    let inward = ((home.0 - me.0) / home_dist, (home.1 - me.1) / home_dist);
     // Adding only an inward component leaves a straight outward retreat
     // pointing outward until the inward weight exceeds 1. Add a sideways
     // component so that outward retreats turn toward home earlier.
@@ -1028,6 +1085,7 @@ async fn run_cluster(
         skipped: Vec::new(),
         hostile: BTreeSet::new(),
         bosses: BTreeSet::new(),
+        ravager_home_warned: false,
         ents: Vec::new(),
         hp: 100,
         fights: 0,
@@ -1266,6 +1324,7 @@ mod tests {
                 cols: Vec::new(),
                 terrain: HeightmapTerrain::zone_1(),
                 grid: Vec::new(),
+                ravager_home: std::sync::OnceLock::new(),
             })
         };
         Zones([zone(1), zone(2), zone(3)])
@@ -1318,24 +1377,46 @@ mod tests {
             cols: Vec::new(),
             terrain: HeightmapTerrain::zone_1(),
             grid: Vec::new(),
+            ravager_home: std::sync::OnceLock::new(),
         };
-        let center = (1.0, -57.0);
+        assert_eq!(zone.ravager_home(), (RAVAGER_HOME_FALLBACK, true));
+
+        // Use a spawn different from the fallback to verify the observed position is used.
+        let home = (30.0, -20.0);
+        let at = |x: f64, z: f64| Vec3 {
+            x: x as f32,
+            y: 0.0,
+            z: z as f32,
+        };
+        zone.observe_ravager_home(RAVAGER_ENTITY_ID + 1, at(0.0, 0.0), true);
+        zone.observe_ravager_home(RAVAGER_ENTITY_ID, at(5.0, 5.0), false);
+        assert_eq!(zone.ravager_home(), (RAVAGER_HOME_FALLBACK, true));
+
+        zone.observe_ravager_home(RAVAGER_ENTITY_ID, at(home.0, home.1), true);
+        assert_eq!(zone.ravager_home(), (home, false));
+        // Later observations must not move the recorded home.
+        zone.observe_ravager_home(RAVAGER_ENTITY_ID, at(0.0, -58.0), true);
+        assert_eq!(zone.ravager_home(), (home, false));
+
+        let (home, _) = zone.ravager_home();
+        let center = (home.0 + 1.0, home.1 + 1.0);
         assert_eq!(
-            ravager_kite_direction(&zone, center, (1.0, 0.0)),
+            ravager_kite_direction(&zone, home, center, (1.0, 0.0)),
             (1.0, 0.0)
         );
 
         // Direct retreat away from the Ravager, including straight outward.
-        for me in [(10.0, -64.0), (-12.0, -68.0), (0.0, -44.0), (18.0, -58.0)] {
-            let r = dist(me, RAVAGER_HOME);
-            let outward = ((me.0 - RAVAGER_HOME.0) / r, (me.1 - RAVAGER_HOME.1) / r);
+        for offset in [(10.0, -6.0), (-12.0, -10.0), (0.0, 14.0), (18.0, 0.0)] {
+            let me = (home.0 + offset.0, home.1 + offset.1);
+            let r = dist(me, home);
+            let outward = ((me.0 - home.0) / r, (me.1 - home.1) / r);
             for preferred in [outward, (-outward.1, outward.0)] {
-                let dir = ravager_kite_direction(&zone, me, preferred);
+                let dir = ravager_kite_direction(&zone, home, me, preferred);
                 let len = dir.0.hypot(dir.1);
                 assert!(len > 0.25);
                 let end = (me.0 + dir.0 / len * 1.4, me.1 + dir.1 / len * 1.4);
                 let original_end = (me.0 + preferred.0 * 1.4, me.1 + preferred.1 * 1.4);
-                assert!(dist(end, RAVAGER_HOME) < dist(original_end, RAVAGER_HOME));
+                assert!(dist(end, home) < dist(original_end, home));
             }
         }
     }
