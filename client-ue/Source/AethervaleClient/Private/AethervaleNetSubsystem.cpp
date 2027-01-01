@@ -2349,26 +2349,59 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetNumberField(TEXT("restock_seconds"), RestockNum);
 		const int32 RestockSecs = static_cast<int32>(FMath::Clamp(RestockNum, 0.0, 1000000.0));
 
-		if (!RequestIdVal.IsValid() || RequestIdVal->Type == EJson::Null)
+		aethervale::EInventoryErrorDecision InventoryDecision = aethervale::EInventoryErrorDecision::Show;
+		if (ErrorCode == TEXT("economy_conflict"))
+		{
+			const FTCHARToUTF8 RequestUtf8(*ErrorRequestId);
+			const std::string_view RequestView(RequestUtf8.Get(), static_cast<size_t>(RequestUtf8.Length()));
+			InventoryDecision = aethervale::EInventoryErrorDecision::LogOnly;
+			if (RequestIdVal.IsValid() && RequestIdVal->Type != EJson::Null)
+			{
+				// Vendor, trade and mail conflicts stay manual; never replay an inventory action for them.
+				if (!RequestView.empty()
+					&& (!VendorRequestTracker.Payload(RequestView).empty() || EconomyRequestTracker.HasPending(RequestView)))
+				{
+					InventoryDecision = aethervale::EInventoryErrorDecision::Show;
+				}
+			}
+			else
+			{
+				const TSharedPtr<FJsonValue> CommandVal = Root->TryGetField(TEXT("command"));
+				if (!CommandVal.IsValid() || CommandVal->Type == EJson::Null)
+				{
+					InventoryDecision = InventoryActionTracker.OnConflict(std::nullopt);
+				}
+				else if (CommandVal->Type == EJson::String)
+				{
+					const FString Command = CommandVal->AsString();
+					const FTCHARToUTF8 CommandUtf8(*Command);
+					InventoryDecision = InventoryActionTracker.OnConflict(
+						std::string_view(CommandUtf8.Get(), static_cast<size_t>(CommandUtf8.Length())));
+				}
+			}
+		}
+		else if (!RequestIdVal.IsValid() || RequestIdVal->Type == EJson::Null)
 		{
 			const bool bPartialLootError = PreviousSyncOrigin == EInventorySyncOrigin::PartialLoot
 				&& (ErrorCode == TEXT("inventory_full") || ErrorCode == TEXT("gold_cap"));
-			// #278 also sends uncorrelated conflicts for borders, guild creation and trades.
-			const bool bOtherConflict = ErrorCode == TEXT("economy_conflict")
-				&& (Message == TEXT("cannot cross a zone border while an economy operation is in flight")
-					|| Message == TEXT("economy operation already in flight; retry the guild creation")
-					|| Message == TEXT("trade commit is already in flight"));
-			if (!bPartialLootError && !bOtherConflict)
+			if (!bPartialLootError)
 			{
 				const FTCHARToUTF8 InventoryErrorUtf8(*ErrorCode);
-				if (InventoryActionTracker.OnError(std::string_view(
-						InventoryErrorUtf8.Get(), static_cast<size_t>(InventoryErrorUtf8.Length())))
-					== aethervale::EInventoryErrorDecision::RetryScheduled)
-				{
-					DeferredCraftFailure.Reset();
-					return true;
-				}
+				InventoryActionTracker.OnError(std::string_view(
+					InventoryErrorUtf8.Get(), static_cast<size_t>(InventoryErrorUtf8.Length())));
 			}
+		}
+
+		if (InventoryDecision == aethervale::EInventoryErrorDecision::RetryScheduled)
+		{
+			DeferredCraftFailure.Reset();
+			return true;
+		}
+		if (InventoryDecision == aethervale::EInventoryErrorDecision::LogOnly)
+		{
+			DeferredCraftFailure.Reset();
+			UE_LOG(LogTemp, Log, TEXT("AethervaleNet: Ignored unmatched economy_conflict: %s"), *Message);
+			return true;
 		}
 
 		if (DeferredCraftFailure.IsSet())

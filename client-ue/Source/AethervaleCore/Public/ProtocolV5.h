@@ -156,7 +156,8 @@ enum class EInventoryActionKind {
 
 enum class EInventoryErrorDecision {
 	Show,
-	RetryScheduled
+	RetryScheduled,
+	LogOnly
 };
 
 struct FInventoryAction {
@@ -179,17 +180,18 @@ struct FInventoryAction {
 
 };
 
-/// Pending inventory actions for protocol v12. These commands and their responses have no
-/// request_id. The gateway processes one connection's commands sequentially, so responses are
-/// matched to the oldest unanswered action compatible with the response.
+/// Pending inventory actions for protocol v12. Conflicts are retried only when Error.command
+/// names the wire message type, and match the oldest unanswered action of that type.
 class AETHERVALECORE_API FInventoryActionTracker {
 public:
 	static constexpr double RETRY_DELAY_MS = 250.0;
 	static constexpr double RESPONSE_TIMEOUT_MS = 10000.0;
 
 	void Track(FInventoryAction action);
-	/// Returns RetryScheduled only for the first economy_conflict of a matched action.
+	/// Applies a non-conflict error.
 	EInventoryErrorDecision OnError(std::string_view code);
+	/// command is nullopt when Error.command is absent. Only a present, matching command can retry.
+	EInventoryErrorDecision OnConflict(std::optional<std::string_view> command);
 	EInventoryActionKind OldestInventoryKind() const;
 	void CompleteCraft(std::string_view recipe_id);
 	void CompleteQuest(std::string_view quest_id);

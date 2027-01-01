@@ -126,7 +126,12 @@ namespace AethervaleInventoryRetryTest
 				static_cast<unsigned long long>(Net->GetCurrentZoneEpoch()), Code, Message));
 		}
 
-		void Conflict() { Error(TEXT("economy_conflict"), TEXT("economy operation already in flight")); }
+		void Conflict(const TCHAR* Command)
+		{
+			Net->ProcessServerPayload(FString::Printf(
+				TEXT("{\"type\":\"Error\",\"zone_epoch\":%llu,\"code\":\"economy_conflict\",\"message\":\"economy operation already in flight\",\"command\":\"%s\"}"),
+				static_cast<unsigned long long>(Net->GetCurrentZoneEpoch()), Command));
+		}
 
 		bool Silent() const { return Errors.Num() == 0 && ErrorCodeCount == 0 && RequestErrorCount == 0; }
 	};
@@ -174,7 +179,11 @@ bool FAethervaleInventoryRetrySuccessTest::RunTest(const FString& Parameters)
 		const TArray<FString> Initial = Loop.Take();
 		if (!TestEqual(TEXT("Server receives initial action"), Initial.Num(), 1)) { return false; }
 
-		Loop.Conflict();
+		const TCHAR* Commands[] = {
+			TEXT("LootPickup"), TEXT("ItemEquip"), TEXT("ItemUnequip"), TEXT("ItemUse"),
+			TEXT("ItemDrop"), TEXT("WorldObjectInteract"), TEXT("CraftRequest"), TEXT("QuestTurnIn")
+		};
+		Loop.Conflict(Commands[Index]);
 		TestTrue(TEXT("First conflict emits no UI error"), Loop.Silent());
 		TestTrue(TEXT("One retry is scheduled"), Net->GetPendingInventoryRetryCount() == 1);
 		TestEqual(TEXT("Retry delay is 250 ms"), Net->GetInventoryRetryRemainingMs(), 250.0);
@@ -208,10 +217,10 @@ bool FAethervaleInventoryRetryFailureTest::RunTest(const FString& Parameters)
 
 	Net->SendItemDrop(3);
 	Loop.Take();
-	Loop.Conflict();
+	Loop.Conflict(TEXT("ItemDrop"));
 	Net->PollNetwork(0.25f);
 	TestEqual(TEXT("First retry sent"), Loop.Take().Num(), 1);
-	Loop.Conflict();
+	Loop.Conflict(TEXT("ItemDrop"));
 	if (TestEqual(TEXT("Second conflict shows one error"), Loop.Errors.Num(), 1))
 	{
 		TestEqual(TEXT("Normal conflict message"), Loop.Errors[0], FString(TEXT("The merchant was busy. Please try again.")));
@@ -235,7 +244,7 @@ bool FAethervaleInventoryRetryFailureTest::RunTest(const FString& Parameters)
 	Loop.Errors.Reset();
 	Net->SendItemEquip(1);
 	Loop.Take();
-	Loop.Conflict();
+	Loop.Conflict(TEXT("ItemEquip"));
 	TestEqual(TEXT("First equip conflict is silent"), Loop.Errors.Num(), 0);
 	Net->PollNetwork(0.25f);
 	TestEqual(TEXT("Equip retry sent"), Loop.Take().Num(), 1);
@@ -262,7 +271,7 @@ bool FAethervaleInventoryRetryCancelTest::RunTest(const FString& Parameters)
 		UAethervaleNetSubsystem* Net = Loop.Net;
 		Net->SendItemDrop(0);
 		Loop.Take();
-		Loop.Conflict();
+		Loop.Conflict(TEXT("ItemDrop"));
 		TestTrue(TEXT("Retry pending before cancellation"), Net->GetPendingInventoryRetryCount() == 1);
 
 		switch (Case)
@@ -313,13 +322,17 @@ bool FAethervaleInventoryRetryCorrelationTest::RunTest(const FString& Parameters
 	if (!TestEqual(TEXT("Use sent"), Use.Num(), 1)) { return false; }
 
 	// Correlated vendor conflicts retain the existing manual vendor behavior.
-	Net->ProcessServerPayload(TEXT("{\"type\":\"Error\",\"zone_epoch\":0,\"code\":\"economy_conflict\",\"message\":\"busy\",\"request_id\":\"vendor-1\"}"));
+	TestTrue(TEXT("Vendor buy sent"), Net->SendVendorBuy(1000200, TEXT("minor_healing_potion"), 1));
+	Loop.Take();
+	const FString VendorId = Net->GetLastVendorRequestId();
+	Net->ProcessServerPayload(FString::Printf(
+		TEXT("{\"type\":\"Error\",\"zone_epoch\":0,\"code\":\"economy_conflict\",\"message\":\"busy\",\"request_id\":\"%s\"}"), *VendorId));
 	TestEqual(TEXT("Correlated conflict is shown normally"), Loop.Errors.Num(), 1);
 	TestTrue(TEXT("Correlated conflict does not retry inventory"), Net->GetPendingInventoryRetryCount() == 0);
 
-	Loop.Error(TEXT("economy_conflict"), TEXT("cannot cross a zone border while an economy operation is in flight"));
-	TestEqual(TEXT("Border conflict is shown normally"), Loop.Errors.Num(), 2);
-	TestTrue(TEXT("Border conflict does not retry inventory"), Net->GetPendingInventoryRetryCount() == 0);
+	Loop.Conflict(TEXT("WorldObjectInteract"));
+	TestEqual(TEXT("Different command does not show an inventory error"), Loop.Errors.Num(), 1);
+	TestTrue(TEXT("Different command does not retry inventory"), Net->GetPendingInventoryRetryCount() == 0);
 
 	// The vendor purchase completes while the inventory action awaits its response.
 	Net->ProcessServerPayload(TEXT("{\"type\":\"EconomyResult\",\"request_id\":\"vendor-2\",\"status\":\"ok\"}"));
@@ -333,7 +346,7 @@ bool FAethervaleInventoryRetryCorrelationTest::RunTest(const FString& Parameters
 	Loop.Errors.Reset();
 	Loop.ErrorCodeCount = 0;
 	Loop.RequestErrorCount = 0;
-	Loop.Conflict(); // oldest action: use
+	Loop.Conflict(TEXT("ItemUse")); // oldest action: use
 	Succeed(Net, 4); // drop succeeds; the waiting use retry must remain
 	TestTrue(TEXT("Waiting retry survives another action's acknowledgment"), Net->GetPendingInventoryRetryCount() == 1);
 	Net->PollNetwork(0.25f);
@@ -343,13 +356,13 @@ bool FAethervaleInventoryRetryCorrelationTest::RunTest(const FString& Parameters
 		TestEqual(TEXT("Retried action is the oldest conflicted one"), Retry[0], Use[0]);
 	}
 	Succeed(Net, 3);
-	TestTrue(TEXT("Inferred retries remain silent on success"), Loop.Silent());
+	TestTrue(TEXT("Command-matched retries remain silent on success"), Loop.Silent());
 
 	// Doors toggle, so a generic interaction with a door is never replayed.
 	Net->SendWorldObjectInteract(3000002);
 	Loop.Take();
-	Loop.Conflict();
-	TestEqual(TEXT("Door conflict is shown"), Loop.Errors.Num(), 1);
+	Loop.Conflict(TEXT("WorldObjectInteract"));
+	TestEqual(TEXT("Untracked door conflict is only logged"), Loop.Errors.Num(), 0);
 	Net->PollNetwork(0.5f);
 	TestEqual(TEXT("Door interaction is not retried"), Loop.Take(false).Num(), 0);
 
@@ -358,13 +371,13 @@ bool FAethervaleInventoryRetryCorrelationTest::RunTest(const FString& Parameters
 	Net->SendCraftRequest(3000008, TEXT("craft_minor_healing_potion"));
 	Loop.Take();
 	Net->ProcessServerPayload(TEXT("{\"type\":\"CraftResult\",\"success\":false,\"recipe_id\":\"craft_minor_healing_potion\",\"output_quantity\":0,\"error\":\"busy\"}"));
-	Loop.Conflict();
+	Loop.Conflict(TEXT("CraftRequest"));
 	TestEqual(TEXT("First craft conflict does not show crafting error"), Loop.CraftFailureCount, 0);
 	TestEqual(TEXT("First craft conflict does not show error"), Loop.Errors.Num(), 0);
 	Net->PollNetwork(0.25f);
 	TestEqual(TEXT("Craft retry sent"), Loop.Take().Num(), 1);
 	Net->ProcessServerPayload(TEXT("{\"type\":\"CraftResult\",\"success\":false,\"recipe_id\":\"craft_minor_healing_potion\",\"output_quantity\":0,\"error\":\"busy\"}"));
-	Loop.Conflict();
+	Loop.Conflict(TEXT("CraftRequest"));
 	TestEqual(TEXT("Second craft conflict shows crafting error"), Loop.CraftFailureCount, 1);
 	TestEqual(TEXT("Second craft conflict shows error"), Loop.Errors.Num(), 1);
 	return true;
@@ -381,13 +394,78 @@ bool FAethervaleInventoryRetryChangedSlotTest::RunTest(const FString& Parameters
 	Net->ProcessServerPayload(TEXT("{\"type\":\"InventorySync\",\"gold\":10,\"bag_capacity\":16,\"bag\":[{\"slot\":0,\"item_id\":\"wolf_pelt\",\"quantity\":1}],\"equipment\":{},\"stats\":{}}"));
 	Net->SendItemDrop(0);
 	Loop.Take();
-	Loop.Conflict();
+	Loop.Conflict(TEXT("ItemDrop"));
 
 	Net->ProcessServerPayload(TEXT("{\"type\":\"EconomyResult\",\"request_id\":\"vendor-1\",\"status\":\"ok\"}"));
 	Net->ProcessServerPayload(TEXT("{\"type\":\"InventorySync\",\"gold\":0,\"bag_capacity\":16,\"bag\":[{\"slot\":0,\"item_id\":\"copper_dagger\",\"quantity\":1}],\"equipment\":{},\"stats\":{}}"));
 	Net->PollNetwork(0.25f);
 	TestEqual(TEXT("Drop is not retried against a different item"), Loop.Take(false).Num(), 0);
 	TestEqual(TEXT("Cancelled unsafe retry shows an error"), Loop.Errors.Num(), 1);
+	return true;
+}
+
+AETHERVALE_INVENTORY_TEST(FAethervaleInventoryRetryCommandTest, "Aethervale.Net.InventoryRetry.CommandMatching")
+bool FAethervaleInventoryRetryCommandTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	using namespace AethervaleInventoryRetryTest;
+
+	{
+		FLoopback Loop;
+		if (!TestTrue(TEXT("Loopback opens"), Loop.Start())) { return false; }
+		UAethervaleNetSubsystem* Net = Loop.Net;
+		Net->SendItemUse(1);
+		Loop.Take();
+		Net->SendItemEquip(2);
+		const TArray<FString> FirstEquip = Loop.Take();
+		Net->SendItemEquip(3);
+		Loop.Take();
+		if (!TestEqual(TEXT("First equip sent"), FirstEquip.Num(), 1)) { return false; }
+
+		Loop.Conflict(TEXT("ItemEquip"));
+		TestTrue(TEXT("Tagged conflict is silent"), Loop.Silent());
+		TestTrue(TEXT("One retry scheduled"), Net->GetPendingInventoryRetryCount() == 1);
+		Net->PollNetwork(0.25f);
+		const TArray<FString> Retry = Loop.Take();
+		if (TestEqual(TEXT("Only one action is retried"), Retry.Num(), 1))
+		{
+			TestEqual(TEXT("Oldest equip is retried, not the earlier item use"), Retry[0], FirstEquip[0]);
+		}
+		Net->PollNetwork(0.5f);
+		TestEqual(TEXT("No other action is retried"), Loop.Take(false).Num(), 0);
+	}
+
+	{
+		FLoopback Loop;
+		if (!TestTrue(TEXT("Loopback opens"), Loop.Start())) { return false; }
+		UAethervaleNetSubsystem* Net = Loop.Net;
+		// Nothing pending: an unmatched conflict is logged only.
+		Loop.Error(TEXT("economy_conflict"));
+		Loop.Conflict(TEXT("UnknownCommand"));
+		TestTrue(TEXT("Unmatched conflicts with nothing pending show no error"), Loop.Silent());
+
+		Net->SendItemUse(1);
+		Loop.Take();
+		Loop.Conflict(TEXT("UnknownCommand"));
+		Loop.Conflict(TEXT("ItemDrop"));
+		TestTrue(TEXT("Unknown or mismatched commands schedule no retry"), Net->GetPendingInventoryRetryCount() == 0);
+		TestTrue(TEXT("Unknown or mismatched commands do not claim another action"), Loop.Silent());
+		Net->PollNetwork(0.5f);
+		TestEqual(TEXT("Unknown or mismatched commands send nothing"), Loop.Take(false).Num(), 0);
+		TestTrue(TEXT("Original action remains pending"), Net->GetPendingInventoryActionCount() == 1);
+
+		Loop.Error(TEXT("economy_conflict"));
+		TestEqual(TEXT("Untagged conflict tied to a pending action shows the normal error"), Loop.Errors.Num(), 1);
+		TestTrue(TEXT("Untagged conflict schedules no retry"), Net->GetPendingInventoryRetryCount() == 0);
+		Net->PollNetwork(0.5f);
+		TestEqual(TEXT("Untagged conflict sends nothing"), Loop.Take(false).Num(), 0);
+
+		// A late tagged conflict cannot replay the action that was already retired.
+		Loop.Conflict(TEXT("ItemUse"));
+		Net->PollNetwork(0.5f);
+		TestEqual(TEXT("Retired action is never replayed"), Loop.Take(false).Num(), 0);
+		TestEqual(TEXT("Unmatched later conflict adds no error"), Loop.Errors.Num(), 1);
+	}
 	return true;
 }
 

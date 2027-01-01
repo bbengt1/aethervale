@@ -1046,14 +1046,54 @@ EInventoryErrorDecision FInventoryActionTracker::OnError(std::string_view code) 
 		Clear();
 		return EInventoryErrorDecision::Show;
 	}
+	if (code == "economy_conflict") {
+		return OnConflict(std::nullopt);
+	}
 	const auto index = OldestInventoryAction(entries_, [code](const FInventoryAction& e) {
 		return InventoryErrorMatches(e.kind, code);
 	});
 	if (!index.has_value()) {
 		return EInventoryErrorDecision::Show;
 	}
+	entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(*index));
+	return EInventoryErrorDecision::Show;
+}
+
+namespace {
+std::string_view InventoryCommandName(EInventoryActionKind kind) {
+	switch (kind) {
+	case EInventoryActionKind::Loot: return "LootPickup";
+	case EInventoryActionKind::Equip: return "ItemEquip";
+	case EInventoryActionKind::Unequip: return "ItemUnequip";
+	case EInventoryActionKind::Use: return "ItemUse";
+	case EInventoryActionKind::Drop: return "ItemDrop";
+	case EInventoryActionKind::Harvest: return "WorldObjectInteract";
+	case EInventoryActionKind::Craft: return "CraftRequest";
+	case EInventoryActionKind::QuestTurnIn: return "QuestTurnIn";
+	}
+	return {};
+}
+} // namespace
+
+EInventoryErrorDecision FInventoryActionTracker::OnConflict(std::optional<std::string_view> command) {
+	if (!command.has_value()) {
+		// Legacy conflict: never replay. Report it only if an unanswered inventory action exists.
+		const auto oldest = OldestInventoryAction(entries_, [](const FInventoryAction&) { return true; });
+		if (!oldest.has_value()) {
+			return EInventoryErrorDecision::LogOnly;
+		}
+		entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(*oldest));
+		return EInventoryErrorDecision::Show;
+	}
+	const std::string_view name = *command;
+	const auto index = OldestInventoryAction(entries_, [name](const FInventoryAction& e) {
+		return InventoryCommandName(e.kind) == name;
+	});
+	if (!index.has_value()) {
+		return EInventoryErrorDecision::LogOnly;
+	}
 	FInventoryAction& entry = entries_[*index];
-	if (code == "economy_conflict" && !entry.retried) {
+	if (!entry.retried) {
 		entry.retried = true;
 		entry.waiting = true;
 		entry.remaining_ms = RETRY_DELAY_MS;
