@@ -74,7 +74,6 @@ namespace AethervaleKitTest
 		Out = FAethervaleKingsmarket::BuildLayout(Colliders);
 		return Out.Buildings.Num() > 0;
 	}
-}
 
 	/** Door side of a building outline, from its door position relative to its center. */
 	FString DoorSideOf(const FAethervaleTownBuilding& B)
@@ -1319,15 +1318,6 @@ bool FAethervaleInteractionLosTest::RunTest(const FString& Parameters)
 		}
 		TestTrue(TEXT("Bowyer counter exists"), bCounter);
 
-		struct FSample
-		{
-			const TCHAR* Name;
-			double X0;
-			double Z0;
-			double X1;
-			double Z1;
-			bool bBlocked;
-		};
 		// Every building: four walls, door and both jambs, counter, and a diagonal through a corner.
 		// Sample points are derived from the loaded zone_3.json outlines, door jambs and counters, so the
 		// same checks hold for main's layout and for the kit-outline zone.
