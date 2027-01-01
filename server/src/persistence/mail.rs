@@ -3,8 +3,9 @@
 use rusqlite::{params, OptionalExtension};
 
 use super::{
-    cancel_writes, effective_base, lock_ordered_writes, timed_sqlite_commit, write_character_in_tx,
-    ChainGuard, EconomyCharacterWrite, PersistenceError, SqliteStore, WriteContext,
+    cancel_writes, effective_base, lock_ordered_writes, lock_sqlite, write_character_in_tx,
+    ChainGuard, DeferredSqliteLog, DeferredSqliteLogs, EconomyCharacterWrite, PersistenceError,
+    SqliteStore, WriteContext,
 };
 use crate::protocol::{
     MailSummary, MAIL_EXPIRY_SECS, MAIL_PAGE_SIZE, MAIL_RATE_LIMIT_10M, MAIL_RATE_LIMIT_10M_SECS,
@@ -162,7 +163,11 @@ fn sender_display_name(
 pub const RETAINED_MAIL_WARN_THRESHOLD: i64 = 200;
 
 /// Monitoring must never prevent delivery of system or returned mail.
-fn retained_mail_count(conn: &rusqlite::Connection, character_id: i64) -> Option<i64> {
+fn retained_mail_count(
+    conn: &rusqlite::Connection,
+    character_id: i64,
+    deferred: &mut DeferredSqliteLogs,
+) -> Option<i64> {
     match conn.query_row(
         "SELECT COUNT(*) FROM mail
          WHERE recipient_id = ?1 AND status = 'open' AND kind IN ('system', 'returned')",
@@ -171,7 +176,10 @@ fn retained_mail_count(conn: &rusqlite::Connection, character_id: i64) -> Option
     ) {
         Ok(n) => Some(n),
         Err(err) => {
-            tracing::error!(character_id, error = %err, "failed to count open system and returned mail");
+            deferred.push(DeferredSqliteLog::RetainedMailCountErr {
+                character_id,
+                error: err.to_string(),
+            });
             None
         }
     }
@@ -185,11 +193,12 @@ impl RetainedMailMonitor {
     pub(super) fn capture(
         conn: &rusqlite::Connection,
         recipients: impl IntoIterator<Item = i64>,
+        deferred: &mut DeferredSqliteLogs,
     ) -> Self {
         let mut before = std::collections::BTreeMap::new();
         for id in recipients {
             if let std::collections::btree_map::Entry::Vacant(e) = before.entry(id) {
-                if let Some(n) = retained_mail_count(conn, id) {
+                if let Some(n) = retained_mail_count(conn, id, deferred) {
                     e.insert(n);
                 }
             }
@@ -197,11 +206,15 @@ impl RetainedMailMonitor {
         Self { before }
     }
 
-    pub(super) fn crossings(&self, conn: &rusqlite::Connection) -> Vec<(i64, i64)> {
+    pub(super) fn crossings(
+        &self,
+        conn: &rusqlite::Connection,
+        deferred: &mut DeferredSqliteLogs,
+    ) -> Vec<(i64, i64)> {
         let mut out = Vec::new();
         for (&id, &before) in &self.before {
             if before <= RETAINED_MAIL_WARN_THRESHOLD {
-                if let Some(after) = retained_mail_count(conn, id) {
+                if let Some(after) = retained_mail_count(conn, id, deferred) {
                     if after > RETAINED_MAIL_WARN_THRESHOLD {
                         out.push((id, after));
                     }
@@ -212,23 +225,12 @@ impl RetainedMailMonitor {
     }
 }
 
-pub(super) fn warn_retained_mail(crossings: &[(i64, i64)]) {
-    for &(character_id, open_count) in crossings {
-        tracing::warn!(
-            character_id,
-            open_count,
-            threshold = RETAINED_MAIL_WARN_THRESHOLD,
-            "character has more than 200 open system or returned mails"
-        );
-    }
-}
-
 impl SqliteStore {
     pub(super) fn mail_counts_impl(
         &self,
         recipient_id: i64,
     ) -> Result<MailCounts, PersistenceError> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         let (open_count, unread_count): (i64, i64) = guard.query_row(
             "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0)
              FROM mail
@@ -247,7 +249,7 @@ impl SqliteStore {
         recipient_id: i64,
         page: u32,
     ) -> Result<MailListPage, PersistenceError> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         let total_count: i64 = guard.query_row(
             "SELECT COUNT(*) FROM mail WHERE recipient_id = ?1 AND status = 'open'",
             params![recipient_id],
@@ -394,7 +396,7 @@ impl SqliteStore {
         recipient_id: i64,
         mail_id: i64,
     ) -> Result<Option<MailDetailRow>, PersistenceError> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         Self::load_mail_detail_inner(&guard, recipient_id, mail_id, true)
     }
 
@@ -403,7 +405,7 @@ impl SqliteStore {
         recipient_id: i64,
         mail_id: i64,
     ) -> Result<Option<MailDetailRow>, PersistenceError> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         Self::load_mail_detail_inner(&guard, recipient_id, mail_id, false)
     }
 
@@ -417,7 +419,7 @@ impl SqliteStore {
         let captured = [(sender_id, cw.seq, &cw.record)];
         let _context = WriteContext::enter(self.capture_writes(&captured));
         if cw.record.gold > MAX_GOLD || req.gold > MAX_GOLD {
-            let guard = self.conn.lock().expect("sqlite mutex poisoned");
+            let guard = lock_sqlite(&self.conn);
             drop(ChainGuard::new(&self.save_chains, vec![(sender_id, cw.seq)]).economy(&guard));
             return Ok(MailSendOutcome::GoldCap);
         }
@@ -435,7 +437,8 @@ impl SqliteStore {
         };
         let chain_guard =
             ChainGuard::new(&self.save_chains, vec![(sender_id, cw.seq)]).economy(&guard);
-        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (conn, deferred) = guard.parts_mut();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         // 1. Idempotency check.
         let existing: Option<String> = tx
@@ -538,7 +541,7 @@ impl SqliteStore {
 
         // 4. Write sender character with strict CAS save_seq.
         let base_seq = effective_base(&self.save_chains, sender_id, cw.seq, Some(cw.base_seq))?;
-        if !write_character_in_tx(&tx, &cw.record, cw.seq, base_seq, None)? {
+        if !write_character_in_tx(&tx, &cw.record, cw.seq, base_seq, None, deferred)? {
             tx.rollback()?;
             return Ok(MailSendOutcome::StaleSave);
         }
@@ -599,7 +602,7 @@ impl SqliteStore {
             }
         }
 
-        timed_sqlite_commit("commit_mail_send", || tx.commit())?;
+        deferred.record_commit("commit_mail_send", || tx.commit())?;
         chain_guard.commit();
         Ok(MailSendOutcome::Sent {
             mail_id,
@@ -617,7 +620,7 @@ impl SqliteStore {
         let captured = [(recipient_id, cw.seq, &cw.record)];
         let _context = WriteContext::enter(self.capture_writes(&captured));
         if cw.record.gold > MAX_GOLD {
-            let guard = self.conn.lock().expect("sqlite mutex poisoned");
+            let guard = lock_sqlite(&self.conn);
             drop(ChainGuard::new(&self.save_chains, vec![(recipient_id, cw.seq)]).economy(&guard));
             return Ok(MailClaimOutcome::GoldCap);
         }
@@ -635,7 +638,8 @@ impl SqliteStore {
         };
         let chain_guard =
             ChainGuard::new(&self.save_chains, vec![(recipient_id, cw.seq)]).economy(&guard);
-        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (conn, deferred) = guard.parts_mut();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         // 1. Idempotency check.
         let existing: Option<String> = tx
@@ -703,7 +707,7 @@ impl SqliteStore {
 
         // 4. Write recipient character with strict CAS save_seq.
         let base_seq = effective_base(&self.save_chains, recipient_id, cw.seq, Some(cw.base_seq))?;
-        if !write_character_in_tx(&tx, &cw.record, cw.seq, base_seq, None)? {
+        if !write_character_in_tx(&tx, &cw.record, cw.seq, base_seq, None, deferred)? {
             tx.rollback()?;
             return Ok(MailClaimOutcome::StaleSave);
         }
@@ -735,7 +739,7 @@ impl SqliteStore {
             }
         }
 
-        timed_sqlite_commit("commit_mail_claim", || tx.commit())?;
+        deferred.record_commit("commit_mail_claim", || tx.commit())?;
         chain_guard.commit();
         Ok(MailClaimOutcome::Claimed { operation_id })
     }
@@ -748,8 +752,9 @@ impl SqliteStore {
         payload: &str,
         now_unix: i64,
     ) -> Result<MailReturnOutcome, PersistenceError> {
-        let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
-        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut guard = lock_sqlite(&self.conn);
+        let (conn, deferred) = guard.parts_mut();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         let existing: Option<String> = tx
             .query_row(
@@ -820,7 +825,7 @@ impl SqliteStore {
             return Ok(MailReturnOutcome::NotReturnable);
         }
 
-        let monitor = RetainedMailMonitor::capture(&tx, [original_sender_id]);
+        let monitor = RetainedMailMonitor::capture(&tx, [original_sender_id], deferred);
         let updated = tx.execute(
             "UPDATE mail SET status = 'returned' WHERE id = ?1 AND status = 'open'",
             params![mail_id],
@@ -886,9 +891,9 @@ impl SqliteStore {
             }
         }
 
-        let crossings = monitor.crossings(&tx);
-        timed_sqlite_commit("commit_mail_return", || tx.commit())?;
-        warn_retained_mail(&crossings);
+        let crossings = monitor.crossings(&tx, deferred);
+        deferred.record_commit("commit_mail_return", || tx.commit())?;
+        deferred.push_retained_mail_warnings(&crossings);
         Ok(MailReturnOutcome::Returned {
             new_mail_id,
             original_sender_id,
@@ -903,8 +908,9 @@ impl SqliteStore {
         payload: &str,
         now_unix: i64,
     ) -> Result<MailDeleteOutcome, PersistenceError> {
-        let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
-        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut guard = lock_sqlite(&self.conn);
+        let (conn, deferred) = guard.parts_mut();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         let existing: Option<String> = tx
             .query_row(
@@ -952,7 +958,7 @@ impl SqliteStore {
             params![actor_id, request_id, payload, now_unix],
         )?;
 
-        timed_sqlite_commit("commit_mail_delete", || tx.commit())?;
+        deferred.record_commit("commit_mail_delete", || tx.commit())?;
         Ok(MailDeleteOutcome::Deleted)
     }
 
@@ -961,8 +967,9 @@ impl SqliteStore {
         now_unix: i64,
         batch_limit: usize,
     ) -> Result<MailExpiryResult, PersistenceError> {
-        let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
-        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut guard = lock_sqlite(&self.conn);
+        let (conn, deferred) = guard.parts_mut();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         let mut expired = Vec::new();
         {
@@ -995,7 +1002,8 @@ impl SqliteStore {
             return Ok(MailExpiryResult::default());
         }
 
-        let monitor = RetainedMailMonitor::capture(&tx, expired.iter().filter_map(|row| row.2));
+        let monitor =
+            RetainedMailMonitor::capture(&tx, expired.iter().filter_map(|row| row.2), deferred);
         let mut result = MailExpiryResult::default();
         for (mail_id, orig_recipient_id, sender_id_opt, sender_deleted, subject, body, gold_i64) in
             expired
@@ -1088,9 +1096,9 @@ impl SqliteStore {
             }
         }
 
-        let crossings = monitor.crossings(&tx);
-        timed_sqlite_commit("process_expired_mail", || tx.commit())?;
-        warn_retained_mail(&crossings);
+        let crossings = monitor.crossings(&tx, deferred);
+        deferred.record_commit("process_expired_mail", || tx.commit())?;
+        deferred.push_retained_mail_warnings(&crossings);
         Ok(result)
     }
 
@@ -1098,7 +1106,7 @@ impl SqliteStore {
         &self,
         character_id: i64,
     ) -> Result<Vec<String>, PersistenceError> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         let mut stmt = guard.prepare(
             "SELECT c.name
              FROM mail_blocks b
@@ -1120,7 +1128,7 @@ impl SqliteStore {
         target_name_lower: &str,
         blocked: bool,
     ) -> Result<MailBlockOutcome, PersistenceError> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         let target_id: Option<i64> = guard
             .query_row(
                 "SELECT id FROM characters WHERE name_lower = ?1 AND deleted_at IS NULL",
