@@ -620,7 +620,7 @@ pub(super) fn complete_recovery(
 
 /// Marks economy commits as active until they return, including on failure.
 /// Ordinary background saves and autosaves do not use this marker.
-pub(crate) struct EconomyInFlight {
+pub struct EconomyInFlight {
     chains: SharedChains,
     ids: Vec<i64>,
 }

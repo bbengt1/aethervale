@@ -189,6 +189,32 @@ impl SaveBarriers {
         }
     }
 
+    /// Reserves a save barrier for a departing player whose economy commit is
+    /// still in flight. Relog attempts see `contains_key() == true` (returning
+    /// `character_saving`), and `ensure_cleared` waits until the economy commit
+    /// finishes and `start()` replaces this reservation with the final save.
+    #[cfg(test)]
+    pub(super) fn is_saving(&self, character_id: i64) -> bool {
+        self.lock().entries.contains_key(&character_id)
+    }
+
+    pub(super) fn reserve_for_economy(&self, record: CharacterRecord) -> watch::Sender<bool> {
+        let id = record.id;
+        let (done, rx) = watch::channel(false);
+        let mut inner = self.lock();
+        inner.generation += 1;
+        let generation = inner.generation;
+        inner.entries.insert(
+            id,
+            Entry {
+                record,
+                generation,
+                done: Some(rx),
+            },
+        );
+        done
+    }
+
     /// Registers the barrier before spawning the save, so the caller can
     /// acknowledge registration in the same actor step that removed the player.
     pub(super) fn start(&self, store: &Arc<dyn CharacterStore>, record: CharacterRecord) {
