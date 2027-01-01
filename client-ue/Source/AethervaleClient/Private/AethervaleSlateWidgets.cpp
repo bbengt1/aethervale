@@ -2065,6 +2065,10 @@ void SAethervaleZoneChatWidget::TickTradeInvite(float DeltaSeconds)
 	{
 		TradeInviteModal->TickCountdown(DeltaSeconds);
 	}
+	if (TradeWindow.IsValid())
+	{
+		TradeWindow->TickIdleTimeout(DeltaSeconds);
+	}
 }
 
 void SAethervaleZoneChatWidget::OpenTradeState(const FAethervaleTradeStateData& InState)

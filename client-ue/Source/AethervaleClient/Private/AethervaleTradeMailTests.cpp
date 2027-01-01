@@ -259,4 +259,228 @@ bool FAethervaleMailStateTransitionsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleTradeIdleTimeoutTest,
+	"Aethervale.Economy.Trade.IdleTimeout",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleTradeIdleTimeoutTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	FAethervaleTradeWindowState Trade;
+	FAethervaleInventoryData Inv;
+	Inv.Gold = 500;
+	TestTrue(TEXT("Closed trade shows no timeout"), Trade.GetIdleTimeoutText().IsEmpty());
+
+	FAethervaleTradeStateData Data;
+	Data.TradeId = 20;
+	Data.Revision = 1;
+	Data.SelfGold = 10;
+	Trade.ApplyTradeState(Data, Inv);
+	TestEqual(TEXT("Opens with 120 seconds"), Trade.GetRemainingIdleSeconds(), 120.0f);
+	TestTrue(TEXT("Initial countdown shown"), Trade.GetIdleTimeoutText().Contains(TEXT("120 s remaining")));
+
+	Trade.TickIdleTimeout(30.5f);
+	TestEqual(TEXT("Countdown advances"), Trade.GetRemainingIdleSeconds(), 89.5f);
+	TestTrue(TEXT("Countdown rounds up"), Trade.GetIdleTimeoutText().Contains(TEXT("90 s remaining")));
+	Trade.TickIdleTimeout(-5.0f);
+	TestEqual(TEXT("Negative delta ignored"), Trade.GetRemainingIdleSeconds(), 89.5f);
+
+	Trade.ApplyInventory(Inv);
+	TestEqual(TEXT("Inventory update does not reset timer"), Trade.GetRemainingIdleSeconds(), 89.5f);
+	Trade.ApplyError(TEXT("insufficient_gold"), FString());
+	TestEqual(TEXT("Server error does not reset timer"), Trade.GetRemainingIdleSeconds(), 89.5f);
+	TestTrue(TEXT("Begin confirm"), Trade.BeginConfirm(TEXT("req-idle")));
+	TestEqual(TEXT("Sending a request does not reset timer before server state"), Trade.GetRemainingIdleSeconds(), 89.5f);
+	Trade.FailConfirmSend();
+
+	// Confirmation: server sends TradeState without increasing the revision.
+	Data.bSelfConfirmed = true;
+	Trade.ApplyTradeState(Data, Inv);
+	TestEqual(TEXT("Confirmation state resets timer"), Trade.GetRemainingIdleSeconds(), 120.0f);
+
+	Trade.TickIdleTimeout(60.0f);
+	Data.Revision = 2;
+	Data.SelfGold = 20;
+	Data.bSelfConfirmed = false;
+	Trade.ApplyTradeState(Data, Inv);
+	TestEqual(TEXT("Offer change resets timer"), Trade.GetRemainingIdleSeconds(), 120.0f);
+
+	Trade.TickIdleTimeout(500.0f);
+	TestEqual(TEXT("Countdown stops at zero"), Trade.GetRemainingIdleSeconds(), 0.0f);
+	TestTrue(TEXT("Zero waits for server"), Trade.GetIdleTimeoutText().Contains(TEXT("Waiting for the server")));
+	TestTrue(TEXT("Server remains authoritative for closing"), Trade.IsOpen());
+
+	FAethervaleTradeClosedData Closed;
+	Closed.TradeId = 20;
+	Closed.Result = TEXT("cancelled");
+	Closed.Reason = TEXT("timeout");
+	FString Summary;
+	TestTrue(TEXT("Server closes trade"), Trade.ApplyTradeClosed(Closed, Summary));
+	TestTrue(TEXT("Closed trade clears timeout text"), Trade.GetIdleTimeoutText().IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleMailTextValidationTest,
+	"Aethervale.Economy.Mail.TextValidation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleMailTextValidationTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	FAethervaleMailWindowState Mail;
+	FAethervaleInventoryData Inv;
+	Inv.Gold = 1000;
+	Mail.OpenAtMailbox(3000010, TEXT("Greenhollow Mailbox"), Inv);
+	Mail.SetDraftRecipient(TEXT("Lyra"));
+	FString Err;
+
+	Mail.SetDraftSubject(TEXT("  \tHello there  \n"));
+	TestTrue(TEXT("Padded subject is valid"), Mail.ValidateCompose(Err));
+	TestTrue(TEXT("Sendable subject is trimmed"), Mail.GetTrimmedDraftSubject().Equals(TEXT("Hello there"), ESearchCase::CaseSensitive));
+	Mail.SetDraftSubject(TEXT("   "));
+	TestFalse(TEXT("Whitespace-only subject is invalid"), Mail.ValidateCompose(Err));
+
+	FString Pairs;
+	FString Points;
+	for (int32 Index = 0; Index < 60; ++Index)
+	{
+		Pairs.AppendChar(static_cast<TCHAR>(0xD83D));
+		Pairs.AppendChar(static_cast<TCHAR>(0xDE00));
+		Points += FString(UTF8_TO_TCHAR("\xF0\x9F\x98\x80"));
+	}
+	TestEqual(TEXT("Empty text"), AethervaleEconomyInput::CountCharacters(FString()), 0);
+	TestEqual(TEXT("BMP characters"), AethervaleEconomyInput::CountCharacters(FString(TEXT("abc"))), 3);
+	TestEqual(TEXT("Surrogate pairs count once"), AethervaleEconomyInput::CountCharacters(Pairs), 60);
+	TestEqual(TEXT("Supplementary characters count once"), AethervaleEconomyInput::CountCharacters(Points), 60);
+
+	FString Lone;
+	Lone.AppendChar(static_cast<TCHAR>(0xD83D));
+	Lone.AppendChar(TEXT('a'));
+	Lone.AppendChar(static_cast<TCHAR>(0xDE00));
+	TestEqual(TEXT("Unpaired surrogates count separately"), AethervaleEconomyInput::CountCharacters(Lone), 3);
+
+	Mail.SetDraftSubject(TEXT(" ") + Pairs + TEXT(" "));
+	TestTrue(TEXT("60 supplementary subject characters allowed"), Mail.ValidateCompose(Err));
+	Mail.SetDraftSubject(Pairs + TEXT("a"));
+	TestFalse(TEXT("61 supplementary subject characters rejected"), Mail.ValidateCompose(Err));
+	Mail.SetDraftSubject(Points);
+	TestTrue(TEXT("60 native supplementary subject characters allowed"), Mail.ValidateCompose(Err));
+
+	Mail.SetDraftSubject(TEXT("Subject"));
+	FString Body;
+	for (int32 Group = 0; Group < 16; ++Group)
+	{
+		Body += Pairs; // 960 characters
+	}
+	for (int32 Index = 0; Index < 40; ++Index)
+	{
+		Body.AppendChar(static_cast<TCHAR>(0xD83D));
+		Body.AppendChar(static_cast<TCHAR>(0xDE00));
+	}
+	Mail.SetDraftBody(Body);
+	TestTrue(TEXT("1000 supplementary body characters allowed"), Mail.ValidateCompose(Err));
+	Mail.SetDraftBody(Body + TEXT("a"));
+	TestFalse(TEXT("1001 body characters rejected"), Mail.ValidateCompose(Err));
+
+	Mail.SetDraftBody(TEXT("First line\nSecond line\n"));
+	TestTrue(TEXT("Body allows newlines"), Mail.ValidateCompose(Err));
+
+	bool bAllControlsRejected = true;
+	for (uint32 Code = 1; Code <= 0xA0u; ++Code)
+	{
+		const bool bControl = Code <= 0x1Fu || (Code >= 0x7Fu && Code <= 0x9Fu);
+		if (!bControl || Code == 0x0Au)
+		{
+			continue;
+		}
+		FString BadBody(TEXT("Before"));
+		BadBody.AppendChar(static_cast<TCHAR>(Code));
+		BadBody += TEXT("After");
+		Mail.SetDraftBody(BadBody);
+		if (Mail.ValidateCompose(Err) || !Err.Contains(TEXT("Body cannot contain control characters")))
+		{
+			bAllControlsRejected = false;
+		}
+	}
+	TestTrue(TEXT("Body rejects all control characters except newline"), bAllControlsRejected);
+
+	FString NonControl;
+	NonControl.AppendChar(TEXT(' '));
+	NonControl.AppendChar(static_cast<TCHAR>(0xA0));
+	NonControl.AppendChar(static_cast<TCHAR>(0x2028));
+	Mail.SetDraftBody(NonControl);
+	TestTrue(TEXT("Body allows characters outside control ranges"), Mail.ValidateCompose(Err));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAethervaleTradeMailGoldInputTest,
+	"Aethervale.Economy.TradeMail.GoldInput",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleTradeMailGoldInputTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	FAethervaleInventoryData Inv;
+	Inv.Gold = 500;
+	FAethervaleTradeWindowState Trade;
+	FAethervaleTradeStateData Data;
+	Data.TradeId = 30;
+	Data.Revision = 1;
+	Trade.ApplyTradeState(Data, Inv);
+
+	FAethervaleMailWindowState Mail;
+	Mail.OpenAtMailbox(3000010, TEXT("Greenhollow Mailbox"), Inv);
+	Mail.SetDraftRecipient(TEXT("Lyra"));
+	Mail.SetDraftSubject(TEXT("Subject"));
+
+	int32 Gold = -1;
+	FString Err;
+	TestTrue(TEXT("Trade accepts whole number"), Trade.PrepareGoldOffer(TEXT(" 125 "), Gold));
+	TestEqual(TEXT("Trade parsed gold"), Gold, 125);
+	TestTrue(TEXT("Trade accepts available balance"), Trade.PrepareGoldOffer(TEXT("500"), Gold));
+	TestEqual(TEXT("Trade balance parsed"), Gold, 500);
+	TestTrue(TEXT("Empty trade entry accepted"), Trade.PrepareGoldOffer(FString(), Gold));
+	TestEqual(TEXT("Empty trade entry is zero"), Gold, 0);
+
+	const TArray<FString> Invalid = {
+		TEXT("abc"), TEXT("12abc"), TEXT("-1"), TEXT("+5"), TEXT("1.5"), TEXT("1,000"),
+		TEXT("501"), TEXT("10000000"), TEXT("99999999999999999999")
+	};
+	for (const FString& Input : Invalid)
+	{
+		TestFalse(*FString::Printf(TEXT("Trade rejects '%s'"), *Input), Trade.PrepareGoldOffer(Input, Gold));
+		TestTrue(*FString::Printf(TEXT("Trade shows error for '%s'"), *Input), Trade.IsStatusError() && !Trade.GetStatus().IsEmpty());
+
+		Mail.SetDraftGoldText(TEXT("10"));
+		Mail.SetDraftGoldText(Input);
+		TestFalse(*FString::Printf(TEXT("Mail shows error for '%s'"), *Input), Mail.GetComposeGoldError().IsEmpty());
+		TestFalse(*FString::Printf(TEXT("Mail blocks sending '%s'"), *Input), Mail.ValidateCompose(Err));
+	}
+
+	TestTrue(TEXT("Trade valid entry clears error"), Trade.PrepareGoldOffer(TEXT("25"), Gold));
+	TestFalse(TEXT("Trade error cleared"), Trade.IsStatusError());
+	Trade.PrepareGoldOffer(TEXT("bad"), Gold);
+	Trade.ClearGoldInputError();
+	TestTrue(TEXT("Editing trade gold clears error"), Trade.GetStatus().IsEmpty());
+
+	Mail.SetDraftGoldText(TEXT("500"));
+	TestEqual(TEXT("Mail parsed gold"), Mail.GetDraftGold(), 500);
+	TestTrue(TEXT("Mail valid gold clears error"), Mail.GetComposeGoldError().IsEmpty());
+	TestTrue(TEXT("Mail valid gold can be sent"), Mail.ValidateCompose(Err));
+	Mail.SetDraftGoldText(FString());
+	TestEqual(TEXT("Empty mail entry is zero"), Mail.GetDraftGold(), 0);
+
+	Inv.Gold = 9999999;
+	Mail.ApplyInventory(Inv);
+	Mail.SetDraftGoldText(TEXT("9999999"));
+	TestEqual(TEXT("Mail accepts maximum gold"), Mail.GetDraftGold(), 9999999);
+	Mail.SetDraftGoldText(TEXT("bad"));
+	Mail.ClearComposeDraft();
+	TestTrue(TEXT("Clearing draft clears gold error"), Mail.GetComposeGoldError().IsEmpty());
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

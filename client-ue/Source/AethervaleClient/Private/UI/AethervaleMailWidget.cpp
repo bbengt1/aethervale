@@ -415,7 +415,27 @@ void FAethervaleMailWindowState::ClearComposeDraft()
 	DraftSubject.Reset();
 	DraftBody.Reset();
 	DraftGold = 0;
+	DraftGoldError.Reset();
 	DraftAttachments.Reset();
+}
+
+void FAethervaleMailWindowState::SetDraftGoldText(const FString& InGold)
+{
+	int32 Parsed = 0;
+	FString Err;
+	if (!AethervaleEconomyInput::ParseGold(InGold, MaxGold, Parsed, Err))
+	{
+		DraftGoldError = Err;
+		return;
+	}
+	DraftGold = Parsed;
+	DraftGoldError.Reset();
+}
+
+void FAethervaleMailWindowState::ReportComposeError(const FString& InError)
+{
+	Status = InError;
+	bStatusError = true;
 }
 
 bool FAethervaleMailWindowState::ValidateCompose(FString& OutError) const
@@ -425,23 +445,30 @@ bool FAethervaleMailWindowState::ValidateCompose(FString& OutError) const
 		OutError = TEXT("Enter a recipient name.");
 		return false;
 	}
-	const FString TrimmedSubject = DraftSubject.TrimStartAndEnd();
-	if (TrimmedSubject.IsEmpty() || TrimmedSubject.Len() > MaxSubjectLen)
+	const FString TrimmedSubject = GetTrimmedDraftSubject();
+	if (TrimmedSubject.IsEmpty() || AethervaleEconomyInput::CountCharacters(TrimmedSubject) > MaxSubjectLen)
 	{
 		OutError = TEXT("Subject must be 1 to 60 characters.");
 		return false;
 	}
-	for (TCHAR Ch : TrimmedSubject)
+	if (AethervaleEconomyInput::HasDisallowedControlCharacters(TrimmedSubject, false))
 	{
-		if (Ch < 0x20 || Ch == 0x7F)
-		{
-			OutError = TEXT("Subject cannot contain control characters.");
-			return false;
-		}
+		OutError = TEXT("Subject cannot contain control characters.");
+		return false;
 	}
-	if (DraftBody.Len() > MaxBodyLen)
+	if (AethervaleEconomyInput::CountCharacters(DraftBody) > MaxBodyLen)
 	{
 		OutError = TEXT("Body must be at most 1000 characters.");
+		return false;
+	}
+	if (AethervaleEconomyInput::HasDisallowedControlCharacters(DraftBody, true))
+	{
+		OutError = TEXT("Body cannot contain control characters other than newlines.");
+		return false;
+	}
+	if (!DraftGoldError.IsEmpty())
+	{
+		OutError = DraftGoldError;
 		return false;
 	}
 	if (DraftGold < 0 || DraftGold > MaxGold || DraftGold > Inventory.Gold)
@@ -735,7 +762,7 @@ void SAethervaleMailWidget::Construct(const FArguments& InArgs)
 							SAssignNew(GoldInputBox, SEditableTextBox)
 							.HintText(FText::FromString(TEXT("0")))
 							.Font(FAethervaleUITheme::MakeFont(9))
-							.OnTextChanged_Lambda([this](const FText& T) { State.SetDraftGold(FCString::Atoi(*T.ToString())); })
+							.OnTextChanged_Lambda([this](const FText& T) { State.SetDraftGoldText(T.ToString()); })
 						]
 						+ SHorizontalBox::Slot().FillWidth(0.6f).VAlign(VAlign_Center)
 						[
@@ -775,10 +802,14 @@ void SAethervaleMailWidget::Construct(const FArguments& InArgs)
 							{
 								OnSendMail.ExecuteIfBound(
 									State.GetDraftRecipient(),
-									State.GetDraftSubject(),
+									State.GetTrimmedDraftSubject(),
 									State.GetDraftBody(),
 									State.GetDraftAttachments(),
 									State.GetDraftGold());
+							}
+							else
+							{
+								State.ReportComposeError(Err);
 							}
 							return FReply::Handled();
 						})
@@ -837,9 +868,20 @@ void SAethervaleMailWidget::Construct(const FArguments& InArgs)
 				+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 0.0f)
 				[
 					SNew(STextBlock)
-					.Text_Lambda([this]() { return FText::FromString(State.GetStatus()); })
+					.Text_Lambda([this]()
+					{
+						if (State.GetTab() == EAethervaleMailTab::Compose && !State.GetComposeGoldError().IsEmpty())
+						{
+							return FText::FromString(State.GetComposeGoldError());
+						}
+						return FText::FromString(State.GetStatus());
+					})
 					.Font(FAethervaleUITheme::MakeFont(9, true))
-					.ColorAndOpacity_Lambda([this]() { return State.IsStatusError() ? FAethervaleUITheme::TextDanger() : FAethervaleUITheme::TextSuccess(); })
+					.ColorAndOpacity_Lambda([this]()
+					{
+						const bool bGoldError = State.GetTab() == EAethervaleMailTab::Compose && !State.GetComposeGoldError().IsEmpty();
+						return (State.IsStatusError() || bGoldError) ? FAethervaleUITheme::TextDanger() : FAethervaleUITheme::TextSuccess();
+					})
 					.AutoWrapText(true)
 				]
 			)
