@@ -3421,6 +3421,8 @@ struct WorldState {
     economy_worker: Option<economy_worker::EconomyWorkerHandle>,
     /// Per-character count of in-flight economy commits (held until result is applied on-tick).
     economy_in_flight: BTreeMap<i64, usize>,
+    /// Characters whose regular save was deferred until the economy result is applied.
+    deferred_economy_saves: std::sync::Mutex<std::collections::BTreeSet<i64>>,
 }
 
 impl WorldState {
@@ -3456,6 +3458,7 @@ impl WorldState {
             deferred_border_snapshot: false,
             economy_worker: None,
             economy_in_flight: BTreeMap::new(),
+            deferred_economy_saves: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -3562,6 +3565,15 @@ impl WorldState {
     }
 
     fn spawn_save(&self, mut record: CharacterRecord) {
+        // Live assets remain pre-commit until the tick applies the economy result.
+        // Do not allocate a save sequence for this stale snapshot.
+        if self.is_economy_in_flight(record.id) {
+            self.deferred_economy_saves
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(record.id);
+            return;
+        }
         let store = Arc::clone(&self.store);
         // A snapshot created before the live player was restored must not
         // reintroduce the discarded commit's assets.
@@ -3599,6 +3611,51 @@ impl WorldState {
                 }
             }
         });
+    }
+
+    /// Writes a fresh snapshot for regular saves deferred by an economy commit.
+    /// Called only after the result is applied and its in-flight guard is dropped.
+    fn flush_deferred_economy_saves(&mut self) {
+        let ready: Vec<i64> = {
+            let mut deferred = self
+                .deferred_economy_saves
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if deferred.is_empty() {
+                return;
+            }
+            let ready: Vec<i64> = deferred
+                .iter()
+                .copied()
+                .filter(|&cid| !self.is_economy_in_flight(cid))
+                .collect();
+            for cid in &ready {
+                deferred.remove(cid);
+            }
+            ready
+        };
+        for cid in ready {
+            let entity = self
+                .players
+                .iter()
+                .find(|(_, p)| p.character_id == cid)
+                .map(|(&eid, _)| eid);
+            // A departed player's ZoneManager leave barrier saves the updated record.
+            let Some(eid) = entity else {
+                continue;
+            };
+            let player = self.players.get_mut(&eid).expect("player exists");
+            let mut record = player.to_character_record(self.zone_id);
+            if self.pending_border_crossings.contains(&eid) {
+                if let Some(source) = player.border_source_pos {
+                    record.pos_x = source.x;
+                    record.pos_y = source.y;
+                    record.pos_z = source.z;
+                }
+            }
+            player.dirty = false;
+            self.spawn_save(record);
+        }
     }
 
     fn broadcast(&self, msg: &ServerMessage) {
@@ -7204,6 +7261,19 @@ impl WorldState {
         Vec<(i64, u32, Option<[Option<BagSlot>; BAG_CAPACITY]>)>,
         Vec<(i64, crate::persistence::MailCounts, bool)>,
     ) {
+        let result = self.apply_economy_result_inner(res);
+        self.flush_deferred_economy_saves();
+        result
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn apply_economy_result_inner(
+        &mut self,
+        res: economy_worker::EconomyJobResult,
+    ) -> (
+        Vec<(i64, u32, Option<[Option<BagSlot>; BAG_CAPACITY]>)>,
+        Vec<(i64, crate::persistence::MailCounts, bool)>,
+    ) {
         let mut offline_updates = Vec::new();
         let mut notices = Vec::new();
         match res {
@@ -9878,6 +9948,13 @@ impl ZoneManager {
             let _ = outbound.try_send(ServerMessage::error(
                 ErrorCode::AlreadyInGuild,
                 "you are already in a guild",
+            ));
+            return;
+        }
+        if self.is_character_economy_in_flight(caller_cid) {
+            let _ = outbound.try_send(ServerMessage::error(
+                ErrorCode::EconomyConflict,
+                "economy operation already in flight; retry the guild creation",
             ));
             return;
         }
@@ -18125,6 +18202,117 @@ mod tests {
     /// commit-first rollback on failure and checked MAX_GOLD across all gold sources.
 
     // ---- Issue #253: Off-tick economy persistence worker tests ----
+
+    #[tokio::test]
+    async fn issue_253_regular_save_during_in_flight_commit_keeps_post_buy_values() {
+        use crate::persistence::CharacterStore;
+        let store = Arc::new(SqliteCharacterStore::open(":memory:").unwrap());
+        let mut rec = create_test_persisted_character(
+            &store,
+            "i253_regularsave@test.invalid",
+            "RegularSave",
+            CharacterClass::Warrior,
+        )
+        .await;
+        rec.zone_id = ZONE_3_ID;
+        rec.pos_x = -42.0;
+        rec.pos_z = -12.0;
+        rec.gold = 5_000;
+        let seq = store.next_save_seq(rec.id);
+        store.save_seq(rec.clone(), seq).await.unwrap();
+
+        let mut mgr = ZoneManager::new(
+            1.0,
+            WorldClockConfig::Synthetic {
+                day_length_secs: 1200.0,
+                start_time_hours: 12.0,
+            },
+            store.clone(),
+            Arc::new(HeightmapTerrain::from_zone_1_spec()),
+            Arc::new(HeightmapTerrain::from_zone_2_spec()),
+        );
+        let (tx, mut rx) = mpsc::channel(256);
+        mgr.handle_join(1, "RegularSave".into(), rec.clone(), false, tx)
+            .await;
+        mgr.economy_worker.handle().barrier().await.unwrap();
+        mgr.step_tick();
+        drain(&mut rx);
+
+        let before = reload(&store, &rec).await;
+        assert_eq!(before.gold, 5_000);
+        mgr.zones.get_mut(&ZONE_3_ID).unwrap().vendor_clock_unix = Some(1_900_000_000);
+        mgr.economy_worker.handle().set_commit_delay_ms(200);
+        let started = std::time::Instant::now();
+        let req_id = next_test_req_id();
+        mgr.zones.get_mut(&ZONE_3_ID).unwrap().handle_vendor_buy(
+            1,
+            1_000_200,
+            "ashen_iron_greatsword".into(),
+            1,
+            req_id.clone(),
+        );
+
+        // Run the real periodic autosave path during the delayed commit.
+        {
+            let z = mgr.zones.get_mut(&ZONE_3_ID).unwrap();
+            assert!(z.is_economy_in_flight(rec.id));
+            z.players.get_mut(&1).unwrap().dirty = true;
+            z.players.get_mut(&1).unwrap().yaw = 0.75;
+            z.tick = AUTOSAVE_INTERVAL_TICKS - 1;
+            z.step_tick();
+        }
+        assert!(mgr.zones[&ZONE_3_ID].is_economy_in_flight(rec.id));
+        assert_eq!(mgr.zones[&ZONE_3_ID].players[&1].assets.gold(), before.gold);
+
+        mgr.economy_worker.handle().barrier().await.unwrap();
+        assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+
+        // Another normal save after the DB commit but before the tick applies it
+        // must also preserve the committed purchase.
+        {
+            let z = mgr.zones.get_mut(&ZONE_3_ID).unwrap();
+            assert!(z.is_economy_in_flight(rec.id));
+            z.players.get_mut(&1).unwrap().dirty = true;
+            z.tick = AUTOSAVE_INTERVAL_TICKS - 1;
+            z.step_tick();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        mgr.apply_economy_results();
+        // Wait for any save that completes after the tick applies the purchase.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let msgs = drain(&mut rx);
+        assert!(
+            msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::EconomyResult { request_id, status }
+                    if request_id == &req_id && status == "ok"
+            )),
+            "{msgs:?}"
+        );
+        assert!(!mgr.is_character_economy_in_flight(rec.id));
+
+        let db = reload(&store, &rec).await;
+        let player = &mgr.zones[&ZONE_3_ID].players[&1];
+        let expected = player.to_character_record(ZONE_3_ID);
+        assert_eq!(expected.gold, 5_000 - 208);
+        assert_eq!(
+            expected
+                .bag
+                .iter()
+                .filter(|e| e.item_id == "ashen_iron_greatsword")
+                .map(|e| e.quantity)
+                .sum::<u32>(),
+            1
+        );
+        assert_eq!(db.gold, expected.gold, "DB must retain post-buy gold");
+        assert_eq!(db.bag, expected.bag, "DB must retain post-buy bag");
+        let stock = store
+            .load_vendor_stock(rec.id, 1_000_200, "ashen_iron_greatsword")
+            .unwrap()
+            .expect("limited stock persisted");
+        assert_eq!((stock.remaining, stock.restock_at), (2, 1_900_000_900));
+        assert_eq!(db.yaw, 0.75, "non-economy changes must still be saved");
+    }
 
     #[tokio::test]
     async fn issue_253_in_flight_marker_held_until_tick_applies_result() {
