@@ -76,6 +76,108 @@ namespace AethervaleKitTest
 	}
 }
 
+	/** Door side of a building outline, from its door position relative to its center. */
+	FString DoorSideOf(const FAethervaleTownBuilding& B)
+	{
+		const double CX = 0.5 * (B.MinX + B.MaxX);
+		const double CZ = 0.5 * (B.MinZ + B.MaxZ);
+		return B.Door.bAlongX ? (B.Door.Z < CZ ? TEXT("north") : TEXT("south")) : (B.Door.X < CX ? TEXT("west") : TEXT("east"));
+	}
+
+	/** The two jamb colliders (<building>_wall_<side>_a/_b) of the building's door wall. */
+	bool DoorJambs(const FAethervaleTownLayout& L, const FAethervaleTownBuilding& B,
+		const FAethervaleTownCollider*& OutA, const FAethervaleTownCollider*& OutB)
+	{
+		const FString Prefix = B.Id + TEXT("_wall_") + DoorSideOf(B) + TEXT("_");
+		OutA = nullptr;
+		OutB = nullptr;
+		for (const FAethervaleTownCollider& C : L.Colliders)
+		{
+			if (C.Id == Prefix + TEXT("a")) { OutA = &C; }
+			if (C.Id == Prefix + TEXT("b")) { OutB = &C; }
+		}
+		return OutA && OutB;
+	}
+
+	/** Door gap measured from the jamb colliders in the loaded zone file, independent of B.Door. */
+	bool MeasureDoorGap(const FAethervaleTownLayout& L, const FAethervaleTownBuilding& B, double& OutWidth, double& OutCenter)
+	{
+		const FAethervaleTownCollider* A = nullptr;
+		const FAethervaleTownCollider* B2 = nullptr;
+		if (!B.bHasDoor || !DoorJambs(L, B, A, B2))
+		{
+			return false;
+		}
+		const FAethervaleTownCollider* Lo = A;
+		const FAethervaleTownCollider* Hi = B2;
+		double LoInner = 0.0;
+		double HiInner = 0.0;
+		if (B.Door.bAlongX)
+		{
+			if (B2->X < A->X) { Lo = B2; Hi = A; }
+			LoInner = Lo->X + Lo->HalfW;
+			HiInner = Hi->X - Hi->HalfW;
+		}
+		else
+		{
+			if (B2->Z < A->Z) { Lo = B2; Hi = A; }
+			LoInner = Lo->Z + Lo->HalfD;
+			HiInner = Hi->Z - Hi->HalfD;
+		}
+		OutWidth = HiInner - LoInner;
+		OutCenter = 0.5 * (LoInner + HiInner);
+		return OutWidth > 0.0;
+	}
+
+	/** Mock kit bounds sized to a building outline: mesh X is the depth through the door, mesh Y the front. */
+	FVector OutlineKitSizeCm(const FAethervaleTownBuilding& B, double HeightCm)
+	{
+		const double SizeX = B.MaxX - B.MinX;
+		const double SizeZ = B.MaxZ - B.MinZ;
+		const double Depth = B.Door.bAlongX ? SizeZ : SizeX;
+		const double Front = B.Door.bAlongX ? SizeX : SizeZ;
+		return FVector(Depth * 100.0, Front * 100.0, HeightCm);
+	}
+
+	void SetMockSize(FAethervaleKitSlot& Slot, const FVector& SizeCm)
+	{
+		const double Height = Slot.Bounds.Max.Z - Slot.Bounds.Min.Z;
+		Slot.Bounds.Min = FVector(-0.3 * SizeCm.X, -0.6 * SizeCm.Y, -20.0);
+		Slot.Bounds.Max = Slot.Bounds.Min + FVector(SizeCm.X, SizeCm.Y, Height);
+	}
+
+	const FAethervaleTownBuilding* FindBuildingForSlot(const FAethervaleTownLayout& L, const FString& SlotId)
+	{
+		for (const FAethervaleTownBuilding& B : L.Buildings)
+		{
+			const FString BuildingSlot = FAethervaleKingsmarketKit::BuildingSlotId(B.Id);
+			if (!BuildingSlot.IsEmpty() && (SlotId == BuildingSlot || SlotId == BuildingSlot + TEXT("_roof")))
+			{
+				return &B;
+			}
+		}
+		return nullptr;
+	}
+
+	/**
+	 * Stand-in kit buildings sized to the outlines of the loaded zone_3.json, so each mock matches its own
+	 * outline on main and on the kit-outline zone alike. Tests pass mock slots straight to BuildPlan, so the
+	 * committed kit_hold values do not apply and every building is an active kit candidate.
+	 */
+	TArray<FAethervaleKitSlot> AllMockSlots(const FAethervaleTownLayout& L)
+	{
+		TArray<FAethervaleKitSlot> Slots = AllMockSlots();
+		for (FAethervaleKitSlot& S : Slots)
+		{
+			if (const FAethervaleTownBuilding* B = FindBuildingForSlot(L, S.SlotId))
+			{
+				SetMockSize(S, OutlineKitSizeCm(*B, 0.0));
+			}
+		}
+		return Slots;
+	}
+}
+
 namespace AethervaleGateGeometryTest
 {
 	/** Solid box of a stand-in gate, in mesh-local cm. */
@@ -191,7 +293,7 @@ bool FAethervaleKitFootprintFitTest::RunTest(const FString& Parameters)
 		AddError(TEXT("zone_3.json colliders did not load"));
 		return false;
 	}
-	const TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots();
+	const TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots(L);
 	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, Slots);
 	TestTrue(TEXT("Mock bindings place kit meshes"), Plan.Placements.Num() > 0);
 
@@ -220,7 +322,8 @@ bool FAethervaleKitFootprintFitTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Scale is uniform"), FMath::IsNearlyEqual(Scale.X, Scale.Y) && FMath::IsNearlyEqual(Scale.Y, Scale.Z));
 		TestTrue(TEXT("Scale is positive"), Scale.X > 0.0);
 	}
-	TestEqual(TEXT("All 8 Kingsmarket buildings get a kit mesh"), BuildingsPlaced, 8);
+	TestTrue(TEXT("Layout has buildings"), L.Buildings.Num() > 0);
+	TestEqual(TEXT("Every Kingsmarket building in the loaded zone gets a kit mesh"), BuildingsPlaced, L.Buildings.Num());
 	return true;
 }
 
@@ -235,7 +338,7 @@ bool FAethervaleKitDoorYawTest::RunTest(const FString& Parameters)
 		AddError(TEXT("zone_3.json colliders did not load"));
 		return false;
 	}
-	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots());
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots(L));
 	int32 Checked = 0;
 	for (const FAethervaleTownBuilding& B : L.Buildings)
 	{
@@ -260,7 +363,13 @@ bool FAethervaleKitDoorYawTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("%s door faces outward (yaw %.1f, expected %.1f)"), *B.Id, Found->YawDeg, Expected), Delta < 0.5);
 		++Checked;
 	}
-	TestEqual(TEXT("Every building door was checked"), Checked, 8);
+	int32 Doors = 0;
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		Doors += B.bHasDoor ? 1 : 0;
+	}
+	TestTrue(TEXT("Layout has doors"), Doors > 0);
+	TestEqual(TEXT("Every building door was checked"), Checked, Doors);
 
 	// A yaw offset rotates the door by the same amount.
 	for (const FAethervaleTownBuilding& B : L.Buildings)
@@ -339,7 +448,7 @@ bool FAethervaleKitCollisionUnchangedTest::RunTest(const FString& Parameters)
 		BodiesBefore.Add(Xf);
 	}
 
-	Props->ApplyKingsmarketKitSlots(AethervaleKitTest::AllMockSlots());
+	Props->ApplyKingsmarketKitSlots(AethervaleKitTest::AllMockSlots(Before));
 	const FAethervaleTownLayout& After = Props->GetKingsmarketLayout();
 	TestTrue(TEXT("Mock bindings produce a kit plan"), Props->GetKingsmarketKitPlan().Placements.Num() >= 8);
 	TestTrue(TEXT("Mock bindings hide replaced fallback visuals"), Props->GetKingsmarketKitPlan().NumHidden() > 0);
@@ -622,7 +731,7 @@ bool FAethervaleKitCameraCollisionTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Every plain city wall, tower and the gate were traced"), FortificationTraces, CityWallTraces + TowerTraces + 1);
 	}
 
-	Props->ApplyKingsmarketKitSlots(AethervaleKitTest::AllMockSlots());
+	Props->ApplyKingsmarketKitSlots(AethervaleKitTest::AllMockSlots(L));
 	// The roof update must not reveal the hidden blockers.
 	Props->UpdateKingsmarketRoofs(0.0, 0.0);
 	const FAethervaleKitPlan& Plan = Props->GetKingsmarketKitPlan();
@@ -748,7 +857,7 @@ bool FAethervaleKitDoorGapAlignmentTest::RunTest(const FString& Parameters)
 		{ TEXT("z3_bowyer"), TEXT("south") }, { TEXT("z3_auction_house"), TEXT("south") },
 	};
 	// Stand-in bounds plus the binding data's per-slot door offset (default: center of the +X front face).
-	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots());
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots(L));
 	int32 Checked = 0;
 	for (const FAethervaleTownBuilding& B : L.Buildings)
 	{
@@ -763,7 +872,19 @@ bool FAethervaleKitDoorGapAlignmentTest::RunTest(const FString& Parameters)
 		{
 			TestEqual(B.Id + TEXT(" door side matches the QA audit"), Side, *Want);
 		}
-		TestTrue(B.Id + TEXT(" door gap is 2.4 m"), FMath::IsNearlyEqual(B.Door.Width, 2.4, 0.01));
+		// The gap width comes from the jamb colliders of the loaded zone file (2.4 m on main; the
+		// kit-outline zone narrows the Blacksmith, Provisioner and Auction House doors).
+		double GapWidth = 0.0;
+		double GapCenter = 0.0;
+		if (TestTrue(B.Id + TEXT(" door jamb colliders found"), AethervaleKitTest::MeasureDoorGap(L, B, GapWidth, GapCenter)))
+		{
+			TestTrue(FString::Printf(TEXT("%s door gap %.3f m matches its jamb colliders (%.3f m)"), *B.Id, B.Door.Width, GapWidth),
+				FMath::IsNearlyEqual(B.Door.Width, GapWidth, 0.01));
+			const double Along = B.Door.bAlongX ? B.Door.X : B.Door.Z;
+			TestTrue(FString::Printf(TEXT("%s door center %.3f matches its jamb colliders (%.3f)"), *B.Id, Along, GapCenter),
+				FMath::IsNearlyEqual(Along, GapCenter, 0.01));
+		}
+		TestTrue(B.Id + TEXT(" door gap is wide enough to walk through"), B.Door.Width > 0.5);
 		const FString SlotId = FAethervaleKingsmarketKit::BuildingSlotId(B.Id);
 		const FAethervaleKitPlacement* P = Plan.Placements.FindByPredicate([&B, &SlotId](const FAethervaleKitPlacement& Q)
 		{
@@ -785,7 +906,13 @@ bool FAethervaleKitDoorGapAlignmentTest::RunTest(const FString& Parameters)
 			: FMath::Abs(P->DoorWireZ - B.Door.Z) <= 0.5 * B.Door.Width && FMath::Abs(P->DoorWireX - B.Door.X) <= B.Door.HalfThickness + 0.5;
 		TestTrue(B.Id + TEXT(" kit door lands inside the collider door gap"), bInGap);
 	}
-	TestEqual(TEXT("All 8 buildings checked"), Checked, 8);
+	int32 DoorBuildings = 0;
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		DoorBuildings += B.bHasDoor ? 1 : 0;
+	}
+	TestTrue(TEXT("Layout has doors"), DoorBuildings > 0);
+	TestEqual(TEXT("Every building door was checked"), Checked, DoorBuildings);
 	return true;
 }
 
@@ -800,7 +927,7 @@ bool FAethervaleKitUniformScaleTest::RunTest(const FString& Parameters)
 		AddError(TEXT("zone_3.json colliders did not load"));
 		return false;
 	}
-	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots());
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots(L));
 	TestTrue(TEXT("Kit pieces placed"), Plan.Placements.Num() > 0);
 	for (const FAethervaleKitPlacement& P : Plan.Placements)
 	{
@@ -827,16 +954,17 @@ bool FAethervaleKitShapeFallbackTest::RunTest(const FString& Parameters)
 	TArray<FAethervaleTownCollider> Colliders;
 	FAethervaleKingsmarket::LoadColliders(Colliders);
 	Props->BuildKingsmarket(Colliders);
+	const FAethervaleTownLayout& L = Props->GetKingsmarketLayout();
 
-	// The blacksmith footprint is 22 x 16 m. A stand-in 22 x 8 m piece keeps its authored size and is
+	// A stand-in blacksmith half as deep as its outline keeps its authored size and is
 	// still used: the server outline is fitted to the art, so a shape difference no longer refuses the kit.
-	TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots();
+	TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots(L);
 	for (FAethervaleKitSlot& S : Slots)
 	{
 		if (S.SlotId == TEXT("km_arch_blacksmith"))
 		{
-			S.Bounds.Min = FVector(-1100.0, -400.0, 0.0);
-			S.Bounds.Max = FVector(1100.0, 400.0, 900.0);
+			const FVector Size = S.Bounds.Max - S.Bounds.Min;
+			AethervaleKitTest::SetMockSize(S, FVector(0.5 * Size.X, Size.Y, Size.Z));
 		}
 	}
 	Props->ApplyKingsmarketKitSlots(Slots);
@@ -849,7 +977,6 @@ bool FAethervaleKitShapeFallbackTest::RunTest(const FString& Parameters)
 	{
 		return P.SlotId == TEXT("km_arch_blacksmith") && FMath::IsNearlyEqual(P.Scale, 1.0, 1e-6);
 	}));
-	const FAethervaleTownLayout& L = Props->GetKingsmarketLayout();
 	int32 SmithParts = 0;
 	for (int32 i = 0; i < L.Parts.Num(); ++i)
 	{
@@ -883,7 +1010,7 @@ bool FAethervaleKitGateFitTest::RunTest(const FString& Parameters)
 	// Stand-in arch made of two piers and a lintel; the piers' inner faces are 405 cm apart on a 900 cm span.
 	for (const FVector& Size : { FVector(900.0, 200.0, 700.0), FVector(200.0, 900.0, 700.0) })
 	{
-		TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots();
+		TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots(L);
 		for (FAethervaleKitSlot& S : Slots)
 		{
 			if (S.SlotId == TEXT("km_arch_gate"))
@@ -938,7 +1065,7 @@ bool FAethervaleKitWallSeamTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots());
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots(L));
 	int32 Pairs = 0;
 	for (const FAethervaleTownCollider& C : L.Colliders)
 	{
@@ -985,7 +1112,7 @@ bool FAethervaleKitFallbackDecorHiddenTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	// Without kit_open_sides, only the door side's fallback walls are hidden; other sides stay visible.
-	FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots());
+	FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots(L));
 	int32 LintelsOrDecorHidden = 0;
 	for (int32 i = 0; i < L.Parts.Num(); ++i)
 	{
@@ -1035,7 +1162,7 @@ bool FAethervaleKitFallbackDecorHiddenTest::RunTest(const FString& Parameters)
 	}
 
 	// When the binding says the kit is closed on every side, all fallback walls are hidden.
-	TArray<FAethervaleKitSlot> Closed = AethervaleKitTest::AllMockSlots();
+	TArray<FAethervaleKitSlot> Closed = AethervaleKitTest::AllMockSlots(L);
 	for (FAethervaleKitSlot& S : Closed)
 	{
 		S.bHasOpenSides = true;
@@ -1052,7 +1179,7 @@ bool FAethervaleKitFallbackDecorHiddenTest::RunTest(const FString& Parameters)
 	}
 
 	// When the binding lists the back side as open, that side's fallback wall stays visible.
-	TArray<FAethervaleKitSlot> OpenBack = AethervaleKitTest::AllMockSlots();
+	TArray<FAethervaleKitSlot> OpenBack = AethervaleKitTest::AllMockSlots(L);
 	for (FAethervaleKitSlot& S : OpenBack)
 	{
 		if (S.SlotId == TEXT("km_arch_blacksmith"))
@@ -1148,7 +1275,29 @@ bool FAethervaleInteractionLosTest::RunTest(const FString& Parameters)
 			if (C.blocks_los) { ++Blocking; }
 		}
 		TestTrue(TEXT("Real zone_3.json has blocking colliders"), Blocking > 0);
-		TestEqual(TEXT("Real zone_3.json blocking collider count"), Blocking, 47);
+		// Each blocks_los collider must block a short segment straight through its center, and a collider
+		// without the flag must not block one through its own center unless a blocking collider crosses it.
+		int32 BlockingChecked = 0;
+		for (const FCollider& C : World.Colliders())
+		{
+			const bool bCircle = C.shape == aethervale::EColliderShape::Circle;
+			const double Thin = bCircle ? C.r : FMath::Min(C.half_w, C.half_d);
+			// Local axis across the collider's thin direction. Local (x, z) -> wire (x cos + z sin, -x sin + z cos).
+			const bool bThinLocalX = bCircle || C.half_w <= C.half_d;
+			const double LX = bThinLocalX ? 1.0 : 0.0;
+			const double LZ = bThinLocalX ? 0.0 : 1.0;
+			const double WX = LX * C.cos_yaw + LZ * C.sin_yaw;
+			const double WZ = -LX * C.sin_yaw + LZ * C.cos_yaw;
+			const double Reach = Thin + 0.5;
+			const bool bBlocked = FAethervaleCollision::SegmentCrossesWall(World, C.x - WX * Reach, C.z - WZ * Reach, C.x + WX * Reach, C.z + WZ * Reach);
+			const FString Id(UTF8_TO_TCHAR(C.id.c_str()));
+			if (C.blocks_los)
+			{
+				++BlockingChecked;
+				TestTrue(Id + TEXT(" blocks line of sight through its center"), bBlocked);
+			}
+		}
+		TestEqual(TEXT("Every blocking collider was checked"), BlockingChecked, Blocking);
 
 		// Wren (1000206) stands at (-38, -46) in the Bowyer.
 		const FVector2D North(-38.0, -50.4);
@@ -1180,101 +1329,148 @@ bool FAethervaleInteractionLosTest::RunTest(const FString& Parameters)
 			bool bBlocked;
 		};
 		// Every building: four walls, door and both jambs, counter, and a diagonal through a corner.
-		const FSample Samples[] = {
-			{ TEXT("blacksmith north wall"), -37.0, -23.2, -37.0, -20.2, true },
-			{ TEXT("blacksmith south wall"), -37.0, -4.8, -37.0, -7.8, true },
-			{ TEXT("blacksmith east wall"), -24.8, -18.6, -27.8, -18.6, true },
-			{ TEXT("blacksmith through door to vendor"), -24.8, -14.0, -42.0, -14.0, false },
-			{ TEXT("blacksmith door left"), -24.8, -15.0, -27.8, -15.0, false },
-			{ TEXT("blacksmith door right"), -24.8, -13.0, -27.8, -13.0, false },
-			{ TEXT("blacksmith left jamb"), -24.8, -15.5, -27.8, -15.5, true },
-			{ TEXT("blacksmith right jamb"), -24.8, -12.5, -27.8, -12.5, true },
-			{ TEXT("blacksmith west wall"), -49.2, -14.0, -46.2, -14.0, true },
-			{ TEXT("blacksmith across counter"), -38.0, -14.0, -42.0, -14.0, false },
-			{ TEXT("blacksmith diagonal through northwest corner"), -49.0, -23.0, -47.0, -21.0, true },
-			{ TEXT("armorer north wall"), 37.0, -23.2, 37.0, -20.2, true },
-			{ TEXT("armorer south wall"), 37.0, -4.8, 37.0, -7.8, true },
-			{ TEXT("armorer east wall"), 49.2, -14.0, 46.2, -14.0, true },
-			{ TEXT("armorer west wall"), 24.8, -18.6, 27.8, -18.6, true },
-			{ TEXT("armorer through door to vendor"), 24.8, -14.0, 42.0, -14.0, false },
-			{ TEXT("armorer door left"), 24.8, -15.0, 27.8, -15.0, false },
-			{ TEXT("armorer door right"), 24.8, -13.0, 27.8, -13.0, false },
-			{ TEXT("armorer left jamb"), 24.8, -15.5, 27.8, -15.5, true },
-			{ TEXT("armorer right jamb"), 24.8, -12.5, 27.8, -12.5, true },
-			{ TEXT("armorer across counter"), 38.0, -14.0, 42.0, -14.0, false },
-			{ TEXT("armorer diagonal through northwest corner"), 25.0, -23.0, 27.0, -21.0, true },
-			{ TEXT("tailor north wall"), -37.0, 0.8, -37.0, 3.8, true },
-			{ TEXT("tailor south wall"), -37.0, 19.2, -37.0, 16.2, true },
-			{ TEXT("tailor east wall"), -24.8, 5.4, -27.8, 5.4, true },
-			{ TEXT("tailor through door to vendor"), -24.8, 10.0, -42.0, 10.0, false },
-			{ TEXT("tailor door left"), -24.8, 9.0, -27.8, 9.0, false },
-			{ TEXT("tailor door right"), -24.8, 11.0, -27.8, 11.0, false },
-			{ TEXT("tailor left jamb"), -24.8, 8.5, -27.8, 8.5, true },
-			{ TEXT("tailor right jamb"), -24.8, 11.5, -27.8, 11.5, true },
-			{ TEXT("tailor west wall"), -49.2, 10.0, -46.2, 10.0, true },
-			{ TEXT("tailor across counter"), -38.0, 10.0, -42.0, 10.0, false },
-			{ TEXT("tailor diagonal through northwest corner"), -49.0, 1.0, -47.0, 3.0, true },
-			{ TEXT("alchemist north wall"), 37.0, 0.8, 37.0, 3.8, true },
-			{ TEXT("alchemist south wall"), 37.0, 19.2, 37.0, 16.2, true },
-			{ TEXT("alchemist east wall"), 49.2, 10.0, 46.2, 10.0, true },
-			{ TEXT("alchemist west wall"), 24.8, 5.4, 27.8, 5.4, true },
-			{ TEXT("alchemist through door to vendor"), 24.8, 10.0, 42.0, 10.0, false },
-			{ TEXT("alchemist door left"), 24.8, 9.0, 27.8, 9.0, false },
-			{ TEXT("alchemist door right"), 24.8, 11.0, 27.8, 11.0, false },
-			{ TEXT("alchemist left jamb"), 24.8, 8.5, 27.8, 8.5, true },
-			{ TEXT("alchemist right jamb"), 24.8, 11.5, 27.8, 11.5, true },
-			{ TEXT("alchemist across counter"), 38.0, 10.0, 42.0, 10.0, false },
-			{ TEXT("alchemist diagonal through northwest corner"), 25.0, 1.0, 27.0, 3.0, true },
-			{ TEXT("general_goods north wall"), -23.0, 28.8, -23.0, 31.8, true },
-			{ TEXT("general_goods south wall"), -23.0, 49.2, -23.0, 46.2, true },
-			{ TEXT("general_goods east wall"), -10.8, 33.9, -13.8, 33.9, true },
-			{ TEXT("general_goods through door to vendor"), -10.8, 39.0, -28.0, 39.0, false },
-			{ TEXT("general_goods door left"), -10.8, 38.0, -13.8, 38.0, false },
-			{ TEXT("general_goods door right"), -10.8, 40.0, -13.8, 40.0, false },
-			{ TEXT("general_goods left jamb"), -10.8, 37.5, -13.8, 37.5, true },
-			{ TEXT("general_goods right jamb"), -10.8, 40.5, -13.8, 40.5, true },
-			{ TEXT("general_goods west wall"), -35.2, 39.0, -32.2, 39.0, true },
-			{ TEXT("general_goods across counter"), -24.0, 39.0, -28.0, 39.0, false },
-			{ TEXT("general_goods diagonal through northwest corner"), -35.0, 29.0, -33.0, 31.0, true },
-			{ TEXT("provisioner north wall"), 23.0, 28.8, 23.0, 31.8, true },
-			{ TEXT("provisioner south wall"), 23.0, 49.2, 23.0, 46.2, true },
-			{ TEXT("provisioner east wall"), 35.2, 39.0, 32.2, 39.0, true },
-			{ TEXT("provisioner west wall"), 10.8, 33.9, 13.8, 33.9, true },
-			{ TEXT("provisioner through door to vendor"), 10.8, 39.0, 28.0, 39.0, false },
-			{ TEXT("provisioner door left"), 10.8, 38.0, 13.8, 38.0, false },
-			{ TEXT("provisioner door right"), 10.8, 40.0, 13.8, 40.0, false },
-			{ TEXT("provisioner left jamb"), 10.8, 37.5, 13.8, 37.5, true },
-			{ TEXT("provisioner right jamb"), 10.8, 40.5, 13.8, 40.5, true },
-			{ TEXT("provisioner across counter"), 24.0, 39.0, 28.0, 39.0, false },
-			{ TEXT("provisioner diagonal through northwest corner"), 11.0, 29.0, 13.0, 31.0, true },
-			{ TEXT("bowyer north wall"), -38.0, -51.2, -38.0, -48.2, true },
-			{ TEXT("bowyer south wall"), -43.6, -30.8, -43.6, -33.8, true },
-			{ TEXT("bowyer through door to vendor"), -38.0, -30.8, -38.0, -46.0, false },
-			{ TEXT("bowyer door left"), -39.0, -30.8, -39.0, -33.8, false },
-			{ TEXT("bowyer door right"), -37.0, -30.8, -37.0, -33.8, false },
-			{ TEXT("bowyer left jamb"), -39.5, -30.8, -39.5, -33.8, true },
-			{ TEXT("bowyer right jamb"), -36.5, -30.8, -36.5, -33.8, true },
-			{ TEXT("bowyer east wall"), -26.8, -41.0, -29.8, -41.0, true },
-			{ TEXT("bowyer west wall"), -49.2, -41.0, -46.2, -41.0, true },
-			{ TEXT("bowyer across counter"), -38.0, -42.0, -38.0, -46.0, false },
-			{ TEXT("bowyer diagonal through northwest corner"), -49.0, -51.0, -47.0, -49.0, true },
-			{ TEXT("auction_house north wall"), 0.0, -53.2, 0.0, -50.2, true },
-			{ TEXT("auction_house south wall"), -8.6, -22.8, -8.6, -25.8, true },
-			{ TEXT("auction_house through door to vendor"), 0.0, -22.8, -4.0, -46.0, false },
-			{ TEXT("auction_house door left"), -1.0, -22.8, -1.0, -25.8, false },
-			{ TEXT("auction_house door right"), 1.0, -22.8, 1.0, -25.8, false },
-			{ TEXT("auction_house left jamb"), -1.5, -22.8, -1.5, -25.8, true },
-			{ TEXT("auction_house right jamb"), 1.5, -22.8, 1.5, -25.8, true },
-			{ TEXT("auction_house east wall"), 17.2, -38.0, 14.2, -38.0, true },
-			{ TEXT("auction_house west wall"), -17.2, -38.0, -14.2, -38.0, true },
-			{ TEXT("auction_house across counter"), -4.0, -42.0, -4.0, -46.0, false },
-			{ TEXT("auction_house diagonal through northwest corner"), -17.0, -53.0, -15.0, -51.0, true },
+		// Sample points are derived from the loaded zone_3.json outlines, door jambs and counters, so the
+		// same checks hold for main's layout and for the kit-outline zone.
+		FAethervaleTownLayout Town;
+		if (!TestTrue(TEXT("Kingsmarket layout loads for line-of-sight samples"), AethervaleKitTest::LoadTown(Town)))
+		{
+			return false;
+		}
+		struct FSample
+		{
+			FString Name;
+			double X0;
+			double Z0;
+			double X1;
+			double Z1;
+			bool bBlocked;
 		};
+		TArray<FSample> Samples;
+		auto AddSample = [&Samples](const FString& Name, double X0, double Z0, double X1, double Z1, bool bBlocked)
+		{
+			FSample Sample;
+			Sample.Name = Name;
+			Sample.X0 = X0;
+			Sample.Z0 = Z0;
+			Sample.X1 = X1;
+			Sample.Z1 = Z1;
+			Sample.bBlocked = bBlocked;
+			Samples.Add(Sample);
+		};
+		int32 BuildingsSampled = 0;
+		for (const FAethervaleTownBuilding& B : Town.Buildings)
+		{
+			if (!B.bHasDoor)
+			{
+				continue;
+			}
+			++BuildingsSampled;
+			const double CX = 0.5 * (B.MinX + B.MaxX);
+			const double CZ = 0.5 * (B.MinZ + B.MaxZ);
+			double GapWidth = 0.0;
+			double GapCenter = 0.0;
+			const FAethervaleTownCollider* JambA = nullptr;
+			const FAethervaleTownCollider* JambB = nullptr;
+			if (!TestTrue(B.Id + TEXT(" door gap measured from jambs"), AethervaleKitTest::MeasureDoorGap(Town, B, GapWidth, GapCenter))
+				|| !AethervaleKitTest::DoorJambs(Town, B, JambA, JambB))
+			{
+				continue;
+			}
+			// Outward normal of the door wall, and the axis along that wall.
+			const double NX = B.Door.bAlongX ? 0.0 : (B.Door.X < CX ? -1.0 : 1.0);
+			const double NZ = B.Door.bAlongX ? (B.Door.Z < CZ ? -1.0 : 1.0) : 0.0;
+			const double TX = B.Door.bAlongX ? 1.0 : 0.0;
+			const double TZ = B.Door.bAlongX ? 0.0 : 1.0;
+			const double DoorX = B.Door.bAlongX ? GapCenter : B.Door.X;
+			const double DoorZ = B.Door.bAlongX ? B.Door.Z : GapCenter;
+			const double Half = 0.5 * GapWidth;
+			// Point on the door line, Offset along the wall, Outward meters outside the wall line.
+			auto DoorPoint = [&](double Offset, double Outward, double& X, double& Z)
+			{
+				X = DoorX + TX * Offset + NX * Outward;
+				Z = DoorZ + TZ * Offset + NZ * Outward;
+			};
+			double AX = 0.0, AZ = 0.0, BX = 0.0, BZ = 0.0;
+			// Through the door: from 1.5 m outside to a point inside, toward the building center.
+			const double InsideDepth = B.Door.bAlongX ? FMath::Abs(CZ - B.Door.Z) * 0.6 : FMath::Abs(CX - B.Door.X) * 0.6;
+			DoorPoint(0.0, 1.5, AX, AZ);
+			DoorPoint(0.0, -InsideDepth, BX, BZ);
+			AddSample(B.Id + TEXT(" through door to vendor"), AX, AZ, BX, BZ, false);
+			for (const double Sign : { -1.0, 1.0 })
+			{
+				const TCHAR* Which = Sign < 0.0 ? TEXT(" left") : TEXT(" right");
+				DoorPoint(Sign * 0.4 * Half, 1.5, AX, AZ);
+				DoorPoint(Sign * 0.4 * Half, -1.5, BX, BZ);
+				AddSample(B.Id + TEXT(" door") + Which, AX, AZ, BX, BZ, false);
+				DoorPoint(Sign * (Half + 0.3), 1.5, AX, AZ);
+				DoorPoint(Sign * (Half + 0.3), -1.5, BX, BZ);
+				AddSample(B.Id + TEXT("") + Which + TEXT(" jamb"), AX, AZ, BX, BZ, true);
+			}
+			// Each solid wall, crossed at the middle of its longest solid stretch.
+			for (const TCHAR* SideName : { TEXT("north"), TEXT("south"), TEXT("east"), TEXT("west") })
+			{
+				const FString Side(SideName);
+				const bool bNorthSouth = Side == TEXT("north") || Side == TEXT("south");
+				double BestLen = -1.0;
+				double MidX = 0.0;
+				double MidZ = 0.0;
+				for (const FAethervaleTownCollider& C : Town.Colliders)
+				{
+					if (!C.Id.StartsWith(B.Id + TEXT("_wall_") + Side))
+					{
+						continue;
+					}
+					const double Len = 2.0 * (bNorthSouth ? C.HalfW : C.HalfD);
+					if (Len > BestLen)
+					{
+						BestLen = Len;
+						MidX = C.X;
+						MidZ = C.Z;
+					}
+				}
+				if (!TestTrue(B.Id + TEXT(" ") + Side + TEXT(" wall collider found"), BestLen > 0.0))
+				{
+					continue;
+				}
+				if (bNorthSouth)
+				{
+					const double Out = Side == TEXT("north") ? -1.0 : 1.0;
+					AddSample(B.Id + TEXT(" ") + Side + TEXT(" wall"), MidX, MidZ + Out * 1.5, MidX, MidZ - Out * 1.5, true);
+				}
+				else
+				{
+					const double Out = Side == TEXT("west") ? -1.0 : 1.0;
+					AddSample(B.Id + TEXT(" ") + Side + TEXT(" wall"), MidX + Out * 1.5, MidZ, MidX - Out * 1.5, MidZ, true);
+				}
+			}
+			// Across the counter, along its thin axis.
+			bool bCounter = false;
+			for (const FAethervaleTownCollider& C : Town.Colliders)
+			{
+				if (C.Id == B.Id + TEXT("_counter"))
+				{
+					bCounter = true;
+					if (C.HalfW <= C.HalfD)
+					{
+						AddSample(B.Id + TEXT(" across counter"), C.X - C.HalfW - 1.5, C.Z, C.X + C.HalfW + 1.5, C.Z, false);
+					}
+					else
+					{
+						AddSample(B.Id + TEXT(" across counter"), C.X, C.Z - C.HalfD - 1.5, C.X, C.Z + C.HalfD + 1.5, false);
+					}
+				}
+			}
+			TestTrue(B.Id + TEXT(" counter found"), bCounter);
+			// Diagonal through the northwest corner.
+			AddSample(B.Id + TEXT(" diagonal through northwest corner"), B.MinX - 1.3, B.MinZ - 1.3, B.MinX + 0.7, B.MinZ + 0.7, true);
+		}
+		TestEqual(TEXT("Every building sampled for line of sight"), BuildingsSampled, Town.Buildings.Num());
+		TestTrue(TEXT("Line-of-sight samples generated"), Samples.Num() >= 8 * BuildingsSampled);
 		for (const FSample& S : Samples)
 		{
 			const bool bBlocked = FAethervaleCollision::SegmentCrossesWall(World, S.X0, S.Z0, S.X1, S.Z1);
 			TestTrue(FString::Printf(TEXT("zone_3 %s (%.2f, %.2f) -> (%.2f, %.2f) should be %s"),
-				S.Name, S.X0, S.Z0, S.X1, S.Z1, S.bBlocked ? TEXT("blocked") : TEXT("clear")), bBlocked == S.bBlocked);
+				*S.Name, S.X0, S.Z0, S.X1, S.Z1, S.bBlocked ? TEXT("blocked") : TEXT("clear")), bBlocked == S.bBlocked);
 		}
 	}
 	return true;
@@ -1598,7 +1794,13 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 			}
 		}
 	}
-	TestEqual(TEXT("All 8 buildings checked"), CheckedBuildings, 8);
+	int32 DoorBuildings = 0;
+	for (const FAethervaleTownBuilding& B : L.Buildings)
+	{
+		DoorBuildings += B.bHasDoor ? 1 : 0;
+	}
+	TestTrue(TEXT("Layout has doors"), DoorBuildings > 0);
+	TestEqual(TEXT("Every building with a door was checked"), CheckedBuildings, DoorBuildings);
 	return true;
 }
 
@@ -1734,25 +1936,47 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 					DoorGap = PlacedOn.Door.X < CX ? P->GapWestM : P->GapEastM;
 					BackGap = PlacedOn.Door.X < CX ? P->GapEastM : P->GapWestM;
 				}
-				TestTrue(Label + TEXT(" door side is 0.3 m short"), FMath::IsNearlyEqual(DoorGap, 0.3, 0.001));
+				// The door is aligned to the door wall's center line, half the wall thickness inside its outer edge.
+				TestTrue(FString::Printf(TEXT("%s door side is %.2f m short (half the door wall thickness)"), *Label, PlacedOn.Door.HalfThickness),
+					FMath::IsNearlyEqual(DoorGap, PlacedOn.Door.HalfThickness, 0.001));
 				TestTrue(Label + TEXT(" back gap"), FMath::IsNearlyEqual(BackGap, Back, 0.001));
 			}
 			if (PlacedOn.Id == TEXT("z3_auction_house") && PlacedOn.Id == B.Id)
 			{
+				const double AuctionFront = PlacedOn.Door.bAlongX ? PlacedOn.MaxX - PlacedOn.MinX : PlacedOn.MaxZ - PlacedOn.MinZ;
+				const double AuctionDepth = PlacedOn.Door.bAlongX ? PlacedOn.MaxZ - PlacedOn.MinZ : PlacedOn.MaxX - PlacedOn.MinX;
 				if (Mode == 0)
 				{
-					TestTrue(TEXT("Auction House sides are 1.45 m short at the shape limit"),
-						FMath::IsNearlyEqual(P->GapEastM, 32.0 / 22.0, 0.001) && FMath::IsNearlyEqual(P->GapWestM, 32.0 / 22.0, 0.001));
+					// Each side loses half of the front that the 10% shape limit leaves uncovered.
+					const double ExpectedSide = 0.5 * AuctionFront * (1.0 - 1.0 / 1.1);
+					const double SideA = PlacedOn.Door.bAlongX ? P->GapEastM : P->GapNorthM;
+					const double SideB = PlacedOn.Door.bAlongX ? P->GapWestM : P->GapSouthM;
+					TestTrue(FString::Printf(TEXT("Auction House sides are %.3f m short at the shape limit (front %.2f m)"), ExpectedSide, AuctionFront),
+						FMath::IsNearlyEqual(SideA, ExpectedSide, 0.001) && FMath::IsNearlyEqual(SideB, ExpectedSide, 0.001));
 				}
 				else
 				{
-					// 28 - 0.3 - 28 / 1.1, about 2.25 m.
-					TestTrue(TEXT("Auction House back is more than 1 m short"), P->GapNorthM > 1.0);
+					// Depth - half wall thickness - depth / 1.1: about 2.25 m on main's 28 m deep Auction House.
+					const double ExpectedBack = AuctionDepth - PlacedOn.Door.HalfThickness - AuctionDepth / 1.1;
+					const double ACX = 0.5 * (PlacedOn.MinX + PlacedOn.MaxX);
+					const double ACZ = 0.5 * (PlacedOn.MinZ + PlacedOn.MaxZ);
+					double BackGap = 0.0;
+					if (PlacedOn.Door.bAlongX)
+					{
+						BackGap = PlacedOn.Door.Z < ACZ ? P->GapSouthM : P->GapNorthM;
+					}
+					else
+					{
+						BackGap = PlacedOn.Door.X < ACX ? P->GapEastM : P->GapWestM;
+					}
+					TestTrue(FString::Printf(TEXT("Auction House back is %.3f m short (depth %.2f m)"), ExpectedBack, AuctionDepth),
+						FMath::IsNearlyEqual(BackGap, ExpectedBack, 0.001) && BackGap > 0.0);
 				}
 			}
 		}
 	}
-	TestEqual(TEXT("8 buildings, 2 mismatches each"), Checked, 16);
+	TestTrue(TEXT("Layout has buildings"), L.Buildings.Num() > 0);
+	TestEqual(TEXT("Every building checked with 2 mismatches each"), Checked, 2 * L.Buildings.Num());
 	return true;
 }
 
@@ -1924,7 +2148,7 @@ bool FAethervaleKitNativeAssignmentTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots());
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots(L));
 	TestEqual(TEXT("One fit report per building"), Plan.FitReports.Num(), L.Buildings.Num());
 	for (const FAethervaleKitFitReport& Report : Plan.FitReports)
 	{
@@ -1942,20 +2166,25 @@ bool FAethervaleKitNativeAssignmentTest::RunTest(const FString& Parameters)
 		}
 	}
 
-	// Give the armorer slot the auction-house size and the auction-house slot the armorer size.
-	// Each kit should be assigned to the outline whose footprint matches it.
-	TArray<FAethervaleKitSlot> Swapped = AethervaleKitTest::AllMockSlots();
-	for (FAethervaleKitSlot& S : Swapped)
+	// Give the armorer slot the auction-house outline's size and the auction-house slot the armorer
+	// outline's size, both read from the loaded zone. Each kit should go to the outline it matches.
+	const FAethervaleTownBuilding* ArmorerOutline = L.Buildings.FindByPredicate([](const FAethervaleTownBuilding& B) { return B.Id == TEXT("z3_armorer"); });
+	const FAethervaleTownBuilding* AuctionOutline = L.Buildings.FindByPredicate([](const FAethervaleTownBuilding& B) { return B.Id == TEXT("z3_auction_house"); });
+	TestNotNull(TEXT("Armorer outline"), ArmorerOutline);
+	TestNotNull(TEXT("Auction House outline"), AuctionOutline);
+	TArray<FAethervaleKitSlot> Swapped = AethervaleKitTest::AllMockSlots(L);
+	if (ArmorerOutline && AuctionOutline)
 	{
-		if (S.SlotId == TEXT("km_arch_armorer"))
+		for (FAethervaleKitSlot& S : Swapped)
 		{
-			S.Bounds.Min = FVector(-0.3 * 2800.0, -0.6 * 3200.0, -20.0);
-			S.Bounds.Max = S.Bounds.Min + FVector(2800.0, 3200.0, 1800.0);
-		}
-		else if (S.SlotId == TEXT("km_arch_auction_house"))
-		{
-			S.Bounds.Min = FVector(-0.3 * 2200.0, -0.6 * 1600.0, -20.0);
-			S.Bounds.Max = S.Bounds.Min + FVector(2200.0, 1600.0, 1400.0);
+			if (S.SlotId == TEXT("km_arch_armorer"))
+			{
+				AethervaleKitTest::SetMockSize(S, AethervaleKitTest::OutlineKitSizeCm(*AuctionOutline, 0.0));
+			}
+			else if (S.SlotId == TEXT("km_arch_auction_house"))
+			{
+				AethervaleKitTest::SetMockSize(S, AethervaleKitTest::OutlineKitSizeCm(*ArmorerOutline, 0.0));
+			}
 		}
 	}
 	const FAethervaleKitPlan Again = FAethervaleKingsmarketKit::BuildPlan(L, Swapped);
@@ -2414,7 +2643,7 @@ bool FAethervaleKitHeldSlotsTest::RunTest(const FString& Parameters)
 	HeldIds.Add(TEXT("km_arch_alchemist"));
 	HeldIds.Add(TEXT("km_arch_bowyer"));
 	HeldIds.Add(TEXT("km_arch_general_goods"));
-	TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots();
+	TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots(L);
 	for (FAethervaleKitSlot& S : Slots)
 	{
 		if (HeldIds.Contains(S.SlotId))
@@ -2468,7 +2697,7 @@ bool FAethervaleKitHeldSlotsTest::RunTest(const FString& Parameters)
 
 	// A held building places no separate roof, and an active building skips a held roof.
 	{
-		TArray<FAethervaleKitSlot> RoofSlots = AethervaleKitTest::AllMockSlots();
+		TArray<FAethervaleKitSlot> RoofSlots = AethervaleKitTest::AllMockSlots(L);
 		for (FAethervaleKitSlot& S : RoofSlots)
 		{
 			if (S.SlotId == TEXT("km_arch_blacksmith") || S.SlotId == TEXT("km_arch_provisioner_roof"))

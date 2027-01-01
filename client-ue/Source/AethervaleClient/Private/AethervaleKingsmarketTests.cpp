@@ -120,7 +120,25 @@ namespace AethervaleTownTest
 		for (const FAethervaleTownBuilding& B : L.Buildings)
 		{
 			Test.TestTrue(B.Id + TEXT(" has a doorway"), B.bHasDoor);
-			Test.TestTrue(B.Id + TEXT(" doorway is 2.4 m"), FMath::Abs(B.Door.Width - 2.4) <= Tolerance);
+			// The doorway width is whatever the loaded zone file's two jamb colliders leave open.
+			const double DoorCX = 0.5 * (B.MinX + B.MaxX);
+			const double DoorCZ = 0.5 * (B.MinZ + B.MaxZ);
+			const FString DoorSide = B.Door.bAlongX ? (B.Door.Z < DoorCZ ? TEXT("north") : TEXT("south")) : (B.Door.X < DoorCX ? TEXT("west") : TEXT("east"));
+			const FAethervaleTownCollider* JambA = nullptr;
+			const FAethervaleTownCollider* JambB = nullptr;
+			for (const FAethervaleTownCollider& C : Colliders)
+			{
+				if (C.Id == B.Id + TEXT("_wall_") + DoorSide + TEXT("_a")) { JambA = &C; }
+				if (C.Id == B.Id + TEXT("_wall_") + DoorSide + TEXT("_b")) { JambB = &C; }
+			}
+			if (Test.TestTrue(B.Id + TEXT(" doorway has two jamb colliders"), JambA && JambB))
+			{
+				const double Gap = B.Door.bAlongX
+					? FMath::Abs(JambA->X - JambB->X) - JambA->HalfW - JambB->HalfW
+					: FMath::Abs(JambA->Z - JambB->Z) - JambA->HalfD - JambB->HalfD;
+				Test.TestTrue(FString::Printf(TEXT("%s doorway %.3f m matches its jamb colliders (%.3f m)"), *B.Id, B.Door.Width, Gap),
+					Gap > 0.5 && FMath::Abs(B.Door.Width - Gap) <= Tolerance);
+			}
 			Test.TestTrue(B.Id + TEXT(" doorway is open"), IsOpen(L, B.Door));
 		}
 		Test.TestTrue(TEXT("Gate exists and is open"), L.bHasGate && IsOpen(L, L.Gate));
