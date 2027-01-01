@@ -586,7 +586,7 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 	TArray<int32> Affected;
 	for (int32 PartIndex = 0; PartIndex < Count; ++PartIndex)
 	{
-		if (!TownKitPlan.HiddenParts[PartIndex] || TownLayout.Parts[PartIndex].CeilingOf != INDEX_NONE)
+		if (!TownKitPlan.HiddenParts[PartIndex])
 		{
 			continue;
 		}
@@ -661,7 +661,7 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 		for (int32 m = 0; m < Members.Num(); ++m)
 		{
 			const int32 PartIndex = Members[m];
-			const bool bHide = TownKitPlan.IsPartHidden(PartIndex) && TownLayout.Parts[PartIndex].CeilingOf == INDEX_NONE;
+			const bool bHide = TownKitPlan.IsPartHidden(PartIndex);
 			if (bHide)
 			{
 				const int32 Instance = Hidden->AddInstance(Transforms[m]);
@@ -700,7 +700,11 @@ void AAethervaleZonePropsActor::ApplyKingsmarketKitSlots(const TArray<FAetherval
 		Comp->SetupAttachment(PropsRoot);
 		Comp->SetStaticMesh(Mesh);
 		Comp->SetMobility(EComponentMobility::Movable);
-		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		// Block only the camera probe. Server walls stay the only movement collision.
+		Comp->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Comp->SetCollisionObjectType(ECC_WorldStatic);
+		Comp->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Comp->SetCollisionResponseToChannel(ECC_Camera, ECR_Block);
 		Comp->SetGenerateOverlapEvents(false);
 		Comp->SetCanEverAffectNavigation(false);
 		Comp->SetCastShadow(true);

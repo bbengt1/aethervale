@@ -491,6 +491,55 @@ double FAethervaleKingsmarketKit::BuildingAssignmentCost(const FAethervaleTownBu
 	return FMath::Abs(FMath::Loge(KitW / OutW)) + FMath::Abs(FMath::Loge(KitD / OutD));
 }
 
+namespace AethervaleKitDetail
+{
+	/**
+	 * Put a separate kit roof on its structure.
+	 * The smithy and tavern roof meshes are not authored on the structure pivot, so copying the
+	 * structure transform leaves the roof beside the walls. When the roof's horizontal bounds center
+	 * differs from the structure's, align the centers and sit the roof bottom on the structure top.
+	 * When the centers already agree, the pieces share a pivot and the copied transform is kept.
+	 * If the roof's long axis is swapped relative to the structure, turn the roof 90 degrees first.
+	 */
+	void AssembleKitRoof(FAethervaleKitPlacement& RoofPlace, const FAethervaleKitSlot& Structure, const FAethervaleKitSlot& Roof)
+	{
+		if (!Structure.Bounds.bValid || !Roof.Bounds.bValid)
+		{
+			return;
+		}
+		const FVector StructSize = Structure.Bounds.Size();
+		const FVector RoofSize = Roof.Bounds.Size();
+		const bool bStructLongX = StructSize.X >= StructSize.Y;
+		const bool bRoofLongX = RoofSize.X >= RoofSize.Y;
+		double Yaw = RoofPlace.YawDeg;
+		if (bStructLongX != bRoofLongX && FMath::Abs(StructSize.X - StructSize.Y) > 20.0 && FMath::Abs(RoofSize.X - RoofSize.Y) > 20.0)
+		{
+			Yaw = FRotator::NormalizeAxis(Yaw + 90.0);
+		}
+		const FVector StructCenter = Structure.Bounds.Center();
+		const FVector RoofCenter = Roof.Bounds.Center();
+		const double PivotDelta = FMath::Sqrt(FMath::Square(StructCenter.X - RoofCenter.X) + FMath::Square(StructCenter.Y - RoofCenter.Y));
+		const bool bTurned = !FMath::IsNearlyEqual(Yaw, RoofPlace.YawDeg, 0.01);
+		if (PivotDelta <= 25.0 && !bTurned)
+		{
+			return;
+		}
+		const double Scale = RoofPlace.Scale;
+		const FVector StructCenterWorld = RoofPlace.Transform.TransformPosition(StructCenter);
+		const FRotator Rotation(0.0, Yaw, 0.0);
+		const FVector RoofCenterScaled = Rotation.RotateVector(FVector(RoofCenter.X * Scale, RoofCenter.Y * Scale, 0.0));
+		const double StructTopZ = RoofPlace.Transform.GetLocation().Z + Structure.Bounds.Max.Z * Scale;
+		// Eaves overlap the wall top slightly so the roof does not float above the walls.
+		const double RoofBottomZ = StructTopZ - 20.0 * Scale;
+		const FVector Location(
+			StructCenterWorld.X - RoofCenterScaled.X,
+			StructCenterWorld.Y - RoofCenterScaled.Y,
+			RoofBottomZ - Roof.Bounds.Min.Z * Scale);
+		RoofPlace.YawDeg = Yaw;
+		RoofPlace.Transform = FTransform(Rotation, Location, FVector(Scale));
+	}
+}
+
 FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLayout& Layout, const TArray<FAethervaleKitSlot>& Slots)
 {
 	using namespace AethervaleKitDetail;
@@ -731,21 +780,14 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 				FAethervaleKitPlacement RoofPlace = Place;
 				RoofPlace.SlotId = Roof->SlotId;
 				RoofPlace.bHasDoor = false;
+				AssembleKitRoof(RoofPlace, *Slot, *Roof);
 				Plan.Placements.Add(RoofPlace);
 				bRoofCovered = true;
 			}
 		}
 
-		bool bHasCeiling = false;
-		for (const FAethervaleTownPart& P : Layout.Parts)
-		{
-			if (IsCeilingPart(P, B))
-			{
-				bHasCeiling = true;
-				break;
-			}
-		}
-		if (!bRoofCovered && !bHasCeiling)
+		// The interior ceiling is hidden under every kit building, so it cannot stand in for a missing kit roof.
+		if (!bRoofCovered)
 		{
 			BuildingsKeepingFallbackRoof.Add(B.Id);
 		}
@@ -1140,8 +1182,18 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			// wall battlements, tower flags, gate lintel, dressing tops.
 			for (const FAethervaleTownBuilding& B : Layout.Buildings)
 			{
-				if (!SwappedBuildings.Contains(B.Id) || P.CeilingOf != INDEX_NONE || IsCeilingPart(P, B))
+				if (!SwappedBuildings.Contains(B.Id))
 				{
+					continue;
+				}
+				// The #240 interior ceiling is a flat slab. Kit buildings already have their own roof,
+				// so hide that slab together with the placeholder roof.
+				if (P.CeilingOf != INDEX_NONE || IsCeilingPart(P, B))
+				{
+					if (P.CeilingOf == INDEX_NONE || (Layout.Buildings.IsValidIndex(P.CeilingOf) && Layout.Buildings[P.CeilingOf].Id == B.Id))
+					{
+						bHide = true;
+					}
 					continue;
 				}
 				// Keep a neighboring held building's decor visible.

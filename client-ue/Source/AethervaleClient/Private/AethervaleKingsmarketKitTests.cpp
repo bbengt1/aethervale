@@ -563,7 +563,7 @@ bool FAethervaleKitCollisionUnchangedTest::RunTest(const FString& Parameters)
 				Xf.GetLocation().Equals(BodiesBefore[i].GetLocation(), 0.01));
 		}
 	}
-	// Ceilings, when the roof work is present, are never hidden.
+	// Ceilings under a kit building are hidden: the kit already has a roof. Held CC0 buildings keep theirs.
 	for (int32 i = 0; i < After.Parts.Num(); ++i)
 	{
 		const FAethervaleTownPart& P = After.Parts[i];
@@ -574,7 +574,15 @@ bool FAethervaleKitCollisionUnchangedTest::RunTest(const FString& Parameters)
 			{
 				if (P.CeilingOf != INDEX_NONE || (FMath::IsNearlyEqual(P.YMax, B.WallHeight, 0.01) && P.X > B.MinX && P.X < B.MaxX && P.Z > B.MinZ && P.Z < B.MaxZ))
 				{
-					TestFalse(TEXT("Interior ceiling stays visible"), Props->IsKingsmarketFallbackPartHidden(i));
+					const bool bKitBuilding = B.Id == TEXT("z3_blacksmith") || B.Id == TEXT("z3_provisioner") || B.Id == TEXT("z3_auction_house");
+					if (bKitBuilding)
+					{
+						TestTrue(TEXT("Interior ceiling is hidden under a kit building"), Props->IsKingsmarketFallbackPartHidden(i));
+					}
+					else
+					{
+						TestFalse(TEXT("Interior ceiling stays visible on a CC0 building"), Props->IsKingsmarketFallbackPartHidden(i));
+					}
 				}
 			}
 		}
@@ -893,7 +901,16 @@ bool FAethervaleKitCameraCollisionTest::RunTest(const FString& Parameters)
 		}
 		else if (P.CeilingOf != INDEX_NONE)
 		{
-			TestTrue(FString::Printf(TEXT("Ceiling part %d stays visible"), i), bRendered);
+			const FString CeilingOwner = L.Buildings.IsValidIndex(P.CeilingOf) ? L.Buildings[P.CeilingOf].Id : FString();
+			const bool bKitBuilding = CeilingOwner == TEXT("z3_blacksmith") || CeilingOwner == TEXT("z3_provisioner") || CeilingOwner == TEXT("z3_auction_house");
+			if (bKitBuilding)
+			{
+				TestFalse(FString::Printf(TEXT("Ceiling part %d is hidden under a kit building"), i), bRendered);
+			}
+			else
+			{
+				TestTrue(FString::Printf(TEXT("Ceiling part %d stays visible"), i), bRendered);
+			}
 		}
 	}
 
@@ -2942,6 +2959,42 @@ bool FAethervaleKitDoorSlideTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("At least one non-held kit building was checked"), Checked > 0);
 	AddInfo(FString::Printf(TEXT("Door slide check: %d kit buildings checked, %d held buildings skipped"), Checked, HeldSkipped));
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitRoofAssemblyTest, "Aethervale.Kingsmarket.Kit.RoofAssemblesOnStructure",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitRoofAssemblyTest::RunTest(const FString& Parameters)
+{
+	using namespace AethervaleKitDoorPlacementTest;
+	FAethervaleTownLayout L;
+	L.Buildings.Add(MakeBuilding(TEXT("z3_blacksmith"), 1, 9.30, 6.61));
+
+	FAethervaleKitSlot Smith = AethervaleKitTest::MockSlot(TEXT("km_arch_blacksmith"), FVector(661.0, 930.0, 691.0), false);
+	Smith.KitDoorSide = TEXT("+Y");
+	Smith.KitDoorOffsetCm = 172.0;
+	// Roof authored away from the structure pivot, as the smithy roof is.
+	FAethervaleKitSlot Roof = AethervaleKitTest::MockSlot(TEXT("km_arch_blacksmith_roof"), FVector(700.0, 980.0, 300.0));
+	Roof.Bounds.Min = FVector(-350.0, -490.0, 0.0);
+	Roof.Bounds.Max = FVector(350.0, 490.0, 300.0);
+
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, TArray<FAethervaleKitSlot>{ Smith, Roof });
+	const FAethervaleKitPlacement* Body = FindPlacement(Plan, TEXT("z3_blacksmith"), Smith.SlotId);
+	const FAethervaleKitPlacement* Top = FindPlacement(Plan, TEXT("z3_blacksmith"), Roof.SlotId);
+	if (TestNotNull(TEXT("Smithy placed"), Body) && TestNotNull(TEXT("Smithy roof placed"), Top))
+	{
+		const FVector BodyCenter = Body->Transform.TransformPosition(Smith.Bounds.Center());
+		const FVector RoofCenter = Top->Transform.TransformPosition(Roof.Bounds.Center());
+		TestTrue(TEXT("Roof bounds center sits over the structure bounds center"),
+			FMath::Abs(BodyCenter.X - RoofCenter.X) <= 1.0 && FMath::Abs(BodyCenter.Y - RoofCenter.Y) <= 1.0);
+		const double BodyTop = Body->Transform.GetLocation().Z + Smith.Bounds.Max.Z * Body->Scale;
+		const double RoofBottom = Top->Transform.GetLocation().Z + Roof.Bounds.Min.Z * Top->Scale;
+		TestTrue(TEXT("Roof bottom meets the structure top"), FMath::Abs(RoofBottom - (BodyTop - 20.0 * Body->Scale)) <= 1.0);
+		TestTrue(TEXT("Smithy kit door side +Y faces the east server gap"),
+			Body->Transform.GetRotation().RotateVector(FVector(0.0, 1.0, 0.0)).Equals(FVector(0.0, 1.0, 0.0), 0.001));
+	}
 	return true;
 }
 
