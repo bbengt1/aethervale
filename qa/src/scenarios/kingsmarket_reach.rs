@@ -239,6 +239,7 @@ async fn login(addr: &str, name: &str, label: &str) -> Result<Bot, String> {
         skipped: Vec::new(),
         hostile: BTreeSet::new(),
         bosses: BTreeSet::new(),
+        ravager_home_warned: false,
         ents: Vec::new(),
         hp: 100,
         fights: 0,
