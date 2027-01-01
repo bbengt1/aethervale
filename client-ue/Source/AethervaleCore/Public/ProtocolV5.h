@@ -159,6 +159,12 @@ enum class EInventoryErrorDecision {
 	RetryScheduled
 };
 
+enum class EInventoryRetryCheck {
+	Send,
+	Skip,
+	Stop
+};
+
 struct FInventoryAction {
 	uint64_t sequence = 0;
 	uint64_t timer_schedule = 0;
@@ -192,6 +198,34 @@ public:
 	void OnError(std::string_view request_id, std::string_view code);
 	EInventoryErrorDecision OnConflict(std::string_view request_id, std::string_view command);
 	void Complete(std::string_view request_id);
+	/// Resolves entries answered by a server message. Call once for every accepted server message,
+	/// before handling it, so secondary inventory updates are not mistaken for another action.
+	void OnServerResponse(std::string_view type, bool craft_success = false, std::string_view request_id = {});
+	/// QuestSync also resolves a turn-in if its inventory update did not already do so.
+	void OnQuestSync(const std::vector<std::string>& completed_quests);
+	/// Resolves the correlated entry, or the oldest in-flight entry compatible with an uncorrelated error.
+	void OnActionError(std::string_view request_id, std::string_view code, std::string_view command);
+	bool Contains(std::string_view request_id) const;
+	static std::string_view EconomyConflictMessage(std::string_view command);
+
+	/// Processes every due retry. One failed send is removed and reported without stopping the rest.
+	template <typename FCheck, typename FSend, typename FFailed>
+	void ProcessDueRetries(const std::vector<FInventoryAction>& due, FCheck&& prepare, FSend&& send, FFailed&& failed) {
+		for (const FInventoryAction& action : due) {
+			const EInventoryRetryCheck result = prepare(action);
+			if (result == EInventoryRetryCheck::Stop) {
+				break;
+			}
+			if (result == EInventoryRetryCheck::Skip) {
+				continue;
+			}
+			if (!send(action)) {
+				Remove(action.sequence);
+				failed(action);
+			}
+		}
+	}
+
 	bool HasInFlight(EInventoryActionKind kind) const;
 	std::string CraftRecipeForRequest(std::string_view request_id) const;
 	/// Advances timers and returns retries that are due. Returned retries are already marked in flight.
@@ -205,7 +239,17 @@ public:
 	uint64_t ScheduleSequence() const { return schedule_sequence_; }
 
 private:
+	enum class EResponseContext {
+		None,
+		SecondaryInventory,
+		CraftFailed,
+		PartialLoot,
+		Progression,
+		QuestResolved
+	};
 	std::vector<FInventoryAction> entries_;
+	EResponseContext response_context_ = EResponseContext::None;
+	EResponseContext error_context_ = EResponseContext::None;
 	uint64_t next_sequence_ = 0;
 	uint64_t schedule_sequence_ = 0;
 };

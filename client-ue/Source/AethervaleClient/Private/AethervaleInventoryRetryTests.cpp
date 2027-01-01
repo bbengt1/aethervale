@@ -262,7 +262,7 @@ bool FAethervaleInventoryRetryFailureTest::RunTest(const FString& Parameters)
 	Loop.Conflict(TEXT("ItemDrop"));
 	if (TestEqual(TEXT("Second conflict shows one error"), Loop.Errors.Num(), 1))
 	{
-		TestEqual(TEXT("Normal conflict message"), Loop.Errors[0], FString(TEXT("The merchant was busy. Please try again.")));
+		TestEqual(TEXT("Normal conflict message"), Loop.Errors[0], FString(TEXT("Couldn't drop that item, a save was still in progress. Try again.")));
 	}
 	Net->PollNetwork(1.0f);
 	TestEqual(TEXT("No second retry"), Loop.Take(false).Num(), 0);
@@ -502,7 +502,13 @@ bool FAethervaleInventoryRetryRequestIdTest::RunTest(const FString& Parameters)
 		}
 		if (TestEqual(TEXT("Unmatched conflict shows one normal error"), Loop.Errors.Num(), 1))
 		{
-			TestEqual(TEXT("Normal conflict message"), Loop.Errors[0], FString(TEXT("The merchant was busy. Please try again.")));
+			const TCHAR* Expected[] = {
+				TEXT("Couldn't use that item, a save was still in progress. Try again."),
+				TEXT("Couldn't use that item, a save was still in progress. Try again."),
+				TEXT("Couldn't drop that item, a save was still in progress. Try again."),
+				TEXT("The merchant was busy. Please try again.")
+			};
+			TestEqual(TEXT("Normal conflict message"), Loop.Errors[0], FString(Expected[Case]));
 		}
 		TestTrue(TEXT("Unmatched conflict schedules no retry"), Net->GetPendingInventoryRetryCount() == 0);
 		Net->PollNetwork(0.5f);

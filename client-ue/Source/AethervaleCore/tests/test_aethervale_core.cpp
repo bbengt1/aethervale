@@ -1391,6 +1391,199 @@ static void TestProtocolV12Core() {
 	}
 }
 
+void TestInventoryActionResolution() {
+	using namespace aethervale;
+	using K = EInventoryActionKind;
+
+	FInventoryActionTracker t;
+	const auto add = [&t](K kind, const std::string& id, const std::string& target = "") {
+		FInventoryAction a;
+		a.kind = kind;
+		a.request_id = id;
+		a.target = target;
+		a.payload = id;
+		a.base_payload = id;
+		t.Track(a);
+	};
+	const auto error = [&t](std::string_view code, std::string_view id = "", std::string_view command = "") {
+		t.OnServerResponse("Error");
+		t.OnActionError(id, code, command);
+	};
+
+	const K inventory_kinds[] = { K::Loot, K::Equip, K::Unequip, K::Use, K::Drop, K::Harvest };
+	for (K kind : inventory_kinds) {
+		t.Clear();
+		add(kind, "first");
+		add(kind, "second");
+		t.OnServerResponse("InventorySync");
+		Expect(!t.Contains("first") && t.Contains("second") && t.Size() == 1,
+			"InventorySync clears the oldest pending action of its command");
+		t.OnServerResponse("InventorySync");
+		Expect(t.Size() == 0, "Next InventorySync clears the remaining action");
+		Expect(t.OnConflict("first", "ItemEquip") == EInventoryErrorDecision::Show && t.WaitingCount() == 0,
+			"A resolved action is never retried");
+	}
+
+	t.Clear();
+	add(K::Equip, "equip1");
+	add(K::Drop, "drop1");
+	add(K::Equip, "equip2");
+	error("cannot_equip");
+	Expect(!t.Contains("equip1") && t.Contains("drop1") && t.Contains("equip2"),
+		"Uncorrelated error clears only the oldest action for the matching command");
+	error("persistence_failed", "", "ItemEquip");
+	Expect(!t.Contains("equip2") && t.Contains("drop1"), "Error command selects the oldest matching action");
+	error("chat_too_long");
+	error("insufficient_gold", "vendor-1");
+	error("economy_conflict", "vendor-2");
+	Expect(t.Contains("drop1") && t.Size() == 1, "Errors for other systems keep inventory actions");
+	error("empty_slot");
+	Expect(t.Size() == 0, "Final error clears the remaining drop");
+
+	t.Clear();
+	add(K::Use, "use1");
+	add(K::Use, "use2");
+	t.OnServerResponse("EconomyResult");
+	t.OnServerResponse("InventorySync");
+	t.OnServerResponse("EconomyResult");
+	t.OnServerResponse("TradeClosed");
+	t.OnServerResponse("InventorySync");
+	Expect(t.Size() == 2, "Vendor and trade inventory updates do not resolve inventory actions");
+
+	t.OnServerResponse("EconomyResult");
+	t.OnServerResponse("Pong");
+	Expect(t.OnConflict("use1", "ItemUse") == EInventoryErrorDecision::RetryScheduled, "First conflict schedules a retry");
+	t.OnServerResponse("InventorySync");
+	Expect(t.Contains("use1") && !t.Contains("use2") && t.WaitingCount() == 1,
+		"Success resolves an in-flight action and preserves a waiting retry");
+
+	t.Clear();
+	add(K::Equip, "equip");
+	add(K::Craft, "craft1", "recipe");
+	add(K::Craft, "craft2", "recipe");
+	t.OnServerResponse("CraftResult", true);
+	t.OnServerResponse("InventorySync");
+	Expect(!t.Contains("craft1") && t.Contains("craft2") && t.Contains("equip"),
+		"Craft success clears one craft and its secondary inventory update clears nothing else");
+	t.OnServerResponse("CraftResult", false);
+	Expect(t.Contains("craft2"), "Failed craft waits for its accompanying error");
+	t.OnServerResponse("Error");
+	Expect(t.OnConflict("craft2", "CraftRequest") == EInventoryErrorDecision::RetryScheduled,
+		"Craft conflict schedules a retry after the failed CraftResult");
+	Expect(t.Contains("craft2"), "Craft retry remains after conflict");
+	t.Clear();
+	add(K::Equip, "equip");
+	add(K::Craft, "craft");
+	t.OnServerResponse("CraftResult", false);
+	error("out_of_range");
+	Expect(!t.Contains("craft") && t.Contains("equip"), "Craft error clears the craft action");
+
+	t.Clear();
+	add(K::Equip, "equip");
+	add(K::QuestTurnIn, "quest1", "q1");
+	add(K::QuestTurnIn, "quest2", "q2");
+	t.OnServerResponse("ProgressionUpdate");
+	t.OnServerResponse("InventorySync");
+	t.OnServerResponse("QuestSync");
+	t.OnQuestSync({ "q1", "q2" });
+	Expect(t.Contains("equip") && !t.Contains("quest1") && t.Contains("quest2"),
+		"Quest turn-in response sequence clears exactly one quest");
+	t.OnServerResponse("QuestSync");
+	t.OnQuestSync({});
+	Expect(t.Contains("quest2"), "Unrelated quest progress keeps a pending turn-in");
+	t.OnServerResponse("QuestSync");
+	t.OnQuestSync({ "q2" });
+	Expect(!t.Contains("quest2") && t.Contains("equip"), "Completed QuestSync clears its quest turn-in");
+	error("quest_not_ready");
+	Expect(t.Contains("equip"), "Quest error does not clear an equip");
+
+	t.Clear();
+	add(K::Loot, "loot1");
+	add(K::Loot, "loot2");
+	t.OnServerResponse("InventorySync");
+	error("inventory_full");
+	Expect(!t.Contains("loot1") && t.Contains("loot2"), "Partial loot and its error resolve only one pickup");
+	t.OnServerResponse("LootDespawn");
+	Expect(t.Contains("loot2"), "Broadcast loot despawn does not resolve another pickup");
+
+	t.Clear();
+	add(K::Drop, "unanswered");
+	t.OnServerResponse("Pong");
+	t.Advance(FInventoryActionTracker::RESPONSE_TIMEOUT_MS - 1.0, t.ScheduleSequence());
+	Expect(t.Size() == 1, "Unanswered action remains before ten seconds");
+	t.Advance(1.0, t.ScheduleSequence());
+	Expect(t.Size() == 0, "Unanswered action still expires after ten seconds");
+}
+
+void TestInventoryConflictWording() {
+	using aethervale::FInventoryActionTracker;
+	struct FCase { const char* command; const char* message; };
+	const FCase cases[] = {
+		{ "LootPickup", "Couldn't pick up that loot, a save was still in progress. Try again." },
+		{ "ItemEquip", "Couldn't equip that item, a save was still in progress. Try again." },
+		{ "ItemUnequip", "Couldn't unequip that item, a save was still in progress. Try again." },
+		{ "ItemUse", "Couldn't use that item, a save was still in progress. Try again." },
+		{ "ItemDrop", "Couldn't drop that item, a save was still in progress. Try again." },
+		{ "WorldObjectInteract", "Couldn't harvest that resource, a save was still in progress. Try again." },
+		{ "CraftRequest", "Couldn't craft that item, a save was still in progress. Try again." },
+		{ "QuestTurnIn", "Couldn't turn in that quest, a save was still in progress. Try again." },
+		{ "VendorBuy", "The merchant was busy. Please try again." },
+		{ "VendorSell", "The merchant was busy. Please try again." },
+		{ "", "The merchant was busy. Please try again." }
+	};
+	for (const FCase& c : cases) {
+		Expect(FInventoryActionTracker::EconomyConflictMessage(c.command) == c.message,
+			std::string("Conflict wording for ") + c.command);
+	}
+}
+
+void TestInventoryRetrySendFailure() {
+	using namespace aethervale;
+	FInventoryActionTracker t;
+	for (int i = 1; i <= 3; ++i) {
+		FInventoryAction a;
+		a.kind = EInventoryActionKind::Use;
+		a.request_id = "retry-" + std::to_string(i);
+		a.payload = "payload-" + std::to_string(i);
+		a.base_payload = a.payload;
+		t.Track(a);
+		Expect(t.OnConflict(a.request_id, "ItemUse") == EInventoryErrorDecision::RetryScheduled,
+			"Retry is scheduled for send failure test");
+	}
+	const std::vector<FInventoryAction> due = t.Advance(FInventoryActionTracker::RETRY_DELAY_MS, t.ScheduleSequence());
+	Expect(due.size() == 3, "Three retries are due in the same poll");
+
+	std::vector<std::string> attempted;
+	std::vector<std::string> sent;
+	std::vector<std::string> failed;
+	t.ProcessDueRetries(
+		due,
+		[](const FInventoryAction&) { return EInventoryRetryCheck::Send; },
+		[&](const FInventoryAction& a) {
+			attempted.push_back(a.payload);
+			if (a.request_id == "retry-1") { return false; }
+			sent.push_back(a.payload);
+			return true;
+		},
+		[&](const FInventoryAction& a) { failed.push_back(a.request_id); });
+
+	Expect(attempted == std::vector<std::string>{ "payload-1", "payload-2", "payload-3" },
+		"Every due retry is attempted in order after a send failure");
+	Expect(sent == std::vector<std::string>{ "payload-2", "payload-3" },
+		"Remaining retries are still sent after one send failure");
+	Expect(failed == std::vector<std::string>{ "retry-1" }, "Failed retry is reported as an error");
+	Expect(!t.Contains("retry-1") && t.Contains("retry-2") && t.Contains("retry-3"),
+		"Only the retry that failed to send is removed");
+
+	int stopped = 0;
+	t.ProcessDueRetries(
+		due,
+		[](const FInventoryAction&) { return EInventoryRetryCheck::Stop; },
+		[&](const FInventoryAction&) { ++stopped; return true; },
+		[&](const FInventoryAction&) { ++stopped; });
+	Expect(stopped == 0, "A session change still stops pending retries");
+}
+
 int main(int argc, char** argv) {
 	const std::string r16_path = (argc > 1) ? argv[1] : "protocol/terrain/zone_1_heightmap.r16";
 	TestCharacterEnterRetry();
@@ -1399,6 +1592,9 @@ int main(int argc, char** argv) {
 	TestIndoorCamera();
 	TestHeightmapGoldenSamples(r16_path);
 	TestProtocolV5();
+	TestInventoryActionResolution();
+	TestInventoryConflictWording();
+	TestInventoryRetrySendFailure();
 	TestItemCatalog();
 	TestMovementAndInterpolation(r16_path);
 	TestLocalMovementSmoother(r16_path);
