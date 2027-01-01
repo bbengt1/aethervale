@@ -168,6 +168,79 @@ namespace AethervaleKitTest
 	 * outline on main and on the kit-outline zone alike. Tests pass mock slots straight to BuildPlan, so the
 	 * committed kit_hold values do not apply and every building is an active kit candidate.
 	 */
+
+	struct FManifestDoorSetting
+	{
+		FString Side;
+		double OffsetCm = 0.0;
+	};
+
+	/** kit_door_side / kit_door_offset_cm from the committed slot manifest, keyed by slot id. */
+	TMap<FString, FManifestDoorSetting> LoadManifestDoorSettings()
+	{
+		TMap<FString, FManifestDoorSetting> Result;
+		FString JsonText;
+		const FString Path = FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("fab_asset_slots.json"));
+		if (!FFileHelper::LoadFileToString(JsonText, *Path))
+		{
+			return Result;
+		}
+		TSharedPtr<FJsonObject> Root;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonText);
+		const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
+		if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid() || !Root->TryGetArrayField(TEXT("slots"), Entries) || !Entries)
+		{
+			return Result;
+		}
+		for (const TSharedPtr<FJsonValue>& Value : *Entries)
+		{
+			const TSharedPtr<FJsonObject>* Obj = nullptr;
+			FString Id;
+			if (!Value.IsValid() || !Value->TryGetObject(Obj) || !Obj || !(*Obj)->TryGetStringField(TEXT("slot_id"), Id))
+			{
+				continue;
+			}
+			FManifestDoorSetting M;
+			if ((*Obj)->TryGetStringField(TEXT("kit_door_side"), M.Side))
+			{
+				(*Obj)->TryGetNumberField(TEXT("kit_door_offset_cm"), M.OffsetCm);
+				Result.Add(Id, M);
+			}
+		}
+		return Result;
+	}
+
+	/**
+	 * Gives a stand-in the committed door side and measured door offset of its slot, as the runtime does,
+	 * so it turns in quarter steps toward the door wall even when the server gap is off the wall center.
+	 * SizeCm is in the legacy convention (mesh X = depth through the door, mesh Y = front); a door on a
+	 * mesh Y wall swaps those axes.
+	 */
+	void ApplyManifestDoor(FAethervaleKitSlot& Slot, const FVector& SizeCm)
+	{
+		static const TMap<FString, FManifestDoorSetting> Settings = LoadManifestDoorSettings();
+		const FManifestDoorSetting* M = Settings.Find(Slot.SlotId);
+		if (!M)
+		{
+			SetMockSize(Slot, SizeCm);
+			return;
+		}
+		Slot.KitDoorSide = M->Side;
+		Slot.KitDoorOffsetCm = M->OffsetCm;
+		const bool bDoorOnMeshY = M->Side == TEXT("+Y") || M->Side == TEXT("-Y");
+		SetMockSize(Slot, bDoorOnMeshY ? FVector(SizeCm.Y, SizeCm.X, SizeCm.Z) : SizeCm);
+	}
+
+	/** Outward Unreal yaw of the wall a door sits in (north 0, east 90, south 180, west -90). */
+	double DoorWallOutwardYawDeg(const FAethervaleTownBuilding& B)
+	{
+		const FString Side = DoorSideOf(B);
+		if (Side == TEXT("north")) { return 0.0; }
+		if (Side == TEXT("east")) { return 90.0; }
+		if (Side == TEXT("south")) { return 180.0; }
+		return -90.0;
+	}
+
 	TArray<FAethervaleKitSlot> AllMockSlots(const FAethervaleTownLayout& L)
 	{
 		TArray<FAethervaleKitSlot> Slots = AllMockSlots();
@@ -175,7 +248,7 @@ namespace AethervaleKitTest
 		{
 			if (const FAethervaleTownBuilding* B = FindBuildingForSlot(L, S.SlotId))
 			{
-				SetMockSize(S, OutlineKitSizeCm(*B, 0.0));
+				ApplyManifestDoor(S, OutlineKitSizeCm(*B, 0.0));
 			}
 		}
 		return Slots;
@@ -350,10 +423,8 @@ bool FAethervaleKitDoorYawTest::RunTest(const FString& Parameters)
 		{
 			continue;
 		}
-		const double CX = 0.5 * (B.MinX + B.MaxX);
-		const double CZ = 0.5 * (B.MinZ + B.MaxZ);
-		// Expected Unreal yaw of the outward door direction. UE.x = -wire.z, UE.y = wire.x.
-		const double Expected = FMath::RadiansToDegrees(FMath::Atan2(B.Door.X - CX, -(B.Door.Z - CZ)));
+		// Expected outward yaw of the door wall itself. A gap that is off the wall center does not tilt the wall.
+		const double Expected = AethervaleKitTest::DoorWallOutwardYawDeg(B);
 		const FString SlotId = FAethervaleKingsmarketKit::BuildingSlotId(B.Id);
 		const FAethervaleKitPlacement* Found = Plan.Placements.FindByPredicate([&B, &SlotId](const FAethervaleKitPlacement& P)
 		{
@@ -1708,6 +1779,7 @@ bool FAethervaleKitSideGapTest::RunTest(const FString& Parameters)
 		for (const double Shortfall : { 0.0, 0.2, 0.7 })
 		{
 			FAethervaleKitSlot S = AethervaleKitTest::MockSlot(*SlotId, FVector(Depth * 100.0, (Front - 2.0 * Shortfall) * 100.0, 800.0));
+			AethervaleKitTest::ApplyManifestDoor(S, FVector(Depth * 100.0, (Front - 2.0 * Shortfall) * 100.0, 800.0));
 			S.bHasOpenSides = true; // the kit declares every side closed
 			TArray<FAethervaleKitSlot> OnlySlots;
 		OnlySlots.Add(S);
@@ -1869,6 +1941,7 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 			const double MeshDepth = Mode == 1 ? Depth / 1.1 : Depth;
 			const double MeshFront = Mode == 0 ? Front / 1.1 : Front;
 			FAethervaleKitSlot S = AethervaleKitTest::MockSlot(*SlotId, FVector(MeshDepth * 100.0, MeshFront * 100.0, 800.0));
+			AethervaleKitTest::ApplyManifestDoor(S, FVector(MeshDepth * 100.0, MeshFront * 100.0, 800.0));
 			S.bHasOpenSides = true;
 			TArray<FAethervaleKitSlot> Slots;
 			Slots.Add(S);
