@@ -2048,6 +2048,24 @@ int main(int argc, char** argv) {
 			"CollisionWorld rejects unknown corridor_cleared_props id");
 	}
 
+	// Auction House C -> S builders (#219, ADR-0023 §6, §7).
+	Expect(aethervale::FProtocolV5::MakeAuctionSearch("pelt", "junk", false, 2, 5) ==
+		"{\"type\":\"AuctionSearch\",\"zone_epoch\":5,\"text\":\"pelt\",\"kind\":\"junk\",\"mine\":false,\"page\":2}", "MakeAuctionSearch");
+	Expect(aethervale::FProtocolV5::MakeAuctionSearch("", "", true, 0, 5) ==
+		"{\"type\":\"AuctionSearch\",\"zone_epoch\":5,\"text\":\"\",\"mine\":true,\"page\":0}", "MakeAuctionSearch omits empty kind");
+	Expect(aethervale::FProtocolV5::MakeAuctionCreate("wolf_pelt", 5, 100, std::optional<uint32_t>(250), 24, "req-a1", 5) ==
+		"{\"type\":\"AuctionCreate\",\"zone_epoch\":5,\"item_id\":\"wolf_pelt\",\"quantity\":5,\"start_bid\":100,\"buyout\":250,\"duration_hours\":24,\"request_id\":\"req-a1\"}", "MakeAuctionCreate with buyout");
+	Expect(aethervale::FProtocolV5::MakeAuctionCreate("wolf_pelt", 5, 100, std::nullopt, 12, "req-a2", 5) ==
+		"{\"type\":\"AuctionCreate\",\"zone_epoch\":5,\"item_id\":\"wolf_pelt\",\"quantity\":5,\"start_bid\":100,\"duration_hours\":12,\"request_id\":\"req-a2\"}", "MakeAuctionCreate without buyout");
+	Expect(aethervale::FProtocolV5::MakeAuctionBid(42, 105, 3, "req-a3", 5) ==
+		"{\"type\":\"AuctionBid\",\"zone_epoch\":5,\"auction_id\":42,\"amount\":105,\"expected_version\":3,\"request_id\":\"req-a3\"}", "MakeAuctionBid");
+	Expect(aethervale::FProtocolV5::MakeAuctionBuyout(42, 3, "req-a4", 5) ==
+		"{\"type\":\"AuctionBuyout\",\"zone_epoch\":5,\"auction_id\":42,\"expected_version\":3,\"request_id\":\"req-a4\"}", "MakeAuctionBuyout");
+	Expect(aethervale::FProtocolV5::MakeAuctionCancel(42, 3, "req-a5", 5) ==
+		"{\"type\":\"AuctionCancel\",\"zone_epoch\":5,\"auction_id\":42,\"expected_version\":3,\"request_id\":\"req-a5\"}", "MakeAuctionCancel");
+	Expect(aethervale::FProtocolV5::ClassifyServerMessageEpoch("AuctionPage") == aethervale::EServerMessageEpochClass::ZoneScoped
+		&& aethervale::FProtocolV5::ClassifyServerMessageEpoch("AuctionUpdated") == aethervale::EServerMessageEpochClass::ZoneScoped, "Auction messages are zone-scoped");
+
 	std::cout << "OK: All AethervaleCore C++20 unit tests passed.\n";
 	return 0;
 }

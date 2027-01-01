@@ -1043,6 +1043,95 @@ struct AETHERVALECLIENT_API FAethervaleMailBlockListData
 	TArray<FString> BlockedNames;
 };
 
+
+/** v12 S -> C single auction row inside AuctionPage (ADR-0023 §6, §7; #219). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleAuctionListing
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 AuctionId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString ItemId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Quantity = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 StartBid = 0;
+
+	/** Current highest bid; 0 when nobody has bid yet. */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 CurrentBid = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bHasBid = false;
+
+	/** Buyout price; 0 when the listing has no buyout. */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Buyout = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bHasBuyout = false;
+
+	/** Optimistic-concurrency version sent back as expected_version. */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 Version = 0;
+
+	/** "active" | "sold" | "expired" | "canceled" */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FString Status;
+
+	/** Seconds left as reported by the server; negative when the server did not send it. */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int64 TimeLeftSeconds = -1;
+
+	/** Local receipt time (FPlatformTime::Seconds) used to count time_left_s down. */
+	double ReceivedAtSeconds = 0.0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bIsOwn = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bIsHighestBidder = false;
+};
+
+/** v12 S -> C AuctionPage payload (zone-scoped, ADR-0023 §6, §7; #219). */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleAuctionPageData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 Page = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	int32 TotalCount = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bHasMore = false;
+
+	/** True when this page answers an AuctionSearch with mine = true. */
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	bool bMine = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	TArray<FAethervaleAuctionListing> Auctions;
+};
+
+/** v12 S -> C AuctionUpdated payload, nested under "auction" (zone-scoped, ADR-0023 §6, §7; #219).
+ * Sent only to the acting player, right after their EconomyResult; other changes appear on the next search. */
+USTRUCT(BlueprintType)
+struct AETHERVALECLIENT_API FAethervaleAuctionUpdatedData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
+	FAethervaleAuctionListing Auction;
+};
+
 namespace AethervalePalettes
 {
 	inline FLinearColor GetPaletteColor(int32 PaletteIndex)

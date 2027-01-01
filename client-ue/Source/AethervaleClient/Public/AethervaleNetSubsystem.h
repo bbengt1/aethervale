@@ -56,6 +56,8 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleMailPageEvent, const FAethervaleM
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleMailDetailEvent, const FAethervaleMailDetailData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleMailNoticeEvent, const FAethervaleMailNoticeData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleMailBlockListEvent, const FAethervaleMailBlockListData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleAuctionPageEvent, const FAethervaleAuctionPageData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FAethervaleAuctionUpdatedEvent, const FAethervaleAuctionUpdatedData&);
 
 /**
  * Non-blocking TCP framed transport wired to AethervaleCore::FProtocolV5.
@@ -138,6 +140,13 @@ public:
 	bool SendMailDelete(int64 MailId);
 	bool SendMailBlock(const FString& CharacterName);
 	bool SendMailUnblock(const FString& CharacterName);
+
+	// --- Canonical C -> S v12 Auction House senders (ADR-0023 §6, §7; #219) ---
+	bool SendAuctionSearch(const FString& Text, const FString& Kind, bool bMine, int32 Page);
+	bool SendAuctionCreate(const FString& ItemId, int32 Quantity, int32 StartBid, bool bHasBuyout, int32 Buyout, int32 DurationHours);
+	bool SendAuctionBid(int64 AuctionId, int32 Amount, int64 ExpectedVersion);
+	bool SendAuctionBuyout(int64 AuctionId, int64 ExpectedVersion);
+	bool SendAuctionCancel(int64 AuctionId, int64 ExpectedVersion);
 	bool SendChatSend(const FString& Text, const FString& Channel = TEXT("zone"));
 	bool SendPing();
 
@@ -201,6 +210,8 @@ public:
 	FAethervaleMailDetailEvent OnMailDetail;
 	FAethervaleMailNoticeEvent OnMailNotice;
 	FAethervaleMailBlockListEvent OnMailBlockList;
+	FAethervaleAuctionPageEvent OnAuctionPage;
+	FAethervaleAuctionUpdatedEvent OnAuctionUpdated;
 
 	double GetLastRttMs() const { return LastRttMs; }
 	uint64 GetCurrentZoneEpoch() const { return CurrentZoneEpoch; }

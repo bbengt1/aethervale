@@ -298,6 +298,39 @@ public:
 	static std::string MakeMailDelete(int64_t mail_id, std::string_view request_id, uint64_t zone_epoch = 0);
 	static std::string MakeMailBlock(std::string_view character_name, std::string_view request_id = {});
 	static std::string MakeMailUnblock(std::string_view character_name, std::string_view request_id = {});
+
+	// --- Canonical C -> S v12 Auction House JSON builders (ADR-0023 §6, §7; #219) ---
+	// Field names follow the Architect's final auction wire format for #219.
+	static std::string MakeAuctionSearch(
+		std::string_view text,
+		std::string_view kind,
+		bool mine,
+		uint32_t page,
+		uint64_t zone_epoch = 0);
+	static std::string MakeAuctionCreate(
+		std::string_view item_id,
+		uint32_t quantity,
+		uint32_t start_bid,
+		std::optional<uint32_t> buyout,
+		uint32_t duration_hours,
+		std::string_view request_id,
+		uint64_t zone_epoch = 0);
+	static std::string MakeAuctionBid(
+		int64_t auction_id,
+		uint32_t amount,
+		uint64_t expected_version,
+		std::string_view request_id,
+		uint64_t zone_epoch = 0);
+	static std::string MakeAuctionBuyout(
+		int64_t auction_id,
+		uint64_t expected_version,
+		std::string_view request_id,
+		uint64_t zone_epoch = 0);
+	static std::string MakeAuctionCancel(
+		int64_t auction_id,
+		uint64_t expected_version,
+		std::string_view request_id,
+		uint64_t zone_epoch = 0);
 };
 
 } // namespace aethervale

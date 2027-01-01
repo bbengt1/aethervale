@@ -215,6 +215,11 @@ void AAethervalePlayerController::PlayerTick(float DeltaTime)
 					HandleMailRequestPage(MailWin->GetState().GetCurrentPage());
 				}
 			}
+			if (ZoneChatWidget->IsAuctionHouseOpen() && ZoneChatWidget->GetAuctionWindow().IsValid()
+				&& ZoneChatWidget->GetAuctionWindow()->ConsumeRefreshNeeded())
+			{
+				ZoneChatWidget->GetAuctionWindow()->RequestRefresh();
+			}
 			ZoneChatWidget->TickGuildInvite(DeltaTime);
 			ZoneChatWidget->TickSettings(RealDelta);
 			if (ZoneChatWidget->IsCraftingOpen())
@@ -415,6 +420,8 @@ void AAethervalePlayerController::BindNetEvents(UAethervaleNetSubsystem* Net)
 	Net->OnMailDetail.AddUObject(this, &AAethervalePlayerController::OnNetMailDetail);
 	Net->OnMailNotice.AddUObject(this, &AAethervalePlayerController::OnNetMailNotice);
 	Net->OnMailBlockList.AddUObject(this, &AAethervalePlayerController::OnNetMailBlockList);
+	Net->OnAuctionPage.AddUObject(this, &AAethervalePlayerController::OnNetAuctionPage);
+	Net->OnAuctionUpdated.AddUObject(this, &AAethervalePlayerController::OnNetAuctionUpdated);
 	Net->OnWorldTimeSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldTimeSync);
 	Net->OnWorldObjectSync.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectSync);
 	Net->OnWorldObjectUpdate.AddUObject(this, &AAethervalePlayerController::OnNetWorldObjectUpdate);
@@ -538,7 +545,13 @@ void AAethervalePlayerController::ShowPhaseWidget(EAethervaleClientPhase NewPhas
 			.OnMailDelete_UObject(this, &AAethervalePlayerController::HandleMailDelete)
 			.OnMailSend_UObject(this, &AAethervalePlayerController::HandleMailSend)
 			.OnMailBlock_UObject(this, &AAethervalePlayerController::HandleMailBlock)
-			.OnMailUnblock_UObject(this, &AAethervalePlayerController::HandleMailUnblock);
+			.OnMailUnblock_UObject(this, &AAethervalePlayerController::HandleMailUnblock)
+			.OnAuctionSearch_UObject(this, &AAethervalePlayerController::HandleAuctionSearch)
+			.OnAuctionCreate_UObject(this, &AAethervalePlayerController::HandleAuctionCreate)
+			.OnAuctionBid_UObject(this, &AAethervalePlayerController::HandleAuctionBid)
+			.OnAuctionBuyout_UObject(this, &AAethervalePlayerController::HandleAuctionBuyout)
+			.OnAuctionCancelListing_UObject(this, &AAethervalePlayerController::HandleAuctionCancelListing)
+			.OnAuctionClose_UObject(this, &AAethervalePlayerController::HandleAuctionClose);
 		ZoneChatWidget->SetMouseSensitivityScale(AAethervalePlayerCharacter::LoadMouseSensitivityScale());
 		AttachSettings();
 		ActiveViewportWidget = ZoneChatWidget;
@@ -697,6 +710,10 @@ void AAethervalePlayerController::PollInWorldHotkeys()
 		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsMailWindowOpen())
 		{
 			ZoneChatWidget->CloseMailWindow();
+		}
+		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsAuctionHouseOpen())
+		{
+			HandleAuctionClose();
 		}
 		else if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsVendorPanelOpen())
 		{
@@ -1164,6 +1181,7 @@ void AAethervalePlayerController::HandleReturnToCharSelect()
 		ZoneChatWidget->DismissTradeInvite();
 		ZoneChatWidget->CloseTradeWindow();
 		ZoneChatWidget->ResetMailAccountState();
+		ZoneChatWidget->CloseAuctionHouse();
 		ZoneChatWidget->DismissGuildInvite();
 		ZoneChatWidget->CloseCraftingStation();
 		ZoneChatWidget->SetSocialPanelOpen(false);
@@ -1815,6 +1833,10 @@ FString AAethervalePlayerController::BuildCurrentInteractionPrompt() const
 				}
 				const FVector NpcWire = Npc->GetLatestWirePosition();
 				const bool bLos = HasInteractionLineOfSight(NpcWire.X, NpcWire.Z);
+				if (FAethervaleAuctionWindowState::IsAuctioneer(Npc->GetEntityId()))
+				{
+					return MakePrompt(true, bLos, FString::Printf(TEXT("Browse the Auction House (%s)"), *Npc->GetDisplayName()));
+				}
 				if (Npc->IsQuestGiver() || FAethervaleVendorWindowState::IsPlaceholderVendor(Npc->GetEntityId()))
 				{
 					return MakePrompt(true, bLos, FString::Printf(TEXT("Talk to %s"), *Npc->GetDisplayName()));
@@ -2425,7 +2447,12 @@ void AAethervalePlayerController::UpdateNpcInteractionState(bool bAdvanceTime)
 	}
 
 	const bool bDialogOpen = ZoneChatWidget.IsValid()
-		&& (ZoneChatWidget->IsQuestDialogOpen() || ZoneChatWidget->IsVendorPanelOpen());
+		&& (ZoneChatWidget->IsQuestDialogOpen() || ZoneChatWidget->IsVendorPanelOpen() || ZoneChatWidget->IsAuctionHouseOpen());
+	// An Auction House left without its interaction (for example after a zone transfer) closes too.
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->IsAuctionHouseOpen() && InteractingNpcId == 0)
+	{
+		ZoneChatWidget->CloseAuctionHouse();
+	}
 	if (bDialogOpen)
 	{
 		bInteractionDialogSeen = true;
@@ -2450,6 +2477,11 @@ void AAethervalePlayerController::UpdateNpcInteractionState(bool bAdvanceTime)
 			if ((DistMeters > 5.0 || !Npc->IsAlive()) && ZoneChatWidget->IsVendorPanelOpen())
 			{
 				ZoneChatWidget->CloseVendorPanel();
+			}
+			// ADR-0023 §6: the Auction House needs the player within 5.0 m of the Auctioneer.
+			if ((DistMeters > 5.0 || !Npc->IsAlive()) && ZoneChatWidget->IsAuctionHouseOpen())
+			{
+				ZoneChatWidget->CloseAuctionHouse();
 			}
 		}
 		EndNpcInteraction();
@@ -3481,9 +3513,16 @@ void AAethervalePlayerController::ApplyNpcInteractDecision(
 		return;
 	}
 
-	if (FAethervaleVendorWindowState::IsPlaceholderVendor(Npc->GetEntityId()))
+	if (FAethervaleAuctionWindowState::IsAuctioneer(Npc->GetEntityId()))
 	{
-		// The placeholder Auctioneer only says his line until the Auction House opens.
+		// ADR-0023 §6: interacting with Aldous Goldquill opens the Auction House.
+		if (Npc->IsAlive())
+		{
+			OpenAuctionHouseFor(Npc);
+		}
+	}
+	else if (FAethervaleVendorWindowState::IsPlaceholderVendor(Npc->GetEntityId()))
+	{
 		if (Npc->IsAlive() && ZoneChatWidget.IsValid())
 		{
 			ZoneChatWidget->AppendChatMessage(TEXT("[Vendor] ") + FAethervaleVendorWindowState::PlaceholderLine(Npc->GetEntityId(), Npc->GetDisplayName()));
@@ -3734,6 +3773,10 @@ void AAethervalePlayerController::OnNetEconomyResult(const FAethervaleEconomyRes
 	{
 		ZoneChatWidget->GetMailWindow()->ApplyEconomyResult(Result.RequestId, Result.Status);
 	}
+	if (ZoneChatWidget->GetAuctionWindow().IsValid())
+	{
+		ZoneChatWidget->GetAuctionWindow()->ApplyEconomyResult(Result.RequestId, Result.Status);
+	}
 }
 
 void AAethervalePlayerController::OnNetServerRequestError(const FString& Code, const FString& RequestId)
@@ -3749,6 +3792,10 @@ void AAethervalePlayerController::OnNetServerRequestError(const FString& Code, c
 	if (ZoneChatWidget->GetMailWindow().IsValid())
 	{
 		ZoneChatWidget->GetMailWindow()->ApplyError(Code, RequestId);
+	}
+	if (ZoneChatWidget->GetAuctionWindow().IsValid() && ZoneChatWidget->GetAuctionWindow()->ApplyError(Code, RequestId))
+	{
+		return;
 	}
 }
 
@@ -3845,6 +3892,7 @@ void AAethervalePlayerController::OnNetZoneTransfer(const FAethervaleZoneTransfe
 		ZoneChatWidget->DismissTradeInvite();
 		ZoneChatWidget->CloseTradeWindow();
 		ZoneChatWidget->CloseMailWindow();
+		ZoneChatWidget->CloseAuctionHouse();
 	}
 
 	LocalSelfState.ZoneId = Data.ToZoneId;
@@ -4755,5 +4803,150 @@ void AAethervalePlayerController::HandleMailUnblock(const FString& CharacterName
 		{
 			Net->SendMailUnblock(CharacterName);
 		}
+	}
+}
+
+void AAethervalePlayerController::OpenAuctionHouseFor(AAethervaleRemoteCharacter* Npc)
+{
+	if (!Npc || !ZoneChatWidget.IsValid() || !FAethervaleAuctionWindowState::IsAuctioneer(Npc->GetEntityId()))
+	{
+		return;
+	}
+	if (LocalSelfState.Hp <= 0)
+	{
+		ZoneChatWidget->AppendChatMessage(TEXT("[Auction House] ") + FAethervaleAuctionWindowState::ReasonToMessage(TEXT("caster_dead")));
+		return;
+	}
+	ZoneChatWidget->OpenAuctionHouse(Npc->GetEntityId(), Npc->GetDisplayName());
+	BeginNpcInteraction(Npc);
+	HandleAuctionSearch(FString(), FString(), false, 0);
+}
+
+void AAethervalePlayerController::HandleAuctionSearch(const FString& Text, const FString& Kind, bool bMine, int32 Page)
+{
+	if (!ZoneChatWidget.IsValid() || !ZoneChatWidget->IsAuctionHouseOpen())
+	{
+		return;
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			Net->SendAuctionSearch(Text, Kind, bMine, Page);
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleAuctionCreate(const FString& ItemId, int32 Quantity, int32 StartBid, bool bHasBuyout, int32 Buyout, int32 DurationHours)
+{
+	const TSharedPtr<SAethervaleAuctionWidget> Window = ZoneChatWidget.IsValid() ? ZoneChatWidget->GetAuctionWindow() : nullptr;
+	if (!Window.IsValid() || !Window->IsOpen() || Window->GetState().IsInFlight())
+	{
+		return;
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			const bool bSent = Net->SendAuctionCreate(ItemId, Quantity, StartBid, bHasBuyout, Buyout, DurationHours);
+			Window->BeginMutation(EAethervaleAuctionPendingAction::Create, Net->GetLastEconomyRequestId());
+			if (!bSent)
+			{
+				Window->FailMutationSend();
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleAuctionBid(int64 AuctionId, int32 Amount, int64 ExpectedVersion)
+{
+	const TSharedPtr<SAethervaleAuctionWidget> Window = ZoneChatWidget.IsValid() ? ZoneChatWidget->GetAuctionWindow() : nullptr;
+	if (!Window.IsValid() || !Window->IsOpen() || Window->GetState().IsInFlight())
+	{
+		return;
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			const bool bSent = Net->SendAuctionBid(AuctionId, Amount, ExpectedVersion);
+			Window->BeginMutation(EAethervaleAuctionPendingAction::Bid, Net->GetLastEconomyRequestId());
+			if (!bSent)
+			{
+				Window->FailMutationSend();
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleAuctionBuyout(int64 AuctionId, int64 ExpectedVersion)
+{
+	const TSharedPtr<SAethervaleAuctionWidget> Window = ZoneChatWidget.IsValid() ? ZoneChatWidget->GetAuctionWindow() : nullptr;
+	if (!Window.IsValid() || !Window->IsOpen() || Window->GetState().IsInFlight())
+	{
+		return;
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			const bool bSent = Net->SendAuctionBuyout(AuctionId, ExpectedVersion);
+			Window->BeginMutation(EAethervaleAuctionPendingAction::Buyout, Net->GetLastEconomyRequestId());
+			if (!bSent)
+			{
+				Window->FailMutationSend();
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleAuctionCancelListing(int64 AuctionId, int64 ExpectedVersion)
+{
+	const TSharedPtr<SAethervaleAuctionWidget> Window = ZoneChatWidget.IsValid() ? ZoneChatWidget->GetAuctionWindow() : nullptr;
+	if (!Window.IsValid() || !Window->IsOpen() || Window->GetState().IsInFlight())
+	{
+		return;
+	}
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UAethervaleNetSubsystem* Net = GI->GetSubsystem<UAethervaleNetSubsystem>())
+		{
+			const bool bSent = Net->SendAuctionCancel(AuctionId, ExpectedVersion);
+			Window->BeginMutation(EAethervaleAuctionPendingAction::Cancel, Net->GetLastEconomyRequestId());
+			if (!bSent)
+			{
+				Window->FailMutationSend();
+			}
+		}
+	}
+}
+
+void AAethervalePlayerController::HandleAuctionClose()
+{
+	if (ZoneChatWidget.IsValid())
+	{
+		const TSharedPtr<SAethervaleAuctionWidget> Window = ZoneChatWidget->GetAuctionWindow();
+		const int64 AuctioneerId = Window.IsValid() ? Window->GetState().GetAuctioneerEntityId() : 0;
+		ZoneChatWidget->CloseAuctionHouse();
+		if (AuctioneerId != 0 && InteractingNpcId == AuctioneerId)
+		{
+			EndNpcInteraction();
+		}
+	}
+}
+
+void AAethervalePlayerController::OnNetAuctionPage(const FAethervaleAuctionPageData& PageData)
+{
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetAuctionWindow().IsValid())
+	{
+		ZoneChatWidget->GetAuctionWindow()->ApplyAuctionPage(PageData);
+	}
+}
+
+void AAethervalePlayerController::OnNetAuctionUpdated(const FAethervaleAuctionUpdatedData& Updated)
+{
+	if (ZoneChatWidget.IsValid() && ZoneChatWidget->GetAuctionWindow().IsValid())
+	{
+		ZoneChatWidget->GetAuctionWindow()->ApplyAuctionUpdated(Updated);
 	}
 }

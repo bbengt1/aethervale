@@ -151,7 +151,7 @@ struct FAethervaleKingsmarketInteractionTestAccess
 			Test.TestEqual(What + TEXT(": first press selects"), PC->CurrentTargetId, Id);
 			Test.TestEqual(What + TEXT(": first press does not interact"), PC->InteractingNpcId, static_cast<int64>(0));
 			Test.TestEqual(What + TEXT(": prompt"), PC->BuildCurrentInteractionPrompt(),
-				bAuctioneer ? FString(TEXT("[E] Talk to Aldous Goldquill")) : FString(TEXT("[E] Browse Kingsmarket Vendor")));
+				bAuctioneer ? FString(TEXT("[E] Browse the Auction House (Aldous Goldquill)")) : FString(TEXT("[E] Browse Kingsmarket Vendor")));
 
 			PC->HandleLootNearby();
 			if (bAuctioneer)
@@ -160,6 +160,7 @@ struct FAethervaleKingsmarketInteractionTestAccess
 					FAethervaleVendorWindowState::PlaceholderLine(Id, State.Name),
 					FString(TEXT("Aldous Goldquill: The Auction House opens soon.")));
 				Test.TestFalse(TEXT("Auctioneer opens no vendor window"), Hud->IsVendorPanelOpen());
+				Test.TestTrue(TEXT("Auctioneer opens the Auction House (#219)"), Hud->IsAuctionHouseOpen());
 			}
 			else
 			{
