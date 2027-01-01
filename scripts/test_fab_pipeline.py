@@ -209,7 +209,11 @@ class TestLiveScanReadOnly(unittest.TestCase):
             package_name = "/Game/Probe/SM_ReadOnlyProbe"
 
             def to_soft_object_path(self):
-                return "/Game/Probe/SM_ReadOnlyProbe.SM_ReadOnlyProbe"
+                class SoftObjectPath:  # UE 5.9: str() is a struct repr, not the path
+                    def __str__(self):
+                        return "<Struct 'SoftObjectPath' (0x0) {}>"
+
+                return SoftObjectPath()
 
             def get_asset(self):
                 return Mesh()

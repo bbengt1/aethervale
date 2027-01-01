@@ -336,6 +336,24 @@ def scan_content_dir_offline(content_dir: pathlib.Path) -> list[DiscoveredAsset]
     return discovered
 
 
+def asset_data_object_path(asset_data: Any) -> str:
+    """'/Game/Pkg/Name.Name' for a UE AssetData.
+
+    str() of the SoftObjectPath from to_soft_object_path() is a Python struct repr in
+    UE 5.9, not the path, so build it from package_name and asset_name (both Names).
+    """
+    package = str(getattr(asset_data, "package_name", "") or "")
+    name = str(getattr(asset_data, "asset_name", "") or "")
+    if package and name and package != "None" and name != "None":
+        return f"{package}.{name}"
+    if hasattr(asset_data, "to_soft_object_path"):
+        soft = asset_data.to_soft_object_path()
+        if hasattr(soft, "export_text"):
+            return str(soft.export_text())
+        return str(soft)
+    return str(getattr(asset_data, "object_path", ""))
+
+
 def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]], enforce: bool = True) -> list[DiscoveredAsset]:
     """Live UE 5.9 AssetRegistry scan + ADR-0017 §3.1 invariant enforcement.
 
@@ -395,13 +413,7 @@ def scan_and_enforce_ue5_assets(slots: list[dict[str, Any]], enforce: bool = Tru
             else:
                 continue
 
-            # UE 5.x AssetData exposes to_soft_object_path(); older builds had object_path.
-            if hasattr(asset_data, "to_soft_object_path"):
-                obj_path = str(asset_data.to_soft_object_path())
-            elif hasattr(asset_data, "object_path"):
-                obj_path = str(asset_data.object_path)
-            else:
-                obj_path = f"{asset_data.package_name}.{asset_data.asset_name}"
+            obj_path = asset_data_object_path(asset_data)
             name = str(asset_data.asset_name)
             measured_height = 0.0
             nanite_enabled = False
