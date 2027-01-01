@@ -300,8 +300,7 @@ public:
 	static std::string MakeMailUnblock(std::string_view character_name, std::string_view request_id = {});
 
 	// --- Canonical C -> S v12 Auction House JSON builders (ADR-0023 §6, §7; #219) ---
-	// Field names follow the trade/mail conventions in protocol/messages.md; the server side of
-	// #219 is not on main yet, so these are the client's reading of the spec (see PR notes).
+	// Field names follow the Architect's final auction wire format for #219.
 	static std::string MakeAuctionSearch(
 		std::string_view text,
 		std::string_view kind,

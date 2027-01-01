@@ -4,7 +4,6 @@
 #include "ItemCatalog.h"
 #include <string>
 #include "HAL/PlatformTime.h"
-#include "Misc/DateTime.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBorder.h"
@@ -40,11 +39,6 @@ namespace AethervaleAuctionUi
 	{
 		const FTCHARToUTF8 Utf8(*ItemId);
 		return aethervale::FItemCatalog::Lookup(std::string_view(Utf8.Get(), static_cast<size_t>(Utf8.Length())));
-	}
-
-	int64 NowUnixSeconds()
-	{
-		return static_cast<int64>((FDateTime::UtcNow() - FDateTime(1970, 1, 1)).GetTotalSeconds());
 	}
 }
 
@@ -141,16 +135,16 @@ int64 FAethervaleAuctionWindowState::MinimumBid(const FAethervaleAuctionListing&
 	return Current + Increment;
 }
 
-int64 FAethervaleAuctionWindowState::TimeLeftSeconds(const FAethervaleAuctionListing& Listing, double NowSeconds, int64 NowUnix)
+int64 FAethervaleAuctionWindowState::TimeLeftSeconds(const FAethervaleAuctionListing& Listing, double NowSeconds)
 {
 	if (Listing.TimeLeftSeconds >= 0)
 	{
 		const double Elapsed = FMath::Max(0.0, NowSeconds - Listing.ReceivedAtSeconds);
-		return FMath::Max<int64>(0, Listing.TimeLeftSeconds - static_cast<int64>(Elapsed));
-	}
-	if (Listing.ExpiresAt > 0)
-	{
-		return FMath::Max<int64>(0, Listing.ExpiresAt - NowUnix);
+		if (Elapsed >= static_cast<double>(Listing.TimeLeftSeconds))
+		{
+			return 0;
+		}
+		return Listing.TimeLeftSeconds - static_cast<int64>(Elapsed);
 	}
 	return 0;
 }
@@ -251,7 +245,6 @@ void FAethervaleAuctionWindowState::ApplyAuctionPage(const FAethervaleAuctionPag
 	CurrentPage = PageData.Page;
 	TotalCount = PageData.TotalCount;
 	bHasMore = PageData.bHasMore;
-	bPageIsMine = PageData.bMine;
 	if (SelectedAuctionId != 0 && GetSelectedListing() == nullptr)
 	{
 		SelectedAuctionId = 0;
@@ -268,9 +261,8 @@ void FAethervaleAuctionWindowState::ApplyAuctionUpdated(const FAethervaleAuction
 	{
 		if (Row.AuctionId == Updated.Auction.AuctionId)
 		{
-			const bool bWasOwn = Row.bIsOwn;
+			// The server computes is_own and is_highest_bidder for this recipient.
 			Row = Updated.Auction;
-			Row.bIsOwn = Row.bIsOwn || bWasOwn || bPageIsMine;
 			if (Row.Status != TEXT("active") && SelectedAuctionId == Row.AuctionId)
 			{
 				// Keep the selection so the detail pane can say the auction ended.
@@ -352,6 +344,13 @@ bool FAethervaleAuctionWindowState::ApplyError(const FString& Code, const FStrin
 		{
 			bRefreshNeeded = true;
 		}
+		return true;
+	}
+	// AuctionSearch has no request_id, so its rate_limited error arrives without one.
+	if (Code == TEXT("rate_limited") && RequestId.IsEmpty())
+	{
+		Status = ReasonToMessage(Code);
+		bStatusError = true;
 		return true;
 	}
 	if (bAuctionCode || Code == TEXT("out_of_range") || Code == TEXT("caster_dead") || Code == TEXT("dead")
@@ -669,7 +668,7 @@ namespace
 {
 	FString AuctionTimeLeftLabel(const FAethervaleAuctionListing& Row)
 	{
-		const int64 Left = FAethervaleAuctionWindowState::TimeLeftSeconds(Row, FPlatformTime::Seconds(), AethervaleAuctionUi::NowUnixSeconds());
+		const int64 Left = FAethervaleAuctionWindowState::TimeLeftSeconds(Row, FPlatformTime::Seconds());
 		return FAethervaleAuctionWindowState::FormatTimeLeft(Left);
 	}
 

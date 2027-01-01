@@ -57,8 +57,8 @@ struct AETHERVALECLIENT_API FAethervaleAuctionWindowState
 	static int64 ComputeDeposit(const FString& ItemId, int32 Quantity, int32 DurationHours);
 	/** Minimum acceptable bid: starting bid when nobody has bid, otherwise current + max(1, floor(current * 5 / 100)). */
 	static int64 MinimumBid(const FAethervaleAuctionListing& Listing);
-	/** Seconds left, counting down from the server's time_left_s, or from expires_at when only that was sent. */
-	static int64 TimeLeftSeconds(const FAethervaleAuctionListing& Listing, double NowSeconds, int64 NowUnixSeconds);
+	/** Seconds left, counted down from time_left_s using monotonic time elapsed since receipt. */
+	static int64 TimeLeftSeconds(const FAethervaleAuctionListing& Listing, double NowSeconds);
 
 	static bool ParseWholeNumber(const FString& Input, int64 UpperLimit, int64& OutValue, FString& OutError);
 
@@ -143,7 +143,6 @@ private:
 	int32 CurrentPage = 0;
 	int32 TotalCount = 0;
 	bool bHasMore = false;
-	bool bPageIsMine = false;
 	TArray<FAethervaleAuctionListing> Listings;
 	int64 SelectedAuctionId = 0;
 

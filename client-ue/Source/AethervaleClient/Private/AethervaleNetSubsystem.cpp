@@ -2057,8 +2057,8 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 				Row.bHasBuyout = Row.Buyout > 0;
 			}
 			if (Obj.TryGetNumberField(TEXT("version"), Num)) { Row.Version = static_cast<int64>(Num); }
-			if (!Obj.TryGetStringField(TEXT("status"), Row.Status) || Row.Status.IsEmpty()) { Row.Status = TEXT("active"); }
-			if (Obj.TryGetNumberField(TEXT("expires_at"), Num)) { Row.ExpiresAt = static_cast<int64>(Num); }
+			// Only "active" listings allow actions; a missing status stays empty and allows none.
+			Obj.TryGetStringField(TEXT("status"), Row.Status);
 			if (Obj.TryGetNumberField(TEXT("time_left_s"), Num)) { Row.TimeLeftSeconds = static_cast<int64>(FMath::Max(0.0, Num)); }
 			Obj.TryGetBoolField(TEXT("is_own"), Row.bIsOwn);
 			Obj.TryGetBoolField(TEXT("is_highest_bidder"), Row.bIsHighestBidder);
@@ -2085,10 +2085,6 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 					}
 					FAethervaleAuctionListing Row;
 					ReadListing(*Obj, Row);
-					if (Data.bMine)
-					{
-						Row.bIsOwn = true;
-					}
 					Data.Auctions.Add(MoveTemp(Row));
 				}
 			}
@@ -2101,12 +2097,9 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		if (Root->TryGetObjectField(TEXT("auction"), Nested) && Nested && Nested->IsValid())
 		{
 			ReadListing(**Nested, Data.Auction);
+			OnAuctionUpdated.Broadcast(Data);
 		}
-		else
-		{
-			ReadListing(*Root, Data.Auction);
-		}
-		OnAuctionUpdated.Broadcast(Data);
+		// AuctionUpdated is always nested under "auction"; there is no flat form.
 		return true;
 	}
 

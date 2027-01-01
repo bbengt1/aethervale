@@ -1080,12 +1080,9 @@ struct AETHERVALECLIENT_API FAethervaleAuctionListing
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	int64 Version = 0;
 
-	/** "active" | "sold" | "expired" | "cancelled" */
+	/** "active" | "sold" | "expired" | "canceled" */
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
 	FString Status;
-
-	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
-	int64 ExpiresAt = 0;
 
 	/** Seconds left as reported by the server; negative when the server did not send it. */
 	UPROPERTY(BlueprintReadOnly, Category = "Aethervale")
@@ -1124,7 +1121,8 @@ struct AETHERVALECLIENT_API FAethervaleAuctionPageData
 	TArray<FAethervaleAuctionListing> Auctions;
 };
 
-/** v12 S -> C AuctionUpdated payload (zone-scoped, ADR-0023 §6, §7; #219). */
+/** v12 S -> C AuctionUpdated payload, nested under "auction" (zone-scoped, ADR-0023 §6, §7; #219).
+ * Sent only to the acting player, right after their EconomyResult; other changes appear on the next search. */
 USTRUCT(BlueprintType)
 struct AETHERVALECLIENT_API FAethervaleAuctionUpdatedData
 {
