@@ -2116,12 +2116,15 @@ fn check_one_winner(
     if wins == 1 {
         let winner = results[0].0.as_str();
         let loser = if winner == ids[0] { ids[1] } else { ids[0] };
-        let sold_out = details
-            .iter()
-            .any(|(c, rid, _)| c == "sold_out" && rid.as_deref() == Some(loser));
-        if !sold_out || details.len() != 1 {
+        // With off-tick economy commits (#253 Rule 3), a second buy submitted
+        // while the first commit is still in flight returns economy_conflict;
+        // if the first commit already applied, it returns sold_out.
+        let rejected = details.iter().any(|(c, rid, _)| {
+            (c == "sold_out" || c == "economy_conflict") && rid.as_deref() == Some(loser)
+        });
+        if !rejected || details.len() != 1 {
             failures.push(format!(
-                "D1 {label}: losing buy {loser} must return exactly one Error sold_out echoing its request_id; errors {details:?}"
+                "D1 {label}: losing buy {loser} must return exactly one Error sold_out or economy_conflict echoing its request_id; errors {details:?}"
             ));
         }
     }
