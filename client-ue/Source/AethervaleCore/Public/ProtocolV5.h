@@ -143,6 +143,75 @@ private:
 	std::optional<int64_t> character_id_;
 };
 
+enum class EInventoryActionKind {
+	Loot,
+	Equip,
+	Unequip,
+	Use,
+	Drop,
+	Harvest,
+	Craft,
+	QuestTurnIn
+};
+
+enum class EInventoryErrorDecision {
+	Show,
+	RetryScheduled
+};
+
+struct FInventoryAction {
+	uint64_t sequence = 0;
+	uint64_t order = 0;
+	uint64_t timer_schedule = 0;
+	EInventoryActionKind kind = EInventoryActionKind::Loot;
+	/// Exact serialized command. Inventory commands carry no request_id in protocol v12.
+	std::string payload;
+	uint64_t zone_epoch = 0;
+	int64_t target_id = 0;
+	std::string target;
+	bool slot_known = false;
+	std::string slot_item;
+	int32_t slot_quantity = 0;
+	bool retried = false;
+	bool waiting = false;
+	double remaining_ms = 0.0;
+	double age_ms = 0.0;
+
+};
+
+/// Pending inventory actions for protocol v12. These commands and their responses have no
+/// request_id. The gateway processes one connection's commands sequentially, so responses are
+/// matched to the oldest unanswered action compatible with the response.
+class AETHERVALECORE_API FInventoryActionTracker {
+public:
+	static constexpr double RETRY_DELAY_MS = 250.0;
+	static constexpr double RESPONSE_TIMEOUT_MS = 10000.0;
+
+	void Track(FInventoryAction action);
+	/// Returns RetryScheduled only for the first economy_conflict of a matched action.
+	EInventoryErrorDecision OnError(std::string_view code);
+	EInventoryActionKind OldestInventoryKind() const;
+	void CompleteCraft(std::string_view recipe_id);
+	void CompleteQuest(std::string_view quest_id);
+	bool HasInFlight(EInventoryActionKind kind) const;
+	/// Advances timers and returns retries that are due. Returned retries are already marked in flight.
+	std::vector<FInventoryAction> Advance(double delta_ms, uint64_t schedule_before);
+	std::optional<EInventoryActionKind> CompleteOldestAction();
+	void Remove(uint64_t sequence);
+	void Clear();
+
+	size_t Size() const { return entries_.size(); }
+	size_t WaitingCount() const;
+	double NextRetryRemainingMs() const;
+	uint64_t ScheduleSequence() const { return schedule_sequence_; }
+	const std::vector<FInventoryAction>& Entries() const { return entries_; }
+
+private:
+	std::vector<FInventoryAction> entries_;
+	uint64_t next_sequence_ = 0;
+	uint64_t schedule_sequence_ = 0;
+};
+
 /// Pure C++20 implementation of Aethervale protocol/messages.md framing, v12 epoch filtering & C->S builders.
 class AETHERVALECORE_API FProtocolV5 {
 public:

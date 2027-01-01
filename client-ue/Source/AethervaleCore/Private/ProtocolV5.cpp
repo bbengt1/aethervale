@@ -1,5 +1,9 @@
 #include "ProtocolV5.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -971,6 +975,188 @@ std::string FProtocolV5::MakeMailUnblock(std::string_view character_name, std::s
 	}
 	oss << "}";
 	return oss.str();
+}
+
+namespace {
+using EInv = EInventoryActionKind;
+
+bool InventoryErrorMatches(EInv kind, std::string_view code) {
+	if (code == "economy_conflict" || code == "persistence_failed" || code == "bad_message"
+		|| code == "rate_limited" || code == "zone_loading") {
+		return true;
+	}
+	if (code == "caster_dead") {
+		return kind != EInv::Harvest && kind != EInv::Craft;
+	}
+	if (code == "dead") {
+		return kind == EInv::Harvest || kind == EInv::Craft;
+	}
+	if (code == "out_of_range") {
+		return kind == EInv::Loot || kind == EInv::Harvest || kind == EInv::Craft || kind == EInv::QuestTurnIn;
+	}
+	if (code == "inventory_full") {
+		return kind == EInv::Loot || kind == EInv::Unequip || kind == EInv::Harvest
+			|| kind == EInv::Craft || kind == EInv::QuestTurnIn;
+	}
+	if (code == "gold_cap") {
+		return kind == EInv::Loot || kind == EInv::QuestTurnIn;
+	}
+	if (code == "loot_not_found" || code == "not_loot_owner") { return kind == EInv::Loot; }
+	if (code == "empty_slot") {
+		return kind == EInv::Equip || kind == EInv::Unequip || kind == EInv::Use || kind == EInv::Drop;
+	}
+	if (code == "cannot_equip") { return kind == EInv::Equip; }
+	if (code == "cannot_use_item" || code == "on_cooldown") { return kind == EInv::Use; }
+	if (code == "quest_not_found" || code == "quest_not_ready" || code == "invalid_target") {
+		return kind == EInv::QuestTurnIn;
+	}
+	if (code == "object_not_found" || code == "object_unavailable") { return kind == EInv::Harvest; }
+	if (code == "recipe_not_found" || code == "wrong_station" || code == "missing_reagents") {
+		return kind == EInv::Craft;
+	}
+	return false;
+}
+
+template <typename Predicate>
+std::optional<size_t> OldestInventoryAction(const std::vector<FInventoryAction>& entries, Predicate matches) {
+	std::optional<size_t> best;
+	for (size_t i = 0; i < entries.size(); ++i) {
+		if (!entries[i].waiting && matches(entries[i])) {
+			if (!best.has_value() || entries[i].order < entries[*best].order) {
+				best = i;
+			}
+		}
+	}
+	return best;
+}
+} // namespace
+
+void FInventoryActionTracker::Track(FInventoryAction action) {
+	// An explicit repeat of the same command replaces a retry that has not been sent yet.
+	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [&action](const FInventoryAction& e) {
+		return e.waiting && e.payload == action.payload;
+	}), entries_.end());
+	action.sequence = ++next_sequence_;
+	action.order = action.sequence;
+	entries_.push_back(std::move(action));
+}
+
+EInventoryErrorDecision FInventoryActionTracker::OnError(std::string_view code) {
+	if (code == "stale_state") {
+		Clear();
+		return EInventoryErrorDecision::Show;
+	}
+	const auto index = OldestInventoryAction(entries_, [code](const FInventoryAction& e) {
+		return InventoryErrorMatches(e.kind, code);
+	});
+	if (!index.has_value()) {
+		return EInventoryErrorDecision::Show;
+	}
+	FInventoryAction& entry = entries_[*index];
+	if (code == "economy_conflict" && !entry.retried) {
+		entry.retried = true;
+		entry.waiting = true;
+		entry.remaining_ms = RETRY_DELAY_MS;
+		entry.timer_schedule = ++schedule_sequence_;
+		return EInventoryErrorDecision::RetryScheduled;
+	}
+	entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(*index));
+	return EInventoryErrorDecision::Show;
+}
+
+std::optional<EInventoryActionKind> FInventoryActionTracker::CompleteOldestAction() {
+	const auto index = OldestInventoryAction(entries_, [](const FInventoryAction& e) {
+		return e.kind != EInv::Craft;
+	});
+	if (!index.has_value()) {
+		return std::nullopt;
+	}
+	const EInventoryActionKind kind = entries_[*index].kind;
+	entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(*index));
+	return kind;
+}
+
+EInventoryActionKind FInventoryActionTracker::OldestInventoryKind() const {
+	const auto index = OldestInventoryAction(entries_, [](const FInventoryAction& e) {
+		return e.kind != EInv::Craft;
+	});
+	return index.has_value() ? entries_[*index].kind : EInv::Craft;
+}
+
+void FInventoryActionTracker::CompleteCraft(std::string_view recipe_id) {
+	const auto index = OldestInventoryAction(entries_, [recipe_id](const FInventoryAction& e) {
+		return e.kind == EInv::Craft && (recipe_id.empty() || e.target == recipe_id);
+	});
+	if (index.has_value()) {
+		entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(*index));
+	}
+}
+
+void FInventoryActionTracker::CompleteQuest(std::string_view quest_id) {
+	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [quest_id](const FInventoryAction& e) {
+		return e.kind == EInv::QuestTurnIn && e.target == quest_id;
+	}), entries_.end());
+}
+
+bool FInventoryActionTracker::HasInFlight(EInventoryActionKind kind) const {
+	return std::any_of(entries_.begin(), entries_.end(), [kind](const FInventoryAction& e) {
+		return !e.waiting && e.kind == kind;
+	});
+}
+
+std::vector<FInventoryAction> FInventoryActionTracker::Advance(double delta_ms, uint64_t schedule_before) {
+	std::vector<FInventoryAction> due;
+	const bool valid_delta = std::isfinite(delta_ms) && delta_ms > 0.0;
+	for (FInventoryAction& e : entries_) {
+		if (!valid_delta) { continue; }
+		if (e.waiting) {
+			if (e.timer_schedule <= schedule_before) {
+				e.remaining_ms -= delta_ms;
+			}
+		} else {
+			e.age_ms += delta_ms;
+		}
+	}
+	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [](const FInventoryAction& e) {
+		return !e.waiting && e.age_ms >= RESPONSE_TIMEOUT_MS;
+	}), entries_.end());
+	// Preserve original order among simultaneously due retries.
+	for (FInventoryAction& e : entries_) {
+		if (e.waiting && e.remaining_ms <= 0.0) {
+			e.waiting = false;
+			e.remaining_ms = 0.0;
+			e.age_ms = 0.0;
+			e.order = ++next_sequence_;
+			due.push_back(e);
+		}
+	}
+	return due;
+}
+
+void FInventoryActionTracker::Remove(uint64_t sequence) {
+	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [sequence](const FInventoryAction& e) {
+		return e.sequence == sequence;
+	}), entries_.end());
+}
+
+void FInventoryActionTracker::Clear() {
+	entries_.clear();
+}
+
+size_t FInventoryActionTracker::WaitingCount() const {
+	return static_cast<size_t>(std::count_if(entries_.begin(), entries_.end(), [](const FInventoryAction& e) {
+		return e.waiting;
+	}));
+}
+
+double FInventoryActionTracker::NextRetryRemainingMs() const {
+	double result = -1.0;
+	for (const FInventoryAction& e : entries_) {
+		if (e.waiting && (result < 0.0 || e.remaining_ms < result)) {
+			result = e.remaining_ms;
+		}
+	}
+	return result;
 }
 
 } // namespace aethervale

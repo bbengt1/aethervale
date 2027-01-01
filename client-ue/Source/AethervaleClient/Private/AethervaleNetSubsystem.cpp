@@ -12,6 +12,7 @@
 #include "ProtocolV5.h"
 
 #include <string>
+#include <utility>
 
 void UAethervaleNetSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -111,6 +112,9 @@ void UAethervaleNetSubsystem::CancelCharacterEnterRetry()
 
 void UAethervaleNetSubsystem::Disconnect()
 {
+	ClearInventoryActions();
+	HarvestNodeIds.Reset();
+	bHasInventory = false;
 	const bool bWasConnected = bConnected;
 	bConnected = false;
 	CancelCharacterEnterRetry();
@@ -152,6 +156,7 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 		return;
 	}
 	const uint64 RetryScheduleSeqBeforePoll = EnterRetryScheduleSeq;
+	const uint64 InventoryScheduleBeforePoll = InventoryActionTracker.ScheduleSequence();
 
 	// Drain and process any pending bytes BEFORE checking for a connection error: the server may
 	// send a final frame (e.g. HelloReject / AuthReject) and then close the socket, and that data
@@ -232,6 +237,50 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 		}
 	}
 
+	if (InventoryActionTracker.Size() > 0)
+	{
+		const std::vector<aethervale::FInventoryAction> Due =
+			InventoryActionTracker.Advance(static_cast<double>(DeltaSeconds) * 1000.0, InventoryScheduleBeforePoll);
+		const uint64 Generation = InventoryGeneration;
+		for (const aethervale::FInventoryAction& Action : Due)
+		{
+			if (Generation != InventoryGeneration)
+			{
+				break;
+			}
+			if (!IsConnectionAliveForEnterRetry())
+			{
+				Disconnect();
+				return;
+			}
+			bool bSafe = Action.zone_epoch == CurrentZoneEpoch;
+			if (bSafe && Action.slot_known)
+			{
+				std::string CurrentItem;
+				int32 CurrentQuantity = 0;
+				ReadInventorySlot(Action, CurrentItem, CurrentQuantity);
+				bSafe = CurrentItem == Action.slot_item
+					&& (Action.kind != aethervale::EInventoryActionKind::Drop || CurrentQuantity == Action.slot_quantity);
+			}
+			if (!bSafe)
+			{
+				InventoryActionTracker.Remove(Action.sequence);
+				OnServerRequestError.Broadcast(TEXT("economy_conflict"), FString());
+				OnServerErrorCode.Broadcast(TEXT("economy_conflict"), 0);
+				OnServerError.Broadcast(TEXT("Your inventory changed before the action could be retried. Please try again."));
+				if (!IsConnected()) { return; }
+				continue;
+			}
+			// Resend the exact bytes; do not register this as a new action with a fresh retry budget.
+			if (!SendJsonPayload(Action.payload))
+			{
+				InventoryActionTracker.Remove(Action.sequence);
+				OnServerError.Broadcast(TEXT("Could not retry the inventory action. Please try again."));
+				return;
+			}
+		}
+	}
+
 	// Server enforces AETHERVALE_IDLE_TIMEOUT_MS (5000 ms); ping every 1.5 s to match the Godot client.
 	PingAccumulatorSec += DeltaSeconds;
 	if (PingAccumulatorSec >= 1.5f)
@@ -239,6 +288,62 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 		PingAccumulatorSec = 0.0f;
 		SendPing();
 	}
+}
+
+void UAethervaleNetSubsystem::ClearInventoryActions()
+{
+	InventoryActionTracker.Clear();
+	InventorySyncOrigin = EInventorySyncOrigin::None;
+	DeferredCraftFailure.Reset();
+	++InventoryGeneration;
+}
+
+void UAethervaleNetSubsystem::ReadInventorySlot(const aethervale::FInventoryAction& Action, std::string& OutItem, int32& OutQuantity) const
+{
+	FString Item;
+	OutQuantity = 0;
+	if (Action.kind == aethervale::EInventoryActionKind::Unequip)
+	{
+		if (Action.target == "weapon") { Item = LastInventory.Equipment.Weapon; }
+		else if (Action.target == "head") { Item = LastInventory.Equipment.Head; }
+		else if (Action.target == "chest") { Item = LastInventory.Equipment.Chest; }
+		else if (Action.target == "trinket") { Item = LastInventory.Equipment.Trinket; }
+		OutQuantity = Item.IsEmpty() ? 0 : 1;
+	}
+	else
+	{
+		for (const FAethervaleBagSlot& Slot : LastInventory.Bag)
+		{
+			if (static_cast<int64>(Slot.Slot) == Action.target_id)
+			{
+				Item = Slot.ItemId;
+				OutQuantity = Slot.Quantity;
+				break;
+			}
+		}
+	}
+	const FTCHARToUTF8 ItemUtf8(*Item);
+	OutItem.assign(ItemUtf8.Get(), static_cast<size_t>(ItemUtf8.Length()));
+}
+
+bool UAethervaleNetSubsystem::SendInventoryAction(aethervale::FInventoryAction Action)
+{
+	Action.zone_epoch = CurrentZoneEpoch;
+	const bool bSlotAction = Action.kind == aethervale::EInventoryActionKind::Equip
+		|| Action.kind == aethervale::EInventoryActionKind::Unequip
+		|| Action.kind == aethervale::EInventoryActionKind::Use
+		|| Action.kind == aethervale::EInventoryActionKind::Drop;
+	if (bSlotAction && bHasInventory)
+	{
+		Action.slot_known = true;
+		ReadInventorySlot(Action, Action.slot_item, Action.slot_quantity);
+	}
+	if (!SendJsonPayload(Action.payload))
+	{
+		return false;
+	}
+	InventoryActionTracker.Track(std::move(Action));
+	return true;
 }
 
 bool UAethervaleNetSubsystem::SendJsonPayload(const std::string& JsonPayload)
@@ -298,6 +403,7 @@ bool UAethervaleNetSubsystem::SendAuthLogin(const FString& Email, const FString&
 
 bool UAethervaleNetSubsystem::SendAuthLogout()
 {
+	ClearInventoryActions();
 	CancelCharacterEnterRetry();
 	return SendJsonPayload(aethervale::FProtocolV5::MakeAuthLogout());
 }
@@ -330,6 +436,7 @@ bool UAethervaleNetSubsystem::SendCharacterDelete(int64 CharacterId)
 
 bool UAethervaleNetSubsystem::SendCharacterEnterWorld(int64 CharacterId)
 {
+	ClearInventoryActions();
 	// A manual request replaces any previous attempt and starts a fresh retry budget.
 	EnterRetry.Supersede();
 	CancelCharacterEnterRetry();
@@ -344,6 +451,7 @@ bool UAethervaleNetSubsystem::SendCharacterEnterWorld(int64 CharacterId)
 
 bool UAethervaleNetSubsystem::SendReturnToCharacterSelect()
 {
+	ClearInventoryActions();
 	CancelCharacterEnterRetry();
 	return SendJsonPayload(aethervale::FProtocolV5::MakeReturnToCharacterSelect());
 }
@@ -385,31 +493,51 @@ bool UAethervaleNetSubsystem::SendAbilityUse(const FString& AbilityId, TOptional
 
 bool UAethervaleNetSubsystem::SendLootPickup(int64 LootId)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeLootPickup(static_cast<uint64_t>(LootId), CurrentZoneEpoch));
+	aethervale::FInventoryAction Action;
+	Action.kind = aethervale::EInventoryActionKind::Loot;
+	Action.target_id = LootId;
+	Action.payload = aethervale::FProtocolV5::MakeLootPickup(static_cast<uint64_t>(LootId), CurrentZoneEpoch);
+	return SendInventoryAction(std::move(Action));
 }
 
 bool UAethervaleNetSubsystem::SendItemEquip(int32 BagSlot)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeItemEquip(static_cast<uint32_t>(FMath::Max(0, BagSlot)), CurrentZoneEpoch));
+	const int32 SafeSlot = FMath::Max(0, BagSlot);
+	aethervale::FInventoryAction Action;
+	Action.kind = aethervale::EInventoryActionKind::Equip;
+	Action.target_id = SafeSlot;
+	Action.payload = aethervale::FProtocolV5::MakeItemEquip(static_cast<uint32_t>(SafeSlot), CurrentZoneEpoch);
+	return SendInventoryAction(std::move(Action));
 }
 
 bool UAethervaleNetSubsystem::SendItemUnequip(const FString& EquipSlot)
 {
 	const FTCHARToUTF8 SlotUtf8(*EquipSlot);
-	return SendJsonPayload(aethervale::FProtocolV5::MakeItemUnequip(
-		std::string_view(SlotUtf8.Get(), SlotUtf8.Length()),
-		CurrentZoneEpoch
-	));
+	aethervale::FInventoryAction Action;
+	Action.kind = aethervale::EInventoryActionKind::Unequip;
+	Action.target.assign(SlotUtf8.Get(), static_cast<size_t>(SlotUtf8.Length()));
+	Action.payload = aethervale::FProtocolV5::MakeItemUnequip(Action.target, CurrentZoneEpoch);
+	return SendInventoryAction(std::move(Action));
 }
 
 bool UAethervaleNetSubsystem::SendItemUse(int32 BagSlot)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeItemUse(static_cast<uint32_t>(FMath::Max(0, BagSlot)), CurrentZoneEpoch));
+	const int32 SafeSlot = FMath::Max(0, BagSlot);
+	aethervale::FInventoryAction Action;
+	Action.kind = aethervale::EInventoryActionKind::Use;
+	Action.target_id = SafeSlot;
+	Action.payload = aethervale::FProtocolV5::MakeItemUse(static_cast<uint32_t>(SafeSlot), CurrentZoneEpoch);
+	return SendInventoryAction(std::move(Action));
 }
 
 bool UAethervaleNetSubsystem::SendItemDrop(int32 BagSlot)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeItemDrop(static_cast<uint32_t>(FMath::Max(0, BagSlot)), CurrentZoneEpoch));
+	const int32 SafeSlot = FMath::Max(0, BagSlot);
+	aethervale::FInventoryAction Action;
+	Action.kind = aethervale::EInventoryActionKind::Drop;
+	Action.target_id = SafeSlot;
+	Action.payload = aethervale::FProtocolV5::MakeItemDrop(static_cast<uint32_t>(SafeSlot), CurrentZoneEpoch);
+	return SendInventoryAction(std::move(Action));
 }
 
 bool UAethervaleNetSubsystem::SendQuestAccept(int64 NpcEntityId, const FString& QuestId)
@@ -428,11 +556,15 @@ bool UAethervaleNetSubsystem::SendQuestAbandon(const FString& QuestId)
 
 bool UAethervaleNetSubsystem::SendQuestTurnIn(int64 NpcEntityId, const FString& QuestId)
 {
-	return SendJsonPayload(aethervale::FProtocolV5::MakeQuestTurnIn(
+	const FTCHARToUTF8 QuestUtf8(*QuestId);
+	aethervale::FInventoryAction Action;
+	Action.kind = aethervale::EInventoryActionKind::QuestTurnIn;
+	Action.target.assign(QuestUtf8.Get(), static_cast<size_t>(QuestUtf8.Length()));
+	Action.payload = aethervale::FProtocolV5::MakeQuestTurnIn(
 		static_cast<uint64_t>(FMath::Max<int64>(0, NpcEntityId)),
-		TCHAR_TO_UTF8(*QuestId),
-		CurrentZoneEpoch
-	));
+		Action.target,
+		CurrentZoneEpoch);
+	return SendInventoryAction(std::move(Action));
 }
 
 bool UAethervaleNetSubsystem::SendVendorCatalogRequest(int64 NpcEntityId)
@@ -507,7 +639,17 @@ bool UAethervaleNetSubsystem::SendWorldObjectInteract(int64 ObjectId)
 	{
 		return false;
 	}
-	return SendJsonPayload(aethervale::FProtocolV5::MakeWorldObjectInteract(static_cast<uint64_t>(ObjectId), CurrentZoneEpoch));
+	std::string Payload = aethervale::FProtocolV5::MakeWorldObjectInteract(static_cast<uint64_t>(ObjectId), CurrentZoneEpoch);
+	// Only harvest nodes are inventory actions. Doors and seats toggle and must never be replayed.
+	if (HarvestNodeIds.Contains(ObjectId))
+	{
+		aethervale::FInventoryAction Action;
+		Action.kind = aethervale::EInventoryActionKind::Harvest;
+		Action.target_id = ObjectId;
+		Action.payload = std::move(Payload);
+		return SendInventoryAction(std::move(Action));
+	}
+	return SendJsonPayload(Payload);
 }
 
 bool UAethervaleNetSubsystem::SendEmoteSit()
@@ -644,11 +786,14 @@ bool UAethervaleNetSubsystem::SendCraftRequest(int64 StationObjectId, const FStr
 		return false;
 	}
 	const FTCHARToUTF8 RecipeUtf8(*RecipeId);
-	return SendJsonPayload(aethervale::FProtocolV5::MakeCraftRequest(
+	aethervale::FInventoryAction Action;
+	Action.kind = aethervale::EInventoryActionKind::Craft;
+	Action.target.assign(RecipeUtf8.Get(), static_cast<size_t>(RecipeUtf8.Length()));
+	Action.payload = aethervale::FProtocolV5::MakeCraftRequest(
 		static_cast<uint64_t>(StationObjectId),
-		std::string_view(RecipeUtf8.Get(), RecipeUtf8.Length()),
-		CurrentZoneEpoch
-	));
+		Action.target,
+		CurrentZoneEpoch);
+	return SendInventoryAction(std::move(Action));
 }
 
 namespace
@@ -1138,6 +1283,28 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		return false;
 	}
 
+	// A failed CraftResult precedes its Error. Show it now if the next message is not that Error.
+	if (DeferredCraftFailure.IsSet() && MsgType != TEXT("Error"))
+	{
+		const FAethervaleCraftResult Deferred = DeferredCraftFailure.GetValue();
+		DeferredCraftFailure.Reset();
+		OnCraftResult.Broadcast(Deferred);
+	}
+	if (MsgType == TEXT("HelloReject") || MsgType == TEXT("AuthReject") || MsgType == TEXT("AuthOk")
+		|| MsgType == TEXT("AuthLoggedOut") || MsgType == TEXT("ReturnedToCharacterSelect"))
+	{
+		ClearInventoryActions();
+		HarvestNodeIds.Reset();
+		bHasInventory = false;
+	}
+
+	const EInventorySyncOrigin PreviousSyncOrigin = InventorySyncOrigin;
+	InventorySyncOrigin = EInventorySyncOrigin::None;
+	if (MsgType == TEXT("TradeClosed") && PreviousSyncOrigin == EInventorySyncOrigin::Economy)
+	{
+		InventorySyncOrigin = EInventorySyncOrigin::Economy;
+	}
+
 	if (MsgType == TEXT("HelloReject") || MsgType == TEXT("AuthReject") || MsgType == TEXT("AuthOk")
 		|| MsgType == TEXT("AuthLoggedOut") || MsgType == TEXT("ReturnedToCharacterSelect"))
 	{
@@ -1202,11 +1369,23 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		if (FilterAction == aethervale::EEpochFilterAction::DropStale)
 		{
 			++StaleEpochDropCount;
+			if (DeferredCraftFailure.IsSet())
+			{
+				const FAethervaleCraftResult Deferred = DeferredCraftFailure.GetValue();
+				DeferredCraftFailure.Reset();
+				OnCraftResult.Broadcast(Deferred);
+			}
 			return true;
 		}
 		if (FilterAction == aethervale::EEpochFilterAction::RejectMissingEpoch)
 		{
 			++ProtocolWarningCount;
+			if (DeferredCraftFailure.IsSet())
+			{
+				const FAethervaleCraftResult Deferred = DeferredCraftFailure.GetValue();
+				DeferredCraftFailure.Reset();
+				OnCraftResult.Broadcast(Deferred);
+			}
 			UE_LOG(LogTemp, Warning, TEXT("AethervaleNet: Protocol warning — dropped %s missing required zone_epoch (current epoch %llu)"),
 				*MsgType, CurrentZoneEpoch);
 			return true;
@@ -1319,6 +1498,9 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 
 	if (MsgType == TEXT("LoginOk"))
 	{
+		ClearInventoryActions();
+		HarvestNodeIds.Reset();
+		bHasInventory = false;
 		CancelCharacterEnterRetry();
 		EnterRetry.OnLoginOk();
 		double EpochNum = 0.0;
@@ -1443,6 +1625,11 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		if (Root->TryGetNumberField(TEXT("xp_to_next"), Num)) { Prog.XpToNext = static_cast<int32>(Num); }
 		if (Root->TryGetNumberField(TEXT("max_hp"), Num)) { Prog.MaxHp = static_cast<int32>(Num); }
 		Root->TryGetBoolField(TEXT("leveled_up"), Prog.bLeveledUp);
+		if (Prog.bLeveledUp
+			&& InventoryActionTracker.OldestInventoryKind() != aethervale::EInventoryActionKind::QuestTurnIn)
+		{
+			InventorySyncOrigin = EInventorySyncOrigin::LevelUp;
+		}
 		OnProgressionUpdate.Broadcast(Prog);
 		return true;
 	}
@@ -1490,6 +1677,16 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 			if ((*StatsObj)->TryGetNumberField(TEXT("bonus_armor"), Num)) { Inv.Stats.BonusArmor = static_cast<int32>(Num); }
 		}
 
+		LastInventory = Inv;
+		bHasInventory = true;
+		if (PreviousSyncOrigin == EInventorySyncOrigin::None || PreviousSyncOrigin == EInventorySyncOrigin::PartialLoot)
+		{
+			const std::optional<aethervale::EInventoryActionKind> Completed = InventoryActionTracker.CompleteOldestAction();
+			if (Completed.has_value() && *Completed == aethervale::EInventoryActionKind::Loot)
+			{
+				InventorySyncOrigin = EInventorySyncOrigin::PartialLoot;
+			}
+		}
 		OnInventorySync.Broadcast(Inv);
 		return true;
 	}
@@ -1584,6 +1781,14 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 				Quests.Add(Entry);
 			}
 		}
+		for (const FAethervaleQuestEntry& Quest : Quests)
+		{
+			if (Quest.Status == TEXT("completed"))
+			{
+				const FTCHARToUTF8 QuestUtf8(*Quest.QuestId);
+				InventoryActionTracker.CompleteQuest(std::string_view(QuestUtf8.Get(), static_cast<size_t>(QuestUtf8.Length())));
+			}
+		}
 		OnQuestSync.Broadcast(Quests);
 		return true;
 	}
@@ -1623,6 +1828,8 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 
 	if (MsgType == TEXT("ZoneTransfer"))
 	{
+		ClearInventoryActions();
+		HarvestNodeIds.Reset();
 		FAethervaleZoneTransferData Transfer;
 		double Num = 0.0;
 		if (Root->TryGetNumberField(TEXT("from_zone_id"), Num)) { Transfer.FromZoneId = static_cast<int32>(Num); }
@@ -1683,6 +1890,14 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 				Sync.Objects.Add(ParseWorldObjectJson(ItemObj));
 			}
 		}
+		HarvestNodeIds.Reset();
+		for (const FAethervaleWorldObjectEntry& Object : Sync.Objects)
+		{
+			if (Object.Kind == TEXT("harvest_node"))
+			{
+				HarvestNodeIds.Add(Object.ObjectId);
+			}
+		}
 		OnWorldObjectSync.Broadcast(Sync);
 		return true;
 	}
@@ -1692,7 +1907,12 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		const TSharedPtr<FJsonObject>* ItemObj = nullptr;
 		if (Root->TryGetObjectField(TEXT("object"), ItemObj) && ItemObj && ItemObj->IsValid())
 		{
-			OnWorldObjectUpdate.Broadcast(ParseWorldObjectJson(*ItemObj));
+			const FAethervaleWorldObjectEntry Object = ParseWorldObjectJson(*ItemObj);
+			if (Object.Kind == TEXT("harvest_node"))
+			{
+				HarvestNodeIds.Add(Object.ObjectId);
+			}
+			OnWorldObjectUpdate.Broadcast(Object);
 		}
 		return true;
 	}
@@ -1870,6 +2090,21 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetStringField(TEXT("output_item_id"), Res.OutputItemId);
 		if (Root->TryGetNumberField(TEXT("output_quantity"), Num)) { Res.OutputQuantity = static_cast<int32>(Num); }
 		Root->TryGetStringField(TEXT("error"), Res.Error);
+		if (Res.bSuccess)
+		{
+			if (InventoryActionTracker.HasInFlight(aethervale::EInventoryActionKind::Craft))
+			{
+				const FTCHARToUTF8 RecipeUtf8(*Res.RecipeId);
+				InventoryActionTracker.CompleteCraft(std::string_view(RecipeUtf8.Get(), static_cast<size_t>(RecipeUtf8.Length())));
+				InventorySyncOrigin = EInventorySyncOrigin::Craft;
+			}
+		}
+		else if (InventoryActionTracker.HasInFlight(aethervale::EInventoryActionKind::Craft))
+		{
+			// The server sends the accompanying Error next. Keep a retryable conflict silent in crafting UI.
+			DeferredCraftFailure = Res;
+			return true;
+		}
 		OnCraftResult.Broadcast(Res);
 		return true;
 	}
@@ -2081,6 +2316,7 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		const FTCHARToUTF8 ReqIdUtf8(*Result.RequestId);
 		VendorRequestTracker.Complete(std::string_view(ReqIdUtf8.Get(), static_cast<size_t>(ReqIdUtf8.Length())));
 		EconomyRequestTracker.Complete(std::string_view(ReqIdUtf8.Get(), static_cast<size_t>(ReqIdUtf8.Length())));
+		InventorySyncOrigin = EInventorySyncOrigin::Economy;
 		OnEconomyResult.Broadcast(Result);
 		return true;
 	}
@@ -2112,6 +2348,41 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		double RestockNum = 0.0;
 		Root->TryGetNumberField(TEXT("restock_seconds"), RestockNum);
 		const int32 RestockSecs = static_cast<int32>(FMath::Clamp(RestockNum, 0.0, 1000000.0));
+
+		if (!RequestIdVal.IsValid() || RequestIdVal->Type == EJson::Null)
+		{
+			const bool bPartialLootError = PreviousSyncOrigin == EInventorySyncOrigin::PartialLoot
+				&& (ErrorCode == TEXT("inventory_full") || ErrorCode == TEXT("gold_cap"));
+			// #278 also sends uncorrelated conflicts for borders, guild creation and trades.
+			const bool bOtherConflict = ErrorCode == TEXT("economy_conflict")
+				&& (Message == TEXT("cannot cross a zone border while an economy operation is in flight")
+					|| Message == TEXT("economy operation already in flight; retry the guild creation")
+					|| Message == TEXT("trade commit is already in flight"));
+			if (!bPartialLootError && !bOtherConflict)
+			{
+				const FTCHARToUTF8 InventoryErrorUtf8(*ErrorCode);
+				if (InventoryActionTracker.OnError(std::string_view(
+						InventoryErrorUtf8.Get(), static_cast<size_t>(InventoryErrorUtf8.Length())))
+					== aethervale::EInventoryErrorDecision::RetryScheduled)
+				{
+					DeferredCraftFailure.Reset();
+					return true;
+				}
+			}
+		}
+
+		if (DeferredCraftFailure.IsSet())
+		{
+			const FAethervaleCraftResult Deferred = DeferredCraftFailure.GetValue();
+			DeferredCraftFailure.Reset();
+			const uint64 GenerationBeforeDeferred = InventoryGeneration;
+			OnCraftResult.Broadcast(Deferred);
+			if (GenerationBeforeDeferred != InventoryGeneration)
+			{
+				// The callback left the session or zone; do not deliver the old error into the new one.
+				return true;
+			}
+		}
 
 		OnServerRequestError.Broadcast(ErrorCode, ErrorRequestId);
 
