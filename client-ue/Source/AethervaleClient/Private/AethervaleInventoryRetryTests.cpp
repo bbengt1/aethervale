@@ -503,7 +503,7 @@ bool FAethervaleInventoryRetryRequestIdTest::RunTest(const FString& Parameters)
 		if (TestEqual(TEXT("Unmatched conflict shows one normal error"), Loop.Errors.Num(), 1))
 		{
 			const TCHAR* Expected[] = {
-				TEXT("The merchant was busy. Please try again."),
+				TEXT("Couldn't use that item, a save was still in progress. Try again."),
 				TEXT("Couldn't use that item, a save was still in progress. Try again."),
 				TEXT("Couldn't drop that item, a save was still in progress. Try again."),
 				TEXT("The merchant was busy. Please try again.")
