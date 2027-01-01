@@ -210,9 +210,9 @@ public:
 
 	/// Processes every due retry. One failed send is removed and reported without stopping the rest.
 	template <typename FCheck, typename FSend, typename FFailed>
-	void ProcessDueRetries(const std::vector<FInventoryAction>& due, FCheck&& check, FSend&& send, FFailed&& failed) {
+	void ProcessDueRetries(const std::vector<FInventoryAction>& due, FCheck&& prepare, FSend&& send, FFailed&& failed) {
 		for (const FInventoryAction& action : due) {
-			const EInventoryRetryCheck result = check(action);
+			const EInventoryRetryCheck result = prepare(action);
 			if (result == EInventoryRetryCheck::Stop) {
 				break;
 			}
