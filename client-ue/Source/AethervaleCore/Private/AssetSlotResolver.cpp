@@ -427,6 +427,13 @@ bool ParseLocalFabBindingsJson(
 			entry.has_door_local_offset = ExtractJsonNumberPairField(
 				objView, "door_local_offset", entry.door_local_offset_x_cm, entry.door_local_offset_y_cm);
 			ExtractJsonStringArrayField(objView, "kit_open_sides", entry.kit_open_sides, entry.has_kit_open_sides);
+			ExtractJsonStringField(objView, "kit_door_side", entry.kit_door_side);
+			ExtractJsonNumberField(objView, "kit_door_offset_cm", entry.kit_door_offset_cm);
+			if (objView.find("\"kit_hold\"") != std::string_view::npos) {
+				if (!ExtractJsonStringField(objView, "kit_hold", entry.kit_hold) || entry.kit_hold.empty()) {
+					entry.kit_hold = "invalid kit_hold";
+				}
+			}
 			entry.has_measured_bounds =
 				ExtractJsonNumberTripleField(objView, "measured_bounds_min_cm", entry.measured_bounds_min_cm) &&
 				ExtractJsonNumberTripleField(objView, "measured_bounds_max_cm", entry.measured_bounds_max_cm);

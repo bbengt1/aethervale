@@ -159,6 +159,150 @@ class TestBindFabAssets(unittest.TestCase):
             "static_mesh",
         )
 
+
+class TestLiveScanReadOnly(unittest.TestCase):
+    """The in-editor scan must work on UE 5.9's AssetData API and stay read-only for reports (#271)."""
+
+    def _fake_unreal(self):
+        import types
+
+        def boom(*_a, **_k):
+            raise AssertionError("read-only scan must not modify or save assets")
+
+        class Vec:
+            def __init__(self, x, y, z):
+                self.x, self.y, self.z = x, y, z
+
+        class Box:
+            min = Vec(-500.0, -400.0, 0.0)
+            max = Vec(500.0, 400.0, 900.0)
+
+        class Material:
+            def get_editor_property(self, _name):
+                return False
+
+            def set_editor_property(self, *_a):
+                boom()
+
+        mat = Material()
+
+        class Nanite:
+            enabled = False
+
+        class Mesh:
+            def get_bounding_box(self):
+                return Box()
+
+            def get_editor_property(self, name):
+                if name == "nanite_settings":
+                    return Nanite()
+                if name == "static_materials":
+                    return [types.SimpleNamespace(material_interface=mat)]
+                return None
+
+            def set_editor_property(self, *_a):
+                boom()
+
+        class AssetData:  # UE 5.9: no get_soft_object_path()
+            asset_class_path = types.SimpleNamespace(asset_name="StaticMesh")
+            asset_name = "SM_ReadOnlyProbe"
+            package_name = "/Game/Probe/SM_ReadOnlyProbe"
+
+            def to_soft_object_path(self):
+                class SoftObjectPath:  # UE 5.9: str() is a struct repr, not the path
+                    def __str__(self):
+                        return "<Struct 'SoftObjectPath' (0x0) {}>"
+
+                return SoftObjectPath()
+
+            def get_asset(self):
+                return Mesh()
+
+        registry = types.SimpleNamespace(get_assets_by_path=lambda *_a, **_k: [AssetData()])
+        return types.SimpleNamespace(
+            AssetRegistryHelpers=types.SimpleNamespace(get_asset_registry=lambda: registry),
+            Material=Material,
+            MaterialEditingLibrary=types.SimpleNamespace(recompile_material=boom),
+            EditorAssetLibrary=types.SimpleNamespace(save_loaded_asset=boom),
+        )
+
+    def test_read_only_scan_measures_without_modifying(self) -> None:
+        saved = sys.modules.get("unreal")
+        sys.modules["unreal"] = self._fake_unreal()
+        try:
+            found = bind_fab_assets.scan_and_enforce_ue5_assets([], enforce=False)
+        finally:
+            if saved is None:
+                sys.modules.pop("unreal", None)
+            else:
+                sys.modules["unreal"] = saved
+        probe = [a for a in found if a.asset_name == "SM_ReadOnlyProbe"]
+        self.assertEqual(len(probe), 1)
+        self.assertEqual(probe[0].object_path, "/Game/Probe/SM_ReadOnlyProbe.SM_ReadOnlyProbe")
+        self.assertEqual(probe[0].bounds_max_cm, (500.0, 400.0, 900.0))
+
+
+class TestDoorOpeningsAllSides(unittest.TestCase):
+    @staticmethod
+    def _wall_x(x, y0, y1, z0=0.0, z1=300.0):
+        return [((x, y0, z0), (x, y1, z0), (x, y1, z1)), ((x, y0, z0), (x, y1, z1), (x, y0, z1))]
+
+    @staticmethod
+    def _wall_y(y, x0, x1, z0=0.0, z1=300.0):
+        return [((x0, y, z0), (x1, y, z0), (x1, y, z1)), ((x0, y, z0), (x1, y, z1), (x0, y, z1))]
+
+    def test_finds_door_on_minus_x_and_ignores_windows(self) -> None:
+        tris = []
+        # -X wall (x=0) with a 240 cm door from y=280 to y=520 (wall runs 0..800).
+        tris += self._wall_x(0.0, 0.0, 280.0)
+        tris += self._wall_x(0.0, 520.0, 800.0)
+        tris += self._wall_x(0.0, 280.0, 520.0, 220.0, 300.0)  # lintel above the band
+        # +X wall (x=1000) with only a window (100..200 cm high) from y=300 to y=400.
+        tris += self._wall_x(1000.0, 0.0, 300.0)
+        tris += self._wall_x(1000.0, 400.0, 800.0)
+        tris += self._wall_x(1000.0, 300.0, 400.0, 0.0, 100.0)
+        tris += self._wall_x(1000.0, 300.0, 400.0, 200.0, 300.0)
+        tris += self._wall_y(0.0, 0.0, 1000.0)
+        tris += self._wall_y(800.0, 0.0, 1000.0)
+        found = bind_fab_assets.measure_door_openings_all_sides(tris, (0.0, 0.0, 0.0), (1000.0, 800.0, 300.0))
+        self.assertTrue(found)
+        self.assertEqual(found[0]["side"], "-X")
+        self.assertAlmostEqual(found[0]["gap_width_cm"], 240.0, places=1)
+        self.assertAlmostEqual(found[0]["gap_offset_from_wall_center_cm"], 0.0, places=1)
+        self.assertNotIn("+X", {d["side"] for d in found})
+
+
+    def test_raised_floor_door_found_by_band_sweep(self) -> None:
+        tris = []
+        # 80 cm plinth wall all around the -X face, door 240 cm wide starting above the plinth.
+        tris += self._wall_x(0.0, 0.0, 800.0, 0.0, 80.0)
+        tris += self._wall_x(0.0, 0.0, 280.0, 80.0, 400.0)
+        tris += self._wall_x(0.0, 520.0, 800.0, 80.0, 400.0)
+        tris += self._wall_y(0.0, 0.0, 1000.0, 0.0, 400.0)
+        tris += self._wall_y(800.0, 0.0, 1000.0, 0.0, 400.0)
+        lo, hi = (0.0, 0.0, 0.0), (1000.0, 800.0, 400.0)
+        self.assertEqual(bind_fab_assets.measure_door_openings_all_sides(tris, lo, hi), [])
+        found = bind_fab_assets.measure_door_openings_all_sides(tris, lo, hi, band_low_cm=100.0, band_high_cm=220.0)
+        self.assertEqual(found[0]["side"], "-X")
+        self.assertAlmostEqual(found[0]["gap_width_cm"], 240.0, places=1)
+        floor = [((0.0, 0.0, 80.0), (1000.0, 0.0, 80.0), (1000.0, 800.0, 80.0))]
+        self.assertEqual(bind_fab_assets.estimate_floor_heights_cm(floor, lo)[0]["height_cm"], 80.0)
+
+
+class TestReportMeshes(unittest.TestCase):
+    def test_glob_picks_matching_non_roof_meshes(self) -> None:
+        D = bind_fab_assets.DiscoveredAsset
+        found = [
+            D("/Game/K/Bldg_Forge_Structure.Bldg_Forge_Structure", "Bldg_Forge_Structure", "static_mesh"),
+            D("/Game/K/Bldg_Forge_Roof_Slate.Bldg_Forge_Roof_Slate", "Bldg_Forge_Roof_Slate", "static_mesh"),
+            D("/Game/K/House_E02.House_E02", "House_E02", "static_mesh"),
+            D("/Game/K/Bldg_Mat.Bldg_Mat", "Bldg_Mat", "material"),
+        ]
+        slots = bind_fab_assets.mesh_report_slots(found, "Bldg_*")
+        self.assertEqual([s["slot_id"] for s in slots], ["mesh:Bldg_Forge_Structure"])
+        report = bind_fab_assets.kit_footprint_report({"slots": slots}, found, [slots[0]["slot_id"]])
+        self.assertTrue(report["buildings"][0]["bound"])
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -220,7 +364,8 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
             "km_arch_bowyer": "House_E04_GuardCottage",
             "km_arch_general_goods": "House_W04_BakerGable3F",
             "km_arch_provisioner": "Bldg_Tavern_Structure",
-            "km_arch_auction_house": "House_W02_Merchant3F",
+            "km_arch_auction_house": "Bldg_Tavern_Structure",
+            "km_arch_auction_house_roof": "Bldg_Tavern_Roof_Slate",
             "km_arch_city_wall": "SM_Mod_07_Battlement",
             "km_arch_gate": "SM_Mod_06_Stone_Arch_Gate",
             "km_arch_gate_tower": "Bldg_Gatehouse_Tower_Structure",
@@ -246,6 +391,7 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
                 kit / "CompleteTown" / "House_W03_Apothecary.uasset",
                 kit / "CompleteTown" / "House_W02_Merchant3F.uasset",
                 kit / "CompleteTown" / "Bldg_Tavern_Structure.uasset",
+                kit / "CompleteTown" / "Bldg_Tavern_Roof_Slate.uasset",
                 kit / "Modular" / "SM_Mod_07_Battlement.uasset",
                 kit / "Modular" / "SM_Mod_06_Stone_Arch_Gate.uasset",
                 kit / "CompleteTown" / "House_E03_TallTudor3F.uasset",
@@ -270,6 +416,14 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
                 "/Game/MedievalEnglishTimberTown/Meshes/Modular/SM_Mod_07_Battlement.SM_Mod_07_Battlement",
             )
             self.assertEqual(bound["km_arch_auction_house"]["footprint_fit"], "fit_to_bounds")
+            self.assertEqual(bound["km_arch_auction_house"]["asset_path"], bound["km_arch_provisioner"]["asset_path"])
+            self.assertTrue(bound["km_arch_auction_house_roof"]["asset_path"].endswith("Bldg_Tavern_Roof_Slate.Bldg_Tavern_Roof_Slate"))
+            self.assertEqual(bound["km_arch_auction_house_roof"]["asset_path"], bound["km_arch_provisioner_roof"]["asset_path"])
+            self.assertEqual(bound["km_arch_blacksmith"]["kit_door_side"], "+Y")
+            self.assertEqual(bound["km_arch_blacksmith"]["kit_door_offset_cm"], 172.0)
+            for sid in ("km_arch_provisioner", "km_arch_auction_house"):
+                self.assertEqual(bound[sid]["kit_door_side"], "+X")
+                self.assertEqual(bound[sid]["kit_door_offset_cm"], 46.0)
             self.assertEqual(bound["km_arch_auction_house"]["target_width_cm"], 3200.0)
             self.assertNotIn("km_arch_bowyer", bound)
             # Kit meshes must not leak into the older pillars.
@@ -288,6 +442,96 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
             subprocess.run(["git", "add", "-f", str(leaked.relative_to(root))], cwd=root, check=True)
             found = check_fab_leakage.find_forbidden_tracked_paths(check_fab_leakage.list_tracked_files(root))
             self.assertEqual(found, ["client-ue/Content/MedievalEnglishTimberTown/Meshes/CompleteTown/House_W02_Merchant3F.uasset"])
+
+    def test_optional_kit_door_fields(self) -> None:
+        from check_fab_leakage import validate_fab_slots_schema
+
+        doc = self._slots()
+        slots = {s["slot_id"]: s for s in doc["slots"]}
+        auction = slots["km_arch_auction_house"]
+        self.assertFalse(auction["includes_roof"])
+        self.assertEqual(auction["roof_slot_id"], "km_arch_auction_house_roof")
+        for sid in ("km_arch_armorer", "km_arch_tailor", "km_arch_alchemist", "km_arch_bowyer", "km_arch_general_goods"):
+            self.assertIn("House_", slots[sid]["preferred_object_path"])
+            self.assertNotIn("kit_door_side", slots[sid])
+            self.assertNotIn("kit_door_offset_cm", bind_fab_assets.footprint_fields(slots[sid]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "fab_asset_slots.json"
+
+            def validate(fields):
+                trial = json.loads(json.dumps(doc))
+                target = next(s for s in trial["slots"] if s["slot_id"] == "km_arch_armorer")
+                target.update(fields)
+                path.write_text(json.dumps(trial), encoding="utf-8")
+                return validate_fab_slots_schema(path), target
+
+            errors, target = validate({"kit_door_side": "-Y", "kit_door_offset_cm": -35})
+            self.assertEqual(errors, [])
+            self.assertEqual(bind_fab_assets.footprint_fields(target)["kit_door_offset_cm"], -35.0)
+            for bad in (
+                {"kit_door_side": "east"},
+                {"kit_door_side": ["+X"]},
+                {"kit_door_side": "+X", "kit_door_offset_cm": "46"},
+                {"kit_door_side": "+X", "kit_door_offset_cm": True},
+                {"kit_door_side": "+X", "kit_door_offset_cm": float("inf")},
+                {"kit_door_offset_cm": 10},
+            ):
+                errors, target = validate(bad)
+                self.assertTrue(any("kit_door" in e for e in errors), (bad, errors))
+                with self.assertRaises(ValueError):
+                    bind_fab_assets.footprint_fields(target)
+
+    def test_optional_kit_hold(self) -> None:
+        from check_fab_leakage import validate_fab_slots_schema
+
+        doc = self._slots()
+        slots = {s["slot_id"]: s for s in doc["slots"]}
+        held = {"km_arch_armorer", "km_arch_tailor", "km_arch_alchemist", "km_arch_bowyer", "km_arch_general_goods"}
+        active = {"km_arch_blacksmith", "km_arch_provisioner", "km_arch_auction_house"}
+        self.assertEqual({sid for sid, s in slots.items() if "kit_hold" in s}, held)
+
+        discovered = []
+        for sid in sorted(held | active):
+            path = slots[sid]["preferred_object_path"]
+            discovered.append(bind_fab_assets.DiscoveredAsset(
+                object_path=path, asset_name=path.split(".")[-1], asset_kind="static_mesh"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = bind_fab_assets.resolve_bindings(doc, discovered)
+        bound = {b["slot_id"]: b for b in result["bindings"]}
+        for sid in held:
+            self.assertEqual(bound[sid]["kit_hold"], "awaiting A/B")
+        for sid in active:
+            self.assertIn(sid, bound)
+            self.assertNotIn("kit_hold", bound[sid])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "fab_asset_slots.json"
+
+            def validate(sid, value, remove=False):
+                trial = json.loads(json.dumps(doc))
+                target = next(s for s in trial["slots"] if s["slot_id"] == sid)
+                if remove:
+                    target.pop("kit_hold", None)
+                else:
+                    target["kit_hold"] = value
+                path.write_text(json.dumps(trial), encoding="utf-8")
+                return validate_fab_slots_schema(path), target
+
+            errors, target = validate("km_arch_armorer", "awaiting A/B")
+            self.assertEqual(errors, [])
+            self.assertEqual(bind_fab_assets.footprint_fields(target)["kit_hold"], "awaiting A/B")
+            errors, target = validate("km_arch_armorer", None, remove=True)
+            self.assertEqual(errors, [])
+            self.assertNotIn("kit_hold", bind_fab_assets.footprint_fields(target))
+            for bad in (True, False, None, 1, "", "   ", [], "awaiting" + chr(10) + "A/B"):
+                errors, target = validate("km_arch_armorer", bad)
+                self.assertTrue(any("kit_hold" in e for e in errors), (bad, errors))
+                with self.assertRaises(ValueError):
+                    bind_fab_assets.footprint_fields(target)
+            other = next(s for s in doc["slots"] if s["pillar"] != "architecture")
+            errors, _ = validate(other["slot_id"], "awaiting A/B")
+            self.assertTrue(any("kit_hold" in e for e in errors), errors)
 
     def test_kit_folder_is_gitignored(self) -> None:
         import subprocess
