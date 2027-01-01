@@ -344,6 +344,7 @@ pub const ARCHETYPE_TIMBER_WOLF: &str = "timber_wolf";
 pub const ARCHETYPE_WILD_BOAR: &str = "wild_boar";
 pub const ARCHETYPE_QUEST_GIVER: &str = "quest_giver";
 pub const ARCHETYPE_VENDOR: &str = "vendor";
+pub const ARCHETYPE_AUCTIONEER: &str = "auctioneer";
 pub const ARCHETYPE_ASHEN_STALKER: &str = "ashen_stalker";
 pub const ARCHETYPE_MOSSBACK_GOLEM: &str = "mossback_golem";
 pub const ARCHETYPE_HOLLOW_RAVAGER: &str = "hollow_ravager";
@@ -357,6 +358,15 @@ pub const MAX_VENDOR_QUANTITY: u32 = 200;
 
 /// Maximum gold a character can hold (Protocol v0.11). Gold is a single unit stored as `u32`.
 pub const MAX_GOLD: u32 = 9_999_999;
+
+/// Auction House constants (ADR-0023 §6, Protocol v12).
+pub const AUCTION_MAX_ACTIVE_PER_CHAR: i64 = 10;
+pub const AUCTION_PAGE_SIZE: u32 = 20;
+pub const AUCTION_SEARCH_TEXT_MAX_LEN: usize = 60;
+pub const AUCTION_SEARCH_RATE_LIMIT_PER_SEC: usize = 4;
+pub const AUCTION_EXPIRY_BATCH_LIMIT: usize = 20;
+pub const AUCTION_CUT_PERCENT: u64 = 5;
+pub const AUCTION_MIN_BID_INCREMENT_PERCENT: u64 = 5;
 
 /// XP required to advance from `level` to `level + 1`.
 pub fn xp_to_next(level: u32) -> u32 {
@@ -671,6 +681,8 @@ pub enum ErrorCode {
     BidTooLow,
     /// Seller tried to cancel an auction with a bid (v12).
     AuctionHasBids,
+    /// Auction price exceeds the 1..=9,999,999 range (v12).
+    PriceOutOfRange,
     /// Action sent before acknowledging a zone transfer (v12).
     ZoneLoading,
 }
@@ -1011,6 +1023,22 @@ pub struct MoveInputData {
     pub run: bool,
 }
 
+/// One listing row in `AuctionPage` and `AuctionUpdated` (v12, ADR-0023 §6, §7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuctionListingRow {
+    pub auction_id: i64,
+    pub item_id: String,
+    pub quantity: u32,
+    pub start_bid: u32,
+    pub current_bid: Option<u32>,
+    pub buyout: Option<u32>,
+    pub version: u64,
+    pub status: String,
+    pub time_left_s: u64,
+    pub is_own: bool,
+    pub is_highest_bidder: bool,
+}
+
 /// Messages sent from client to server (`C -> S`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -1236,6 +1264,41 @@ pub enum ClientMessage {
         character_name: String,
         #[serde(default)]
         request_id: Option<String>,
+    },
+    AuctionSearch {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        mine: bool,
+        #[serde(default)]
+        page: u32,
+    },
+    AuctionCreate {
+        item_id: String,
+        quantity: u32,
+        start_bid: u64,
+        #[serde(default)]
+        buyout: Option<u64>,
+        duration_hours: u32,
+        request_id: String,
+    },
+    AuctionBid {
+        auction_id: i64,
+        amount: u64,
+        expected_version: u64,
+        request_id: String,
+    },
+    AuctionBuyout {
+        auction_id: i64,
+        expected_version: u64,
+        request_id: String,
+    },
+    AuctionCancel {
+        auction_id: i64,
+        expected_version: u64,
+        request_id: String,
     },
     Ping {
         nonce: u64,
@@ -1568,6 +1631,20 @@ pub enum ServerMessage {
     MailBlockList {
         blocked_characters: Vec<String>,
     },
+    /// Zone-scoped paginated Auction House search results (v12, ADR-0023 §6, §7).
+    AuctionPage {
+        zone_epoch: u64,
+        page: u32,
+        total_count: u32,
+        has_more: bool,
+        mine: bool,
+        auctions: Vec<AuctionListingRow>,
+    },
+    /// Zone-scoped single-listing update sent only to the acting player (v12, ADR-0023 §6, §7).
+    AuctionUpdated {
+        zone_epoch: u64,
+        auction: AuctionListingRow,
+    },
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zone_epoch: Option<u64>,
@@ -1680,7 +1757,9 @@ impl ServerMessage {
             | Self::NpcVoice { .. }
             | Self::TradeInvited { .. }
             | Self::TradeState { .. }
-            | Self::TradeClosed { .. } => ServerMessageEpochClass::ZoneScoped,
+            | Self::TradeClosed { .. }
+            | Self::AuctionPage { .. }
+            | Self::AuctionUpdated { .. } => ServerMessageEpochClass::ZoneScoped,
 
             Self::EquipmentUpdate { .. }
             | Self::ChatBroadcast { .. }
@@ -1930,7 +2009,12 @@ pub fn is_client_gameplay_command(msg: &ClientMessage) -> bool {
         | ClientMessage::MailSend { .. }
         | ClientMessage::MailClaim { .. }
         | ClientMessage::MailReturn { .. }
-        | ClientMessage::MailDelete { .. } => true,
+        | ClientMessage::MailDelete { .. }
+        | ClientMessage::AuctionSearch { .. }
+        | ClientMessage::AuctionCreate { .. }
+        | ClientMessage::AuctionBid { .. }
+        | ClientMessage::AuctionBuyout { .. }
+        | ClientMessage::AuctionCancel { .. } => true,
         ClientMessage::ChatSend { channel, .. } => {
             matches!(channel.as_str(), "say" | "yell" | "zone")
         }
@@ -1980,6 +2064,10 @@ pub fn vendor_request_id_from_payload(payload: &[u8]) -> Option<String> {
             | "MailDelete"
             | "MailBlock"
             | "MailUnblock"
+            | "AuctionCreate"
+            | "AuctionBid"
+            | "AuctionBuyout"
+            | "AuctionCancel"
     ) {
         return None;
     }
@@ -1995,7 +2083,11 @@ pub fn client_vendor_request_id(msg: &ClientMessage) -> Option<String> {
         | ClientMessage::MailSend { request_id, .. }
         | ClientMessage::MailClaim { request_id, .. }
         | ClientMessage::MailReturn { request_id, .. }
-        | ClientMessage::MailDelete { request_id, .. } => Some(request_id.clone()),
+        | ClientMessage::MailDelete { request_id, .. }
+        | ClientMessage::AuctionCreate { request_id, .. }
+        | ClientMessage::AuctionBid { request_id, .. }
+        | ClientMessage::AuctionBuyout { request_id, .. }
+        | ClientMessage::AuctionCancel { request_id, .. } => Some(request_id.clone()),
         ClientMessage::MailBlock { request_id, .. }
         | ClientMessage::MailUnblock { request_id, .. } => request_id.clone(),
         _ => None,
