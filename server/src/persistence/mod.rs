@@ -121,7 +121,20 @@ impl CharacterRecord {
     }
 
     /// Sanitizes loaded coordinates, yaw, level, HP, and appearance invariants using `terrain`.
-    pub fn sanitized_with_terrain(mut self, terrain: &dyn TerrainSampler) -> Self {
+    pub fn sanitized_with_terrain(self, terrain: &dyn TerrainSampler) -> Self {
+        let deferred = DeferredSqliteLogs::default();
+        self.sanitized_with_terrain_deferred(terrain, &deferred.sink())
+    }
+
+    pub(super) fn sanitized_deferred(self, logs: &DeferredLogSink) -> Self {
+        self.sanitized_with_terrain_deferred(HeightmapTerrain::zone_1(), logs)
+    }
+
+    fn sanitized_with_terrain_deferred(
+        mut self,
+        terrain: &dyn TerrainSampler,
+        logs: &DeferredLogSink,
+    ) -> Self {
         self.level = self.level.max(PLAYER_START_LEVEL);
 
         // Defensively validate bag slots against the canonical item catalog.
@@ -133,11 +146,10 @@ impl CharacterRecord {
                 continue;
             }
             let Some(def) = lookup_item(&entry.item_id) else {
-                tracing::warn!(
-                    character_id = self.id,
-                    item_id = %entry.item_id,
-                    "skipping unknown item_id in persisted bag"
-                );
+                logs.push(DeferredSqliteLog::UnknownPersistedBagItem {
+                    character_id: self.id,
+                    item_id: entry.item_id,
+                });
                 continue;
             };
             seen_slots[slot_idx] = true;
@@ -164,12 +176,11 @@ impl CharacterRecord {
                 .is_some_and(|def| def.slot == Some(slot) && def.can_equip_by(self.class_id));
             if !valid {
                 if let Some(bad) = self.equipment.set(slot, None) {
-                    tracing::warn!(
-                        character_id = self.id,
-                        equip_slot = slot.as_str(),
-                        item_id = %bad,
-                        "clearing invalid persisted equipment item"
-                    );
+                    logs.push(DeferredSqliteLog::InvalidPersistedEquipmentItem {
+                        character_id: self.id,
+                        equip_slot: slot.as_str(),
+                        item_id: bad,
+                    });
                 }
             }
         }
@@ -181,11 +192,10 @@ impl CharacterRecord {
                 continue;
             }
             let Some(def) = lookup_quest(&quest_id) else {
-                tracing::warn!(
-                    character_id = self.id,
-                    quest_id = %quest_id,
-                    "skipping unknown quest_id in persisted quests"
-                );
+                logs.push(DeferredSqliteLog::UnknownPersistedQuest {
+                    character_id: self.id,
+                    quest_id,
+                });
                 continue;
             };
             state.quest_id = def.id.to_string();
@@ -937,7 +947,7 @@ pub type SqliteCharacterStore = SqliteStore;
 impl SqliteStore {
     /// Runs fixture SQL (for example, to make a trade's commit fail) in tests.
     pub(crate) fn test_recovery_rows(&self) -> Vec<(i64, i64, i64)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = lock_sqlite(&self.conn);
         let mut stmt = conn
             .prepare("SELECT gold, save_seq, items FROM recovery_log ORDER BY rowid")
             .unwrap();
@@ -948,7 +958,7 @@ impl SqliteStore {
     }
 
     pub(crate) fn test_sql(&self, sql: &str) {
-        self.conn.lock().unwrap().execute_batch(sql).unwrap();
+        lock_sqlite(&self.conn).execute_batch(sql).unwrap();
     }
 }
 
@@ -1008,7 +1018,7 @@ impl SqliteStore {
 
     /// Copies the live SQLite database to `dst_path` using SQLite's online backup API.
     pub fn backup_to(&self, dst_path: &Path) -> Result<(), PersistenceError> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         backup_connection_to(&guard, dst_path)
     }
 
@@ -1402,9 +1412,9 @@ fn lock_ordered_writes<'a>(
     conn: &'a Mutex<Connection>,
     chains: &SharedChains,
     writes: &[(i64, i64)],
-) -> Result<std::sync::MutexGuard<'a, Connection>, PersistenceError> {
+) -> Result<SqliteGuard<'a>, PersistenceError> {
     loop {
-        let mut guard = conn.lock().expect("sqlite mutex poisoned");
+        let mut guard = lock_sqlite(conn);
         if let Some((character_id, seq)) = save_chain::active_cancelled() {
             return Err(PersistenceError::DroppedSave { character_id, seq });
         }
@@ -1487,7 +1497,7 @@ fn lock_ordered_writes<'a>(
 }
 
 fn cancel_writes(conn: &Mutex<Connection>, chains: &SharedChains, writes: Vec<(i64, i64)>) {
-    let guard = conn.lock().expect("sqlite mutex poisoned");
+    let guard = lock_sqlite(conn);
     drop(ChainGuard::new(chains, writes).economy(&guard));
 }
 
@@ -1547,7 +1557,7 @@ fn save_seq_blocking(
         Ok(guard) => guard,
         Err(err @ PersistenceError::DroppedSave { .. }) => return Err(err),
         Err(err) => {
-            let _conn = conn.lock().expect("sqlite mutex poisoned");
+            let _conn = lock_sqlite(conn);
             ChainGuard::new(chains, vec![(record.id, seq)]).retry(record);
             return Err(err);
         }
@@ -1633,7 +1643,7 @@ fn effective_base(
 impl SqliteStore {
     /// Current in-memory version of a character.
     pub fn current_save_seq(&self, character_id: i64) -> Result<i64, PersistenceError> {
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let conn = lock_sqlite(&self.conn);
         let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
         if let std::collections::btree_map::Entry::Vacant(e) = c.chars.entry(character_id) {
             let stored = read_stored_save_seq(&conn, character_id)?.unwrap_or(0);
@@ -1660,6 +1670,379 @@ impl SqliteStore {
     }
 }
 
+pub(super) enum DeferredSqliteLog {
+    CommitTiming {
+        operation: &'static str,
+        elapsed: std::time::Duration,
+    },
+    WriteRejectNotBasePlusOne {
+        character_id: i64,
+        save_seq: i64,
+        base_seq: i64,
+    },
+    WriteRejectStaleSnapshot {
+        character_id: i64,
+        save_seq: i64,
+        base_seq: i64,
+    },
+    WriteRejectBaseAhead {
+        character_id: i64,
+        base_seq: i64,
+        stored_seq: i64,
+    },
+    WriteRejectStaleSeq {
+        character_id: i64,
+        base_seq: i64,
+        stored_seq: i64,
+    },
+    WriteRejectMissing {
+        character_id: i64,
+        base_seq: i64,
+    },
+    SaveSeqBaseErr {
+        character_id: i64,
+        error: String,
+    },
+    RetainedMailCountErr {
+        character_id: i64,
+        error: String,
+    },
+    RetainedMailWarn {
+        character_id: i64,
+        open_count: i64,
+    },
+    UnknownPersistedBagItem {
+        character_id: i64,
+        item_id: String,
+    },
+    InvalidPersistedEquipmentItem {
+        character_id: i64,
+        equip_slot: &'static str,
+        item_id: String,
+    },
+    UnknownPersistedQuest {
+        character_id: i64,
+        quest_id: String,
+    },
+    ReadPreCommitCharacterFailed {
+        character_id: i64,
+        error: String,
+    },
+    DroppedChainedWrite {
+        character_id: i64,
+        base_seq: i64,
+        save_seq: i64,
+        failed_base_seq: i64,
+    },
+}
+
+/// Shared sink for queuing `DeferredSqliteLog` entries while holding a
+/// `SqliteGuard`. Does not flush on drop; the owning `DeferredSqliteLogs`
+/// inside `SqliteGuard` flushes all queued entries after the SQLite mutex
+/// guard is released.
+#[derive(Clone, Default)]
+pub(super) struct DeferredLogSink(Arc<Mutex<Vec<DeferredSqliteLog>>>);
+
+impl DeferredLogSink {
+    pub(super) fn push(&self, entry: DeferredSqliteLog) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
+    }
+
+    pub(super) fn extend(&self, entries: Vec<DeferredSqliteLog>) {
+        if entries.is_empty() {
+            return;
+        }
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend(entries);
+    }
+}
+
+/// Buffers log entries recorded while holding the SQLite mutex and flushes them
+/// on drop, after the mutex guard has already been released.
+#[derive(Default)]
+pub(super) struct DeferredSqliteLogs(DeferredLogSink);
+
+impl DeferredSqliteLogs {
+    pub(super) fn sink(&self) -> DeferredLogSink {
+        self.0.clone()
+    }
+
+    pub(super) fn push(&mut self, entry: DeferredSqliteLog) {
+        self.0.push(entry);
+    }
+
+    pub(super) fn record_commit<T, E>(
+        &mut self,
+        operation: &'static str,
+        commit: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let started = std::time::Instant::now();
+        let result = commit();
+        let elapsed = started.elapsed();
+        self.0
+            .push(DeferredSqliteLog::CommitTiming { operation, elapsed });
+        result
+    }
+
+    pub(super) fn push_retained_mail_warnings(&mut self, crossings: &[(i64, i64)]) {
+        for &(character_id, open_count) in crossings {
+            self.0.push(DeferredSqliteLog::RetainedMailWarn {
+                character_id,
+                open_count,
+            });
+        }
+    }
+}
+
+impl Drop for DeferredSqliteLogs {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let entries: Vec<DeferredSqliteLog> = {
+            let mut guard = self.0 .0.lock().unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for entry in entries {
+            match entry {
+                DeferredSqliteLog::CommitTiming { operation, elapsed } => {
+                    log_commit_timing(operation, elapsed);
+                }
+                DeferredSqliteLog::WriteRejectNotBasePlusOne {
+                    character_id,
+                    save_seq,
+                    base_seq,
+                } => {
+                    tracing::error!(
+                        character_id,
+                        save_seq,
+                        base_seq,
+                        "character write rejected: save sequence is not base + 1"
+                    );
+                }
+                DeferredSqliteLog::WriteRejectStaleSnapshot {
+                    character_id,
+                    save_seq,
+                    base_seq,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        save_seq,
+                        base_seq,
+                        "character write discarded: snapshot or predecessor is stale"
+                    );
+                }
+                DeferredSqliteLog::WriteRejectBaseAhead {
+                    character_id,
+                    base_seq,
+                    stored_seq,
+                } => {
+                    tracing::error!(
+                        character_id,
+                        base_seq,
+                        stored_seq,
+                        "character write rejected: base is ahead of stored save sequence"
+                    );
+                }
+                DeferredSqliteLog::WriteRejectStaleSeq {
+                    character_id,
+                    base_seq,
+                    stored_seq,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        base_seq,
+                        stored_seq,
+                        "character write discarded: stale save sequence"
+                    );
+                }
+                DeferredSqliteLog::WriteRejectMissing {
+                    character_id,
+                    base_seq,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        base_seq,
+                        "character write discarded: character is missing"
+                    );
+                }
+                DeferredSqliteLog::SaveSeqBaseErr {
+                    character_id,
+                    error,
+                } => {
+                    tracing::error!(
+                        character_id,
+                        error = %error,
+                        "failed to read save sequence base"
+                    );
+                }
+                DeferredSqliteLog::RetainedMailCountErr {
+                    character_id,
+                    error,
+                } => {
+                    tracing::error!(
+                        character_id,
+                        error = %error,
+                        "failed to count open system and returned mail"
+                    );
+                }
+                DeferredSqliteLog::RetainedMailWarn {
+                    character_id,
+                    open_count,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        open_count,
+                        threshold = mail::RETAINED_MAIL_WARN_THRESHOLD,
+                        "character has more than 200 open system or returned mails"
+                    );
+                }
+                DeferredSqliteLog::UnknownPersistedBagItem {
+                    character_id,
+                    item_id,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        item_id = %item_id,
+                        "skipping unknown item_id in persisted bag"
+                    );
+                }
+                DeferredSqliteLog::InvalidPersistedEquipmentItem {
+                    character_id,
+                    equip_slot,
+                    item_id,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        equip_slot,
+                        item_id = %item_id,
+                        "clearing invalid persisted equipment item"
+                    );
+                }
+                DeferredSqliteLog::UnknownPersistedQuest {
+                    character_id,
+                    quest_id,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        quest_id = %quest_id,
+                        "skipping unknown quest_id in persisted quests"
+                    );
+                }
+                DeferredSqliteLog::ReadPreCommitCharacterFailed {
+                    character_id,
+                    error,
+                } => {
+                    tracing::error!(
+                        character_id,
+                        error = %error,
+                        "failed to read pre-commit character state"
+                    );
+                }
+                DeferredSqliteLog::DroppedChainedWrite {
+                    character_id,
+                    base_seq,
+                    save_seq,
+                    failed_base_seq,
+                } => {
+                    tracing::warn!(
+                        character_id,
+                        base_seq,
+                        save_seq,
+                        failed_base_seq,
+                        "dropping queued character write chained after a discarded economy commit"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Guard holding the SQLite connection mutex together with deferred logs.
+///
+/// Field drop order is top-to-bottom in Rust: `guard` drops first (releasing
+/// the SQLite mutex), then `deferred` drops and emits any queued `tracing`
+/// events with the mutex no longer held.
+pub(super) struct SqliteGuard<'a> {
+    guard: std::sync::MutexGuard<'a, Connection>,
+    deferred: DeferredSqliteLogs,
+}
+
+impl SqliteGuard<'_> {
+    pub(super) fn parts_mut(&mut self) -> (&mut Connection, &mut DeferredSqliteLogs) {
+        (&mut self.guard, &mut self.deferred)
+    }
+
+    pub(super) fn push_log(&mut self, entry: DeferredSqliteLog) {
+        self.deferred.push(entry);
+    }
+
+    pub(super) fn log_sink(&self) -> DeferredLogSink {
+        self.deferred.sink()
+    }
+}
+
+impl std::ops::Deref for SqliteGuard<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for SqliteGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+/// Locks the SQLite mutex, recovering cleanly if a previous holder panicked.
+///
+/// If the mutex was poisoned, the inner connection is recovered, any unfinished
+/// SQLite transaction (`!is_autocommit()`) is rolled back, the poison flag is
+/// cleared, and the recovery is logged once *after* dropping the mutex guard.
+pub(super) fn lock_sqlite(conn: &Mutex<Connection>) -> SqliteGuard<'_> {
+    loop {
+        match conn.lock() {
+            Ok(guard) => {
+                return SqliteGuard {
+                    guard,
+                    deferred: DeferredSqliteLogs::default(),
+                };
+            }
+            Err(poisoned) => {
+                let rollback_outcome = {
+                    let guard = poisoned.into_inner();
+                    let outcome = if !guard.is_autocommit() {
+                        match guard.execute_batch("ROLLBACK") {
+                            Ok(()) => Ok(true),
+                            Err(err) => Err(err.to_string()),
+                        }
+                    } else {
+                        Ok(false)
+                    };
+                    conn.clear_poison();
+                    outcome
+                };
+                match rollback_outcome {
+                    Ok(true) => tracing::warn!(
+                        "recovered poisoned SQLite mutex and rolled back unfinished transaction"
+                    ),
+                    Ok(false) => tracing::warn!(
+                        "recovered poisoned SQLite mutex (no unfinished transaction)"
+                    ),
+                    Err(error) => tracing::error!(
+                        error = %error,
+                        "recovered poisoned SQLite mutex but ROLLBACK failed"
+                    ),
+                }
+            }
+        }
+    }
+}
+
 /// Writes gold, bag, equipment, quests and position for a record inside an
 /// existing transaction, requiring `seq` to be strictly greater than the stored
 /// `save_seq` (`ADR-0023 §3.2`). When `stock` is given, the limited vendor
@@ -1671,22 +2054,21 @@ fn write_character_in_tx(
     seq: i64,
     base_seq: i64,
     stock: Option<&VendorStockWrite>,
+    deferred: &mut DeferredSqliteLogs,
 ) -> Result<bool, PersistenceError> {
     if base_seq < 0 || seq != base_seq + 1 {
         if seq != base_seq + 1 && base_seq >= 0 && seq > base_seq {
-            tracing::error!(
-                character_id = record.id,
-                save_seq = seq,
+            deferred.push(DeferredSqliteLog::WriteRejectNotBasePlusOne {
+                character_id: record.id,
+                save_seq: seq,
                 base_seq,
-                "character write rejected: save sequence is not base + 1"
-            );
+            });
         } else {
-            tracing::warn!(
-                character_id = record.id,
-                save_seq = seq,
+            deferred.push(DeferredSqliteLog::WriteRejectStaleSnapshot {
+                character_id: record.id,
+                save_seq: seq,
                 base_seq,
-                "character write discarded: snapshot or predecessor is stale"
-            );
+            });
         }
         return Ok(false);
     }
@@ -1792,27 +2174,24 @@ fn write_character_in_tx(
             .optional()?;
         match stored {
             Some(stored_seq) if base_seq > stored_seq => {
-                tracing::error!(
-                    character_id = record.id,
+                deferred.push(DeferredSqliteLog::WriteRejectBaseAhead {
+                    character_id: record.id,
                     base_seq,
                     stored_seq,
-                    "character write rejected: base is ahead of stored save sequence"
-                );
+                });
             }
             Some(stored_seq) => {
-                tracing::warn!(
-                    character_id = record.id,
+                deferred.push(DeferredSqliteLog::WriteRejectStaleSeq {
+                    character_id: record.id,
                     base_seq,
                     stored_seq,
-                    "character write discarded: stale save sequence"
-                );
+                });
             }
             None => {
-                tracing::warn!(
-                    character_id = record.id,
+                deferred.push(DeferredSqliteLog::WriteRejectMissing {
+                    character_id: record.id,
                     base_seq,
-                    "character write discarded: character is missing"
-                );
+                });
             }
         }
         return Ok(false);
@@ -1884,7 +2263,7 @@ fn log_commit_timing(operation: &'static str, elapsed: std::time::Duration) {
 /// `BEGIN IMMEDIATE` transaction, unless a newer or equal snapshot
 /// (`save_seq >= seq`) is already stored.
 fn write_character_tx(
-    conn: &mut Connection,
+    guard: &mut SqliteGuard<'_>,
     record: &CharacterRecord,
     seq: i64,
     base_seq: i64,
@@ -1895,17 +2274,19 @@ fn write_character_tx(
     } else {
         "save_character"
     };
+    let (conn, deferred) = guard.parts_mut();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if !write_character_in_tx(&tx, record, seq, base_seq, stock)? {
+    if !write_character_in_tx(&tx, record, seq, base_seq, stock, deferred)? {
         tx.rollback()?;
         return Ok(false);
     }
-    timed_sqlite_commit(operation, || tx.commit())?;
+    deferred.record_commit(operation, || tx.commit())?;
     Ok(true)
 }
 
 fn read_character(
     guard: &Connection,
+    logs: &DeferredLogSink,
     account_id: i64,
     character_id: i64,
 ) -> Result<Option<CharacterRecord>, PersistenceError> {
@@ -2008,11 +2389,12 @@ fn read_character(
         }
     }
 
-    Ok(existing.map(CharacterRecord::sanitized))
+    Ok(existing.map(|rec| rec.sanitized_deferred(logs)))
 }
 
 fn read_character_by_id(
     conn: &Connection,
+    logs: &DeferredLogSink,
     character_id: i64,
 ) -> Result<Option<CharacterRecord>, PersistenceError> {
     let account: Option<i64> = conn
@@ -2023,7 +2405,7 @@ fn read_character_by_id(
         )
         .optional()?;
     match account {
-        Some(account) => read_character(conn, account, character_id),
+        Some(account) => read_character(conn, logs, account, character_id),
         None => Ok(None),
     }
 }
@@ -2038,16 +2420,17 @@ impl AccountStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
-                match timed_sqlite_commit("register_account", || {
-                    guard.execute(
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
+                match deferred.record_commit("register_account", || {
+                    conn_ref.execute(
                         "INSERT INTO accounts (email, email_lower, password_hash)
                      VALUES (?1, ?2, ?3)",
                         params![email, email_lower, password_hash],
                     )
                 }) {
                     Ok(_) => {
-                        let id = guard.last_insert_rowid();
+                        let id = conn_ref.last_insert_rowid();
                         Ok(AccountRecord {
                             id,
                             email,
@@ -2071,7 +2454,7 @@ impl AccountStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let guard = lock_sqlite(&conn);
                 let found = guard
                     .query_row(
                         "SELECT id, email, email_lower, password_hash
@@ -2107,7 +2490,7 @@ impl SqliteStore {
         {
             return;
         }
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut conn = lock_sqlite(&self.conn);
         let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
         if let std::collections::btree_map::Entry::Vacant(e) = c.chars.entry(character_id) {
             match read_stored_save_seq(&conn, character_id) {
@@ -2118,7 +2501,10 @@ impl SqliteStore {
                     });
                 }
                 Err(err) => {
-                    tracing::error!(character_id, error = %err, "failed to read save sequence base");
+                    conn.push_log(DeferredSqliteLog::SaveSeqBaseErr {
+                        character_id,
+                        error: err.to_string(),
+                    });
                     e.insert(Chain {
                         initialization_failed: true,
                         ..Chain::default()
@@ -2144,7 +2530,7 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let guard = lock_sqlite(&conn);
                 let mut stmt = guard.prepare(
                     "SELECT id, name, class_id, level, zone_id, primary_color, accent_color
                      FROM characters
@@ -2192,8 +2578,9 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let mut guard = conn.lock().expect("sqlite mutex poisoned");
-                let tx = guard
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
+                let tx = conn_ref
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| CharacterCreateError::Persistence(PersistenceError::Sqlite(e)))?;
 
@@ -2230,7 +2617,7 @@ impl CharacterStore for SqliteStore {
                 ) {
                     Ok(_) => {
                         let character_id = tx.last_insert_rowid();
-                        timed_sqlite_commit("create_character", || tx.commit()).map_err(|e| {
+                        deferred.record_commit("create_character", || tx.commit()).map_err(|e| {
                             CharacterCreateError::Persistence(PersistenceError::Sqlite(e))
                         })?;
                         Ok(CharacterSummary {
@@ -2261,9 +2648,10 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let mut guard = conn.lock().expect("sqlite mutex poisoned");
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
                 let tx =
-                    guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    conn_ref.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
                 let existing_gold: Option<i64> = tx
                     .query_row(
@@ -2414,7 +2802,7 @@ impl CharacterStore for SqliteStore {
                     params![character_id],
                 )?;
 
-                timed_sqlite_commit("delete_character", || tx.commit())?;
+                deferred.record_commit("delete_character", || tx.commit())?;
                 Ok(CharacterDeleteResult::Deleted)
             })
             .await
@@ -2430,8 +2818,8 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
-                read_character(&guard, account_id, character_id)
+                let guard = lock_sqlite(&conn);
+                read_character(&guard, &guard.log_sink(), account_id, character_id)
             })
             .await
             .map_err(|e| PersistenceError::Join(e.to_string()))?
@@ -2532,17 +2920,17 @@ impl CharacterStore for SqliteStore {
     }
 
     fn abort_save(&self, character_id: i64, seq: i64) {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         drop(ChainGuard::new(&self.save_chains, vec![(character_id, seq)]).economy(&guard));
     }
 
     fn retain_failed_save(&self, record: CharacterRecord, seq: i64) {
-        let _conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let _conn = lock_sqlite(&self.conn);
         ChainGuard::new(&self.save_chains, vec![(record.id, seq)]).retry(record);
     }
 
     fn reset_save_chain(&self, character_id: i64) -> Result<(), PersistenceError> {
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let conn = lock_sqlite(&self.conn);
         let stored = read_stored_save_seq(&conn, character_id)?.unwrap_or(0);
         let mut c = self.save_chains.lock().expect("save chain mutex poisoned");
         let chain = c.chars.entry(character_id).or_default();
@@ -2587,15 +2975,16 @@ impl CharacterStore for SqliteStore {
             }
         };
         let chain_guard = ChainGuard::new(&self.save_chains, writes).economy(&guard);
-        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (conn, deferred) = guard.parts_mut();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (record, seq) in records {
             let base_seq = effective_base(&self.save_chains, record.id, *seq, None)?;
-            if !write_character_in_tx(&tx, record, *seq, base_seq, None)? {
+            if !write_character_in_tx(&tx, record, *seq, base_seq, None, deferred)? {
                 tx.rollback()?;
                 return Ok(false);
             }
         }
-        timed_sqlite_commit("commit_characters", || tx.commit())?;
+        deferred.record_commit("commit_characters", || tx.commit())?;
         chain_guard.commit();
         Ok(true)
     }
@@ -2614,7 +3003,7 @@ impl CharacterStore for SqliteStore {
                 Err(PersistenceError::DroppedSave { .. }) => return Ok(false),
                 Err(err) => {
                     if stock.is_none() {
-                        let _conn = self.conn.lock().expect("sqlite mutex poisoned");
+                        let _conn = lock_sqlite(&self.conn);
                         ChainGuard::new(&self.save_chains, vec![(record.id, seq)])
                             .retry(record.clone());
                     } else {
@@ -2651,7 +3040,7 @@ impl CharacterStore for SqliteStore {
         request_id: &str,
         payload: &str,
     ) -> Result<Option<EconomyCommitOutcome>, PersistenceError> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         let existing: Option<(i64, String, String)> = guard
             .query_row(
                 "SELECT id, payload, result_json FROM economy_operations
@@ -2702,7 +3091,7 @@ impl CharacterStore for SqliteStore {
         if ordered_chars.iter().any(|cw| cw.record.gold > MAX_GOLD)
             || system_mails.iter().any(|sm| sm.gold > MAX_GOLD)
         {
-            let _guard = self.conn.lock().expect("sqlite mutex poisoned");
+            let _guard = lock_sqlite(&self.conn);
             drop(
                 ChainGuard::new(
                     &self.save_chains,
@@ -2738,7 +3127,8 @@ impl CharacterStore for SqliteStore {
                 .collect(),
         )
         .economy(&guard);
-        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (conn, deferred) = guard.parts_mut();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         // 1. Check idempotency records for primary and extra operations.
         if let (Some(actor_id), Some(req_id)) =
@@ -2788,8 +3178,14 @@ impl CharacterStore for SqliteStore {
         for cw in &ordered_chars {
             let base_seq =
                 effective_base(&self.save_chains, cw.record.id, cw.seq, Some(cw.base_seq))?;
-            if !write_character_in_tx(&tx, &cw.record, cw.seq, base_seq, cw.vendor_stock.as_ref())?
-            {
+            if !write_character_in_tx(
+                &tx,
+                &cw.record,
+                cw.seq,
+                base_seq,
+                cw.vendor_stock.as_ref(),
+                deferred,
+            )? {
                 tx.rollback()?;
                 return Ok(EconomyCommitOutcome::StaleSave);
             }
@@ -2849,8 +3245,11 @@ impl CharacterStore for SqliteStore {
         let mail_expires_at = commit
             .now_unix
             .saturating_add(crate::protocol::MAIL_EXPIRY_SECS);
-        let monitor =
-            mail::RetainedMailMonitor::capture(&tx, system_mails.iter().map(|sm| sm.recipient_id));
+        let monitor = mail::RetainedMailMonitor::capture(
+            &tx,
+            system_mails.iter().map(|sm| sm.recipient_id),
+            deferred,
+        );
         for sm in system_mails {
             tx.execute(
                 "INSERT INTO mail
@@ -2905,10 +3304,10 @@ impl CharacterStore for SqliteStore {
         } else {
             "commit_economy"
         };
-        let crossings = monitor.crossings(&tx);
-        timed_sqlite_commit(op_label, || tx.commit())?;
+        let crossings = monitor.crossings(&tx, deferred);
+        deferred.record_commit(op_label, || tx.commit())?;
         chain_guard.commit();
-        mail::warn_retained_mail(&crossings);
+        deferred.push_retained_mail_warnings(&crossings);
         Ok(EconomyCommitOutcome::Committed { operation_id })
     }
 
@@ -2994,8 +3393,9 @@ impl CharacterStore for SqliteStore {
         let mail_cutoff = now_unix.saturating_sub(CLOSED_MAIL_RETENTION_SECS);
         let economy_cutoff = now_unix.saturating_sub(ECONOMY_RETENTION_SECS);
 
-        let mut guard = self.conn.lock().expect("sqlite mutex poisoned");
-        let tx = guard.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut guard = lock_sqlite(&self.conn);
+        let (conn_ref, deferred) = guard.parts_mut();
+        let tx = conn_ref.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         // 1. Purge closed mail older than 7 days, clearing returned_from_id references first.
         tx.execute(
@@ -3039,7 +3439,7 @@ impl CharacterStore for SqliteStore {
             params![economy_cutoff],
         )?;
 
-        timed_sqlite_commit("purge_expired_economy_records", || tx.commit())?;
+        deferred.record_commit("purge_expired_economy_records", || tx.commit())?;
         Ok(PurgeStats {
             closed_mail_purged,
             operations_purged,
@@ -3053,7 +3453,7 @@ impl CharacterStore for SqliteStore {
         npc_entity_id: u64,
         item_id: &str,
     ) -> Result<Option<VendorStockState>, PersistenceError> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let guard = lock_sqlite(&self.conn);
         let row = guard
             .query_row(
                 "SELECT remaining, restock_at_unix FROM vendor_limited_stock
@@ -3077,7 +3477,7 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let guard = lock_sqlite(&conn);
                 let lower = name.trim().to_ascii_lowercase();
                 let found = guard
                     .query_row(
@@ -3112,7 +3512,7 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let guard = lock_sqlite(&conn);
                 let mut stmt = guard.prepare(
                     "SELECT c.id, c.name, c.class_id, c.level, c.zone_id
                      FROM friends f
@@ -3149,7 +3549,7 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let guard = lock_sqlite(&conn);
                 let mut stmt = guard
                     .prepare("SELECT character_id FROM friends WHERE friend_character_id = ?1")?;
                 let rows =
@@ -3173,13 +3573,14 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                match timed_sqlite_commit("add_friend", || {
-                    guard.execute(
+                match deferred.record_commit("add_friend", || {
+                    conn_ref.execute(
                         "INSERT INTO friends (character_id, friend_character_id, created_at)
                      VALUES (?1, ?2, ?3)",
                         params![character_id, friend_character_id, now],
@@ -3203,9 +3604,10 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
-                let deleted = timed_sqlite_commit("remove_friend", || {
-                    guard.execute(
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
+                let deleted = deferred.record_commit("remove_friend", || {
+                    conn_ref.execute(
                         "DELETE FROM friends WHERE character_id = ?1 AND friend_character_id = ?2",
                         params![character_id, friend_character_id],
                     )
@@ -3225,8 +3627,9 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let mut guard = conn.lock().expect("sqlite mutex poisoned");
-                let tx = guard
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
+                let tx = conn_ref
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
 
@@ -3270,7 +3673,8 @@ impl CharacterStore for SqliteStore {
                 let row = load_guild_by_id_tx(&tx, guild_id)
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?
                     .expect("newly created guild must exist");
-                timed_sqlite_commit("create_guild", || tx.commit())
+                deferred
+                    .record_commit("create_guild", || tx.commit())
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
                 Ok(row)
             })
@@ -3305,7 +3709,8 @@ impl CharacterStore for SqliteStore {
                     ChainGuard::new(&chains, vec![(leader_record.id, seq)]).economy(&guard);
                 let base_seq = effective_base(&chains, leader_record.id, seq, None)
                     .map_err(GuildCreateError::Persistence)?;
-                let tx = guard
+                let (conn_ref, deferred) = guard.parts_mut();
+                let tx = conn_ref
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
 
@@ -3347,7 +3752,7 @@ impl CharacterStore for SqliteStore {
                 )
                 .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
 
-                if !write_character_in_tx(&tx, &leader_record, seq, base_seq, None)
+                if !write_character_in_tx(&tx, &leader_record, seq, base_seq, None, deferred)
                     .map_err(GuildCreateError::Persistence)?
                 {
                     let _ = tx.rollback();
@@ -3362,7 +3767,8 @@ impl CharacterStore for SqliteStore {
                 let row = load_guild_by_id_tx(&tx, guild_id)
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?
                     .expect("newly created guild must exist");
-                timed_sqlite_commit("commit_guild_create", || tx.commit())
+                deferred
+                    .record_commit("commit_guild_create", || tx.commit())
                     .map_err(|e| GuildCreateError::Persistence(PersistenceError::Sqlite(e)))?;
                 chain_guard.commit();
                 Ok(row)
@@ -3379,7 +3785,7 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let guard = lock_sqlite(&conn);
                 let guild_id: Option<i64> = guard
                     .query_row(
                         "SELECT guild_id FROM guild_members WHERE character_id = ?1",
@@ -3404,7 +3810,7 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let guard = lock_sqlite(&conn);
                 Ok(load_guild_by_id_tx(&guard, guild_id)?)
             })
             .await
@@ -3421,13 +3827,14 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                match timed_sqlite_commit("add_guild_member", || {
-                    guard.execute(
+                match deferred.record_commit("add_guild_member", || {
+                    conn_ref.execute(
                         "INSERT INTO guild_members (guild_id, character_id, rank, joined_at)
                      VALUES (?1, ?2, ?3, ?4)",
                         params![guild_id, character_id, rank.as_str(), now],
@@ -3451,9 +3858,10 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
-                let deleted = timed_sqlite_commit("remove_guild_member", || {
-                    guard.execute(
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
+                let deleted = deferred.record_commit("remove_guild_member", || {
+                    conn_ref.execute(
                         "DELETE FROM guild_members WHERE guild_id = ?1 AND character_id = ?2",
                         params![guild_id, character_id],
                     )
@@ -3474,9 +3882,10 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
-                let updated = timed_sqlite_commit("update_guild_member_rank", || {
-                    guard.execute(
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
+                let updated = deferred.record_commit("update_guild_member_rank", || {
+                    conn_ref.execute(
                     "UPDATE guild_members SET rank = ?3 WHERE guild_id = ?1 AND character_id = ?2",
                     params![guild_id, character_id, rank.as_str()],
                 )
@@ -3498,8 +3907,9 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let mut guard = conn.lock().expect("sqlite mutex poisoned");
-                let tx = guard
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
+                let tx = conn_ref
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 tx.execute(
                     "UPDATE guilds SET leader_character_id = ?2 WHERE id = ?1",
@@ -3520,7 +3930,7 @@ impl CharacterStore for SqliteStore {
                         params![guild_id, old_leader_id],
                     )?;
                 }
-                timed_sqlite_commit("transfer_guild_leader", || tx.commit())?;
+                deferred.record_commit("transfer_guild_leader", || tx.commit())?;
                 Ok(())
             })
             .await
@@ -3536,9 +3946,10 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
-                let updated = timed_sqlite_commit("update_guild_motd", || {
-                    guard.execute(
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
+                let updated = deferred.record_commit("update_guild_motd", || {
+                    conn_ref.execute(
                         "UPDATE guilds SET motd = ?2 WHERE id = ?1",
                         params![guild_id, motd],
                     )
@@ -3554,9 +3965,10 @@ impl CharacterStore for SqliteStore {
         let conn = Arc::clone(&self.conn);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let guard = conn.lock().expect("sqlite mutex poisoned");
-                let deleted = timed_sqlite_commit("delete_guild", || {
-                    guard.execute("DELETE FROM guilds WHERE id = ?1", params![guild_id])
+                let mut guard = lock_sqlite(&conn);
+                let (conn_ref, deferred) = guard.parts_mut();
+                let deleted = deferred.record_commit("delete_guild", || {
+                    conn_ref.execute("DELETE FROM guilds WHERE id = ?1", params![guild_id])
                 })?;
                 Ok(deleted > 0)
             })
@@ -4696,6 +5108,80 @@ mod tests {
         let failure: Result<(), &str> =
             timed_sqlite_commit("failed_commit", || Err("commit failed"));
         assert_eq!(failure, Err("commit failed"));
+    }
+
+    #[tokio::test]
+    async fn poisoned_sqlite_mutex_recovers_and_rolls_back_unfinished_tx() {
+        let store = Arc::new(SqliteStore::open(":memory:").unwrap());
+        let acc = store
+            .register_account(
+                "before-poison@test.invalid".into(),
+                "before-poison@test.invalid".into(),
+                "hash".into(),
+            )
+            .await
+            .unwrap();
+        let ch = store
+            .create_character(
+                acc.id,
+                "BeforePoison".into(),
+                CharacterClass::Warrior,
+                CharacterAppearance::default(),
+            )
+            .await
+            .unwrap();
+        let mut record = store
+            .load_owned_character(acc.id, ch.character_id)
+            .await
+            .unwrap()
+            .expect("character must exist");
+
+        // Poison the SQLite mutex while holding an unfinished transaction.
+        let conn_clone = Arc::clone(&store.conn);
+        let handle = std::thread::spawn(move || {
+            let guard = conn_clone.lock().unwrap();
+            guard
+                .execute_batch(
+                    "BEGIN IMMEDIATE;
+                     INSERT INTO accounts (email, email_lower, password_hash)
+                     VALUES ('uncommitted@test.invalid', 'uncommitted@test.invalid', 'h');",
+                )
+                .unwrap();
+            assert!(!guard.is_autocommit());
+            panic!("simulated panic while holding sqlite mutex");
+        });
+        assert!(handle.join().is_err());
+        assert!(store.conn.is_poisoned());
+
+        // Next registration must recover, roll back the unfinished tx, and succeed.
+        let acc2 = store
+            .register_account(
+                "after-poison@test.invalid".into(),
+                "after-poison@test.invalid".into(),
+                "hash2".into(),
+            )
+            .await
+            .unwrap();
+        assert!(acc2.id > acc.id);
+        assert!(!store.conn.is_poisoned());
+
+        // The uncommitted row from the panicking thread must have been rolled back.
+        assert!(store
+            .find_account_by_email("uncommitted@test.invalid".into())
+            .await
+            .unwrap()
+            .is_none());
+
+        // Next character save must also succeed and persist cleanly.
+        record.gold = 777;
+        let seq = store.next_save_seq(ch.character_id);
+        store.save_seq(record.clone(), seq).await.unwrap();
+        let reloaded = store
+            .load_owned_character(acc.id, ch.character_id)
+            .await
+            .unwrap()
+            .expect("character must exist after save");
+        assert_eq!(reloaded.gold, 777);
     }
 
     async fn chain_fixture() -> (Arc<SqliteStore>, CharacterRecord) {

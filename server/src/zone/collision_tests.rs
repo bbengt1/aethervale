@@ -198,7 +198,7 @@ fn collision_cost_for_fifty_players() {
         best
     };
     let (before, after) = (run(false), run(true));
-    println!("50 players: {before:.4} ms -> {after:.4} ms per tick");
+    tracing::info!("50 players: {before:.4} ms -> {after:.4} ms per tick");
     assert!(after - before < 5.0);
 }
 
@@ -255,7 +255,7 @@ fn patrol_soak(zone_id: u32, npc_id: u64, label: &str) {
         }
     }
     let laps = reached as usize / waypoints.len();
-    println!(
+    tracing::info!(
         "{label}: {reached} waypoints reached in 10 simulated minutes ({laps} loops), longest wait on one waypoint {worst_stall} ticks"
     );
     assert!(
