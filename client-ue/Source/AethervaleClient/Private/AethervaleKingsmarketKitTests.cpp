@@ -2352,4 +2352,153 @@ bool FAethervaleKitSharedTavernTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAethervaleKitHeldSlotsTest, "Aethervale.Kingsmarket.Kit.HeldSlotsKeepCC0Buildings",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAethervaleKitHeldSlotsTest::RunTest(const FString& Parameters)
+{
+	FAethervaleTownLayout L;
+	if (!AethervaleKitTest::LoadTown(L))
+	{
+		AddError(TEXT("zone_3.json colliders did not load"));
+		return false;
+	}
+
+	// Only one held building and two available meshes: neither may be placed on the held building.
+	{
+		const int32 ArmorerIndex = L.Buildings.IndexOfByPredicate([](const FAethervaleTownBuilding& B)
+		{
+			return B.Id == TEXT("z3_armorer");
+		});
+		if (!TestTrue(TEXT("Armorer building exists"), ArmorerIndex != INDEX_NONE))
+		{
+			return false;
+		}
+		FAethervaleTownLayout Single = L;
+		Single.Buildings.Reset();
+		Single.Buildings.Add(L.Buildings[ArmorerIndex]);
+		Single.Parts.Reset();
+		FAethervaleTownPart Wall;
+		Wall.ColliderId = TEXT("z3_armorer_wall_north");
+		Wall.WallOf = 0;
+		Single.Parts.Add(Wall);
+
+		FAethervaleKitSlot Held = AethervaleKitTest::MockSlot(TEXT("km_arch_armorer"), FVector(2200.0, 1600.0, 1400.0));
+		Held.KitHold = TEXT("awaiting A/B");
+		TArray<FAethervaleKitSlot> Slots;
+		Slots.Add(Held);
+		Slots.Add(AethervaleKitTest::MockSlot(TEXT("km_arch_blacksmith"), FVector(2200.0, 1600.0, 900.0), false));
+		const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(Single, Slots);
+		TestTrue(TEXT("Held armorer mesh is bound"), Slots[0].bBound);
+		TestEqual(TEXT("Held building receives no kit mesh"), Plan.Placements.Num(), 0);
+		TestFalse(TEXT("Held armorer fallback wall stays visible"), Plan.IsPartHidden(0));
+		if (TestEqual(TEXT("One report for the held building"), Plan.FitReports.Num(), 1))
+		{
+			TestTrue(TEXT("Held log text"), Plan.FitReports[0].Line.Contains(TEXT("held: awaiting A/B")));
+			TestEqual(TEXT("Held log names the slot"), Plan.FitReports[0].Line,
+				FString(TEXT("Kingsmarket kit fit: km_arch_armorer held: awaiting A/B (CC0 building)")));
+		}
+
+		// Removing the hold restores kit placement.
+		Slots.SetNum(1);
+		Slots[0].KitHold.Reset();
+		const FAethervaleKitPlan Released = FAethervaleKingsmarketKit::BuildPlan(Single, Slots);
+		TestEqual(TEXT("Released slot places its kit"), Released.Placements.Num(), 1);
+		TestTrue(TEXT("Released slot hides the fallback wall"), Released.IsPartHidden(0));
+	}
+
+	// Full town: the five held buildings stay CC0; the three active buildings still get kits.
+	TSet<FString> HeldIds;
+	HeldIds.Add(TEXT("km_arch_armorer"));
+	HeldIds.Add(TEXT("km_arch_tailor"));
+	HeldIds.Add(TEXT("km_arch_alchemist"));
+	HeldIds.Add(TEXT("km_arch_bowyer"));
+	HeldIds.Add(TEXT("km_arch_general_goods"));
+	TArray<FAethervaleKitSlot> Slots = AethervaleKitTest::AllMockSlots();
+	for (FAethervaleKitSlot& S : Slots)
+	{
+		if (HeldIds.Contains(S.SlotId))
+		{
+			S.KitHold = TEXT("awaiting A/B");
+		}
+	}
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, Slots);
+	int32 HeldChecked = 0;
+	for (int32 BuildingIndex = 0; BuildingIndex < L.Buildings.Num(); ++BuildingIndex)
+	{
+		const FAethervaleTownBuilding& B = L.Buildings[BuildingIndex];
+		const FString SlotId = FAethervaleKingsmarketKit::BuildingSlotId(B.Id);
+		const bool bHeld = HeldIds.Contains(SlotId);
+		const bool bPlaced = Plan.Placements.ContainsByPredicate([&B](const FAethervaleKitPlacement& P)
+		{
+			return P.OwnerId == B.Id;
+		});
+		TestTrue(B.Id + TEXT(" kit presence"), bPlaced == !bHeld);
+		if (!bHeld)
+		{
+			continue;
+		}
+		++HeldChecked;
+		int32 Reports = 0;
+		for (const FAethervaleKitFitReport& R : Plan.FitReports)
+		{
+			if (R.SlotId == SlotId && !R.bUsedKit && R.Line.Contains(TEXT("held: awaiting A/B")))
+			{
+				++Reports;
+			}
+		}
+		TestEqual(B.Id + TEXT(" reports the hold once"), Reports, 1);
+		int32 Walls = 0;
+		for (int32 i = 0; i < L.Parts.Num(); ++i)
+		{
+			const FAethervaleTownPart& Part = L.Parts[i];
+			if (Part.WallOf == BuildingIndex || Part.RoofOf == BuildingIndex || Part.ColliderId.StartsWith(B.Id + TEXT("_wall_")))
+			{
+				++Walls;
+				TestFalse(B.Id + TEXT(" held wall, lintel and roof stay visible"), Plan.IsPartHidden(i));
+			}
+		}
+		TestTrue(B.Id + TEXT(" has fallback walls"), Walls > 0);
+	}
+	TestEqual(TEXT("Five held buildings checked"), HeldChecked, 5);
+	TestFalse(TEXT("No held slot places a kit anywhere"), Plan.Placements.ContainsByPredicate([&HeldIds](const FAethervaleKitPlacement& P)
+	{
+		return HeldIds.Contains(P.SlotId);
+	}));
+
+	// A held building places no separate roof, and an active building skips a held roof.
+	{
+		TArray<FAethervaleKitSlot> RoofSlots = AethervaleKitTest::AllMockSlots();
+		for (FAethervaleKitSlot& S : RoofSlots)
+		{
+			if (S.SlotId == TEXT("km_arch_blacksmith") || S.SlotId == TEXT("km_arch_provisioner_roof"))
+			{
+				S.KitHold = TEXT("awaiting A/B");
+			}
+		}
+		const FAethervaleKitPlan RoofPlan = FAethervaleKingsmarketKit::BuildPlan(L, RoofSlots);
+		TestFalse(TEXT("Held building and roofs create no placements"), RoofPlan.Placements.ContainsByPredicate([](const FAethervaleKitPlacement& P)
+		{
+			return P.SlotId == TEXT("km_arch_blacksmith") || P.SlotId == TEXT("km_arch_blacksmith_roof")
+				|| P.SlotId == TEXT("km_arch_provisioner_roof") || P.OwnerId == TEXT("z3_blacksmith");
+		}));
+		TestTrue(TEXT("Held roof has a report"), RoofPlan.FitReports.ContainsByPredicate([](const FAethervaleKitFitReport& R)
+		{
+			return R.Line == TEXT("Kingsmarket kit fit: km_arch_provisioner_roof held: awaiting A/B (CC0 building)");
+		}));
+	}
+
+	std::vector<aethervale::FLocalFabBinding> Parsed;
+	const bool bParsed = aethervale::ParseLocalFabBindingsJson(
+		R"({"bindings":[{"slot_id":"km_arch_armorer","asset_path":"/Game/Test/A.A","kit_hold":"awaiting A/B"},{"slot_id":"km_arch_blacksmith","asset_path":"/Game/Test/B.B"},{"slot_id":"km_arch_tailor","asset_path":"/Game/Test/C.C","kit_hold":true}]})",
+		Parsed);
+	if (TestTrue(TEXT("Hold bindings parse"), bParsed && Parsed.size() == 3))
+	{
+		TestTrue(TEXT("kit_hold parsed"), Parsed[0].kit_hold == "awaiting A/B");
+		TestTrue(TEXT("kit_hold is optional"), Parsed[1].kit_hold.empty());
+		TestTrue(TEXT("Invalid kit_hold still holds the slot"), !Parsed[2].kit_hold.empty());
+	}
+	return true;
+}
+
 #endif

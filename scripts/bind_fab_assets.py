@@ -1013,6 +1013,11 @@ def footprint_fields(slot: dict[str, Any]) -> dict[str, Any]:
     if "roof_slot_id" in slot:
         out["roof_slot_id"] = str(slot.get("roof_slot_id"))
     out.update(kit_door_fields(slot))
+    if "kit_hold" in slot:
+        hold = slot["kit_hold"]
+        if not isinstance(hold, str) or not hold.strip() or any(c in hold for c in "\r\n"):
+            raise ValueError(f"{slot.get('slot_id')}: kit_hold must be a non-empty single-line string")
+        out["kit_hold"] = hold
     return out
 
 

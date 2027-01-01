@@ -482,6 +482,57 @@ class TestKingsmarketArchitectureKit(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bind_fab_assets.footprint_fields(target)
 
+    def test_optional_kit_hold(self) -> None:
+        from check_fab_leakage import validate_fab_slots_schema
+
+        doc = self._slots()
+        slots = {s["slot_id"]: s for s in doc["slots"]}
+        held = {"km_arch_armorer", "km_arch_tailor", "km_arch_alchemist", "km_arch_bowyer", "km_arch_general_goods"}
+        active = {"km_arch_blacksmith", "km_arch_provisioner", "km_arch_auction_house"}
+        self.assertEqual({sid for sid, s in slots.items() if "kit_hold" in s}, held)
+
+        discovered = []
+        for sid in sorted(held | active):
+            path = slots[sid]["preferred_object_path"]
+            discovered.append(bind_fab_assets.DiscoveredAsset(
+                object_path=path, asset_name=path.split(".")[-1], asset_kind="static_mesh"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = bind_fab_assets.resolve_bindings(doc, discovered)
+        bound = {b["slot_id"]: b for b in result["bindings"]}
+        for sid in held:
+            self.assertEqual(bound[sid]["kit_hold"], "awaiting A/B")
+        for sid in active:
+            self.assertIn(sid, bound)
+            self.assertNotIn("kit_hold", bound[sid])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "fab_asset_slots.json"
+
+            def validate(sid, value, remove=False):
+                trial = json.loads(json.dumps(doc))
+                target = next(s for s in trial["slots"] if s["slot_id"] == sid)
+                if remove:
+                    target.pop("kit_hold", None)
+                else:
+                    target["kit_hold"] = value
+                path.write_text(json.dumps(trial), encoding="utf-8")
+                return validate_fab_slots_schema(path), target
+
+            errors, target = validate("km_arch_armorer", "awaiting A/B")
+            self.assertEqual(errors, [])
+            self.assertEqual(bind_fab_assets.footprint_fields(target)["kit_hold"], "awaiting A/B")
+            errors, target = validate("km_arch_armorer", None, remove=True)
+            self.assertEqual(errors, [])
+            self.assertNotIn("kit_hold", bind_fab_assets.footprint_fields(target))
+            for bad in (True, False, None, 1, "", "   ", [], "awaiting" + chr(10) + "A/B"):
+                errors, target = validate("km_arch_armorer", bad)
+                self.assertTrue(any("kit_hold" in e for e in errors), (bad, errors))
+                with self.assertRaises(ValueError):
+                    bind_fab_assets.footprint_fields(target)
+            other = next(s for s in doc["slots"] if s["pillar"] != "architecture")
+            errors, _ = validate(other["slot_id"], "awaiting A/B")
+            self.assertTrue(any("kit_hold" in e for e in errors), errors)
+
     def test_kit_folder_is_gitignored(self) -> None:
         import subprocess
         proc = subprocess.run(

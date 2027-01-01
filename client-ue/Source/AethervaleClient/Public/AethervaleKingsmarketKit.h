@@ -34,6 +34,8 @@ struct FAethervaleKitSlot
 	/** Door position in mesh-local cm. When unset, the center of the mesh's +X front face is used. */
 	bool bHasDoorLocalOffset = false;
 	FVector2D DoorLocalOffsetCm = FVector2D::ZeroVector;
+	/** Optional kit_hold reason. A held building slot keeps its CC0 building and takes no part in kit assignment. */
+	FString KitHold;
 	/** Optional kit_door_side: mesh-space side of the door ("+X", "-X", "+Y", "-Y"). Takes precedence over door_local_offset and yaw offsets. */
 	FString KitDoorSide;
 	/** kit_door_offset_cm: door minus wall center along the positive mesh axis of that wall (X for Y-walls, Y for X-walls). */

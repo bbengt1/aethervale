@@ -333,6 +333,7 @@ namespace AethervaleTownKitDetail
 		FString PreferredPath;
 		FString Side;
 		double OffsetCm = 0.0;
+		FString Hold;
 	};
 
 	/** Door settings from the committed slot manifest, so they apply to existing local bindings of the same mesh. */
@@ -367,6 +368,18 @@ namespace AethervaleTownKitDetail
 			{
 				(*Obj)->TryGetStringField(TEXT("kit_door_side"), Door.Side);
 				(*Obj)->TryGetNumberField(TEXT("kit_door_offset_cm"), Door.OffsetCm);
+				const TSharedPtr<FJsonValue> HoldValue = (*Obj)->TryGetField(TEXT("kit_hold"));
+				if (HoldValue.IsValid())
+				{
+					if (HoldValue->Type == EJson::String)
+					{
+						Door.Hold = HoldValue->AsString();
+					}
+					if (Door.Hold.TrimStartAndEnd().IsEmpty())
+					{
+						Door.Hold = TEXT("invalid kit_hold");
+					}
+				}
 				Result.Add(Id, Door);
 			}
 		}
@@ -466,6 +479,15 @@ TArray<FAethervaleKitSlot> AAethervaleZonePropsActor::ResolveKingsmarketKitSlots
 				Slot.MeshName = Mesh->GetName();
 				LoadedKitMeshes.Add(Slot.SlotId, Mesh);
 			}
+		}
+		if (const aethervale::FLocalFabBinding* OwnBinding = Registry.FindBinding(Slot.SlotId))
+		{
+			Slot.KitHold = UTF8_TO_TCHAR(OwnBinding->kit_hold.c_str());
+		}
+		// The committed manifest decides the hold, including its removal, whether or not the mesh is bound.
+		if (const AethervaleTownKitDetail::FManifestDoor* Manifest = ManifestDoors.Find(Slot.SlotId))
+		{
+			Slot.KitHold = Manifest->Hold;
 		}
 		Slots.Add(Slot);
 	}

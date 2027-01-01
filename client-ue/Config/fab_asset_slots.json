@@ -669,7 +669,8 @@
       "target_width_cm": 2200.0,
       "target_depth_cm": 1600.0,
       "yaw_offset_deg": 0.0,
-      "includes_roof": true
+      "includes_roof": true,
+      "kit_hold": "awaiting A/B"
     },
     {
       "slot_id": "km_arch_tailor",
@@ -694,7 +695,8 @@
       "target_width_cm": 2200.0,
       "target_depth_cm": 1600.0,
       "yaw_offset_deg": 0.0,
-      "includes_roof": true
+      "includes_roof": true,
+      "kit_hold": "awaiting A/B"
     },
     {
       "slot_id": "km_arch_alchemist",
@@ -719,7 +721,8 @@
       "target_width_cm": 2200.0,
       "target_depth_cm": 1600.0,
       "yaw_offset_deg": 0.0,
-      "includes_roof": true
+      "includes_roof": true,
+      "kit_hold": "awaiting A/B"
     },
     {
       "slot_id": "km_arch_bowyer",
@@ -744,7 +747,8 @@
       "target_width_cm": 2000.0,
       "target_depth_cm": 1800.0,
       "yaw_offset_deg": 0.0,
-      "includes_roof": true
+      "includes_roof": true,
+      "kit_hold": "awaiting A/B"
     },
     {
       "slot_id": "km_arch_general_goods",
@@ -769,7 +773,8 @@
       "target_width_cm": 2200.0,
       "target_depth_cm": 1800.0,
       "yaw_offset_deg": 0.0,
-      "includes_roof": true
+      "includes_roof": true,
+      "kit_hold": "awaiting A/B"
     },
     {
       "slot_id": "km_arch_provisioner",

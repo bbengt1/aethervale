@@ -508,9 +508,22 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		const FAethervaleKitSlot* Slot = nullptr;
 		int32 Order = 0;
 	};
+	TMap<FString, FString> HeldSlots;
+	for (const FAethervaleKitSlot& S : Slots)
+	{
+		if (!S.KitHold.IsEmpty() && !HeldSlots.Contains(S.SlotId))
+		{
+			HeldSlots.Add(S.SlotId, S.KitHold);
+		}
+	}
+
 	TArray<FKitCandidate> Candidates;
 	for (const FBuildingSlot& Def : BuildingSlots)
 	{
+		if (HeldSlots.Contains(FString(Def.Slot)))
+		{
+			continue;
+		}
 		if (const FAethervaleKitSlot* Slot = FindSlot(Slots, Def.Slot))
 		{
 			FKitCandidate C;
@@ -538,6 +551,23 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 
 	const int32 NumBuildings = Layout.Buildings.Num();
 	const int32 NumKits = Candidates.Num();
+	TArray<bool> HeldBuildings;
+	HeldBuildings.Init(false, NumBuildings);
+	TSet<FString> HeldBuildingIds;
+	int32 NumActiveBuildings = 0;
+	for (int32 i = 0; i < NumBuildings; ++i)
+	{
+		const FString& Id = Layout.Buildings[i].Id;
+		if (HeldSlots.Contains(BuildingSlotId(Id)))
+		{
+			HeldBuildings[i] = true;
+			HeldBuildingIds.Add(Id);
+		}
+		else
+		{
+			++NumActiveBuildings;
+		}
+	}
 	TArray<int32> BestAssign;
 	BestAssign.Init(INDEX_NONE, NumBuildings);
 	double BestCost = TNumericLimits<double>::Max();
@@ -583,8 +613,14 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			}
 			return;
 		};
+		if (HeldBuildings[BuildingIndex])
+		{
+			Current[BuildingIndex] = INDEX_NONE;
+			Search(BuildingIndex + 1, Cost, Kept);
+			return;
+		}
 		// Leaving this outline without a kit is allowed only when there are fewer kits than outlines.
-		if (NumKits < NumBuildings)
+		if (NumKits < NumActiveBuildings)
 		{
 			Current[BuildingIndex] = INDEX_NONE;
 			// Leaving an outline empty must cost more than any real assignment, so every bound kit is used.
@@ -614,6 +650,15 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		const FAethervaleTownBuilding& B = Layout.Buildings[BuildingIndex];
 		FAethervaleKitFitReport Report;
 		Report.BuildingId = B.Id;
+		if (HeldBuildings[BuildingIndex])
+		{
+			Report.SlotId = BuildingSlotId(B.Id);
+			Report.bUsedKit = false;
+			Report.Reason = HeldSlots.FindChecked(Report.SlotId);
+			Report.Line = FString::Printf(TEXT("Kingsmarket kit fit: %s held: %s (CC0 building)"), *Report.SlotId, *Report.Reason);
+			Plan.FitReports.Add(Report);
+			continue;
+		}
 		const int32 KitIndex = BestAssign.IsValidIndex(BuildingIndex) ? BestAssign[BuildingIndex] : INDEX_NONE;
 		const FAethervaleKitSlot* Slot = KitIndex != INDEX_NONE ? Candidates[KitIndex].Slot : nullptr;
 		if (!Slot)
@@ -680,7 +725,8 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 		const FString RoofSlotId = BuildingRoofSlotIdForSlot(Slot->SlotId);
 		if (!RoofSlotId.IsEmpty())
 		{
-			if (const FAethervaleKitSlot* Roof = FindSlot(Slots, RoofSlotId))
+			const FAethervaleKitSlot* Roof = HeldSlots.Contains(RoofSlotId) ? nullptr : FindSlot(Slots, RoofSlotId);
+			if (Roof)
 			{
 				FAethervaleKitPlacement RoofPlace = Place;
 				RoofPlace.SlotId = Roof->SlotId;
@@ -735,6 +781,32 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			*Alignment);
 		Report.Line = FString::Printf(TEXT("Kingsmarket kit fit: building %s kit %s used kit (%s)"), *B.Id, *Report.MeshName, *Report.Reason);
 		Plan.FitReports.Add(Report);
+	}
+
+	// Every other held slot (a separate roof, or a building missing from the layout) still gets one report line.
+	for (const FBuildingSlot& Def : BuildingSlots)
+	{
+		for (const TCHAR* Id : { Def.Slot, Def.RoofSlot })
+		{
+			const FString HeldId(Id);
+			const FString* Reason = HeldId.IsEmpty() ? nullptr : HeldSlots.Find(HeldId);
+			if (!Reason)
+			{
+				continue;
+			}
+			const bool bReported = Plan.FitReports.ContainsByPredicate([&HeldId](const FAethervaleKitFitReport& R)
+			{
+				return R.SlotId == HeldId;
+			});
+			if (!bReported)
+			{
+				FAethervaleKitFitReport Report;
+				Report.SlotId = HeldId;
+				Report.Reason = *Reason;
+				Report.Line = FString::Printf(TEXT("Kingsmarket kit fit: %s held: %s (CC0 building)"), *HeldId, **Reason);
+				Plan.FitReports.Add(Report);
+			}
+		}
 	}
 
 	TSet<FString> SwappedCityWalls;
@@ -1069,6 +1141,26 @@ FAethervaleKitPlan FAethervaleKingsmarketKit::BuildPlan(const FAethervaleTownLay
 			for (const FAethervaleTownBuilding& B : Layout.Buildings)
 			{
 				if (!SwappedBuildings.Contains(B.Id) || P.CeilingOf != INDEX_NONE || IsCeilingPart(P, B))
+				{
+					continue;
+				}
+				// Keep a neighboring held building's decor visible.
+				const bool bNearHeld = Layout.Buildings.ContainsByPredicate([&P, &B, &HeldBuildingIds](const FAethervaleTownBuilding& H)
+				{
+					if (!HeldBuildingIds.Contains(H.Id))
+					{
+						return false;
+					}
+					auto Distance = [&P](const FAethervaleTownBuilding& O)
+					{
+						const double DX = FMath::Max(0.0, FMath::Max(O.MinX - P.X, P.X - O.MaxX));
+						const double DZ = FMath::Max(0.0, FMath::Max(O.MinZ - P.Z, P.Z - O.MaxZ));
+						return DX * DX + DZ * DZ;
+					};
+					const double HeldDistance = Distance(H);
+					return HeldDistance <= 2.5 * 2.5 && HeldDistance <= Distance(B);
+				});
+				if (bNearHeld)
 				{
 					continue;
 				}
