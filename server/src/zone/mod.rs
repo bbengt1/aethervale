@@ -13109,15 +13109,15 @@ mod tests {
             Trip {
                 npc: 1_000_200, // Garrick Ironhand, Blacksmith, east door
                 item: "copper_dagger",
-                door: (-26.3, -15.485),
-                wall_start: (-24.0, -19.2),
+                door: (-26.3, -18.92),
+                wall_start: (-24.0, -15.5),
                 route: &[
                     (0.0, 10.0),
                     (-10.0, 10.0),
-                    (-10.0, -15.485),
-                    (-24.0, -15.485),
-                    (-28.0, -15.485),
-                    (-29.0, -15.485),
+                    (-10.0, -18.92),
+                    (-24.0, -18.92),
+                    (-28.0, -18.92),
+                    (-29.0, -18.92),
                     (-29.0, -17.2), // customer point in front of the counter
                 ],
             },
@@ -13380,16 +13380,16 @@ mod tests {
             "gar-door@test.invalid",
             "GarDoor",
             -23.0,
-            -15.485,
+            -18.92,
             1_000,
             vec![],
         )
         .await;
-        los_set_player(&mut world, -23.0, -15.485);
+        los_set_player(&mut world, -23.0, -18.92);
         los_walk(
             &mut world,
             &mut rx,
-            &[(-26.3, -15.485), (-28.5, -15.485), (-29.0, -17.2)],
+            &[(-26.3, -18.92), (-28.5, -18.92), (-29.0, -17.2)],
         );
         los_assert_purchase(
             &mut world,
