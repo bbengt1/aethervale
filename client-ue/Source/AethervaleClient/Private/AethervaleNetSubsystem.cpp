@@ -241,43 +241,75 @@ void UAethervaleNetSubsystem::PollNetwork(float DeltaSeconds)
 	{
 		const std::vector<aethervale::FInventoryAction> Due =
 			InventoryActionTracker.Advance(static_cast<double>(DeltaSeconds) * 1000.0, InventoryScheduleBeforePoll);
-		const uint64 Generation = InventoryGeneration;
-		for (const aethervale::FInventoryAction& Action : Due)
-		{
-			if (Generation != InventoryGeneration)
+		uint64 Generation = InventoryGeneration;
+		bool bStopPoll = false;
+		bool bDisconnectedBySendFailure = false;
+		InventoryActionTracker.ProcessDueRetries(
+			Due,
+			[&](const aethervale::FInventoryAction& Action) -> aethervale::EInventoryRetryCheck
 			{
-				break;
-			}
-			if (!IsConnectionAliveForEnterRetry())
+				if (Generation != InventoryGeneration)
+				{
+					return aethervale::EInventoryRetryCheck::Stop;
+				}
+				if (bDisconnectedBySendFailure)
+				{
+					// The previous failed send closed the connection. Report each remaining retry
+					// without sending an old action into a newly opened connection.
+					return aethervale::EInventoryRetryCheck::Send;
+				}
+				if (!IsConnectionAliveForEnterRetry())
+				{
+					Disconnect();
+					bStopPoll = true;
+					return aethervale::EInventoryRetryCheck::Stop;
+				}
+				bool bSafe = Action.zone_epoch == CurrentZoneEpoch;
+				if (bSafe && Action.slot_known)
+				{
+					std::string CurrentItem;
+					int32 CurrentQuantity = 0;
+					ReadInventorySlot(Action, CurrentItem, CurrentQuantity);
+					bSafe = CurrentItem == Action.slot_item
+						&& (Action.kind != aethervale::EInventoryActionKind::Drop || CurrentQuantity == Action.slot_quantity);
+				}
+				if (!bSafe)
+				{
+					InventoryActionTracker.Remove(Action.sequence);
+					OnServerRequestError.Broadcast(TEXT("economy_conflict"), FString(UTF8_TO_TCHAR(Action.request_id.c_str())));
+					OnServerErrorCode.Broadcast(TEXT("economy_conflict"), 0);
+					OnServerError.Broadcast(TEXT("Your inventory changed before the action could be retried. Please try again."));
+					if (!IsConnected())
+					{
+						bStopPoll = true;
+						return aethervale::EInventoryRetryCheck::Stop;
+					}
+					return aethervale::EInventoryRetryCheck::Skip;
+				}
+				return aethervale::EInventoryRetryCheck::Send;
+			},
+			[&](const aethervale::FInventoryAction& Action) -> bool
 			{
-				Disconnect();
-				return;
-			}
-			bool bSafe = Action.zone_epoch == CurrentZoneEpoch;
-			if (bSafe && Action.slot_known)
+				if (bDisconnectedBySendFailure)
+				{
+					return false;
+				}
+				// Resend the exact bytes; do not register this as a new action with a fresh retry budget.
+				const bool bSent = SendJsonPayload(Action.payload);
+				if (!bSent && !IsConnected() && Generation != InventoryGeneration)
+				{
+					bDisconnectedBySendFailure = true;
+					Generation = InventoryGeneration;
+				}
+				return bSent;
+			},
+			[&](const aethervale::FInventoryAction&)
 			{
-				std::string CurrentItem;
-				int32 CurrentQuantity = 0;
-				ReadInventorySlot(Action, CurrentItem, CurrentQuantity);
-				bSafe = CurrentItem == Action.slot_item
-					&& (Action.kind != aethervale::EInventoryActionKind::Drop || CurrentQuantity == Action.slot_quantity);
-			}
-			if (!bSafe)
-			{
-				InventoryActionTracker.Remove(Action.sequence);
-				OnServerRequestError.Broadcast(TEXT("economy_conflict"), FString(UTF8_TO_TCHAR(Action.request_id.c_str())));
-				OnServerErrorCode.Broadcast(TEXT("economy_conflict"), 0);
-				OnServerError.Broadcast(TEXT("Your inventory changed before the action could be retried. Please try again."));
-				if (!IsConnected()) { return; }
-				continue;
-			}
-			// Resend the exact bytes; do not register this as a new action with a fresh retry budget.
-			if (!SendJsonPayload(Action.payload))
-			{
-				InventoryActionTracker.Remove(Action.sequence);
 				OnServerError.Broadcast(TEXT("Could not retry the inventory action. Please try again."));
-				return;
-			}
+			});
+		if (bStopPoll || bDisconnectedBySendFailure)
+		{
+			return;
 		}
 	}
 
@@ -1385,6 +1417,22 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		}
 	}
 
+	{
+		const FTCHARToUTF8 ResponseTypeUtf8(*MsgType);
+		bool bCraftSuccess = false;
+		FString CraftResponseId;
+		if (MsgType == TEXT("CraftResult"))
+		{
+			Root->TryGetBoolField(TEXT("success"), bCraftSuccess);
+			Root->TryGetStringField(TEXT("request_id"), CraftResponseId);
+		}
+		const FTCHARToUTF8 CraftResponseIdUtf8(*CraftResponseId);
+		InventoryActionTracker.OnServerResponse(
+			std::string_view(ResponseTypeUtf8.Get(), static_cast<size_t>(ResponseTypeUtf8.Length())),
+			bCraftSuccess,
+			std::string_view(CraftResponseIdUtf8.Get(), static_cast<size_t>(CraftResponseIdUtf8.Length())));
+	}
+
 	if (MsgType == TEXT("HelloAck"))
 	{
 		double ProtoVer = 0.0;
@@ -1761,6 +1809,16 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 				Quests.Add(Entry);
 			}
 		}
+		std::vector<std::string> CompletedQuests;
+		for (const FAethervaleQuestEntry& Entry : Quests)
+		{
+			if (Entry.Status == TEXT("completed"))
+			{
+				const FTCHARToUTF8 QuestIdUtf8(*Entry.QuestId);
+				CompletedQuests.emplace_back(QuestIdUtf8.Get(), static_cast<size_t>(QuestIdUtf8.Length()));
+			}
+		}
+		InventoryActionTracker.OnQuestSync(CompletedQuests);
 		OnQuestSync.Broadcast(Quests);
 		return true;
 	}
@@ -2062,13 +2120,6 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetStringField(TEXT("output_item_id"), Res.OutputItemId);
 		if (Root->TryGetNumberField(TEXT("output_quantity"), Num)) { Res.OutputQuantity = static_cast<int32>(Num); }
 		Root->TryGetStringField(TEXT("error"), Res.Error);
-		FString CraftRequestId;
-		Root->TryGetStringField(TEXT("request_id"), CraftRequestId);
-		if (Res.bSuccess && !CraftRequestId.IsEmpty())
-		{
-			const FTCHARToUTF8 CraftIdUtf8(*CraftRequestId);
-			InventoryActionTracker.Complete(std::string_view(CraftIdUtf8.Get(), static_cast<size_t>(CraftIdUtf8.Length())));
-		}
 		if (!Res.bSuccess && InventoryActionTracker.HasInFlight(aethervale::EInventoryActionKind::Craft))
 		{
 			// The server sends the accompanying Error next. Keep a retryable conflict silent in crafting UI.
@@ -2319,6 +2370,15 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		Root->TryGetNumberField(TEXT("restock_seconds"), RestockNum);
 		const int32 RestockSecs = static_cast<int32>(FMath::Clamp(RestockNum, 0.0, 1000000.0));
 
+		FString Command;
+		const TSharedPtr<FJsonValue> CommandVal = Root->TryGetField(TEXT("command"));
+		if (CommandVal.IsValid() && CommandVal->Type == EJson::String)
+		{
+			Command = CommandVal->AsString();
+		}
+		const FTCHARToUTF8 CommandUtf8(*Command);
+		const std::string_view CommandView(CommandUtf8.Get(), static_cast<size_t>(CommandUtf8.Length()));
+
 		{
 			const FTCHARToUTF8 RequestUtf8(*ErrorRequestId);
 			const FTCHARToUTF8 InventoryErrorUtf8(*ErrorCode);
@@ -2326,13 +2386,6 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 			const std::string_view CodeView(InventoryErrorUtf8.Get(), static_cast<size_t>(InventoryErrorUtf8.Length()));
 			if (ErrorCode == TEXT("economy_conflict"))
 			{
-				FString Command;
-				const TSharedPtr<FJsonValue> CommandVal = Root->TryGetField(TEXT("command"));
-				if (CommandVal.IsValid() && CommandVal->Type == EJson::String)
-				{
-					Command = CommandVal->AsString();
-				}
-				const FTCHARToUTF8 CommandUtf8(*Command);
 				const std::string CraftRecipe = InventoryActionTracker.CraftRecipeForRequest(RequestView);
 				if (InventoryActionTracker.OnConflict(RequestView,
 						std::string_view(CommandUtf8.Get(), static_cast<size_t>(CommandUtf8.Length())))
@@ -2357,8 +2410,13 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 			}
 			else
 			{
-				InventoryActionTracker.OnError(RequestView, CodeView);
+				InventoryActionTracker.OnActionError(RequestView, CodeView, CommandView);
 			}
+		}
+
+		if (ErrorCode == TEXT("economy_conflict") && ErrorRequestId.IsEmpty() && !Command.IsEmpty())
+		{
+			InventoryActionTracker.OnActionError(std::string_view(), "economy_conflict", CommandView);
 		}
 
 		if (DeferredCraftFailure.IsSet())
@@ -2398,7 +2456,8 @@ bool UAethervaleNetSubsystem::ProcessServerPayload(const FString& JsonPayload)
 		if (ErrorCode == TEXT("economy_conflict"))
 		{
 			OnServerErrorCode.Broadcast(ErrorCode, RestockSecs);
-			OnServerError.Broadcast(TEXT("The merchant was busy. Please try again."));
+			const std::string ConflictMessage(aethervale::FInventoryActionTracker::EconomyConflictMessage(CommandView));
+			OnServerError.Broadcast(FString(UTF8_TO_TCHAR(ConflictMessage.c_str())));
 			return true;
 		}
 

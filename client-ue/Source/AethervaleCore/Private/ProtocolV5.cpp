@@ -1059,6 +1059,191 @@ void FInventoryActionTracker::Complete(std::string_view request_id) {
 	}), entries_.end());
 }
 
+namespace {
+bool InventoryErrorMatches(std::string_view code, EInventoryActionKind kind) {
+	using K = EInventoryActionKind;
+	if (code == "loot_not_found" || code == "not_loot_owner") { return kind == K::Loot; }
+	if (code == "cannot_equip") { return kind == K::Equip; }
+	if (code == "cannot_use_item" || code == "on_cooldown") { return kind == K::Use; }
+	if (code == "empty_slot") {
+		return kind == K::Equip || kind == K::Unequip || kind == K::Use || kind == K::Drop;
+	}
+	if (code == "object_not_found" || code == "object_unavailable") { return kind == K::Harvest; }
+	if (code == "recipe_not_found" || code == "wrong_station" || code == "missing_reagents") {
+		return kind == K::Craft;
+	}
+	if (code == "quest_not_found" || code == "quest_not_ready" || code == "invalid_target") {
+		return kind == K::QuestTurnIn;
+	}
+	if (code == "inventory_full") {
+		return kind != K::Equip && kind != K::Use && kind != K::Drop;
+	}
+	if (code == "gold_cap") { return kind == K::Loot || kind == K::QuestTurnIn; }
+	if (code == "caster_dead") { return kind != K::Harvest && kind != K::Craft; }
+	if (code == "dead") { return kind == K::Harvest || kind == K::Craft; }
+	if (code == "out_of_range") {
+		return kind == K::Loot || kind == K::Harvest || kind == K::Craft || kind == K::QuestTurnIn;
+	}
+	// Errors that belong to other systems must not resolve an unrelated inventory action.
+	static constexpr std::array<std::string_view, 35> unrelated = {
+		"chat_too_long", "unknown_ability", "insufficient_resource", "quest_not_available",
+		"quest_not_active", "insufficient_gold", "unknown_item", "sold_out",
+		"invalid_portal", "not_in_party", "already_in_party", "party_full",
+		"not_party_leader", "invite_not_found", "player_not_found", "not_in_guild",
+		"already_in_guild", "guild_full", "guild_name_taken", "invalid_guild_name",
+		"insufficient_guild_rank", "friend_list_full", "already_friends", "cannot_target_self",
+		"trade_busy", "trade_not_found", "in_combat", "item_not_tradable",
+		"insufficient_items", "mailbox_full", "mail_not_found", "auction_limit",
+		"auction_closed", "bid_too_low", "auction_has_bids",
+	};
+	return !code.empty() && std::find(unrelated.begin(), unrelated.end(), code) == unrelated.end();
+}
+} // namespace
+
+void FInventoryActionTracker::OnServerResponse(std::string_view type, bool craft_success, std::string_view request_id) {
+	const EResponseContext previous = response_context_;
+	response_context_ = EResponseContext::None;
+	error_context_ = EResponseContext::None;
+
+	if (type == "Error") {
+		error_context_ = previous;
+		return;
+	}
+	if (type == "EconomyResult") {
+		// Vendor, trade, and mail results precede an inventory update that belongs to them.
+		response_context_ = EResponseContext::SecondaryInventory;
+		return;
+	}
+	if (type == "TradeClosed") {
+		if (previous == EResponseContext::SecondaryInventory) {
+			response_context_ = previous;
+		}
+		return;
+	}
+	if (type == "CraftResult") {
+		if (craft_success) {
+			if (!request_id.empty()) {
+				Complete(request_id);
+				response_context_ = EResponseContext::SecondaryInventory;
+				return;
+			}
+			const auto it = std::find_if(entries_.begin(), entries_.end(), [](const FInventoryAction& e) {
+				return !e.waiting && e.kind == EInventoryActionKind::Craft;
+			});
+			if (it != entries_.end()) { entries_.erase(it); }
+			response_context_ = EResponseContext::SecondaryInventory;
+		} else {
+			// The accompanying Error decides whether the craft is retried or finished.
+			response_context_ = EResponseContext::CraftFailed;
+		}
+		return;
+	}
+	if (type == "ProgressionUpdate") {
+		response_context_ = EResponseContext::Progression;
+		return;
+	}
+	if (type == "InventorySync") {
+		if (previous == EResponseContext::SecondaryInventory) {
+			return;
+		}
+		auto it = entries_.end();
+		if (previous == EResponseContext::Progression) {
+			// Quest turn-in sends ProgressionUpdate, then InventorySync, then QuestSync.
+			it = std::find_if(entries_.begin(), entries_.end(), [](const FInventoryAction& e) {
+				return !e.waiting && e.kind == EInventoryActionKind::QuestTurnIn;
+			});
+		}
+		if (it == entries_.end()) {
+			// Several commands share InventorySync; the server answers them in FIFO order.
+			it = std::find_if(entries_.begin(), entries_.end(), [](const FInventoryAction& e) {
+				return !e.waiting && e.kind != EInventoryActionKind::Craft
+					&& e.kind != EInventoryActionKind::QuestTurnIn;
+			});
+		}
+		if (it == entries_.end()) {
+			it = std::find_if(entries_.begin(), entries_.end(), [](const FInventoryAction& e) {
+				return !e.waiting && e.kind == EInventoryActionKind::QuestTurnIn;
+			});
+		}
+		if (it != entries_.end()) {
+			if (it->kind == EInventoryActionKind::Loot) {
+				// A partial pickup sends InventorySync followed by an error for the same action.
+				response_context_ = EResponseContext::PartialLoot;
+			} else if (it->kind == EInventoryActionKind::QuestTurnIn) {
+				response_context_ = EResponseContext::QuestResolved;
+			}
+			entries_.erase(it);
+		}
+		return;
+	}
+	if (type == "QuestSync" && previous == EResponseContext::QuestResolved) {
+		response_context_ = EResponseContext::QuestResolved;
+	}
+}
+
+void FInventoryActionTracker::OnQuestSync(const std::vector<std::string>& completed_quests) {
+	if (response_context_ == EResponseContext::QuestResolved) {
+		response_context_ = EResponseContext::None;
+		return;
+	}
+	const auto it = std::find_if(entries_.begin(), entries_.end(), [&completed_quests](const FInventoryAction& e) {
+		return !e.waiting && e.kind == EInventoryActionKind::QuestTurnIn
+			&& std::find(completed_quests.begin(), completed_quests.end(), e.target) != completed_quests.end();
+	});
+	if (it != entries_.end()) {
+		entries_.erase(it);
+	}
+}
+
+void FInventoryActionTracker::OnActionError(std::string_view request_id, std::string_view code, std::string_view command) {
+	const EResponseContext context = error_context_;
+	error_context_ = EResponseContext::None;
+	if (!request_id.empty() || (code == "stale_state" && request_id.empty())) {
+		if (code != "economy_conflict") {
+			OnError(request_id, code);
+		}
+		return;
+	}
+	if (context == EResponseContext::PartialLoot && command.empty()
+		&& (code == "inventory_full" || code == "gold_cap")) {
+		return;
+	}
+	if (code == "economy_conflict" && command.empty()) {
+		// Untagged conflicts are vendor, trade, or mail conflicts.
+		return;
+	}
+	std::string_view target_command = command;
+	if (target_command.empty() && context == EResponseContext::CraftFailed) {
+		target_command = "CraftRequest";
+	}
+	const auto it = std::find_if(entries_.begin(), entries_.end(), [code, target_command](const FInventoryAction& e) {
+		if (e.waiting) { return false; }
+		if (!target_command.empty()) { return InventoryCommandName(e.kind) == target_command; }
+		return InventoryErrorMatches(code, e.kind);
+	});
+	if (it != entries_.end()) {
+		entries_.erase(it);
+	}
+}
+
+bool FInventoryActionTracker::Contains(std::string_view request_id) const {
+	return !request_id.empty() && std::any_of(entries_.begin(), entries_.end(), [request_id](const FInventoryAction& e) {
+		return e.request_id == request_id;
+	});
+}
+
+std::string_view FInventoryActionTracker::EconomyConflictMessage(std::string_view command) {
+	if (command == "LootPickup") { return "Couldn't pick up that loot, a save was still in progress. Try again."; }
+	if (command == "ItemEquip") { return "Couldn't equip that item, a save was still in progress. Try again."; }
+	if (command == "ItemUnequip") { return "Couldn't unequip that item, a save was still in progress. Try again."; }
+	if (command == "ItemUse") { return "Couldn't use that item, a save was still in progress. Try again."; }
+	if (command == "ItemDrop") { return "Couldn't drop that item, a save was still in progress. Try again."; }
+	if (command == "WorldObjectInteract") { return "Couldn't harvest that resource, a save was still in progress. Try again."; }
+	if (command == "CraftRequest") { return "Couldn't craft that item, a save was still in progress. Try again."; }
+	if (command == "QuestTurnIn") { return "Couldn't turn in that quest, a save was still in progress. Try again."; }
+	return "The merchant was busy. Please try again.";
+}
+
 bool FInventoryActionTracker::HasInFlight(EInventoryActionKind kind) const {
 	return std::any_of(entries_.begin(), entries_.end(), [kind](const FInventoryAction& e) {
 		return !e.waiting && e.kind == kind;
@@ -1110,6 +1295,8 @@ void FInventoryActionTracker::Remove(uint64_t sequence) {
 
 void FInventoryActionTracker::Clear() {
 	entries_.clear();
+	response_context_ = EResponseContext::None;
+	error_context_ = EResponseContext::None;
 }
 
 size_t FInventoryActionTracker::WaitingCount() const {
