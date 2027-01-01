@@ -415,7 +415,8 @@ bool FAethervaleKitDoorYawTest::RunTest(const FString& Parameters)
 		AddError(TEXT("zone_3.json colliders did not load"));
 		return false;
 	}
-	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, AethervaleKitTest::AllMockSlots(L));
+	const TArray<FAethervaleKitSlot> SlotsForYaw = AethervaleKitTest::AllMockSlots(L);
+	const FAethervaleKitPlan Plan = FAethervaleKingsmarketKit::BuildPlan(L, SlotsForYaw);
 	int32 Checked = 0;
 	for (const FAethervaleTownBuilding& B : L.Buildings)
 	{
@@ -434,8 +435,18 @@ bool FAethervaleKitDoorYawTest::RunTest(const FString& Parameters)
 		{
 			continue;
 		}
-		const double Delta = FMath::Abs(FRotator::NormalizeAxis(Found->YawDeg - Expected));
-		TestTrue(FString::Printf(TEXT("%s door faces outward (yaw %.1f, expected %.1f)"), *B.Id, Found->YawDeg, Expected), Delta < 0.5);
+		// The kit door is on the slot's configured mesh side, which is not always mesh +X (the smithy door is +Y).
+		const FAethervaleKitSlot* UsedSlot = SlotsForYaw.FindByPredicate([&SlotId](const FAethervaleKitSlot& S) { return S.SlotId == SlotId; });
+		const FString DoorSide = UsedSlot ? UsedSlot->KitDoorSide : FString();
+		const FVector LocalNormal = DoorSide == TEXT("+Y") ? FVector(0.0, 1.0, 0.0)
+			: DoorSide == TEXT("-X") ? FVector(-1.0, 0.0, 0.0)
+			: DoorSide == TEXT("-Y") ? FVector(0.0, -1.0, 0.0)
+			: FVector(1.0, 0.0, 0.0);
+		const FVector Facing = FRotator(0.0, Found->YawDeg, 0.0).RotateVector(LocalNormal);
+		const double FacingYaw = FMath::RadiansToDegrees(FMath::Atan2(Facing.Y, Facing.X));
+		const double Delta = FMath::Abs(FRotator::NormalizeAxis(FacingYaw - Expected));
+		TestTrue(FString::Printf(TEXT("%s door faces outward (door %s, actor yaw %.1f, door facing %.1f, expected %.1f)"),
+			*B.Id, DoorSide.IsEmpty() ? TEXT("+X") : *DoorSide, Found->YawDeg, FacingYaw, Expected), Delta < 0.5);
 		++Checked;
 	}
 	int32 Doors = 0;
@@ -1988,8 +1999,12 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 			}
 			else if (PlacedOn.Id == B.Id)
 			{
-				// Door alignment still puts the front on the door wall center line; the back loses the rest.
-				const double Back = Depth - PlacedOn.Door.HalfThickness - MeshDepth;
+				// Legacy door alignment puts the front on the door wall center line and the back loses the rest.
+				// A configured kit door keeps the mesh centered across the door wall, so both sides share the shortfall.
+				const bool bConfiguredDoor = FAethervaleKingsmarketKit::IsValidKitDoorSide(S.KitDoorSide);
+				const double CenteredGap = 0.5 * (Depth - MeshDepth);
+				const double Back = bConfiguredDoor ? CenteredGap : Depth - PlacedOn.Door.HalfThickness - MeshDepth;
+				const double ExpectedDoorGap = bConfiguredDoor ? CenteredGap : PlacedOn.Door.HalfThickness;
 				double BackGap = 0.0;
 				double DoorGap = 0.0;
 				const double CX = 0.5 * (PlacedOn.MinX + PlacedOn.MaxX);
@@ -2005,8 +2020,9 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 					BackGap = PlacedOn.Door.X < CX ? P->GapEastM : P->GapWestM;
 				}
 				// The door is aligned to the door wall's center line, half the wall thickness inside its outer edge.
-				TestTrue(FString::Printf(TEXT("%s door side is %.2f m short (half the door wall thickness)"), *Label, PlacedOn.Door.HalfThickness),
-					FMath::IsNearlyEqual(DoorGap, PlacedOn.Door.HalfThickness, 0.001));
+				TestTrue(FString::Printf(TEXT("%s door side is %.2f m short (%s)"), *Label, ExpectedDoorGap,
+					bConfiguredDoor ? TEXT("centered across the door wall") : TEXT("half the door wall thickness")),
+					FMath::IsNearlyEqual(DoorGap, ExpectedDoorGap, 0.001));
 				TestTrue(Label + TEXT(" back gap"), FMath::IsNearlyEqual(BackGap, Back, 0.001));
 			}
 			if (PlacedOn.Id == TEXT("z3_auction_house") && PlacedOn.Id == B.Id)
@@ -2025,7 +2041,10 @@ bool FAethervaleKitShapeLimitGapTest::RunTest(const FString& Parameters)
 				else
 				{
 					// Depth - half wall thickness - depth / 1.1: about 2.25 m on main's 28 m deep Auction House.
-					const double ExpectedBack = AuctionDepth - PlacedOn.Door.HalfThickness - AuctionDepth / 1.1;
+					const bool bAuctionConfigured = FAethervaleKingsmarketKit::IsValidKitDoorSide(S.KitDoorSide);
+					const double ExpectedBack = bAuctionConfigured
+						? 0.5 * (AuctionDepth - AuctionDepth / 1.1)
+						: AuctionDepth - PlacedOn.Door.HalfThickness - AuctionDepth / 1.1;
 					const double ACX = 0.5 * (PlacedOn.MinX + PlacedOn.MaxX);
 					const double ACZ = 0.5 * (PlacedOn.MinZ + PlacedOn.MaxZ);
 					double BackGap = 0.0;
